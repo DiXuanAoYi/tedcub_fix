@@ -114,7 +114,11 @@
 
 1. **Prerequisite**: **Node.js 22+** (macOS: Homebrew / `nvm` / `volta` / `fnm` / `mise` / `asdf`; Windows: official installer / `winget` / `nvm-windows` / `volta`, plus built-in **Microsoft Edge WebView2 Runtime** on Windows 10/11). Works immediately with built-in free model aggregators — or bring any AI CLI/API you already have (`Antigravity`, `Claude Code`, `Codex`, `OpenCode`, OpenAI-compatible API, or offline `Ollama CLI`).
 2. **Install / Launch**:
-   - **macOS (Apple Silicon & Intel)**: Download [**`Tedcub-macOS.dmg`**](https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-macOS.dmg), open the silver **Tedcub** installer disk, and drag **Tedcub** into **Applications**.
+   - **macOS (Apple Silicon & Intel)**:
+     ```bash
+     brew install --cask hooosberg/tap/tedcub
+     ```
+     Or download [**`Tedcub-macOS.dmg`**](https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-macOS.dmg), open the silver **Tedcub** installer disk, and drag **Tedcub** into **Applications**.
    - **Windows 10/11 (x64)**: Download [**`Tedcub-Windows-x64.zip`**](https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-Windows-x64.zip), extract it, and double-click **`Tedcub.exe`** (or clone this repo and run `npm install && npm run desktop:windows` to compile from source via built-in .NET `csc.exe` & WebView2 — zero Electron bloat). See [shells/windows/README.md](./shells/windows/README.md) for details.
 3. **1-Click Auto-Bootstrap**: Launch Tedcub (one-click **EN / 中文** switching) and click **Auto-Configure & Launch**. Tedcub automatically:
    - Detects signed-in local CLIs (`agy` / `claude` / `codex` / `opencode`) with **zero extra API keys**,

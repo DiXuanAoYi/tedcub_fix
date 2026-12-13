@@ -115,7 +115,11 @@
 
 1. **前置条件**：电脑已安装 **Node.js 22+**（macOS 自动兼容 Homebrew / `nvm` / `volta` / `fnm` / `mise` / `asdf`；Windows 支持官方安装包 / `winget` / `nvm-windows` / `volta`，并复用系统内置 **Microsoft Edge WebView2 Runtime**）。**即使暂时没有购买任何付费 AI 会员也能直接使用**；如果已有 `Antigravity`、`Claude Code`、`Codex`、`OpenCode`、独立 API 或离线 `Ollama CLI`，同样可一键接管。
 2. **安装打开**：
-   - **macOS（Apple 芯片 & Intel）**：下载 [**`Tedcub-macOS.dmg`**](https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-macOS.dmg)，打开银色 **Tedcub** 安装盘，将 **Tedcub** 拖入 **Applications** 并启动（右上角可一键切换 **EN / 中文**）。
+   - **macOS（Apple 芯片 & Intel）**：
+     ```bash
+     brew install --cask hooosberg/tap/tedcub
+     ```
+     或直接下载 [**`Tedcub-macOS.dmg`**](https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-macOS.dmg)，打开银色 **Tedcub** 安装盘，将 **Tedcub** 拖入 **Applications** 并启动（右上角可一键切换 **EN / 中文**）。
    - **Windows 10/11（64 位）**：下载 [**`Tedcub-Windows-x64.zip`**](https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-Windows-x64.zip) 解压后直接双击 **`Tedcub.exe`** 运行；或克隆仓库执行 `npm install && npm run desktop:windows`，使用系统自带 .NET `csc.exe` 与 WebView2 原地编译启动（零 Electron 膨胀）。详见 [shells/windows/README.md](./shells/windows/README.md)。
 3. **一键自动配置并启动**：点击欢迎页的 **「一键自动配置并启动」**，Tedcub 会实时输出终端进度并自动完成：
    - 扫描本机已登录的外接 CLI（`agy` / `claude` / `codex` / `opencode`）免密钥直连；
