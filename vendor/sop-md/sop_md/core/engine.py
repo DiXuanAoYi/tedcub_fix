@@ -314,7 +314,7 @@ def cmd_activate(
         all_active_runs = _collect_unfinished_runs(cat_runs_dirs, master_id=None)
         full_trails = evaluate_trails(tfiles, today)
         _, _, routing_totals, routing_guardrails = _scope_trails_for_activation(full_trails, [], "", False)
-        hints = check_compaction_hints(tfiles, runs_dir)
+        hints = check_compaction_hints(tfiles, runs_dir, today=today, extra_runs_dirs=cat_runs_dirs)
         warnings: List[str] = list(ctx.get("load_errors", []))  # type: ignore[arg-type]
         for tf in tfiles:
             for li in lint_trails_file(tf):
@@ -379,6 +379,10 @@ def cmd_activate(
                 print(f"  - CHECK REQ: {', '.join(routing_guardrails['check_req_targets'])}")
         for w in warnings:
             print(f"  [WARN] {w}")
+        if hints:
+            print("\nCompaction Hints:")
+            for h in hints:
+                print(f"  - {h}")
         return 0
 
     if not scored_masters:
@@ -454,7 +458,7 @@ def cmd_activate(
         all_trails,
     )
     limit = None if all_trails else ACTIVATE_DEFAULT_ACTIVE_TRAIL_LIMIT
-    hints = check_compaction_hints(tfiles, runs_dir)
+    hints = check_compaction_hints(tfiles, runs_dir, today=today, extra_runs_dirs=candidate_runs_dirs)
 
     if as_json:
         payload: Dict[str, Any] = {

@@ -709,7 +709,13 @@ export function handleTedcubMcpRequest(
             if (targetRoomId && kernel.getRoom(targetRoomId)) {
               kernel.registerAsset(targetRoomId, { label, location, kind });
             } else {
-              kernel.recordHotPath({ filePath: location, topic: label });
+              const explicitTopic = pickStringArg(item, ["topic", "purpose"]) || undefined;
+              kernel.recordHotPath({
+                filePath: location,
+                purpose: label,
+                topic: explicitTopic,
+                roomWorkspacePaths: [],
+              });
             }
             if (item.pin === true || args.pin === true) {
               kernel.pinHotProject(location, label);

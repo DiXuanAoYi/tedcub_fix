@@ -926,6 +926,9 @@ export class SopKernel {
     topic?: string;
     pinned?: boolean;
     purpose?: string;
+    roomWorkspacePath?: string;
+    roomWorkspacePaths?: string[];
+    overwriteTopic?: boolean;
   }): { project?: HotProjectEntry; script?: HotScriptEntry } {
     this.subWorkspacesCache = null;
     const mountAbsPaths = this.getProjectInferenceMountRoots();
@@ -2593,6 +2596,7 @@ export class SopKernel {
         filePath: input.location,
         partnerName: partner,
         topic,
+        roomWorkspacePaths: room.authState?.allowedDirectories ?? [],
       });
     }
     const existing = room.assets.find((a) => a.location === input.location);
@@ -3649,6 +3653,7 @@ export class SopKernel {
           filePath: p,
           partnerName: partner,
           topic,
+          roomWorkspacePaths: room?.authState?.allowedDirectories ?? [],
         });
         // Skip noisy internal/temp paths for room.assets, but keep real project files & scripts
         if (
@@ -3815,6 +3820,7 @@ export class SopKernel {
             filePath: p,
             partnerName: persona.name,
             topic,
+            roomWorkspacePaths: room.authState?.allowedDirectories ?? [],
           });
           upsertRoomAssetLru(room, p, now);
         }

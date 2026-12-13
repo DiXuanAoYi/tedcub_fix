@@ -73,6 +73,7 @@ TRAIL_REQ_PATTERN = re.compile(r"\breq:([^\s;,|]+)")
 TRAILS_SOFT_CAP_LINES = 150
 RUNS_ARCHIVE_DIRNAME = "archive"
 RUNS_STALE_HINT_THRESHOLD = 10
+ACTIVE_RUN_STALE_DAYS = 14
 
 TRAILS_HEADER = (
     "# SOP.md v0.3 Append-Only Time-Decaying Routing Log\n"

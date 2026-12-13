@@ -41,11 +41,60 @@ export interface HotContextData {
 }
 
 const HALF_LIFE_DAYS = 7;
+const MAX_TRACKED_HITS = 24;
 const MAX_PROJECTS = 20;
 const MAX_SCRIPTS = 12;
 const MAX_DECISIONS = 14;
 const MAX_KEY_FILES_PER_PROJECT = 6;
 const MAX_PARTNERS_PER_PROJECT = 6;
+const EPHEMERAL_MEDIA_EXTENSIONS = new Set([
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+  ".gif",
+  ".bmp",
+  ".mp4",
+  ".mov",
+  ".m4v",
+  ".wav",
+  ".mp3",
+  ".aac",
+]);
+const EPHEMERAL_KEYFILE_EXTENSIONS = new Set([
+  ...EPHEMERAL_MEDIA_EXTENSIONS,
+  ".log",
+  ".tmp",
+  ".bak",
+  ".map",
+  ".pyc",
+  ".ico",
+  ".woff",
+  ".woff2",
+]);
+const GENERIC_PROJECT_NAMES = new Set([
+  "app",
+  "apps",
+  "api",
+  "web",
+  "src",
+  "cli",
+  "doc",
+  "docs",
+  "test",
+  "tests",
+  "core",
+  "main",
+  "dev",
+  "ops",
+  "bot",
+  "code",
+  "repo",
+  "home",
+  "data",
+  "tmp",
+  "demo",
+]);
 
 const IGNORED_PATH_SEGMENTS = [
   "/node_modules/",
@@ -427,8 +476,79 @@ export function computeHotScore(
   const ts = Date.parse(lastActiveIso);
   const ageDays = Number.isFinite(ts) ? Math.max(0, (nowMs - ts) / (1000 * 60 * 60 * 24)) : 7;
   const decay = Math.pow(0.5, ageDays / HALF_LIFE_DAYS);
-  const base = Math.max(1, hits || 1) + (pinned ? 12 : 0);
+  const cappedHits = Math.min(MAX_TRACKED_HITS, Math.max(1, hits || 1));
+  const base = cappedHits + (pinned ? 12 : 0);
   return Number((base * decay + (pinned ? 4 : 0)).toFixed(3));
+}
+
+export function isEphemeralMediaFile(filePath: string): boolean {
+  const ext = path.extname(filePath || "").toLowerCase();
+  return EPHEMERAL_MEDIA_EXTENSIONS.has(ext);
+}
+
+export function isEphemeralKeyFile(filePath: string): boolean {
+  const ext = path.extname(filePath || "").toLowerCase();
+  return EPHEMERAL_KEYFILE_EXTENSIONS.has(ext);
+}
+
+function normalizePathForCompare(p: string): string {
+  let resolved = path.resolve(p);
+  try {
+    if (fs.existsSync(resolved)) {
+      resolved = fs.realpathSync(resolved);
+    }
+  } catch {
+    // Keep path.resolve fallback for non-existent paths
+  }
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function isSameOrSubpath(child: string, parent: string): boolean {
+  const rel = path.relative(parent, child);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+function isBroadContainerDir(dirNorm: string, mountAbsPaths: string[] = []): boolean {
+  if (path.dirname(dirNorm) === dirNorm) return true;
+  if (dirNorm === normalizePathForCompare(os.homedir())) return true;
+  return mountAbsPaths.some((m) => normalizePathForCompare(m) === dirNorm);
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function isTopicAlignedWithProject(
+  topic: string | undefined,
+  projectRoot: string,
+  label: string,
+  roomWorkspacePaths?: string | string[],
+  mountAbsPaths: string[] = [],
+): boolean {
+  if (!topic) return false;
+  const wsList = (Array.isArray(roomWorkspacePaths) ? roomWorkspacePaths : [roomWorkspacePaths || ""])
+    .map((w) => w.trim())
+    .filter(Boolean);
+  const normRoot = normalizePathForCompare(projectRoot);
+  for (const ws of wsList) {
+    const normWs = normalizePathForCompare(ws);
+    if (normRoot === normWs || isSameOrSubpath(normWs, normRoot)) {
+      return true;
+    }
+    if (!isBroadContainerDir(normWs, mountAbsPaths) && isSameOrSubpath(normRoot, normWs)) {
+      return true;
+    }
+  }
+  const lowTopic = topic.toLowerCase();
+  const candidates = [label, path.basename(path.resolve(projectRoot))]
+    .map((x) => x.trim().toLowerCase())
+    .filter((x) => x.length >= 3 && !GENERIC_PROJECT_NAMES.has(x));
+  return candidates.some((c) => {
+    if (/^[a-z0-9._-]+$/.test(c)) {
+      return new RegExp(`(?<![a-z0-9])${escapeRegExp(c)}(?![a-z0-9])`, "i").test(lowTopic);
+    }
+    return lowTopic.includes(c);
+  });
 }
 
 export function isScratchScriptPath(filePath: string): boolean {
@@ -463,6 +583,7 @@ export function isNoisePath(filePath: string, allowedMountRoots: string[] = []):
     return normalized === mNorm || normalized.startsWith(mNorm + "/");
   });
   if (!inAllowedMount) {
+    const lowNorm = normalized.toLowerCase();
     if (
       normalized.startsWith("/var/folders/") ||
       normalized.startsWith("/tmp/") ||
@@ -482,7 +603,11 @@ export function isNoisePath(filePath: string, allowedMountRoots: string[] = []):
       normalized.includes("/.npm/") ||
       normalized.includes("/.cache/") ||
       normalized.includes("/Library/Caches/") ||
-      normalized.includes("/Library/Application Support/")
+      normalized.includes("/Library/Application Support/") ||
+      lowNorm.includes("/appdata/local/temp/") ||
+      /^[a-z]:\/windows(?:\/|$)/.test(lowNorm) ||
+      /^[a-z]:\/program files(?: \(x86\))?(?:\/|$)/.test(lowNorm) ||
+      /^[a-z]:\/programdata(?:\/|$)/.test(lowNorm)
     ) {
       return true;
     }
@@ -611,7 +736,15 @@ export class HotContextStore {
         };
       }
       const raw = fs.readFileSync(this.filePath, "utf8");
-      return parseHotContextYaml(raw);
+      const parsed = parseHotContextYaml(raw);
+      for (const p of parsed.projects) {
+        p.hits = Math.min(MAX_TRACKED_HITS, Math.max(1, p.hits || 1));
+        p.keyFiles = p.keyFiles.filter((f) => !isEphemeralKeyFile(f)).slice(0, MAX_KEY_FILES_PER_PROJECT);
+      }
+      for (const s of parsed.scripts) {
+        s.hits = Math.min(MAX_TRACKED_HITS, Math.max(1, s.hits || 1));
+      }
+      return parsed;
     } catch {
       return {
         version: "1",
@@ -715,6 +848,9 @@ export class HotContextStore {
     mountAbsPaths?: string[];
     pinned?: boolean;
     purpose?: string;
+    roomWorkspacePath?: string;
+    roomWorkspacePaths?: string[];
+    overwriteTopic?: boolean;
   }): { project?: HotProjectEntry; script?: HotScriptEntry } {
     const rawPath = (params.filePath || "").trim();
     if (!rawPath || !path.isAbsolute(rawPath)) return {};
@@ -735,7 +871,7 @@ export class HotContextStore {
         const label = path.basename(resolved);
         const existingScript = data.scripts.find((s) => s.path === resolved);
         if (existingScript) {
-          existingScript.hits = (existingScript.hits || 1) + 1;
+          existingScript.hits = Math.min(MAX_TRACKED_HITS, (existingScript.hits || 1) + 1);
           existingScript.lastUsed = now;
           if (cleanPurpose && !existingScript.purpose) {
             existingScript.purpose = cleanPurpose.slice(0, 100);
@@ -754,22 +890,42 @@ export class HotContextStore {
         }
       }
 
-      // 2. Track active project root (skip temp/scratch/uploads noise)
+      // 2. Track active project root (skip temp/scratch/uploads/media noise)
       const root = inferProjectRoot(resolved, params.mountAbsPaths || []);
       if (root) {
         const existing = data.projects.find((p) => p.root === root);
         const isFileCandidate =
           resolved !== root &&
           !isNoisePath(resolved, params.mountAbsPaths || []) &&
+          !isEphemeralKeyFile(resolved) &&
           (Boolean(path.extname(resolved)) ||
             (fs.existsSync(resolved) && fs.statSync(resolved).isFile()));
         const cleanPartner = params.partnerName?.trim();
+        const baseName = path.basename(root);
+        const wsHints =
+          params.roomWorkspacePaths !== undefined
+            ? params.roomWorkspacePaths
+            : params.roomWorkspacePath;
+        const allowTopicWrite =
+          params.overwriteTopic === true
+            ? true
+            : params.overwriteTopic === false
+              ? false
+              : wsHints !== undefined
+                ? isTopicAlignedWithProject(
+                    cleanTopic,
+                    root,
+                    existing?.label || baseName,
+                    wsHints,
+                    params.mountAbsPaths || [],
+                  )
+                : true;
 
         if (existing) {
-          existing.hits = (existing.hits || 1) + 1;
+          existing.hits = Math.min(MAX_TRACKED_HITS, (existing.hits || 1) + 1);
           existing.lastActive = now;
           if (params.pinned !== undefined) existing.pinned = params.pinned;
-          if (cleanTopic) existing.topic = cleanTopic;
+          if (cleanTopic && allowTopicWrite) existing.topic = cleanTopic;
           if (cleanPartner) {
             existing.partners = [
               cleanPartner,
@@ -784,12 +940,11 @@ export class HotContextStore {
           }
           recordedProject = existing;
         } else {
-          const baseName = path.basename(root);
           recordedProject = {
             id: makeProjectId(root),
             label: baseName,
             root,
-            topic: cleanTopic,
+            topic: allowTopicWrite ? cleanTopic : undefined,
             partners: cleanPartner ? [cleanPartner] : [],
             keyFiles: isFileCandidate ? [resolved] : [],
             hits: 1,

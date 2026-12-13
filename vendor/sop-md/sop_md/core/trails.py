@@ -8,9 +8,11 @@ import math
 import os
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .constants import (
+    ACTIVE_RUN_STATUSES,
+    ACTIVE_RUN_STALE_DAYS,
     RUNS_ARCHIVE_DIRNAME,
     RUNS_STALE_HINT_THRESHOLD,
     TRAILS_HEADER,
@@ -288,9 +290,34 @@ def print_trails_summary(
             print(f"{indent}  - {t:20s} | strength={sc:+.3f} | {tag} | {note}")
 
 
-def check_compaction_hints(tfiles: List[Path], runs_dir: Optional[Path] = None) -> List[str]:
-    """Lightweight read-only sentinel hints for hot/cold archival compaction (zero automatic file mutation)."""
+def _extract_run_activity_date(rf: Path, rdata: Dict[str, object]) -> Optional[dt.date]:
+    for key in ("updated_at", "started_at"):
+        raw = rdata.get(key)
+        if isinstance(raw, dt.datetime):
+            return raw.date()
+        if isinstance(raw, dt.date):
+            return raw
+        if isinstance(raw, str) and len(raw.strip()) >= 10:
+            parsed = parse_iso_date_safe(raw.strip()[:10])
+            if parsed is not None:
+                return parsed
+    m = TRAIL_DATE_PREFIX.match(rf.parent.name)
+    if m:
+        return parse_iso_date_safe(m.group(1))
+    return None
+
+
+def check_compaction_hints(
+    tfiles: List[Path],
+    runs_dir: Optional[Path] = None,
+    today: Optional[dt.date] = None,
+    extra_runs_dirs: Optional[List[Path]] = None,
+    stale_days: int = ACTIVE_RUN_STALE_DAYS,
+) -> List[str]:
+    """Lightweight read-only sentinel hints for hot/cold archival compaction & stale active runs (zero automatic file mutation)."""
     hints: List[str] = []
+    ref_today = today or dt.date.today()
+    effective_stale_days = max(1, int(stale_days))
     for tf in tfiles:
         if not tf.is_file():
             continue
@@ -303,21 +330,59 @@ def check_compaction_hints(tfiles: List[Path], runs_dir: Optional[Path] = None) 
                 f"`{tf.name}` has {entries} entries (soft cap: {TRAILS_SOFT_CAP_LINES}); "
                 "fold stale lines into `archive/trails-YYYY.log` per header Compaction Policy (ALWAYS preserve active `x` vetoes)."
             )
-    if runs_dir and runs_dir.is_dir():
+    candidate_dirs: List[Path] = []
+    seen_dirs: Set[Path] = set()
+    for d in ([runs_dir] if runs_dir else []) + list(extra_runs_dirs or []):
+        if not d or not d.is_dir():
+            continue
+        try:
+            d_resolved = d.resolve()
+        except OSError:
+            continue
+        if d_resolved not in seen_dirs:
+            seen_dirs.add(d_resolved)
+            candidate_dirs.append(d)
+
+    seen_run_files: Set[Path] = set()
+    multi_dirs = len(candidate_dirs) > 1
+    for rdir in candidate_dirs:
         stale_runs = 0
-        for rf in runs_dir.rglob("run.yaml"):
-            if RUNS_ARCHIVE_DIRNAME in rf.relative_to(runs_dir).parts:
+        dir_label = f"{rdir.parent.name}/{rdir.name}" if (multi_dirs and rdir.parent.name) else rdir.name
+        for rf in sorted(rdir.rglob("run.yaml")):
+            if not rf.is_file():
                 continue
+            try:
+                rf_resolved = rf.resolve()
+                rel_parts = rf.relative_to(rdir).parts
+            except (OSError, ValueError):
+                continue
+            if rf_resolved in seen_run_files:
+                continue
+            if RUNS_ARCHIVE_DIRNAME in rel_parts:
+                continue
+            seen_run_files.add(rf_resolved)
             raw_txt, _ = safe_read_text(rf)
             if raw_txt is None:
                 continue
             rdata = parse_yaml_block(raw_txt)
-            if str(rdata.get("status", "")) in ("completed", "abandoned"):
+            status = str(rdata.get("status", ""))
+            if status in ("completed", "abandoned"):
                 stale_runs += 1
+            elif status in ACTIVE_RUN_STATUSES:
+                act_date = _extract_run_activity_date(rf, rdata)
+                if act_date is not None:
+                    age_days = (ref_today - act_date).days
+                    if age_days >= effective_stale_days:
+                        run_id = str(rdata.get("run_id") or rf.parent.name)
+                        loc_suffix = f" in `{dir_label}/`" if multi_dirs else ""
+                        hints.append(
+                            f"Active run `{run_id}` ({status}){loc_suffix} has been stale for {age_days}d "
+                            f"(last updated {act_date.isoformat()}); verify reality or close/archive via update-run."
+                        )
         if stale_runs >= RUNS_STALE_HINT_THRESHOLD:
             hints.append(
-                f"{stale_runs} completed/abandoned run(s) remain in hot `{runs_dir.name}/`; "
-                f"move them to `{runs_dir.name}/{RUNS_ARCHIVE_DIRNAME}/YYYY-QN/` to keep active resume context bounded."
+                f"{stale_runs} completed/abandoned run(s) remain in hot `{dir_label}/`; "
+                f"move them to `{dir_label}/{RUNS_ARCHIVE_DIRNAME}/YYYY-QN/` to keep active resume context bounded."
             )
     return hints
 
@@ -461,7 +526,7 @@ def cmd_smell(
     lint_issues: List[str] = []
     for tf in tfiles:
         lint_issues.extend(lint_trails_file(tf))
-    hints = check_compaction_hints(tfiles, runs_dir)
+    hints = check_compaction_hints(tfiles, runs_dir, today=today, extra_runs_dirs=ctx.get("runs_dirs"))  # type: ignore[arg-type]
 
     if as_json:
         _emit_json({
