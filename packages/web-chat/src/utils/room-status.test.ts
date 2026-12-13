@@ -75,6 +75,26 @@ test("buildRoomActivityStatusMap prioritizes live typing/approval over unread an
   assert.equal(afterAcknowledge.room_b, "awaiting_reply");
 });
 
+test("buildRoomActivityStatusMap prioritizes waiting_schedule over awaiting_reply, and typing/approval over waiting_schedule", () => {
+  const waiting = buildRoomActivityStatusMap(
+    {},
+    { room_a: "awaiting_reply", room_b: "error" },
+    [],
+    ["room_a", "room_b", "room_c"],
+  );
+  assert.equal(waiting.room_a, "waiting_schedule");
+  assert.equal(waiting.room_b, "error");
+  assert.equal(waiting.room_c, "waiting_schedule");
+
+  const resumedTyping = buildRoomActivityStatusMap(
+    { room_a: "typing" },
+    { room_a: "awaiting_reply" },
+    [],
+    ["room_a"],
+  );
+  assert.equal(resumedTyping.room_a, "typing");
+});
+
 test("sortSidebarRooms separates pinned/unpinned zones and sorts both by latest activation time", () => {
   const pinnedEarlierChattedNow = {
     id: "pin_a",

@@ -238,6 +238,36 @@ export function resolveNormalizedScheduleInput(
   };
 }
 
+export const PROGRAMMATIC_WAIT_MAX_SPAN_MS = 5 * 60 * 60 * 1000;
+
+/**
+ * Classifies whether a scheduled task is a short-lived programmatic continuity wait
+ * ("AI temporary self-wait / self_check") vs an independent long-term/user schedule:
+ * - Explicit `purpose === "self_check"` is always programmatic continuity wait.
+ * - An AI-created one-shot `execute` task whose scheduled span (`runAt - createdAt`)
+ *   is within `PROGRAMMATIC_WAIT_MAX_SPAN_MS` (5 hours) is also treated as a temporary
+ *   continuity wait so it surfaces a live countdown capsule and auto-cleans on success.
+ * - Recurring (`cron`/`interval`), `notify` reminders, `user`-created tasks, and >5h
+ *   one-shot tasks remain independent user-facing schedules.
+ */
+export function isProgrammaticWaitTask(
+  task: Pick<
+    ScheduledTask,
+    "purpose" | "kind" | "mode" | "createdBy" | "runAt" | "nextRunAt" | "createdAt"
+  >,
+): boolean {
+  if (task.purpose === "self_check") return true;
+  if (task.kind !== "once") return false;
+  if (task.mode !== "execute") return false;
+  if (task.createdBy !== "ai") return false;
+  const targetIso = task.runAt || task.nextRunAt;
+  if (!targetIso || !task.createdAt) return false;
+  const targetMs = Date.parse(targetIso);
+  const createdMs = Date.parse(task.createdAt);
+  if (!Number.isFinite(targetMs) || !Number.isFinite(createdMs)) return false;
+  return targetMs - createdMs <= PROGRAMMATIC_WAIT_MAX_SPAN_MS;
+}
+
 export function computeNextRunAfterExecution(
   task: Pick<ScheduledTask, "kind" | "intervalSeconds" | "cronExpr" | "maxRuns" | "runCount">,
   executedAtMs = Date.now(),

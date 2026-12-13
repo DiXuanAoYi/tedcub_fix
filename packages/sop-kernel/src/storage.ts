@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { isProgrammaticWaitTask } from "./scheduler.js";
 import {
   buildMessageSearchSnippet,
   parseChatSearchQuery,
@@ -2169,7 +2170,7 @@ export class LocalSopStorage {
     let removed = 0;
     const delStmt = this.db.prepare("DELETE FROM scheduled_tasks WHERE id = ?");
     for (const task of completed) {
-      if (task.purpose === "self_check") {
+      if (isProgrammaticWaitTask(task)) {
         const res = delStmt.run(task.id) as { changes?: number };
         removed += res.changes ?? 0;
       }

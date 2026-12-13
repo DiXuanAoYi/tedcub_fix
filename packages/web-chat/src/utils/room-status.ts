@@ -7,7 +7,8 @@
  *     ──(turn starts)──▶ typing (green "正在打字...")
  *     ──(background approval needed)──▶ waiting_approval (orange "等待确认" + pulsing dot)
  *     ──(approval resolved)──▶ typing
- *     ──(turn completes, whether viewing or away)──▶ awaiting_reply (orange "有新回复" + orange dot)
+ *     ──(active programmatic wait schedule pending)──▶ waiting_schedule (amber "正在等待" + countdown)
+ *     ──(turn completes with no active schedule)──▶ awaiting_reply (orange "有新回复" + orange dot)
  *     ──(turn fails, whether viewing or away)──▶ error (rose "回复异常" + dot)
  *     ──(user clicks room, interacts in chat/composer, or sends follow-up)──▶ idle
  */
@@ -16,6 +17,7 @@ export type RoomActivityStatus =
   | "idle"
   | "typing"
   | "waiting_approval"
+  | "waiting_schedule"
   | "awaiting_reply"
   | "error";
 
@@ -83,11 +85,18 @@ export function buildRoomActivityStatusMap(
   liveByRoom: Record<string, LiveRoomTurnStatus>,
   unreadByRoom: Record<string, UnreadRoomStatus>,
   extraTypingRoomIds: string[] = [],
+  waitingScheduleRoomIds: string[] = [],
 ): Record<string, RoomActivityStatus> {
   const result: Record<string, RoomActivityStatus> = {};
 
   for (const [roomId, status] of Object.entries(unreadByRoom)) {
     result[roomId] = status;
+  }
+
+  for (const roomId of waitingScheduleRoomIds) {
+    if (roomId && result[roomId] !== "error") {
+      result[roomId] = "waiting_schedule";
+    }
   }
 
   for (const roomId of extraTypingRoomIds) {
@@ -110,8 +119,9 @@ export function isActiveRoomStatus(status?: RoomActivityStatus): boolean {
 export const PINNED_COLLAPSED_LIMIT = 2;
 
 const COLLAPSED_PINNED_STATUS_PRIORITY: Record<RoomActivityStatus, number> = {
-  waiting_approval: 3,
-  typing: 2,
+  waiting_approval: 4,
+  typing: 3,
+  waiting_schedule: 2,
   error: 1,
   awaiting_reply: 1,
   idle: 0,

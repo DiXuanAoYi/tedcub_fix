@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  AppWindow,
   Check,
   ExternalLink,
   FileQuestion,
@@ -1024,6 +1025,8 @@ function CannotOpenState({
   isEn,
   reason,
   isDirectory,
+  isPackage,
+  ext,
   openingFolder,
   revealError,
   onOpenFolder,
@@ -1031,10 +1034,25 @@ function CannotOpenState({
   isEn: boolean;
   reason?: string | null;
   isDirectory?: boolean;
+  isPackage?: boolean;
+  ext?: string;
   openingFolder: boolean;
   revealError?: string | null;
   onOpenFolder: () => void;
 }) {
+  const isAppBundle = Boolean(isPackage && ext?.toLowerCase() === ".app");
+  const title = isPackage
+    ? isAppBundle
+      ? isEn
+        ? "macOS Application"
+        : "macOS 应用"
+      : isEn
+        ? "macOS Package"
+        : "macOS 复合文件包"
+    : isEn
+      ? "Unable to open file"
+      : "文件无法打开";
+
   const subtitle = isDirectory
     ? isEn
       ? "Folders can be opened directly in Finder."
@@ -1046,10 +1064,12 @@ function CannotOpenState({
 
   return (
     <div className="flex h-full select-none flex-col items-center justify-center p-6 text-center">
-      <FileQuestion className="mb-2.5 h-8 w-8 text-slate-300" />
-      <div className="text-[13px] font-medium text-slate-700">
-        {isEn ? "Unable to open file" : "文件无法打开"}
-      </div>
+      {isAppBundle ? (
+        <AppWindow className="mb-2.5 h-8 w-8 text-slate-300" />
+      ) : (
+        <FileQuestion className="mb-2.5 h-8 w-8 text-slate-300" />
+      )}
+      <div className="text-[13px] font-medium text-slate-700">{title}</div>
       <div className="mt-1 max-w-[260px] text-[11.5px] leading-relaxed text-slate-400">
         {subtitle}
       </div>
@@ -1149,16 +1169,32 @@ export function ArtifactTabContent({
       try {
         const res = await api.getArtifactMeta(targetPath);
         if (cancelled) return;
-        if (res.artifact.isDirectory || res.artifact.previewKind === "unsupported") {
+        if (
+          res.artifact.isDirectory ||
+          res.artifact.isPackage ||
+          res.artifact.previewKind === "unsupported"
+        ) {
           setArtifact(res.artifact);
           setFailed(true);
-          setFailReason(
-            res.artifact.isDirectory
-              ? null
-              : isEn
+          if (res.artifact.isDirectory) {
+            setFailReason(null);
+          } else if (res.artifact.isPackage) {
+            setFailReason(
+              res.artifact.ext === ".app"
+                ? isEn
+                  ? "Application bundles cannot be previewed inline. Show it in Finder to inspect or move it."
+                  : "这是一个 macOS 应用包（.app），可在访达中定位所在文件夹"
+                : isEn
+                  ? `macOS package (${res.artifact.ext || "bundle"}) cannot be previewed inline. Show it in Finder.`
+                  : `这是一个 macOS 复合文件包（${res.artifact.ext || "package"}），可在访达中定位所在文件夹`,
+            );
+          } else {
+            setFailReason(
+              isEn
                 ? `Built-in preview does not support ${res.artifact.ext || "this"} files.`
                 : `暂不支持内置预览${res.artifact.ext ? ` ${res.artifact.ext}` : "此类"}格式文件`,
-          );
+            );
+          }
         } else {
           setArtifact(res.artifact);
         }
@@ -1311,6 +1347,8 @@ export function ArtifactTabContent({
             isEn={isEn}
             reason={failReason}
             isDirectory={artifact?.isDirectory}
+            isPackage={artifact?.isPackage}
+            ext={artifact?.ext}
             openingFolder={openingFolder}
             revealError={revealError}
             onOpenFolder={() => void handleOpenFolder()}
@@ -1407,6 +1445,8 @@ export function ArtifactTabContent({
             isEn={isEn}
             reason={failReason}
             isDirectory={artifact?.isDirectory}
+            isPackage={artifact?.isPackage}
+            ext={artifact?.ext}
             openingFolder={openingFolder}
             revealError={revealError}
             onOpenFolder={() => void handleOpenFolder()}

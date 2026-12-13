@@ -1087,6 +1087,7 @@ export interface ArtifactMeta {
   dirPath: string;
   ext: string;
   isDirectory: boolean;
+  isPackage?: boolean;
   size: number;
   mtime: string;
   mimeType: string;

@@ -23,13 +23,16 @@ import { useAppPreferences } from "../../preferences";
 import {
   computeScheduleIndicator,
   filterVisibleScheduledTasks,
+  formatCountdownCapsule,
   formatDateTimeFull,
   formatElapsedDayBadge,
   getTaskStatusBadge,
   getTaskUnreadTone,
+  isProgrammaticWaitTask,
   sortScheduledTasks,
   type ScheduleIndicatorState,
 } from "./scheduleDisplay";
+import { useCountdownNowMs } from "./useCountdownNowMs";
 
 const MAX_VISIBLE_TASKS = 50;
 
@@ -98,16 +101,27 @@ function formatScheduleError(
  * - Shows clear status ("已通知" / "已执行" / "未通知到") and calendar-day retention badges ("当天" / "已过期 N 天").
  */
 export function SchedulerTab({
+  activeRoom,
   allRooms,
   refreshSignal = 0,
+  preferredMode = null,
+  preferredModeSeq = 0,
+  focusTaskId = null,
+  focusTaskSeq = 0,
   onJumpToRoom,
   onIndicatorChanged,
+  onTasksChanged,
 }: {
   activeRoom?: VirtualRoom | null;
   allRooms: VirtualRoom[];
   refreshSignal?: number;
+  preferredMode?: ScheduledTaskMode | null;
+  preferredModeSeq?: number;
+  focusTaskId?: string | null;
+  focusTaskSeq?: number;
   onJumpToRoom?: (roomId: string) => void;
   onIndicatorChanged?: (indicator: ScheduleIndicatorState) => void;
+  onTasksChanged?: (tasks: ScheduledTask[]) => void;
 }) {
   const { language } = useAppPreferences();
   const isEn = language === "en";
@@ -116,17 +130,69 @@ export function SchedulerTab({
   const [loading, setLoading] = useState(false);
   const [markingAllViewed, setMarkingAllViewed] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [modeTab, setModeTab] = useState<ScheduledTaskMode>("notify");
+  const [modeTab, setModeTab] = useState<ScheduledTaskMode>(preferredMode || "notify");
   const [expandedTaskIds, setExpandedTaskIds] = useState<Record<string, boolean>>({});
+  const [focusedTaskId, setFocusedTaskId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const taskCardRefs = React.useRef<Record<string, HTMLDivElement | null>>({});
   const onIndicatorChangedRef = React.useRef(onIndicatorChanged);
   onIndicatorChangedRef.current = onIndicatorChanged;
+  const onTasksChangedRef = React.useRef(onTasksChanged);
+  onTasksChangedRef.current = onTasksChanged;
+
+  const hasActiveCountdown = useMemo(
+    () =>
+      tasks.some(
+        (t) =>
+          t.status === "active" &&
+          Boolean(t.nextRunAt) &&
+          (isProgrammaticWaitTask(t) || Date.parse(t.nextRunAt!) - Date.now() <= 120_000),
+      ),
+    [tasks],
+  );
+  const nowMs = useCountdownNowMs(hasActiveCountdown);
 
   useEffect(() => {
-    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
-    return () => window.clearInterval(timer);
-  }, []);
+    if (preferredMode && preferredModeSeq > 0) {
+      setModeTab(preferredMode);
+    }
+  }, [preferredMode, preferredModeSeq]);
+
+  useEffect(() => {
+    if (!focusTaskId || focusTaskSeq <= 0) return;
+    const matched = tasks.find((t) => t.id === focusTaskId);
+    if (!matched) return;
+    const targetMode: ScheduledTaskMode = matched.mode === "notify" ? "notify" : "execute";
+    setModeTab(targetMode);
+    setFocusedTaskId(matched.id);
+    const raf = window.requestAnimationFrame(() => {
+      taskCardRefs.current[matched.id]?.scrollIntoView({
+        block: "nearest",
+        behavior: "smooth",
+      });
+    });
+    const timer = window.setTimeout(() => {
+      setFocusedTaskId((curr) => (curr === matched.id ? null : curr));
+    }, 2200);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
+  }, [focusTaskId, focusTaskSeq, tasks]);
+
+  const activeRoomMatchIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (!activeRoom) return ids;
+    ids.add(activeRoom.id);
+    if (activeRoom.kind === "group") {
+      for (const r of allRooms) {
+        if (r.kind === "direct" && r.parentGroupId === activeRoom.id) {
+          ids.add(r.id);
+        }
+      }
+    }
+    return ids;
+  }, [activeRoom, allRooms]);
 
   const roomsById = useMemo(
     () => new Map(allRooms.map((r) => [r.id, r])),
@@ -141,6 +207,7 @@ export function SchedulerTab({
       setTasks(visible);
       setErrorMsg(null);
       onIndicatorChangedRef.current?.(computeScheduleIndicator(res.tasks));
+      onTasksChangedRef.current?.(res.tasks);
     } catch (err) {
       setErrorMsg((err as Error).message);
     } finally {
@@ -408,16 +475,38 @@ export function SchedulerTab({
               const statusBadge = getTaskStatusBadge(task, nowMs, isEn);
               const elapsedBadge = formatElapsedDayBadge(task, nowMs, isEn);
               const hasPrompt = Boolean(task.prompt?.trim());
+              const isProgrammaticWait = isProgrammaticWaitTask(task);
+              const isCurrentRoomActiveExec =
+                isProgrammaticWait &&
+                task.status === "active" &&
+                activeRoomMatchIds.has(task.roomId);
+              const isFocusedCard = focusedTaskId === task.id;
+              const nextRunMs = task.nextRunAt ? Date.parse(task.nextRunAt) : NaN;
+              const liveCapsuleCountdown =
+                isProgrammaticWait && task.status === "active" && Number.isFinite(nextRunMs)
+                  ? formatCountdownCapsule(nextRunMs, nowMs, isEn)
+                  : "";
 
               return (
                 <div
                   key={task.id}
+                  ref={(el) => {
+                    if (el) {
+                      taskCardRefs.current[task.id] = el;
+                    } else {
+                      delete taskCardRefs.current[task.id];
+                    }
+                  }}
                   className={`min-w-0 overflow-hidden rounded-xl border px-3 py-2 transition ${
-                    isError
-                      ? "border-rose-200/90 bg-rose-50/35 hover:border-rose-300"
-                      : isCompleted
-                        ? "border-slate-200/70 bg-slate-50/60 hover:border-slate-300/80"
-                        : "border-slate-200/80 bg-white hover:border-slate-300/80"
+                    isFocusedCard
+                      ? "border-amber-300 bg-amber-50/70 ring-2 ring-amber-200/80"
+                      : isError
+                        ? "border-rose-200/90 bg-rose-50/35 hover:border-rose-300"
+                        : isCompleted
+                          ? "border-slate-200/70 bg-slate-50/60 hover:border-slate-300/80"
+                          : isCurrentRoomActiveExec
+                            ? "border-amber-200/90 bg-amber-50/50 hover:border-amber-300"
+                            : "border-slate-200/80 bg-white hover:border-slate-300/80"
                   } ${isPaused ? "opacity-75" : ""}`}
                 >
                   <div className="flex min-w-0 items-start justify-between gap-1.5">
@@ -450,12 +539,24 @@ export function SchedulerTab({
                         >
                           {task.title}
                         </span>
-                        {task.purpose === "self_check" && (
+                        {isCurrentRoomActiveExec && (
+                          <span className="shrink-0 rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
+                            {isEn ? "This chat" : "当前会话"}
+                          </span>
+                        )}
+                        {task.purpose === "self_check" ? (
                           <span className="shrink-0 rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
                             {isEn
                               ? `Self-check #${task.selfCheckMeta?.attempt ?? 1}/${task.selfCheckMeta?.maxAttempts ?? 8}`
                               : `后台复查 #${task.selfCheckMeta?.attempt ?? 1}/${task.selfCheckMeta?.maxAttempts ?? 8}`}
                           </span>
+                        ) : (
+                          isProgrammaticWait &&
+                          task.status === "active" && (
+                            <span className="shrink-0 rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
+                              {isEn ? "Auto-wait" : "临时续跑"}
+                            </span>
+                          )
                         )}
                         {statusBadge && (
                           <span
@@ -494,10 +595,12 @@ export function SchedulerTab({
                         {task.status === "active" && task.nextRunAt && (
                           <span
                             className={`shrink-0 text-[10.5px] font-medium ${
-                              isNotify ? "text-amber-600" : "text-indigo-600"
+                              liveCapsuleCountdown
+                                ? "inline-flex items-center rounded-full bg-amber-50 px-1.5 py-[1px] font-mono text-[10px] font-semibold tabular-nums text-amber-700 ring-1 ring-amber-200/80"
+                                : "text-amber-600"
                             }`}
                           >
-                            {formatCountdown(task.nextRunAt, nowMs, isEn)}
+                            {liveCapsuleCountdown || formatCountdown(task.nextRunAt, nowMs, isEn)}
                           </span>
                         )}
                         {task.runCount > 0 && (

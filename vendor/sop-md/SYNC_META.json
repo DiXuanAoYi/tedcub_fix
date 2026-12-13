@@ -1,7 +1,7 @@
 {
   "source": "local-dev",
   "upstreamRepo": "https://github.com/hooosberg/SOP.md.git",
-  "version": "0.3.11",
-  "commitSha": "d9b9fa9",
-  "syncedAt": "2026-12-13T08:11:05.062Z"
+  "version": "0.3.12",
+  "commitSha": "93bcfa1",
+  "syncedAt": "2026-12-13T08:57:40.843Z"
 }

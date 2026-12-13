@@ -27,6 +27,11 @@ import {
   type Persona,
   type VirtualRoom,
 } from "../api";
+import {
+  formatCountdownCapsule,
+  type RoomWaitingScheduleSummary,
+  useCountdownNowMs,
+} from "../plugins/scheduler";
 import { isAutoConjuredHostPersona, isEphemeralSquadPersona } from "../plugins/squad-board";
 import { useAppPreferences } from "../preferences";
 import { handleFramelessTopbarMouseDown } from "../shell-bridge";
@@ -47,6 +52,7 @@ interface SidebarProps {
   activeRoomId: string;
   typingRoomIds?: string[];
   roomStatusMap?: Record<string, RoomActivityStatus>;
+  waitingScheduleByRoom?: Record<string, RoomWaitingScheduleSummary>;
   activeTurnStartedAtByRoom?: Record<string, number>;
   draftMode: boolean;
   health: HealthInfo | null;
@@ -112,6 +118,8 @@ const SidebarRoomItem = React.memo(function SidebarRoomItem({
   displayUpdatedAt,
   active,
   activityStatus = "idle",
+  waitingCountdown = "",
+  waitingTitle = "",
   multiSelectMode = false,
   selected = false,
   onSelect,
@@ -124,6 +132,8 @@ const SidebarRoomItem = React.memo(function SidebarRoomItem({
   displayUpdatedAt?: string;
   active: boolean;
   activityStatus?: RoomActivityStatus;
+  waitingCountdown?: string;
+  waitingTitle?: string;
   multiSelectMode?: boolean;
   selected?: boolean;
   onSelect: () => void;
@@ -246,6 +256,33 @@ const SidebarRoomItem = React.memo(function SidebarRoomItem({
               aria-hidden="true"
             />
           </div>
+        ) : activityStatus === "waiting_schedule" ? (
+          <div
+            title={waitingTitle || undefined}
+            className="flex min-w-0 items-center justify-between gap-1.5 text-[11.5px] font-medium text-amber-600"
+            aria-label={
+              waitingCountdown
+                ? `${t("sidebar.statusWaitingSchedule")}... ${waitingCountdown}`
+                : `${t("sidebar.statusWaitingSchedule")}...`
+            }
+          >
+            <span className="inline-flex min-w-0 items-center">
+              <span className="truncate">{t("sidebar.statusWaitingSchedule")}</span>
+              <span
+                className="sidebar-typing-dots ml-[3px] inline-flex shrink-0 items-center gap-[2.5px] pt-[1px]"
+                aria-hidden="true"
+              >
+                <span />
+                <span />
+                <span />
+              </span>
+            </span>
+            {waitingCountdown && (
+              <span className="inline-flex shrink-0 items-center rounded-full bg-amber-50 px-1.5 py-[1px] font-mono text-[10px] font-semibold leading-tight tabular-nums text-amber-700 ring-1 ring-amber-200/80">
+                {waitingCountdown}
+              </span>
+            )}
+          </div>
         ) : activityStatus === "error" ? (
           <div
             className="flex min-w-0 items-center gap-1.5 text-[11.5px] font-medium text-rose-600"
@@ -323,6 +360,7 @@ export const Sidebar = React.memo(function Sidebar({
   activeRoomId,
   typingRoomIds = [],
   roomStatusMap,
+  waitingScheduleByRoom,
   activeTurnStartedAtByRoom,
   draftMode,
   health,
@@ -359,6 +397,10 @@ export const Sidebar = React.memo(function Sidebar({
   const lastSelectionKeyRef = useRef<string>("");
   const pendingRevealRoomIdRef = useRef<string | null>(null);
   const typingRoomSet = useMemo(() => new Set(typingRoomIds), [typingRoomIds]);
+  const hasWaitingSchedules = Boolean(
+    waitingScheduleByRoom && Object.keys(waitingScheduleByRoom).length > 0,
+  );
+  const countdownNowMs = useCountdownNowMs(hasWaitingSchedules);
 
   const exitMultiSelect = () => {
     setMultiSelectMode(false);
@@ -568,6 +610,11 @@ export const Sidebar = React.memo(function Sidebar({
   const renderSidebarRoom = (room: VirtualRoom) => {
     const activityStatus: RoomActivityStatus =
       roomStatusMap?.[room.id] ?? (typingRoomSet.has(room.id) ? "typing" : "idle");
+    const waitingInfo =
+      activityStatus === "waiting_schedule" ? waitingScheduleByRoom?.[room.id] : undefined;
+    const waitingCountdown = waitingInfo
+      ? formatCountdownCapsule(waitingInfo.nextRunAtMs, countdownNowMs, language === "en")
+      : "";
     const activeTs = activeTurnStartedAtByRoom?.[room.id] ?? 0;
     const roomUpdatedMs = Date.parse(room.updatedAt || "") || 0;
     const displayUpdatedAt =
@@ -579,6 +626,8 @@ export const Sidebar = React.memo(function Sidebar({
         displayUpdatedAt={displayUpdatedAt}
         active={!draftMode && room.id === activeRoomId}
         activityStatus={activityStatus}
+        waitingCountdown={waitingCountdown}
+        waitingTitle={waitingInfo?.title || ""}
         multiSelectMode={multiSelectMode}
         selected={selectedRoomIds.has(room.id)}
         onSelect={() => onSelectRoom(room.id)}

@@ -1,6 +1,30 @@
 import type { ScheduledTask } from "../../api";
 
 const MS_PER_DAY = 86_400_000;
+export const PROGRAMMATIC_WAIT_MAX_SPAN_MS = 5 * 60 * 60 * 1000;
+
+/**
+ * Classifies whether a scheduled task is a short-lived programmatic continuity wait
+ * (explicit `self_check`, or AI-created one-shot `execute` task within 5 hours)
+ * vs an independent long-term / user-facing scheduled task or reminder.
+ */
+export function isProgrammaticWaitTask(
+  task: Pick<
+    ScheduledTask,
+    "purpose" | "kind" | "mode" | "createdBy" | "runAt" | "nextRunAt" | "createdAt"
+  >,
+): boolean {
+  if (task.purpose === "self_check") return true;
+  if (task.kind !== "once") return false;
+  if (task.mode !== "execute") return false;
+  if (task.createdBy !== "ai") return false;
+  const targetIso = task.runAt || task.nextRunAt;
+  if (!targetIso || !task.createdAt) return false;
+  const targetMs = Date.parse(targetIso);
+  const createdMs = Date.parse(task.createdAt);
+  if (!Number.isFinite(targetMs) || !Number.isFinite(createdMs)) return false;
+  return targetMs - createdMs <= PROGRAMMATIC_WAIT_MAX_SPAN_MS;
+}
 
 function startOfLocalDay(ms: number): number {
   const d = new Date(ms);
@@ -14,7 +38,7 @@ function endOfLocalDay(ms: number): number {
 
 export function filterVisibleScheduledTasks(tasks: ScheduledTask[]): ScheduledTask[] {
   return tasks.filter(
-    (t) => !(t.purpose === "self_check" && t.status === "completed"),
+    (t) => !(isProgrammaticWaitTask(t) && t.status === "completed"),
   );
 }
 
@@ -296,4 +320,127 @@ export function computeScheduleIndicator(
     unreadExpiredByMode,
     unreadTodayByMode,
   };
+}
+
+export interface RoomWaitingScheduleSummary {
+  taskId: string;
+  roomId: string;
+  title: string;
+  mode: ScheduledTask["mode"];
+  purpose?: ScheduledTask["purpose"];
+  nextRunAt: string;
+  nextRunAtMs: number;
+  count: number;
+}
+
+/**
+ * Computes the nearest active programmatic continuity wait timer (`isProgrammaticWaitTask`)
+ * per room so Sidebar & ChatStage header display a live "正在等待" + countdown capsule ONLY
+ * for short-term AI self-waits / self-checks (never for recurring cron/interval, notify, or >5h tasks).
+ * Active sub-rooms (`parentGroupId`) also project their earliest pending timer onto the parent group.
+ */
+export function computeWaitingScheduleByRoom(
+  tasks: ScheduledTask[],
+  rooms?: ReadonlyArray<{
+    id: string;
+    kind?: string;
+    parentGroupId?: string;
+    archived?: boolean;
+  }>,
+): Record<string, RoomWaitingScheduleSummary> {
+  const roomById = rooms ? new Map(rooms.map((r) => [r.id, r])) : null;
+  const activeGroupIds = rooms
+    ? new Set(rooms.filter((r) => r.kind === "group" && !r.archived).map((r) => r.id))
+    : null;
+
+  const byRoom: Record<string, RoomWaitingScheduleSummary> = {};
+
+  const upsert = (targetRoomId: string, task: ScheduledTask, nextRunAtMs: number) => {
+    const existing = byRoom[targetRoomId];
+    if (!existing) {
+      byRoom[targetRoomId] = {
+        taskId: task.id,
+        roomId: task.roomId,
+        title: task.title,
+        mode: task.mode,
+        purpose: task.purpose,
+        nextRunAt: task.nextRunAt!,
+        nextRunAtMs,
+        count: 1,
+      };
+      return;
+    }
+    existing.count += 1;
+    if (nextRunAtMs < existing.nextRunAtMs) {
+      existing.taskId = task.id;
+      existing.roomId = task.roomId;
+      existing.title = task.title;
+      existing.mode = task.mode;
+      existing.purpose = task.purpose;
+      existing.nextRunAt = task.nextRunAt!;
+      existing.nextRunAtMs = nextRunAtMs;
+    }
+  };
+
+  for (const task of tasks) {
+    if (task.status !== "active") continue;
+    if (!isProgrammaticWaitTask(task)) continue;
+    if (!task.nextRunAt) continue;
+    const nextRunAtMs = Date.parse(task.nextRunAt);
+    if (!Number.isFinite(nextRunAtMs)) continue;
+
+    upsert(task.roomId, task, nextRunAtMs);
+
+    if (roomById && activeGroupIds) {
+      const sourceRoom = roomById.get(task.roomId);
+      if (
+        sourceRoom?.kind === "direct" &&
+        sourceRoom.parentGroupId &&
+        activeGroupIds.has(sourceRoom.parentGroupId)
+      ) {
+        upsert(sourceRoom.parentGroupId, task, nextRunAtMs);
+      }
+    }
+  }
+
+  return byRoom;
+}
+
+/**
+ * Compact tabular countdown label for sidebar & chat header pills:
+ * - <= 0s: "即将" / "Due"
+ * - < 1h: "MM:SS" (e.g. "01:42")
+ * - < 24h: "H:MM:SS" (e.g. "1:05:12")
+ * - >= 24h: "Nd Nh" / "N天N时"
+ */
+export function formatCountdownCapsule(
+  targetMs: number,
+  nowMs: number,
+  isEn: boolean,
+): string {
+  if (!Number.isFinite(targetMs)) return "";
+  const rawDiffMs = targetMs - nowMs;
+  if (rawDiffMs <= 0) return isEn ? "Due" : "即将";
+  const diffSec = Math.ceil(rawDiffMs / 1000);
+  const pad2 = (n: number) => String(n).padStart(2, "0");
+  if (diffSec < 3600) {
+    const mins = Math.floor(diffSec / 60);
+    const secs = diffSec % 60;
+    return `${pad2(mins)}:${pad2(secs)}`;
+  }
+  if (diffSec < 86_400) {
+    const hrs = Math.floor(diffSec / 3600);
+    const mins = Math.floor((diffSec % 3600) / 60);
+    const secs = diffSec % 60;
+    return `${hrs}:${pad2(mins)}:${pad2(secs)}`;
+  }
+  const days = Math.floor(diffSec / 86_400);
+  const remHrs = Math.floor((diffSec % 86_400) / 3600);
+  return remHrs > 0
+    ? isEn
+      ? `${days}d ${remHrs}h`
+      : `${days}天${remHrs}时`
+    : isEn
+      ? `${days}d`
+      : `${days}天`;
 }

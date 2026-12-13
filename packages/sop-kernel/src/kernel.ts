@@ -40,6 +40,7 @@ import {
 } from "./rollover.js";
 import {
   computeNextRunAfterExecution,
+  isProgrammaticWaitTask,
   resolveNormalizedScheduleInput,
 } from "./scheduler.js";
 import {
@@ -5074,12 +5075,12 @@ export class SopKernel {
       viewedAt: outcome.status !== "skipped" ? null : existing.viewedAt,
       updatedAt: executedIso,
     };
-    const isInternalSelfCheck = existing.purpose === "self_check";
-    if (isInternalSelfCheck && (nextStatus === "completed" || outcome.fatal)) {
-      // Auto-clean internal AI self-check pollers once finished or orphaned
+    const isProgrammaticWait = isProgrammaticWaitTask(existing);
+    if (isProgrammaticWait && (nextStatus === "completed" || outcome.fatal)) {
+      // Auto-clean programmatic AI continuity waits / self-checks once finished or orphaned
       this.storage.deleteScheduledTask(id);
     } else {
-      // Keep user-facing completed & failed tasks visible in SQLite/UI until manually deleted
+      // Keep independent/long-term completed & failed tasks visible in SQLite/UI until manually deleted
       this.storage.saveScheduledTask(updated);
     }
     this.emitScheduleChanged();
@@ -5093,7 +5094,7 @@ export class SopKernel {
     let changed = 0;
     for (const task of tasks) {
       if (task.status !== "active") continue;
-      if (task.purpose === "self_check") {
+      if (isProgrammaticWaitTask(task)) {
         if (this.storage.deleteScheduledTask(task.id)) {
           changed += 1;
         }

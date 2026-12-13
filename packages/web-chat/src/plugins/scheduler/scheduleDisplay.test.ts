@@ -4,11 +4,15 @@ import type { ScheduledTask } from "../../api";
 import {
   computeElapsedCalendarDays,
   computeScheduleIndicator,
+  computeWaitingScheduleByRoom,
   filterVisibleScheduledTasks,
+  formatCountdownCapsule,
   formatDateTimeFull,
   formatElapsedDayBadge,
   getTaskStatusBadge,
   getTaskUnreadTone,
+  isProgrammaticWaitTask,
+  PROGRAMMATIC_WAIT_MAX_SPAN_MS,
   sortScheduledTasks,
 } from "./scheduleDisplay";
 
@@ -33,21 +37,124 @@ function makeTask(overrides: Partial<ScheduledTask>): ScheduledTask {
   };
 }
 
-test("filterVisibleScheduledTasks retains completed user tasks and hides completed self_check", () => {
+test("filterVisibleScheduledTasks retains completed user/long-term tasks and hides completed programmatic wait tasks", () => {
   const userCompleted = makeTask({ id: "u1", status: "completed", purpose: "user_task" });
   const userError = makeTask({ id: "u2", status: "error", purpose: "user_task" });
   const selfCheckCompleted = makeTask({ id: "s1", status: "completed", purpose: "self_check" });
   const selfCheckActive = makeTask({ id: "s2", status: "active", purpose: "self_check" });
+  const shortAiWaitCompleted = makeTask({
+    id: "s3",
+    status: "completed",
+    mode: "execute",
+    kind: "once",
+    createdBy: "ai",
+    createdAt: "2026-12-13T10:00:00.000Z",
+    runAt: "2026-12-13T10:05:00.000Z",
+  });
+  const longAiExecCompleted = makeTask({
+    id: "u3",
+    status: "completed",
+    mode: "execute",
+    kind: "once",
+    createdBy: "ai",
+    createdAt: "2026-12-13T01:00:00.000Z",
+    runAt: "2026-12-13T10:00:00.000Z",
+  });
 
   const visible = filterVisibleScheduledTasks([
     userCompleted,
     userError,
     selfCheckCompleted,
     selfCheckActive,
+    shortAiWaitCompleted,
+    longAiExecCompleted,
   ]);
   assert.deepEqual(
     visible.map((t) => t.id),
-    ["u1", "u2", "s2"],
+    ["u1", "u2", "s2", "u3"],
+  );
+});
+
+test("isProgrammaticWaitTask enforces self_check or AI once+execute within 5h boundary", () => {
+  const baseMs = Date.parse("2026-12-13T10:00:00.000Z");
+  const baseIso = new Date(baseMs).toISOString();
+  const exact5hIso = new Date(baseMs + PROGRAMMATIC_WAIT_MAX_SPAN_MS).toISOString();
+  const over5hIso = new Date(baseMs + PROGRAMMATIC_WAIT_MAX_SPAN_MS + 1000).toISOString();
+
+  assert.equal(isProgrammaticWaitTask(makeTask({ purpose: "self_check", mode: "execute" })), true);
+  assert.equal(
+    isProgrammaticWaitTask(
+      makeTask({
+        mode: "execute",
+        kind: "once",
+        createdBy: "ai",
+        createdAt: baseIso,
+        runAt: exact5hIso,
+      }),
+    ),
+    true,
+  );
+  assert.equal(
+    isProgrammaticWaitTask(
+      makeTask({
+        mode: "execute",
+        kind: "once",
+        createdBy: "ai",
+        createdAt: baseIso,
+        runAt: over5hIso,
+      }),
+    ),
+    false,
+  );
+  assert.equal(
+    isProgrammaticWaitTask(
+      makeTask({
+        mode: "execute",
+        kind: "cron",
+        cronExpr: "0 9 * * *",
+        createdBy: "ai",
+        createdAt: baseIso,
+        nextRunAt: exact5hIso,
+      }),
+    ),
+    false,
+  );
+  assert.equal(
+    isProgrammaticWaitTask(
+      makeTask({
+        mode: "execute",
+        kind: "interval",
+        intervalSeconds: 300,
+        createdBy: "ai",
+        createdAt: baseIso,
+        nextRunAt: exact5hIso,
+      }),
+    ),
+    false,
+  );
+  assert.equal(
+    isProgrammaticWaitTask(
+      makeTask({
+        mode: "notify",
+        kind: "once",
+        createdBy: "ai",
+        createdAt: baseIso,
+        runAt: exact5hIso,
+      }),
+    ),
+    false,
+  );
+  assert.equal(
+    isProgrammaticWaitTask(
+      makeTask({
+        mode: "execute",
+        kind: "once",
+        createdBy: "user",
+        createdAt: baseIso,
+        runAt: exact5hIso,
+      }),
+    ),
+    false,
   );
 });
 
@@ -188,4 +295,125 @@ test("computeScheduleIndicator enforces future=none, today=amber, expired-unview
     computeScheduleIndicator([futureTask, todayViewed, expiredViewed], now).dotTone,
     null,
   );
+});
+
+test("computeWaitingScheduleByRoom tracks active programmatic waits, ignores cron/interval/notify/>5h/user tasks, and projects sub-rooms to parent group", () => {
+  const notifyOnly = makeTask({
+    id: "n1",
+    mode: "notify",
+    status: "active",
+    roomId: "room_notify",
+    createdAt: "2026-12-13T09:50:00.000Z",
+    runAt: "2026-12-13T10:00:00.000Z",
+    nextRunAt: "2026-12-13T10:00:00.000Z",
+  });
+  const cronOpsTask = makeTask({
+    id: "cron_ops",
+    mode: "execute",
+    kind: "cron",
+    cronExpr: "0 10 * * *",
+    status: "active",
+    roomId: "room_cron",
+    createdAt: "2026-12-13T09:00:00.000Z",
+    nextRunAt: "2026-12-13T10:00:00.000Z",
+  });
+  const farFutureExec = makeTask({
+    id: "far_exec",
+    mode: "execute",
+    kind: "once",
+    createdBy: "ai",
+    status: "active",
+    roomId: "room_far",
+    createdAt: "2026-12-13T01:00:00.000Z",
+    runAt: "2026-12-13T10:00:00.000Z",
+    nextRunAt: "2026-12-13T10:00:00.000Z",
+  });
+  const userShortExec = makeTask({
+    id: "user_exec",
+    mode: "execute",
+    kind: "once",
+    createdBy: "user",
+    status: "active",
+    roomId: "room_user",
+    createdAt: "2026-12-13T09:50:00.000Z",
+    runAt: "2026-12-13T10:00:00.000Z",
+    nextRunAt: "2026-12-13T10:00:00.000Z",
+  });
+  const completedExec = makeTask({
+    id: "e_done",
+    mode: "execute",
+    purpose: "self_check",
+    status: "completed",
+    roomId: "room_done",
+    nextRunAt: "2026-12-13T10:00:00.000Z",
+  });
+  const laterExec = makeTask({
+    id: "e_later",
+    title: "Later build",
+    mode: "execute",
+    kind: "once",
+    createdBy: "ai",
+    status: "active",
+    roomId: "room_a",
+    createdAt: "2026-12-13T10:00:00.000Z",
+    runAt: "2026-12-13T10:15:00.000Z",
+    nextRunAt: "2026-12-13T10:15:00.000Z",
+  });
+  const soonerSelfCheck = makeTask({
+    id: "e_sooner",
+    title: "TateHub upload check",
+    mode: "execute",
+    purpose: "self_check",
+    status: "active",
+    roomId: "room_a",
+    createdAt: "2026-12-13T10:00:00.000Z",
+    nextRunAt: "2026-12-13T10:02:00.000Z",
+  });
+  const subRoomExec = makeTask({
+    id: "e_sub",
+    title: "Sub-agent upload",
+    mode: "execute",
+    purpose: "self_check",
+    status: "active",
+    roomId: "sub_1",
+    createdAt: "2026-12-13T10:00:00.000Z",
+    nextRunAt: "2026-12-13T10:01:30.000Z",
+  });
+
+  const waiting = computeWaitingScheduleByRoom(
+    [
+      notifyOnly,
+      cronOpsTask,
+      farFutureExec,
+      userShortExec,
+      completedExec,
+      laterExec,
+      soonerSelfCheck,
+      subRoomExec,
+    ],
+    [
+      { id: "group_1", kind: "group", archived: false },
+      { id: "sub_1", kind: "direct", parentGroupId: "group_1", archived: false },
+    ],
+  );
+
+  assert.equal(waiting.room_notify, undefined);
+  assert.equal(waiting.room_cron, undefined);
+  assert.equal(waiting.room_far, undefined);
+  assert.equal(waiting.room_user, undefined);
+  assert.equal(waiting.room_done, undefined);
+  assert.equal(waiting.room_a?.taskId, "e_sooner");
+  assert.equal(waiting.room_a?.count, 2);
+  assert.equal(waiting.sub_1?.taskId, "e_sub");
+  assert.equal(waiting.group_1?.taskId, "e_sub");
+});
+
+test("formatCountdownCapsule formats seconds, hours, days, and due state cleanly", () => {
+  const base = Date.parse("2026-12-13T10:00:00.000Z");
+  assert.equal(formatCountdownCapsule(base - 1000, base, false), "即将");
+  assert.equal(formatCountdownCapsule(base, base, true), "Due");
+  assert.equal(formatCountdownCapsule(base + 102_000, base, false), "01:42");
+  assert.equal(formatCountdownCapsule(base + 3_905_000, base, false), "1:05:05");
+  assert.equal(formatCountdownCapsule(base + (2 * 86_400 + 3 * 3600) * 1000, base, false), "2天3时");
+  assert.equal(formatCountdownCapsule(base + (2 * 86_400 + 3 * 3600) * 1000, base, true), "2d 3h");
 });

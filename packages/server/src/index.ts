@@ -62,8 +62,8 @@ function readAppVersionMeta(): {
   build: string;
   displayVersion: string;
 } {
-  let version = "0.1.22";
-  let build = "030";
+  let version = "0.1.23";
+  let build = "031";
   try {
     const raw = JSON.parse(fs.readFileSync(path.join(prototypeRoot, "package.json"), "utf8")) as {
       version?: string;
@@ -1264,6 +1264,31 @@ function isUnderDir(target: string, dir: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
+const MACOS_PACKAGE_EXTS = new Set([
+  ".app",
+  ".bundle",
+  ".framework",
+  ".xcodeproj",
+  ".xcworkspace",
+  ".playground",
+  ".pkg",
+  ".mpkg",
+  ".prefpane",
+  ".qlgenerator",
+  ".saver",
+  ".plugin",
+  ".appex",
+  ".kext",
+  ".rtfd",
+  ".pages",
+  ".numbers",
+]);
+
+function isMacOSPackagePath(targetPath: string): boolean {
+  if (process.platform !== "darwin") return false;
+  return MACOS_PACKAGE_EXTS.has(path.extname(targetPath).toLowerCase());
+}
+
 function decodeFileUriToLocalPath(raw: string): string {
   let decoded: string;
   try {
@@ -1441,18 +1466,28 @@ app.get("/api/artifacts/meta", (c) => {
   }
   const absPath = resolved.absPath;
   const stat = fs.statSync(absPath);
-  const isDirectory = stat.isDirectory();
+  const rawIsDir = stat.isDirectory();
+  const isPackage = rawIsDir && isMacOSPackagePath(absPath);
+  const isDirectory = rawIsDir && !isPackage;
   const ext = isDirectory ? "" : path.extname(absPath).toLowerCase();
-  const previewKind = isDirectory
-    ? "unsupported"
-    : classifyPreviewKind(ext, path.basename(absPath));
-  const mimeType = isDirectory ? "inode/directory" : ARTIFACT_MIME_MAP[ext] || "application/octet-stream";
+  const previewKind =
+    isDirectory || isPackage
+      ? "unsupported"
+      : classifyPreviewKind(ext, path.basename(absPath));
+  const mimeType = isDirectory
+    ? "inode/directory"
+    : isPackage && ext === ".app"
+      ? "application/x-apple-application"
+      : isPackage
+        ? "application/x-apple-package"
+        : ARTIFACT_MIME_MAP[ext] || "application/octet-stream";
 
   let textContent: string | undefined;
   let truncated = false;
   const MAX_TEXT_PREVIEW_BYTES = 512 * 1024;
   if (
     !isDirectory &&
+    !isPackage &&
     ["markdown", "html", "json", "code", "text"].includes(previewKind)
   ) {
     const buf = fs.readFileSync(absPath);
@@ -1471,6 +1506,7 @@ app.get("/api/artifacts/meta", (c) => {
       dirPath: isDirectory ? absPath : path.dirname(absPath),
       ext,
       isDirectory,
+      isPackage,
       size: stat.size,
       mtime: stat.mtime.toISOString(),
       mimeType,
@@ -1612,12 +1648,13 @@ app.post("/api/artifacts/reveal", async (c) => {
   }
 
   const isDir = fs.statSync(revealTarget).isDirectory();
+  const revealAsFolder = isDir && !isMacOSPackagePath(revealTarget);
   const cmd =
     process.platform === "darwin"
-      ? { bin: "open", args: isDir ? [revealTarget] : ["-R", revealTarget] }
+      ? { bin: "open", args: revealAsFolder ? [revealTarget] : ["-R", revealTarget] }
       : process.platform === "win32"
-        ? { bin: "explorer", args: isDir ? [revealTarget] : [`/select,${revealTarget}`] }
-        : { bin: "xdg-open", args: [isDir ? revealTarget : path.dirname(revealTarget)] };
+        ? { bin: "explorer", args: revealAsFolder ? [revealTarget] : [`/select,${revealTarget}`] }
+        : { bin: "xdg-open", args: [revealAsFolder ? revealTarget : path.dirname(revealTarget)] };
 
   const execError = await new Promise<(Error & { code?: string | number }) | null>((resolve) => {
     execFile(cmd.bin, cmd.args, { windowsHide: false }, (err) => resolve(err || null));

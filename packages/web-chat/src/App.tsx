@@ -18,6 +18,8 @@ import {
   type PermissionProfilePreset,
   type Persona,
   type RewindFilePreviewItem,
+  type ScheduledTask,
+  type ScheduledTaskMode,
   type SegmentResponse,
   type SopHubSnapshot,
   type TaskPlanStep,
@@ -107,7 +109,9 @@ import {
 } from "./plugins/squad-board";
 import {
   computeScheduleIndicator,
+  computeWaitingScheduleByRoom,
   createSchedulerTab,
+  isProgrammaticWaitTask,
   SCHEDULER_PLUGIN_ID,
   SCHEDULER_TAB_ID,
   SchedulerTab,
@@ -523,7 +527,14 @@ export default function App() {
   );
   const [rightPaneRevealSeq, setRightPaneRevealSeq] = useState(0);
   const [scheduleRefreshSeq, setScheduleRefreshSeq] = useState(0);
+  const [scheduledTasks, setScheduledTasks] = useState<ScheduledTask[]>([]);
   const [scheduleIndicator, setScheduleIndicator] = useState<ScheduleIndicatorState | null>(null);
+  const [schedulerPreferredMode, setSchedulerPreferredMode] = useState<ScheduledTaskMode | null>(
+    null,
+  );
+  const [schedulerPreferredModeSeq, setSchedulerPreferredModeSeq] = useState(0);
+  const [schedulerFocusTaskId, setSchedulerFocusTaskId] = useState<string | null>(null);
+  const [schedulerFocusTaskSeq, setSchedulerFocusTaskSeq] = useState(0);
   const [iosSimStatus, setIosSimStatus] = useState<IosSimulatorPluginStatus | null>(null);
 
   // Layout Management (Resizable middle & right widths + 3-column Right Pane expand)
@@ -1772,9 +1783,10 @@ export default function App() {
       });
   }, [lanReady, refreshAll, pickFirstVisibleRoom]);
 
-  // Keep schedule indicator (today / expired-unread / none) in sync for ActivityRail & Workspace quick card
+  // Keep schedule indicator (today / expired-unread / none) & live room wait states in sync
   useEffect(() => {
     if (!lanReady || !uiPlugins.scheduler) {
+      setScheduledTasks([]);
       setScheduleIndicator(null);
       return;
     }
@@ -1784,6 +1796,7 @@ export default function App() {
         .listSchedules()
         .then((res) => {
           if (!cancelled) {
+            setScheduledTasks(res.tasks);
             setScheduleIndicator(computeScheduleIndicator(res.tasks));
           }
         })
@@ -1805,6 +1818,10 @@ export default function App() {
         setScheduleRefreshSeq((n) => n + 1);
       },
       onSchedulerTriggered: (ev) => {
+        // Optimistically clear completed programmatic wait tasks so capsules vanish immediately
+        setScheduledTasks((prev) =>
+          prev.filter((t) => !(t.id === ev.taskId && isProgrammaticWaitTask(t))),
+        );
         setScheduleRefreshSeq((n) => n + 1);
         playNotificationSlotSound("scheduleTrigger", soundPrefsRef.current);
         api
@@ -1822,39 +1839,6 @@ export default function App() {
             void loadRoomMessages(ev.roomId).catch(() => {});
           }
           markUnreadRoomStatus(ev.roomId, "awaiting_reply");
-          const ownerPrefix = ev.personaName ? `${ev.personaName} · ` : "";
-          const toastTitle = `⏰ ${ownerPrefix}${ev.title}`;
-          const toastDesc = ev.preview || ev.prompt;
-          toast(toastTitle, {
-            description: toastDesc,
-            duration: 9000,
-            action: {
-              label: language === "en" ? "Open" : "去查看",
-              onClick: () => latestUiActionsRef.current.handleSelectRoom(ev.roomId),
-            },
-          });
-          if (
-            typeof Notification !== "undefined" &&
-            Notification.permission === "granted" &&
-            typeof document !== "undefined" &&
-            document.hidden
-          ) {
-            try {
-              new Notification(toastTitle, { body: toastDesc });
-            } catch {
-              // ignore OS notification fallback errors
-            }
-          }
-        } else if (!isViewingNow) {
-          const ownerPrefix = ev.personaName ? `${ev.personaName} · ` : "";
-          toast(`⚡ ${ownerPrefix}${ev.title}`, {
-            description: ev.preview || (language === "en" ? "Scheduled task completed" : "定时任务已执行完成"),
-            duration: 7000,
-            action: {
-              label: language === "en" ? "View" : "查看结果",
-              onClick: () => latestUiActionsRef.current.handleSelectRoom(ev.roomId),
-            },
-          });
         }
       },
       onSnapshot: ({ runningRoomIds, recentlyFinishedRoomIds, statuses }) => {
@@ -5339,22 +5323,35 @@ export default function App() {
     [uiPlugins, activeRoomId, rooms, selectedRoom, language],
   );
 
-  const handleOpenScheduler = useCallback(() => {
-    if (!uiPlugins.scheduler) return;
-    const tab = createSchedulerTab(selectedRoom, language);
-    setRightPaneTabs((prev) => {
-      const idx = prev.findIndex((t) => t.id === tab.id);
-      if (idx >= 0) {
-        const copy = [...prev];
-        copy[idx] = { ...copy[idx], title: tab.title, subtitle: tab.subtitle };
-        return copy;
+  const handleOpenScheduler = useCallback(
+    (opts?: { mode?: ScheduledTaskMode; roomId?: string; taskId?: string }) => {
+      if (!uiPlugins.scheduler) return;
+      if (opts?.mode) {
+        setSchedulerPreferredMode(opts.mode);
+        setSchedulerPreferredModeSeq((n) => n + 1);
       }
-      return [...prev, tab];
-    });
-    setActiveRightTabId(tab.id);
-    setRightPaneRevealSeq((n) => n + 1);
-    setRightPaneOpen(true);
-  }, [uiPlugins.scheduler, selectedRoom, language]);
+      if (opts?.taskId) {
+        setSchedulerFocusTaskId(opts.taskId);
+        setSchedulerFocusTaskSeq((n) => n + 1);
+      }
+      const targetRoom =
+        (opts?.roomId ? rooms.find((r) => r.id === opts.roomId) : null) ?? selectedRoom;
+      const tab = createSchedulerTab(targetRoom, language);
+      setRightPaneTabs((prev) => {
+        const idx = prev.findIndex((t) => t.id === tab.id);
+        if (idx >= 0) {
+          const copy = [...prev];
+          copy[idx] = { ...copy[idx], title: tab.title, subtitle: tab.subtitle };
+          return copy;
+        }
+        return [...prev, tab];
+      });
+      setActiveRightTabId(tab.id);
+      setRightPaneRevealSeq((n) => n + 1);
+      setRightPaneOpen(true);
+    },
+    [uiPlugins.scheduler, rooms, selectedRoom, language],
+  );
 
   const handleOpenIosSimulator = useCallback(() => {
     const tab = createIosSimulatorTab(language);
@@ -6575,14 +6572,30 @@ export default function App() {
     return merged;
   }, [liveRoomStartedAt, rooms, liveSquadFlowsByGroup]);
 
+  const waitingScheduleByRoom = useMemo(
+    () => (uiPlugins.scheduler ? computeWaitingScheduleByRoom(scheduledTasks, rooms) : {}),
+    [uiPlugins.scheduler, scheduledTasks, rooms],
+  );
+
+  const waitingScheduleRoomIds = useMemo(
+    () => Object.keys(waitingScheduleByRoom),
+    [waitingScheduleByRoom],
+  );
+
   const roomStatusMap = useMemo(
     () =>
       buildRoomActivityStatusMap(
         projectedLiveRoomTurnStatuses,
         unreadRoomStatuses,
         typingRoomIds,
+        waitingScheduleRoomIds,
       ),
-    [projectedLiveRoomTurnStatuses, unreadRoomStatuses, typingRoomIds],
+    [
+      projectedLiveRoomTurnStatuses,
+      unreadRoomStatuses,
+      typingRoomIds,
+      waitingScheduleRoomIds,
+    ],
   );
 
   const attentionRooms = useMemo(() => {
@@ -6937,6 +6950,7 @@ export default function App() {
               activeRoomId={activeRoomId}
               typingRoomIds={typingRoomIds}
               roomStatusMap={roomStatusMap}
+              waitingScheduleByRoom={waitingScheduleByRoom}
               activeTurnStartedAtByRoom={projectedLiveTurnStartedAt}
               draftMode={draftMode}
               health={health}
@@ -7011,6 +7025,7 @@ export default function App() {
                       activeRoomId={activeRoomId}
                       typingRoomIds={typingRoomIds}
                       roomStatusMap={roomStatusMap}
+                      waitingScheduleByRoom={waitingScheduleByRoom}
                       activeTurnStartedAtByRoom={projectedLiveTurnStartedAt}
                       draftMode={draftMode}
                       health={health}
@@ -7198,6 +7213,8 @@ export default function App() {
                     onSelectAuthPreset={handleQuickSelectAuthPreset}
                     onOpenAuthSettings={() => setShowRoomAuthModal(true)}
                     onTogglePreventSleep={handleTogglePreventSleep}
+                    waitingSchedule={waitingScheduleByRoom[selectedRoom.id] ?? null}
+                    onOpenScheduler={uiPlugins.scheduler ? handleOpenScheduler : undefined}
                     onInputChange={handleInputChange}
                     onAttachmentsChange={handleAttachmentsChange}
                     onSend={() => void handleSend()}
@@ -7336,8 +7353,13 @@ export default function App() {
                             activeRoom={selectedRoom}
                             allRooms={rooms}
                             refreshSignal={scheduleRefreshSeq}
+                            preferredMode={schedulerPreferredMode}
+                            preferredModeSeq={schedulerPreferredModeSeq}
+                            focusTaskId={schedulerFocusTaskId}
+                            focusTaskSeq={schedulerFocusTaskSeq}
                             onJumpToRoom={(roomId) => handleSelectRoom(roomId)}
                             onIndicatorChanged={setScheduleIndicator}
+                            onTasksChanged={setScheduledTasks}
                           />
                         );
                       }

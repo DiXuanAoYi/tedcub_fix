@@ -48,7 +48,9 @@
 | **SOP.md 原生内核 & 沉浸阅读体验** | 原生内嵌 **[SOP.md](https://github.com/hooosberg/SOP.md)**（`sop-md`），搭配全宽对称正文、Markdown 内嵌图片与窄栏高清视频预览、内置零隐私 `app-screenshot-studio` 截屏技能及本机 SQLite 存档与回收站恢复。 |
 
 <details>
-<summary><strong>近期重要版本演进（v0.1.1 – v0.1.22）</strong></summary>
+<summary><strong>近期重要版本演进（v0.1.1 – v0.1.23）</strong></summary>
+
+- **v0.1.23 — 定时任务双轨分流、内联秒表胶囊、`.app` 包访达精准定位、`SOP.md v0.3.12` 正式内嵌与上游同步硬门禁**：新增 `isProgrammaticWaitTask` 双轨分流规则（AI 短时 `once+execute` <= 5h 与 `self_check` 完结即回收，与长周期/人工定时任务彻底隔离，`BUG-20261213-10`）；将等待倒计时收拢为 AI 回复下方的极简内联秒表胶囊与侧边栏呼吸动效（`BUG-20261213-11`、`BUG-20261213-13`），支持点击直达右侧高亮卡片并去除右上角弹窗打扰；修复 macOS `.app` 等复合文件包预览误判及点击「打开所在文件夹」却误启动应用的问题（`BUG-20261213-12`，统一走 `selectFile` / `open -R` 在访达定位选中）；正式将 `SOP.md v0.3.12`（`93bcfa1`）打入双端发行包，并在 `build-dmg.sh` 与 `export-oss.mjs` 前置 `sync-sop-core.mjs --check` 上游内核对齐门禁。
 
 - **v0.1.22 — Token 优化与 API 等价市值账单、局域网手机端（PWA）与 DarkWake 免疫防休眠、系统自适应语言、跨房记忆隔离及 Mac 关窗重开加固**：左侧主导航轨新增全屏 **Token 优化与用量账单**视图（`TokenOptimizationStage.tsx`、`model-token-profile.ts`），支持按模型自动匹配分段甜点区、与官方客户端省流对比仪表盘及每日消耗曲线，并将免费聚合池与本地 Ollama 等全部用量统一按官方 API 等价市值呈现；新增默认关闭、扫码 + 6 位访问码鉴权的**局域网手机端访问**（`lan-access.ts`、`MobileNavDrawer.tsx`、PWA 主屏模式）并联动 DarkWake 免疫的 Mac 插电防休眠策略；界面语言新增**跟随系统（自适应）**并补齐诊断面板与本地通道英文适配；修复 macOS 关窗后点 Dock 图标闪退与内核自重启断连自愈（`main.swift`），加固 `hot-context.ts` 跨房 `topic` 隔离（多目录与宽容器防护、`hits <= 24` 封顶、过滤工具链/过程媒体与 Windows 噪声路径）并同步 `SOP.md` 僵尸活跃任务检测（`BUG-20261213-09`），修正真首包 `ttftMs` 统计与多工具长回合诊断阈值。
 

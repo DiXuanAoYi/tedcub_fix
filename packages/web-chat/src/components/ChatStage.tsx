@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
+  AlarmClock,
   ArrowDown,
   ArrowLeft,
   ArrowRight,
@@ -42,6 +43,11 @@ import {
   type SopHubSnapshot,
   type VirtualRoom,
 } from "../api";
+import {
+  formatCountdownCapsule,
+  type RoomWaitingScheduleSummary,
+  useCountdownNowMs,
+} from "../plugins/scheduler";
 import { handleFramelessTopbarMouseDown, shellBridge } from "../shell-bridge";
 import { ChatComposer } from "./ChatComposer";
 import { ExecutionTimeline } from "./ExecutionTimeline";
@@ -184,6 +190,12 @@ interface ChatStageProps {
   onSelectAuthPreset?: (preset: PermissionProfilePreset) => Promise<void> | void;
   onOpenAuthSettings?: () => void;
   onTogglePreventSleep?: (roomId: string, nextValue: boolean) => Promise<void> | void;
+  waitingSchedule?: RoomWaitingScheduleSummary | null;
+  onOpenScheduler?: (opts?: {
+    mode?: "notify" | "execute";
+    roomId?: string;
+    taskId?: string;
+  }) => void;
   onAcknowledgeUnread?: (roomId: string) => void;
   onNotice?: (message: string) => void;
 }
@@ -1114,6 +1126,8 @@ export function ChatStage({
   onSelectAuthPreset,
   onOpenAuthSettings,
   onTogglePreventSleep,
+  waitingSchedule = null,
+  onOpenScheduler,
   onAcknowledgeUnread,
   onNotice,
 }: ChatStageProps) {
@@ -1131,6 +1145,8 @@ export function ChatStage({
     return false;
   }, [allRooms, reviewRunning, room.id, room.kind, runningRoomIds, sending]);
   const isPreventSleepLive = preventSleepEnabled && isRoomProcessRunning;
+  const showWaitingScheduleCapsule = Boolean(waitingSchedule && !isRoomProcessRunning);
+  const headerCountdownNowMs = useCountdownNowMs(showWaitingScheduleCapsule);
   const activePersona: Persona | null =
     room.personas.find((p) => p.id === room.activePersonaId) || room.personas[0] || null;
   const defaultGroupSpeaker = useMemo(
@@ -1826,6 +1842,14 @@ export function ChatStage({
   }, [highlightedMessageId, messages]);
 
   const { language, fontScale, t } = useAppPreferences();
+  const headerWaitingCountdown =
+    showWaitingScheduleCapsule && waitingSchedule
+      ? formatCountdownCapsule(
+          waitingSchedule.nextRunAtMs,
+          headerCountdownNowMs,
+          language === "en",
+        )
+      : "";
   const prevFontScaleRef = useRef<number>(fontScale);
   useLayoutEffect(() => {
     if (Math.abs(prevFontScaleRef.current - fontScale) < 0.001) return;
@@ -2159,6 +2183,68 @@ export function ChatStage({
             onRewindToMessage={onRewindToMessage}
             onContinueAborted={onContinueAborted}
           />
+
+          {/* Inline Waiting-Schedule Stopwatch Capsule under latest reply */}
+          {!sending &&
+            !reviewRunning &&
+            !isViewingHistoricalSegment &&
+            showWaitingScheduleCapsule &&
+            waitingSchedule && (
+              <div className="flex w-full min-w-0 gap-2.5">
+                <div className="w-8 shrink-0" aria-hidden="true" />
+                <div className="flex min-w-0 flex-1 items-start">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenScheduler?.({
+                        mode: "execute",
+                        roomId: room.id,
+                        taskId: waitingSchedule.taskId,
+                      })
+                    }
+                    title={
+                      waitingSchedule.count > 1
+                        ? language === "en"
+                          ? `${waitingSchedule.title} (+${waitingSchedule.count - 1} more) · Click to view scheduled executions`
+                          : `${waitingSchedule.title}（另有 ${waitingSchedule.count - 1} 个定时等待）· 点击查看右侧定时执行`
+                        : language === "en"
+                          ? `${waitingSchedule.title} · Click to view scheduled executions`
+                          : `${waitingSchedule.title} · 点击查看右侧定时执行`
+                    }
+                    aria-label={
+                      language === "en"
+                        ? `Waiting ${headerWaitingCountdown}`
+                        : `正在等待 ${headerWaitingCountdown}`
+                    }
+                    className="group inline-flex max-w-full cursor-pointer items-center gap-2 rounded-full bg-amber-50 px-3 py-1.5 text-[12px] font-medium text-amber-700 ring-1 ring-amber-200/80 shadow-2xs transition hover:bg-amber-100/80"
+                  >
+                    <AlarmClock className="h-3.5 w-3.5 shrink-0 text-amber-600" strokeWidth={2.1} />
+                    <span className="inline-flex shrink-0 items-center">
+                      <span>{language === "en" ? "Waiting" : "正在等待"}</span>
+                      <span
+                        className="sidebar-typing-dots ml-[3px] inline-flex shrink-0 items-center gap-[2.5px] pt-[1px]"
+                        aria-hidden="true"
+                      >
+                        <span />
+                        <span />
+                        <span />
+                      </span>
+                    </span>
+                    {headerWaitingCountdown && (
+                      <span className="rounded-full bg-amber-100 px-2 py-0.5 font-mono text-[11.5px] font-semibold tabular-nums text-amber-800">
+                        {headerWaitingCountdown}
+                      </span>
+                    )}
+                    {waitingSchedule.count > 1 && (
+                      <span className="shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10.5px] font-semibold tabular-nums text-amber-800">
+                        +{waitingSchedule.count - 1}
+                      </span>
+                    )}
+                  </button>
+                </div>
+                <div className="w-8 shrink-0" aria-hidden="true" />
+              </div>
+            )}
 
           {/* Live Streaming Single/Host Reply */}
           {sending && (() => {

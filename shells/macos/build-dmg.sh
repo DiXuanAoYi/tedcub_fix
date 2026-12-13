@@ -19,6 +19,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
+if [[ "${TEDCUB_SKIP_SOP_CHECK:-0}" != "1" ]]; then
+  echo "[Tedcub DMG] 0/6 Verifying vendor/sop-md parity with upstream SOP.md core..."
+  node "${PROTOTYPE_DIR}/scripts/sync-sop-core.mjs" --check
+fi
+
 if [[ "${TEDCUB_SKIP_APP_BUILD:-0}" != "1" ]]; then
   echo "[Tedcub DMG] 1/6 Building Layer 1 web-chat production bundle..."
   npm --prefix "${PROTOTYPE_DIR}" run build:web

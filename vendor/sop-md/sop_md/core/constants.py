@@ -18,7 +18,7 @@ except ImportError:  # Windows stdlib fallback
     fcntl = None  # type: ignore[assignment]
 
 
-CLI_VERSION = "0.3.11"
+CLI_VERSION = "0.3.12"
 MAX_SOP_TEXT_BYTES = 10 * 1024 * 1024
 SKIP_WALK_DIRS = {
     ".git",

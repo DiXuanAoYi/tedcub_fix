@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useId, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import {
   Activity,
   Check,
@@ -146,18 +147,80 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
   const [savedFlash, setSavedFlash] = useState<boolean>(false);
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [rawHoveredIdx, setRawHoveredIdx] = useState<number | null>(null);
+  const dataRef = useRef<TokenOptimizationSummaryResponse | null>(null);
+  const onConfigUpdatedRef = useRef(onConfigUpdated);
+  onConfigUpdatedRef.current = onConfigUpdated;
+  const healthSyncRef = useRef({
+    effectiveLimit: health?.tokenOptimization?.effectiveLimit,
+    mode: health?.tokenOptimization?.mode,
+  });
+  healthSyncRef.current = {
+    effectiveLimit: health?.tokenOptimization?.effectiveLimit,
+    mode: health?.tokenOptimization?.mode,
+  };
 
-  const loadSummary = useCallback(async (days: number, bm: TokenBenchmarkId) => {
-    setLoading(true);
-    try {
-      const res = await api.getTokenOptimizationSummary(days, bm);
-      setData(res);
-    } catch {
-      // Keep previous snapshot on transient fetch error
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const loadSummary = useCallback(
+    async (days: number, bm: TokenBenchmarkId, options?: { manual?: boolean }) => {
+      setLoading(true);
+      const prev = dataRef.current;
+      try {
+        const res = await api.getTokenOptimizationSummary(days, bm);
+        dataRef.current = res;
+        setData(res);
+
+        if (options?.manual) {
+          const prevTurns = prev?.summary.totals.turns ?? 0;
+          const nextTurns = res.summary.totals.turns ?? 0;
+          const turnsDelta = nextTurns - prevTurns;
+          const prevTokens = prev?.summary.rawUsage.totalTokens ?? 0;
+          const nextTokens = res.summary.rawUsage.totalTokens ?? 0;
+          const tokensDelta = nextTokens - prevTokens;
+
+          if (turnsDelta > 0 || tokensDelta > 0) {
+            toast.success(
+              isZh
+                ? turnsDelta > 0
+                  ? `已刷新 · 新增 ${turnsDelta} 轮（当前共 ${nextTurns} 轮）`
+                  : `已刷新 · 最新用量已同步（共 ${nextTurns} 轮）`
+                : turnsDelta > 0
+                  ? `Refreshed · +${turnsDelta} turns (${nextTurns} total)`
+                  : `Refreshed · latest usage synced (${nextTurns} turns)`,
+            );
+          } else if (nextTurns === 0) {
+            toast.success(
+              isZh
+                ? "已是最新状态 · 表盘已完成首次初始化，首轮对话后自动记录"
+                : "Up to date · Dashboard initialized, awaiting your first turn",
+            );
+          } else {
+            toast.success(
+              isZh
+                ? `当前已是最新数据（共 ${nextTurns} 轮）`
+                : `Already up to date (${nextTurns} turns)`,
+            );
+          }
+        }
+
+        const prevLimit = prev?.tokenOptimization?.effectiveLimit ?? healthSyncRef.current.effectiveLimit;
+        const prevMode = prev?.tokenOptimization?.mode ?? healthSyncRef.current.mode;
+        if (
+          res.tokenOptimization &&
+          ((prevLimit !== undefined && res.tokenOptimization.effectiveLimit !== prevLimit) ||
+            (prevMode !== undefined && res.tokenOptimization.mode !== prevMode))
+        ) {
+          void onConfigUpdatedRef.current?.();
+        }
+      } catch {
+        if (options?.manual) {
+          toast.error(isZh ? "刷新失败，请检查本地服务连接" : "Failed to refresh, please try again");
+        }
+        // Keep previous snapshot on transient fetch error
+      } finally {
+        setLoading(false);
+      }
+    },
+    [isZh],
+  );
 
   useEffect(() => {
     void loadSummary(daysWindow, baseline);
@@ -234,6 +297,13 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
   const mech = data?.summary.mechanisms;
   const rawUsage = data?.summary.rawUsage;
 
+  const totalTurns = totals?.turns ?? 0;
+  const isInitialLoading = loading && data === null;
+  const isInitializedEmpty = !isInitialLoading && data !== null && totalTurns === 0;
+  const activeModelLabel = tokenOpt?.profile?.matched
+    ? tokenOpt.profile.familyLabel
+    : tokenOpt?.model || health?.llm?.model || (isZh ? "默认策略" : "Default");
+
   const netSavingsRate = Math.max(0, Math.min(1, totals?.netSavingsRate ?? 0));
   const netSavingsPct = (netSavingsRate * 100).toFixed(1);
   const hitRate = Math.max(0, Math.min(1, totals?.cacheHitRate ?? 0));
@@ -247,7 +317,7 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
   // Depth bar ratio for "Why Tedcub vs Native CLI" visual comparison
   const tedcubDepth = mech?.rollover.tedcubMedianDepth ?? 0;
   const baseDepth = Math.max(tedcubDepth, mech?.rollover.baselineAvgDepth ?? 0);
-  const tedcubDepthBarPct = baseDepth > 0 ? Math.max(12, Math.round((tedcubDepth / baseDepth) * 100)) : 25;
+  const tedcubDepthBarPct = baseDepth > 0 ? Math.max(12, Math.round((tedcubDepth / baseDepth) * 100)) : 0;
 
   // Speedtest-style 240-deg arc gauge geometry (-120 deg to +120 deg)
   const gaugeStart = -120;
@@ -533,7 +603,7 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
 
           <button
             type="button"
-            onClick={() => void loadSummary(daysWindow, baseline)}
+            onClick={() => void loadSummary(daysWindow, baseline, { manual: true })}
             disabled={loading}
             title={isZh ? "刷新" : "Refresh"}
             aria-label={isZh ? "刷新" : "Refresh"}
@@ -673,23 +743,66 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
 
                 {/* Center Readout Overlay: Single fixed-width percentage line anchored at widest arc chord */}
                 <div className="pointer-events-none absolute inset-x-0 top-[61%] flex -translate-y-1/2 items-center justify-center">
-                  <span className="text-[48px] leading-none font-semibold tracking-tight text-slate-900 tabular-nums">
-                    {netSavingsPct}%
+                  <span
+                    className={`text-[48px] leading-none font-semibold tracking-tight tabular-nums ${
+                      isInitialLoading
+                        ? "animate-pulse text-slate-400"
+                        : isInitializedEmpty
+                          ? "text-slate-400"
+                          : "text-slate-900"
+                    }`}
+                  >
+                    {isInitialLoading || isInitializedEmpty ? "--%" : `${netSavingsPct}%`}
                   </span>
                 </div>
               </div>
 
               {/* Below-Gauge Summary: Unbounded width so billion-scale tokens & currency never clip */}
-              <div className="-mt-2 flex flex-wrap items-center justify-center gap-2 text-[12px] tabular-nums">
-                <span className="font-medium text-slate-500">
-                  {isZh ? "比官方客户端净省" : "Net saved vs official clients"}
-                </span>
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-0.5 font-semibold text-emerald-700">
-                  <span>{formatCompactTokens(totals?.estimatedSavedTokens ?? 0)}</span>
-                  <span className="text-emerald-400">·</span>
-                  <span>≈ {formatMoney(totals?.estimatedSavedUsd ?? 0, "USD")}</span>
-                </span>
-              </div>
+              {isInitialLoading ? (
+                <div className="-mt-2 flex flex-wrap items-center justify-center gap-2 text-[12px]">
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-3 py-0.5 font-medium text-slate-500">
+                    {isZh ? "正在初始化表盘与模型策略..." : "Initializing dashboard & model profile..."}
+                  </span>
+                </div>
+              ) : isInitializedEmpty ? (
+                <div className="-mt-2 flex flex-col items-center gap-1.5 text-center">
+                  <div className="inline-flex flex-wrap items-center justify-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50 px-3 py-0.5 text-[11.5px] font-medium text-emerald-700">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                    <span>
+                      {isZh
+                        ? "表盘已完成首次初始化 · 等待首轮对话"
+                        : "Dashboard initialized · Awaiting first turn"}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-1.5 text-[11px] text-slate-500">
+                    <span>
+                      {isZh
+                        ? `已按「${activeModelLabel}」自动匹配软切 ${formatPresetLabel(effectiveLimit)}，悬崖防护与缓存锁已就绪`
+                        : `Calibrated for ${activeModelLabel}: ${formatPresetLabel(effectiveLimit)} rollover, cliff shield & KV lock ready`}
+                    </span>
+                    {!tokenOpt?.model && !health?.llm?.model && onOpenModelSettings && (
+                      <button
+                        type="button"
+                        onClick={onOpenModelSettings}
+                        className="font-medium text-emerald-600 underline-offset-2 hover:underline"
+                      >
+                        {isZh ? "去配置模型" : "Configure model"}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="-mt-2 flex flex-wrap items-center justify-center gap-2 text-[12px] tabular-nums">
+                  <span className="font-medium text-slate-500">
+                    {isZh ? "比官方客户端净省" : "Net saved vs official clients"}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-0.5 font-semibold text-emerald-700">
+                    <span>{formatCompactTokens(totals?.estimatedSavedTokens ?? 0)}</span>
+                    <span className="text-emerald-400">·</span>
+                    <span>≈ {formatMoney(totals?.estimatedSavedUsd ?? 0, "USD")}</span>
+                  </span>
+                </div>
+              )}
 
               {/* 2. Tedcub's 3 Unique Savings Engines */}
               <div className="mt-4 grid w-full grid-cols-3 gap-3 max-md:grid-cols-1 max-md:gap-2.5">
@@ -701,16 +814,28 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
                       {isZh ? "静默切段减负" : "Silent Rollover"}
                     </span>
                     <span className="text-[10.5px] font-medium text-emerald-600 tabular-nums">
-                      {isZh ? `${mech?.rollover.count ?? 0} 次` : `${mech?.rollover.count ?? 0}x`}
+                      {isInitializedEmpty
+                        ? isZh
+                          ? "已就绪"
+                          : "Ready"
+                        : isZh
+                          ? `${mech?.rollover.count ?? 0} 次`
+                          : `${mech?.rollover.count ?? 0}x`}
                     </span>
                   </div>
 
                   <div className="mt-2 flex items-baseline gap-1.5 tabular-nums">
                     <span className="text-[20px] font-semibold tracking-tight text-slate-900">
-                      {formatCompactTokens(tedcubDepth)}
+                      {isInitializedEmpty
+                        ? formatPresetLabel(effectiveLimit)
+                        : formatCompactTokens(tedcubDepth)}
                     </span>
                     <span className="text-[11px] text-slate-400">
-                      vs {formatCompactTokens(baseDepth)}
+                      {isInitializedEmpty
+                        ? isZh
+                          ? "软切阈值已预设"
+                          : "Soft limit armed"
+                        : `vs ${formatCompactTokens(baseDepth)}`}
                     </span>
                   </div>
 
@@ -733,28 +858,44 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
                       {isZh ? "200K 悬崖防护" : "200K Cliff Shield"}
                     </span>
                     <span className="text-[10.5px] font-medium text-sky-600 tabular-nums">
-                      {avoidedCliffTurns > 0
+                      {isInitializedEmpty
                         ? isZh
-                          ? `挡 ${avoidedCliffTurns} 次`
-                          : `-${avoidedCliffTurns} hits`
-                        : isZh
-                          ? "零撞线"
-                          : "0 hits"}
+                          ? "已布防"
+                          : "Armed"
+                        : avoidedCliffTurns > 0
+                          ? isZh
+                            ? `挡 ${avoidedCliffTurns} 次`
+                            : `-${avoidedCliffTurns} hits`
+                          : isZh
+                            ? "零撞线"
+                            : "0 hits"}
                     </span>
                   </div>
 
                   <div className="mt-2 flex items-baseline gap-1.5 tabular-nums">
                     <span className="text-[20px] font-semibold tracking-tight text-slate-900">
-                      {safeRatePct}%
+                      {isInitializedEmpty ? "200K" : `${safeRatePct}%`}
                     </span>
                     <span className="text-[11px] text-slate-400">
-                      {isZh ? "稳压低价区" : "in base tier"}
+                      {isInitializedEmpty
+                        ? isZh
+                          ? "警戒线已就绪"
+                          : "Cliff guard ready"
+                        : isZh
+                          ? "稳压低价区"
+                          : "in base tier"}
                     </span>
                   </div>
 
                   <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80">
                     <div
-                      style={{ width: `${Math.min(100, Math.round((mech?.cliffShield.safeRate ?? 1) * 100))}%` }}
+                      style={{
+                        width: `${
+                          isInitializedEmpty || isInitialLoading
+                            ? 0
+                            : Math.min(100, Math.round((mech?.cliffShield.safeRate ?? 1) * 100))
+                        }%`,
+                      }}
                       className="h-full rounded-full bg-sky-500 transition-all duration-500"
                     />
                   </div>
@@ -771,22 +912,36 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
                       {isZh ? "SOP 外置 + 前缀锁" : "SOP & Prefix Lock"}
                     </span>
                     <span className="text-[10.5px] font-medium text-teal-600 tabular-nums">
-                      {isZh ? `${totals?.turns ?? 0} 轮` : `${totals?.turns ?? 0}t`}
+                      {isInitializedEmpty
+                        ? isZh
+                          ? "已锁定"
+                          : "Locked"
+                        : isZh
+                          ? `${totals?.turns ?? 0} 轮`
+                          : `${totals?.turns ?? 0}t`}
                     </span>
                   </div>
 
                   <div className="mt-2 flex items-baseline gap-1.5 tabular-nums">
                     <span className="text-[20px] font-semibold tracking-tight text-slate-900">
-                      {hitRatePct}%
+                      {isInitializedEmpty ? (isZh ? "就绪" : "Ready") : `${hitRatePct}%`}
                     </span>
                     <span className="text-[11px] text-slate-400">
-                      {isZh ? "KV 命中" : "KV hit"}
+                      {isInitializedEmpty
+                        ? isZh
+                          ? "首轮起记录命中"
+                          : "KV cache ready"
+                        : isZh
+                          ? "KV 命中"
+                          : "KV hit"}
                     </span>
                   </div>
 
                   <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80">
                     <div
-                      style={{ width: `${Math.min(100, Math.round(hitRate * 100))}%` }}
+                      style={{
+                        width: `${isInitializedEmpty || isInitialLoading ? 0 : Math.min(100, Math.round(hitRate * 100))}%`,
+                      }}
                       className="h-full rounded-full bg-teal-500 transition-all duration-500"
                     />
                   </div>
@@ -1105,23 +1260,38 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
                   </span>
                 </div>
 
-                <div className="mt-3 inline-flex flex-wrap items-center justify-center gap-2 rounded-full bg-white px-3.5 py-1 text-[11.5px] font-medium text-slate-600 shadow-2xs ring-1 ring-slate-200/80 tabular-nums">
-                  <span>
-                    {isZh
-                      ? `原始总计 ${formatCompactTokens(rawTotalTokens)} Token`
-                      : `${formatCompactTokens(rawTotalTokens)} Raw Tokens`}
-                  </span>
-                  <span className="text-slate-300">·</span>
-                  <span>
-                    {isZh ? `${rawUsage?.turns ?? totals?.turns ?? 0} 轮` : `${rawUsage?.turns ?? totals?.turns ?? 0} turns`}
-                  </span>
-                  <span className="text-slate-300">·</span>
-                  <span>
-                    {isZh
-                      ? `${formatCompactTokens(rawUsage?.toolCalls ?? 0)} 次工具调用`
-                      : `${formatCompactTokens(rawUsage?.toolCalls ?? 0)} tool calls`}
-                  </span>
-                </div>
+                {isInitialLoading ? (
+                  <div className="mt-3 inline-flex items-center gap-2 rounded-full bg-white px-3.5 py-1 text-[11.5px] font-medium text-slate-500 shadow-2xs ring-1 ring-slate-200/80">
+                    {isZh ? "正在同步账单统计..." : "Syncing usage metrics..."}
+                  </div>
+                ) : isInitializedEmpty ? (
+                  <div className="mt-3 inline-flex flex-wrap items-center justify-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50 px-3.5 py-1 text-[11.5px] font-medium text-emerald-700">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                    <span>
+                      {isZh
+                        ? "已完成首次初始化 · 首轮对话后自动记录真实用量与账单"
+                        : "Initialized · Usage & API value will populate after your first turn"}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="mt-3 inline-flex flex-wrap items-center justify-center gap-2 rounded-full bg-white px-3.5 py-1 text-[11.5px] font-medium text-slate-600 shadow-2xs ring-1 ring-slate-200/80 tabular-nums">
+                    <span>
+                      {isZh
+                        ? `原始总计 ${formatCompactTokens(rawTotalTokens)} Token`
+                        : `${formatCompactTokens(rawTotalTokens)} Raw Tokens`}
+                    </span>
+                    <span className="text-slate-300">·</span>
+                    <span>
+                      {isZh ? `${rawUsage?.turns ?? totals?.turns ?? 0} 轮` : `${rawUsage?.turns ?? totals?.turns ?? 0} turns`}
+                    </span>
+                    <span className="text-slate-300">·</span>
+                    <span>
+                      {isZh
+                        ? `${formatCompactTokens(rawUsage?.toolCalls ?? 0)} 次工具调用`
+                        : `${formatCompactTokens(rawUsage?.toolCalls ?? 0)} tool calls`}
+                    </span>
+                  </div>
+                )}
               </div>
             </section>
 

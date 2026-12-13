@@ -1803,15 +1803,18 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
 
         if fm.fileExists(atPath: expanded, isDirectory: &isDir) {
             let resolvedURL = URL(fileURLWithPath: expanded).standardizedFileURL.resolvingSymlinksInPath()
-            if isDir.boolValue {
+            let isPackage = NSWorkspace.shared.isFilePackage(atPath: resolvedURL.path)
+            if isDir.boolValue && !isPackage {
                 if NSWorkspace.shared.open(resolvedURL) {
                     return true
                 }
                 return runOpenCommand([resolvedURL.path])
             } else {
+                // Select files and macOS package bundles (.app, .xcodeproj, etc.) in Finder instead of launching them.
                 // Prefer selectFile(_:inFileViewerRootedAtPath:) over activateFileViewerSelecting(_:)
                 // because it returns a real Bool and avoids CFPasteboard sandbox extension failures on macOS 26.
                 if NSWorkspace.shared.selectFile(resolvedURL.path, inFileViewerRootedAtPath: "") {
+                    NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first?.activate(options: [])
                     return true
                 }
                 return runOpenCommand(["-R", resolvedURL.path])
@@ -1824,6 +1827,13 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             var parentIsDir: ObjCBool = false
             if fm.fileExists(atPath: cursor, isDirectory: &parentIsDir), parentIsDir.boolValue {
                 let dirURL = URL(fileURLWithPath: cursor).standardizedFileURL.resolvingSymlinksInPath()
+                if NSWorkspace.shared.isFilePackage(atPath: dirURL.path) {
+                    if NSWorkspace.shared.selectFile(dirURL.path, inFileViewerRootedAtPath: "") {
+                        NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first?.activate(options: [])
+                        return true
+                    }
+                    return runOpenCommand(["-R", dirURL.path])
+                }
                 if NSWorkspace.shared.open(dirURL) {
                     return true
                 }
