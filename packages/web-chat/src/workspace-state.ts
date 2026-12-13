@@ -22,6 +22,7 @@ const MAX_PERSISTED_RIGHT_TABS = 20;
 
 const VALID_SETTINGS_TABS: ReadonlySet<SettingsTabId> = new Set<SettingsTabId>([
   "general",
+  "permissions",
   "model",
   "plugins",
   "archive",

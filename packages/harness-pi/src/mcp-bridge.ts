@@ -249,8 +249,14 @@ export const TEDCUB_MCP_TOOLS: McpToolDefinition[] = [
         pid: { type: "number", description: "For self_check: detached background process PID" },
         logPath: { type: "string", description: "For self_check: background log/status file path for tail inspection" },
         attempt: { type: "number", description: "For self_check: current check-in hop number (default 1)" },
-        maxAttempts: { type: "number", description: "For self_check: max consecutive auto check-ins before reporting to user (default 8)" },
+        maxAttempts: { type: "number", description: "For self_check: max consecutive auto check-ins before reporting to user (default 24)" },
         estimatedSeconds: { type: "number", description: "For self_check: estimated total remaining seconds" },
+        waitForResource: {
+          type: "string",
+          enum: ["heavy", "scan"],
+          description:
+            "For self_check when deferred by the host Traffic Light: set to 'heavy' or 'scan' so the scheduler wakes this room immediately as soon as that compute slot frees up (without waiting out the full delaySeconds).",
+        },
         roomId: { type: "string", description: "Optional target room ID (defaults to active room)" },
         personaId: { type: "string", description: "Optional assigned persona ID (defaults to active speaking partner)" },
         allRooms: { type: "boolean", description: "For list: set true to list tasks across all rooms" },

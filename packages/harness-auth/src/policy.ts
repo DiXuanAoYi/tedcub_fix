@@ -3,12 +3,49 @@ import os from "node:os";
 import path from "node:path";
 import type {
   CommandRule,
+  CreatedEmployeePresetPolicy,
   HarnessAuthPolicy,
+  ManagerDispatchMode,
   PermissionAction,
   PermissionCheckInput,
   PermissionProfilePreset,
   ToolCapability,
+  WorkspaceGovernanceConfig,
 } from "./types.js";
+
+export const DEFAULT_WORKSPACE_GOVERNANCE: WorkspaceGovernanceConfig = {
+  dispatchDailyBudget: 30,
+  defaultManagerMode: "allow",
+  createdEmployeeDefaultPreset: "inherit",
+};
+
+export function normalizeWorkspaceGovernance(
+  input?: Partial<WorkspaceGovernanceConfig> | null,
+  fallback: WorkspaceGovernanceConfig = DEFAULT_WORKSPACE_GOVERNANCE,
+): WorkspaceGovernanceConfig {
+  const rawBudget = input?.dispatchDailyBudget;
+  const dispatchDailyBudget =
+    typeof rawBudget === "number" && Number.isFinite(rawBudget)
+      ? Math.max(0, Math.min(10000, Math.floor(rawBudget)))
+      : fallback.dispatchDailyBudget;
+  const defaultManagerMode: ManagerDispatchMode =
+    input?.defaultManagerMode === "ask" || input?.defaultManagerMode === "allow"
+      ? input.defaultManagerMode
+      : fallback.defaultManagerMode;
+  const rawEmpPreset = input?.createdEmployeeDefaultPreset;
+  const createdEmployeeDefaultPreset: CreatedEmployeePresetPolicy =
+    rawEmpPreset === "inherit" ||
+    rawEmpPreset === "readonly" ||
+    rawEmpPreset === "workspace" ||
+    rawEmpPreset === "full-auto"
+      ? rawEmpPreset
+      : fallback.createdEmployeeDefaultPreset;
+  return {
+    dispatchDailyBudget,
+    defaultManagerMode,
+    createdEmployeeDefaultPreset,
+  };
+}
 
 export const DEFAULT_DENIED_PATHS = [
   "~/.ssh",
@@ -102,6 +139,7 @@ export function createPresetPolicy(
       },
       commandRules: [...DEFAULT_SAFE_COMMAND_RULES],
       deniedPaths: [...DEFAULT_DENIED_PATHS],
+      governance: { ...DEFAULT_WORKSPACE_GOVERNANCE },
       updatedAt: now,
     };
   }
@@ -124,6 +162,7 @@ export function createPresetPolicy(
       },
       commandRules: DEFAULT_SAFE_COMMAND_RULES.filter((r) => r.action === "deny"),
       deniedPaths: [...DEFAULT_DENIED_PATHS],
+      governance: { ...DEFAULT_WORKSPACE_GOVERNANCE },
       updatedAt: now,
     };
   }
@@ -146,6 +185,7 @@ export function createPresetPolicy(
     },
     commandRules: [...DEFAULT_SAFE_COMMAND_RULES],
     deniedPaths: [...DEFAULT_DENIED_PATHS],
+    governance: { ...DEFAULT_WORKSPACE_GOVERNANCE },
     updatedAt: now,
   };
 }

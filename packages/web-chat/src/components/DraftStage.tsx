@@ -14,6 +14,9 @@ import { AutoBootstrapPanel } from "./AutoBootstrapPanel";
 import { ChatComposer } from "./ChatComposer";
 import { TedcubLogo } from "./TedcubLogo";
 
+const EMPTY_ROOMS: VirtualRoom[] = [];
+const EMPTY_STRING_LIST: string[] = [];
+
 export function DraftStage({
   inputText,
   attachments,
@@ -21,8 +24,8 @@ export function DraftStage({
   stopping = false,
   hub,
   health = null,
-  rooms = [],
-  runningRoomIds = [],
+  rooms = EMPTY_ROOMS,
+  runningRoomIds = EMPTY_STRING_LIST,
   enableMentions = true,
   onInputChange,
   onAttachmentsChange,
@@ -274,11 +277,6 @@ export function DraftStage({
             rooms={rooms}
             runningRoomIds={runningRoomIds}
             enableMentions={enableMentions}
-            mentionStatusHint={
-              language === "en"
-                ? "New chat · @ picks partners for this turn"
-                : "新对话 · 可单选或多选引入搭档"
-            }
             minRows={2}
             placeholder={t("draft.placeholder")}
             onChange={onInputChange}

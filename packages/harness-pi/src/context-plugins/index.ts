@@ -6,3 +6,4 @@ export * from "./hot-workspace-context-plugin.js";
 export * from "./hot-context-plugin.js";
 export * from "./builtin-skills-context-plugin.js";
 export * from "./resource-traffic-light-plugin.js";
+export * from "./supervisor-handoff-plugin.js";

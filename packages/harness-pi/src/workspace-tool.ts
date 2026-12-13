@@ -1,3 +1,4 @@
+import type { CreatedEmployeePresetPolicy } from "@chat-sop/harness-auth";
 import {
   isPrimaryVisibleRoom,
   type Persona,
@@ -16,7 +17,7 @@ import type { McpToolDefinition } from "./mcp-bridge.js";
  * Everything is gated by room-access.ts; this file only orchestrates. Layer 2C, no OS / UI coupling.
  */
 
-export const DEFAULT_DISPATCH_DAILY_BUDGET = 8;
+export const DEFAULT_DISPATCH_DAILY_BUDGET = 30;
 
 export interface WorkspaceHost {
   /** Starts a dispatched turn asynchronously. `onSettled` fires once with the worker's final preview (or error). */
@@ -45,12 +46,15 @@ export interface WorkspaceHost {
   /** Side effects after messages were recorded out-of-band (e.g. background dispatch receipt / async approval). */
   afterRoomMessagesChanged?(roomId: string, room?: VirtualRoom): void;
   dailyBudget(): number;
+  /** Optional default permission preset for employees created by managers ("inherit" = follow global default). */
+  createdEmployeeDefaultPreset?(): CreatedEmployeePresetPolicy;
 }
 
 export interface WorkspaceToolParams {
   action?: string;
   target?: string;
   targets?: string[];
+  toManager?: string;
   instruction?: string;
   reason?: string;
   includeHidden?: boolean;
@@ -65,19 +69,29 @@ export interface WorkspaceToolParams {
 export const TEDCUB_WORKSPACE_TOOL: McpToolDefinition = {
   name: "tedcub_workspace",
   description:
-    "主管专用：管理整个 Tedcub 工作区。action=list 盘点全部房间（含闲置天数/是否运行中/回收站数量，includeTrash=true 可同时列出回收站房间）；dispatch 单向派单给某个员工房（target=房间id/搭档名，instruction=能独立看懂的任务说明，reason=一句原因；立即返回受理，员工完工后会在本房留一行回执，不会唤醒你）；create 新建员工（新人一律是员工）；organize 整理房间（op=pin/unpin/rename）；trash 将普通员工房间从左侧栏隐藏并移入「设置 → 回收站」（100% 可恢复，支持 target 或 targets 批量数组；allow 档直接整批移入并留汇总回执，ask 档仅弹 1 张汇总确认卡）；restore 从回收站恢复普通员工房间（支持 target 或 targets 批量数组）。不能升职/降职任何人，不能动其他主管或群聊，严禁彻底清除（purge），也不要用 shell 直接调本机 /api。",
+    "主管专用：管理整个 Tedcub 工作区。action=list 盘点全部房间（含闲置天数/是否运行中/直属主管/回收站数量，includeTrash=true 可同时列出回收站房间）；dispatch 单向派单给某个员工房（target=房间id/搭档名，instruction=能独立看懂的任务说明，reason=一句原因；立即返回受理，员工完工及后台复查收尾后会自动向当前直属主管留回执）；handoff 一键交接班底（支持 target/targets 批量与可选 toManager，不传默认交由自己接管；即使员工正在运行也零阻塞秒切直属主管与在途回执路由，不再骚扰原主管）；create 新建员工（新人一律是员工且自动归属你名下）；organize 整理房间（op=pin/unpin/rename）；trash 将普通员工房间从左侧栏隐藏并移入「设置 → 回收站」（100% 可恢复，支持 target 或 targets 批量数组；allow 档直接整批移入并留汇总回执，ask 档仅弹 1 张汇总确认卡）；restore 从回收站恢复普通员工房间（支持 target 或 targets 批量数组）。不能升职/降职任何人，不能动其他主管或群聊，严禁彻底清除（purge），也不要用 shell 直接调本机 /api。",
   inputSchema: {
     type: "object",
     properties: {
-      action: { type: "string", enum: ["list", "dispatch", "create", "organize", "trash", "restore"] },
-      target: { type: "string", description: "单个目标房间 id、搭档 id 或名字（dispatch/organize/trash/restore）" },
+      action: {
+        type: "string",
+        enum: ["list", "dispatch", "handoff", "create", "organize", "trash", "restore"],
+      },
+      target: {
+        type: "string",
+        description: "单个目标房间 id、搭档 id 或名字（dispatch/handoff/organize/trash/restore）",
+      },
       targets: {
         type: "array",
         items: { type: "string" },
-        description: "批量目标房间 id、搭档 id 或名字列表（trash/restore 专用）",
+        description: "批量目标房间 id、搭档 id 或名字列表（handoff/trash/restore 专用）",
+      },
+      toManager: {
+        type: "string",
+        description: "handoff 的接收主管（房间 id 或名字）；省略时默认交由当前发起交接的主管自己接管",
       },
       instruction: { type: "string", description: "dispatch 的任务说明（对方看不到你的上下文，写完整）" },
-      reason: { type: "string", description: "一句话原因（dispatch/trash/restore）" },
+      reason: { type: "string", description: "一句话原因（dispatch/handoff/trash/restore）" },
       includeHidden: { type: "boolean", description: "list 时是否包含回收站/已隐藏房间（兼容别名，等同 includeTrash）" },
       includeTrash: { type: "boolean", description: "list 时是否附带列出「设置 → 回收站」中的可恢复房间" },
       name: { type: "string", description: "create 的搭档名字，如「林书瑶 · 文案策划」" },
@@ -122,6 +136,26 @@ export function countDispatchesToday(kernel: SopKernel, actorRoomId: string, now
     // ignore
   }
   return count;
+}
+
+/** Whether the boss already granted a same-day dispatch budget override today (resets next local day). */
+export function hasDispatchDailyOverrideToday(
+  kernel: SopKernel,
+  actorRoomId: string,
+  now = new Date(),
+): boolean {
+  const since = startOfLocalDay(now);
+  try {
+    const win = kernel.getRoomMessagesWindow(actorRoomId, { limit: 400 });
+    for (const m of win.messages) {
+      if (m.meta?.workspaceEvent === "dispatch_daily_override" && Date.parse(m.createdAt) >= since) {
+        return true;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return false;
 }
 
 function resolveFromPool(
@@ -217,6 +251,119 @@ function previewLine(text: string, max = 120): string {
   return text.replace(/\s+/g, " ").trim().slice(0, max);
 }
 
+function hasActiveSelfCheck(kernel: SopKernel, roomId: string): boolean {
+  try {
+    return kernel
+      .listScheduledTasks({ roomId, status: "active" })
+      .some((t) => t.purpose === "self_check");
+  } catch {
+    return false;
+  }
+}
+
+function isValidSupervisorRoom(room: VirtualRoom | null | undefined): room is VirtualRoom {
+  return Boolean(room && !room.deletedAt && tierOfRoom(room) === "sudo");
+}
+
+/**
+ * Dynamically resolves where a worker's dispatch / self_check completion receipt should land.
+ * If the worker was handed off to a new supervisor after (or during) the dispatch,
+ * redirects the receipt straight to the new supervisor so the old manager is never disturbed again.
+ */
+export function resolveDispatchReceiptRoomId(
+  kernel: SopKernel,
+  workerRoomId: string,
+  dispatchFromRoomId: string,
+  dispatchAtMs?: number,
+): { receiptRoomId: string; redirected: boolean; originalFromRoomId: string } {
+  const worker = kernel.getRoom(workerRoomId);
+  const supId = worker?.supervisorRoomId;
+  const supRoom = supId ? kernel.getRoom(supId) : null;
+  const origRoom = dispatchFromRoomId ? kernel.getRoom(dispatchFromRoomId) : null;
+  const origAlive = Boolean(origRoom && !origRoom.deletedAt && tierOfRoom(origRoom) === "sudo");
+
+  if (isValidSupervisorRoom(supRoom) && supRoom.id !== dispatchFromRoomId) {
+    const assignedAtMs = worker?.supervisorAssignedAt
+      ? Date.parse(worker.supervisorAssignedAt)
+      : NaN;
+    const tookOverPending = worker?.pendingDispatchReport?.requestedByRoomId === supRoom.id;
+    const assignedAfterDispatch =
+      typeof dispatchAtMs === "number" &&
+      Number.isFinite(dispatchAtMs) &&
+      Number.isFinite(assignedAtMs) &&
+      assignedAtMs >= dispatchAtMs;
+    if (tookOverPending || assignedAfterDispatch || !origAlive) {
+      return {
+        receiptRoomId: supRoom.id,
+        redirected: true,
+        originalFromRoomId: dispatchFromRoomId,
+      };
+    }
+  }
+
+  return {
+    receiptRoomId: dispatchFromRoomId,
+    redirected: false,
+    originalFromRoomId: dispatchFromRoomId,
+  };
+}
+
+/**
+ * Shared dispatch / detached self_check completion receipt writer (used by both workspace dispatch and SchedulerRunner).
+ */
+export function recordDispatchReceipt(
+  kernel: SopKernel,
+  input: {
+    workerRoomId: string;
+    fallbackSupervisorRoomId: string;
+    dispatchAtMs?: number;
+    ok: boolean;
+    preview?: string;
+    phaseLabel?: "initial" | "detached_pending" | "self_check_done";
+    host?: Pick<WorkspaceHost, "afterRoomMessagesChanged">;
+  },
+): { receiptRoomId: string; redirected: boolean } {
+  const resolved = resolveDispatchReceiptRoomId(
+    kernel,
+    input.workerRoomId,
+    input.fallbackSupervisorRoomId,
+    input.dispatchAtMs,
+  );
+  const receiptRoom = kernel.getRoom(resolved.receiptRoomId);
+  if (!receiptRoom || receiptRoom.deletedAt) {
+    return resolved;
+  }
+
+  const worker = kernel.getRoom(input.workerRoomId);
+  const workerName = worker ? roomLabel(worker) : input.workerRoomId;
+  const origRoom = resolved.redirected ? kernel.getRoom(resolved.originalFromRoomId) : null;
+  const redirectNote = resolved.redirected
+    ? `（原由 ${origRoom ? roomLabel(origRoom) : "原主管"} 派单，已随交接转入）`
+    : "";
+
+  const headline = !input.ok
+    ? `⚠️ ${workerName} ${input.phaseLabel === "self_check_done" ? "后台任务执行失败" : "执行失败"}${redirectNote}`
+    : input.phaseLabel === "self_check_done"
+      ? `📬 ${workerName} 后台任务已完工${redirectNote}`
+      : input.phaseLabel === "detached_pending"
+        ? `📬 ${workerName} 已接收并启动后台推进${redirectNote}`
+        : `📬 ${workerName} 已完成${redirectNote}`;
+
+  const summary = previewLine(input.preview || "") || (input.ok ? "（无文字回复）" : "未知错误");
+  recordEvent(
+    kernel,
+    resolved.receiptRoomId,
+    `${headline}：${summary}`,
+    {
+      workspaceEvent: "dispatch_receipt",
+      targetRoomId: input.workerRoomId,
+      targetName: workerName,
+    },
+    input.host as WorkspaceHost | undefined,
+  );
+  return resolved;
+}
+
 export async function executeWorkspaceTool(
   kernel: SopKernel,
   actorRoomId: string | undefined,
@@ -242,7 +389,12 @@ export async function executeWorkspaceTool(
       .map((r) => {
         const idle = Math.max(0, Math.floor((now - Date.parse(r.updatedAt || "")) / 86400000));
         const tier = r.kind === "group" ? "群聊" : tierOfRoom(r) === "sudo" ? "主管" : "员工";
-        const flags = [r.pinned ? "置顶" : "", host.isRoomBusy(r.id) ? "运行中" : ""]
+        const supRoom =
+          r.kind !== "group" && tierOfRoom(r) === "user" && r.supervisorRoomId
+            ? kernel.getRoom(r.supervisorRoomId)
+            : null;
+        const supTag = isValidSupervisorRoom(supRoom) ? `直属:${roomLabel(supRoom)}` : "";
+        const flags = [r.pinned ? "置顶" : "", host.isRoomBusy(r.id) ? "运行中" : "", supTag]
           .filter(Boolean)
           .join("/");
         return `- ${roomLabel(r)} | id=${r.id} | ${tier} | 闲置${idle}天${flags ? ` | ${flags}` : ""}`;
@@ -283,14 +435,33 @@ export async function executeWorkspaceTool(
     if (host.isRoomBusy(target.id)) return fail(`busy：「${roomLabel(target)}」正在工作中，请稍后再派。`);
     const budget = host.dailyBudget();
     if (budget <= 0) return fail("今日派单功能已被老板关闭（预算为 0）。");
-    if (countDispatchesToday(kernel, actorRoomId) >= budget) {
-      return fail(`今日派单已达上限（${budget} 单），请明天再派，或向老板汇报。`);
-    }
+    const todayDispatches = countDispatchesToday(kernel, actorRoomId);
+    const hasDailyOverride = hasDispatchDailyOverrideToday(kernel, actorRoomId);
+    const overDailyBudget = todayDispatches >= budget && !hasDailyOverride;
 
     const reason = String(params.reason || "").trim();
     const run = (): ToolRes => {
       if (host.isRoomBusy(target.id)) return fail(`busy：「${roomLabel(target)}」正在工作中。`);
       const targetName = roomLabel(target);
+      const dispatchIso = new Date().toISOString();
+      const dispatchAtMs = Date.parse(dispatchIso);
+      const latestTargetBefore = kernel.getRoom(target.id);
+      const isTargetEmployee = (target.kind || "direct") === "direct" && tierOfRoom(target) === "user";
+      const staleNotice =
+        latestTargetBefore?.pendingHandoffNotice &&
+        latestTargetBefore.pendingHandoffNotice.toRoomId !== actorRoomId;
+      kernel.updateRoom(target.id, {
+        ...(isTargetEmployee
+          ? { supervisorRoomId: actorRoomId, supervisorAssignedAt: dispatchIso }
+          : {}),
+        ...(staleNotice ? { pendingHandoffNotice: null } : {}),
+        pendingDispatchReport: {
+          requestedByRoomId: actorRoomId,
+          dispatchAt: dispatchIso,
+          ...(reason ? { reason } : {}),
+          awaitingSelfCheck: false,
+        },
+      });
       recordEvent(
         kernel,
         actorRoomId,
@@ -318,31 +489,66 @@ export async function executeWorkspaceTool(
         text,
         meta: { source: "dispatch", fromRoomId: actorRoomId, fromPersonaName: actorName, reason },
         onSettled: (res) => {
-          recordEvent(
-            kernel,
-            actorRoomId,
-            res.ok
-              ? `📬 ${targetName} 已完成：${previewLine(res.preview) || "（无文字回复）"}`
-              : `⚠️ ${targetName} 执行失败：${previewLine(res.preview) || "未知错误"}`,
-            { workspaceEvent: "dispatch_receipt", targetRoomId: target.id, targetName },
+          const activeSelfCheck = res.ok && hasActiveSelfCheck(kernel, target.id);
+          const receipt = recordDispatchReceipt(kernel, {
+            workerRoomId: target.id,
+            fallbackSupervisorRoomId: actorRoomId,
+            dispatchAtMs,
+            ok: res.ok,
+            preview: res.preview,
+            phaseLabel: activeSelfCheck ? "detached_pending" : "initial",
             host,
-          );
+          });
+          try {
+            const latestTarget = kernel.getRoom(target.id);
+            if (
+              latestTarget?.pendingDispatchReport &&
+              latestTarget.pendingDispatchReport.dispatchAt === dispatchIso
+            ) {
+              if (activeSelfCheck) {
+                kernel.updateRoom(target.id, {
+                  pendingDispatchReport: {
+                    ...latestTarget.pendingDispatchReport,
+                    awaitingSelfCheck: true,
+                  },
+                });
+              } else {
+                kernel.updateRoom(target.id, { pendingDispatchReport: null });
+              }
+            }
+          } catch {
+            // ignore non-fatal pendingDispatchReport state cleanup error
+          }
         },
       });
-      return ok(`已受理：已派单给「${targetName}」，对方完工后会在本房间留一行回执（不会唤醒你，需要时用 list 或查聊天查看）。`);
+      return ok(`已受理：已派单给「${targetName}」，对方完工后会在直属主管房间留一行回执（不会唤醒你，需要时用 list 或查聊天查看）。`);
     };
 
-    if (askMode) {
+    if (askMode || overDailyBudget) {
+      const targetName = roomLabel(target);
       void host
         .requestApproval({
           roomId: actorRoomId,
           toolName: "tedcub_workspace.dispatch",
-          title: `派单给 ${roomLabel(target)}`,
+          title: overDailyBudget
+            ? `超额派单给 ${targetName}（今日第 ${todayDispatches + 1} 单，批准后今日免审）`
+            : `派单给 ${targetName}`,
           detail: previewLine(instruction, 200),
-          reason: `${actorName} 想给 ${roomLabel(target)} 派单`,
+          reason: overDailyBudget
+            ? `${actorName} 今日已派单 ${todayDispatches}/${budget} 单，已达每日免审上限；批准后将立即派出本单，且今天剩余派单不再弹窗确认（明天自动恢复 ${budget} 单限额）。`
+            : `${actorName} 想给 ${targetName} 派单`,
         })
         .then((res) => {
           if (res.allowed) {
+            if (overDailyBudget && !hasDispatchDailyOverrideToday(kernel, actorRoomId)) {
+              recordEvent(
+                kernel,
+                actorRoomId,
+                `✅ 老板已批准超额派单：今日后续派单免审，明天自动恢复 ${budget} 单限额。`,
+                { workspaceEvent: "dispatch_daily_override", budget },
+                host,
+              );
+            }
             const r = run();
             if (!r.ok) {
               recordEvent(
@@ -357,15 +563,189 @@ export async function executeWorkspaceTool(
             recordEvent(
               kernel,
               actorRoomId,
-              `🚫 老板未批准派单给 ${roomLabel(target)}，未执行。`,
+              overDailyBudget
+                ? `🚫 老板未批准超额派单给 ${targetName}，未执行。`
+                : `🚫 老板未批准派单给 ${targetName}，未执行。`,
               { workspaceEvent: "workspace_result" },
               host,
             );
           }
         });
-      return ok(`已提交老板审批（派单给「${roomLabel(target)}」），请先结束本轮；批准后会自动执行并在本房间留回执。`);
+      return ok(
+        overDailyBudget
+          ? `今日派单已达免审上限（${todayDispatches}/${budget} 单），已弹出老板确认卡（派单给「${targetName}」；老板批准一次后，今日后续派单免审，明天自动恢复 ${budget} 单限额）。请先结束本轮，等待老板点击批准后自动执行。`
+          : `已提交老板审批（派单给「${targetName}」），请先结束本轮；批准后会自动执行并在本房间留回执。`,
+      );
     }
     return run();
+  }
+
+  if (action === "handoff") {
+    const rawTargets = collectRawTargets(params);
+    if (rawTargets.length === 0) {
+      return fail("handoff 需要提供 target 或 targets（要交接的普通员工房间 id、搭档 id 或名字）。");
+    }
+    const resolvedTargets: VirtualRoom[] = [];
+    const seenIds = new Set<string>();
+    for (const raw of rawTargets) {
+      const resolved = resolveTarget(kernel, raw);
+      if (!resolved.room) {
+        const cands = (resolved.candidates || []).slice(0, 6).map((r) => `${roomLabel(r)}(id=${r.id})`);
+        return fail(
+          cands.length > 0
+            ? `目标「${raw}」不唯一，请用房间 id 重试。候选：${cands.join("、")}`
+            : `未找到目标「${raw}」。`,
+        );
+      }
+      const t = resolved.room;
+      if (t.id === actorRoomId || !canOrganize(kernel, actorRoomId, t.id) || t.kind === "group") {
+        return fail(`无权交接：「${roomLabel(t)}」。只能交接普通员工房间；主管、自己和群聊请交给老板。`);
+      }
+      if (!seenIds.has(t.id)) {
+        seenIds.add(t.id);
+        resolvedTargets.push(t);
+      }
+    }
+
+    let newManager: VirtualRoom = actor;
+    const rawToManager = String(params.toManager || "").trim();
+    if (rawToManager) {
+      const resolvedMgr = resolveTarget(kernel, rawToManager);
+      if (!resolvedMgr.room) {
+        const cands = (resolvedMgr.candidates || []).slice(0, 6).map((r) => `${roomLabel(r)}(id=${r.id})`);
+        return fail(
+          cands.length > 0
+            ? `接收主管「${rawToManager}」不唯一，请用房间 id 重试。候选：${cands.join("、")}`
+            : `未找到接收主管「${rawToManager}」。`,
+        );
+      }
+      const cand = resolvedMgr.room;
+      if (cand.kind === "group" || cand.deletedAt) {
+        return fail(`「${roomLabel(cand)}」不是有效的单聊主管房间。`);
+      }
+      if (tierOfRoom(cand) !== "sudo") {
+        return fail(
+          `「${roomLabel(cand)}」尚未被老板升为主管（仍为员工），暂时无法作为直属主管接收交接。请老板先将其设为「主管」，或由其升职后自己执行 handoff。`,
+        );
+      }
+      newManager = cand;
+    }
+
+    const newManagerName = roomLabel(newManager);
+    const reason = String(params.reason || "").trim();
+    const summaryNames = summarizeRoomNames(resolvedTargets);
+    const fullListText = resolvedTargets.map((r) => `${roomLabel(r)} (${r.id})`).join("、");
+
+    const doHandoff = (approvedByBoss: boolean): ToolRes => {
+      const nowIso = new Date().toISOString();
+      const handed: VirtualRoom[] = [];
+      for (const target of resolvedTargets) {
+        const latest = kernel.getRoom(target.id) || target;
+        const prevSup =
+          latest.supervisorRoomId && latest.supervisorRoomId !== newManager.id
+            ? kernel.getRoom(latest.supervisorRoomId)
+            : null;
+        const prevSupName = prevSup ? roomLabel(prevSup) : undefined;
+        const nextPendingReport = latest.pendingDispatchReport
+          ? latest.pendingDispatchReport
+          : hasActiveSelfCheck(kernel, latest.id)
+            ? {
+                requestedByRoomId: newManager.id,
+                dispatchAt: nowIso,
+                ...(reason ? { reason } : {}),
+                awaitingSelfCheck: true,
+              }
+            : undefined;
+
+        kernel.updateRoom(latest.id, {
+          supervisorRoomId: newManager.id,
+          supervisorAssignedAt: nowIso,
+          pendingHandoffNotice: {
+            ...(prevSup ? { fromRoomId: prevSup.id } : {}),
+            ...(prevSupName ? { fromName: prevSupName } : {}),
+            toRoomId: newManager.id,
+            toName: newManagerName,
+            ...(reason ? { reason } : {}),
+            at: nowIso,
+          },
+          ...(nextPendingReport ? { pendingDispatchReport: nextPendingReport } : {}),
+        });
+        grantRoomRead(kernel, latest.id, newManager.id);
+        noteInRoom(
+          kernel,
+          latest.id,
+          `🔀 汇报线已交接给「${newManagerName}」：后续成果、进度与结单回执只向其汇报，不再通知原主管。`,
+          host,
+        );
+        host.afterRoomMutation?.(latest.id, "updated");
+        handed.push(latest);
+      }
+
+      const handedSummary = summarizeRoomNames(handed);
+      const suffix = approvedByBoss ? "（老板已批准）" : "";
+      const receipt = `🔀 已零阻塞交接 ${handed.length} 位成员至「${newManagerName}」${suffix}：${handedSummary}（在途派单与后续后台任务结单回执已自动改道新主管，不再通知原主管）。`;
+      recordEvent(
+        kernel,
+        actorRoomId,
+        receipt,
+        {
+          workspaceEvent: "workspace_result",
+          targetRoomIds: handed.map((r) => r.id),
+          targetRoomId: handed.length === 1 ? handed[0].id : undefined,
+          targetName: handedSummary,
+        },
+        host,
+      );
+      if (newManager.id !== actorRoomId) {
+        recordEvent(
+          kernel,
+          newManager.id,
+          `🔀 已接收来自「${actorName}」交接的 ${handed.length} 位成员：${handedSummary}（其在途与后续后台任务回执将直接送达本房间）。`,
+          {
+            workspaceEvent: "workspace_result",
+            targetRoomIds: handed.map((r) => r.id),
+            targetRoomId: handed.length === 1 ? handed[0].id : undefined,
+            targetName: handedSummary,
+          },
+          host,
+        );
+      }
+      return ok(receipt);
+    };
+
+    if (askMode) {
+      const title =
+        resolvedTargets.length === 1
+          ? `交接成员 ${roomLabel(resolvedTargets[0])} → ${newManagerName}`
+          : `批量交接 ${resolvedTargets.length} 位成员 → ${newManagerName}`;
+      const detail = [reason ? `原因：${reason}` : "", `清单：${fullListText}`].filter(Boolean).join("\n");
+      void host
+        .requestApproval({
+          roomId: actorRoomId,
+          toolName: "tedcub_workspace.handoff",
+          title,
+          detail,
+          reason: `${actorName} 申请将 ${resolvedTargets.length} 位成员的汇报线及在途回执交接至「${newManagerName}」`,
+        })
+        .then((res) => {
+          if (!res.allowed) {
+            recordEvent(
+              kernel,
+              actorRoomId,
+              `🚫 老板未批准交接 ${resolvedTargets.length} 位成员至「${newManagerName}」（${summaryNames}），未执行。`,
+              { workspaceEvent: "workspace_result" },
+              host,
+            );
+            return;
+          }
+          doHandoff(true);
+        });
+      return ok(
+        `已提交 1 张汇总审批卡（交接 ${resolvedTargets.length} 位成员至「${newManagerName}」：${summaryNames}）。请先结束本轮，老板确认后将立即生效。`,
+      );
+    }
+
+    return doHandoff(false);
   }
 
   if (action === "create") {
@@ -381,7 +761,19 @@ export async function executeWorkspaceTool(
           : undefined,
       });
       const { room } = kernel.openDirectChatForPersona(persona.id);
-      // New hires are ALWAYS 员工: authState carries no `orchestrate`, regardless of any parameter.
+      const nowIso = new Date().toISOString();
+      // New hires are ALWAYS 员工: no supervisor pointer until first dispatch.
+      const empPreset = host.createdEmployeeDefaultPreset?.();
+      kernel.updateRoom(room.id, {
+        ...(empPreset && empPreset !== "inherit"
+          ? {
+              authState: {
+                preset: empPreset,
+                updatedAt: nowIso,
+              },
+            }
+          : {}),
+      });
       host.afterRoomMutation?.(room.id, "created");
       return ok(`已新建员工「${persona.name}」（房间 id=${room.id}）。可用 dispatch 给 TA 派活。`);
     };
@@ -652,5 +1044,5 @@ export async function executeWorkspaceTool(
     return doRestore(false);
   }
 
-  return fail(`不支持的 action="${action}"，可选：list | dispatch | create | organize | trash | restore`);
+  return fail(`不支持的 action="${action}"，可选：list | dispatch | handoff | create | organize | trash | restore`);
 }

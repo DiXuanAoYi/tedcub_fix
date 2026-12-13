@@ -30,6 +30,14 @@ export interface ResourceHolder {
   elapsedMs: number;
 }
 
+export interface ResourceWaiterInfo {
+  kind: "heavy" | "scan";
+  roomId: string;
+  ownerName?: string;
+  label: string;
+  enqueuedAt: string;
+}
+
 export interface TrafficLightSnapshot {
   light: TrafficLightState;
   reason: string;
@@ -40,6 +48,7 @@ export interface TrafficLightSnapshot {
   scanLimit: number;
   queueLength: number;
   holders: ResourceHolder[];
+  waiters?: ResourceWaiterInfo[];
 }
 
 export interface DetachedRuntimeJobRecord {
@@ -171,7 +180,7 @@ function hasExitSentinelInLog(logPath: string | undefined): boolean {
 const SHELL_READ_PREFIX_RE = /^(?:git|ls|cat|head|tail|wc|echo|printf|pwd|which|env|ps|curl|node\s+-v)\b/i;
 
 const HEAVY_EXEC_RE =
-  /(?:^|[\\/\s"'`])(ffmpeg|ffprobe|hyperframes|remotion|xcodebuild|swift\s+build|cargo\s+build|docker\s+build|cmake\s+--build|playwright)\b|build-dmg\.sh|build-app\.(?:sh|ps1)|render_part|compose_demo_video|tts_timeline/i;
+  /(?:^|[\\/\s"'`])(ffmpeg|ffprobe|hyperframes|remotion|xcodebuild|swift\s+build|cargo\s+build|docker\s+build|cmake\s+--build|playwright)\b|build-dmg\.sh|build-app\.(?:sh|ps1)|render_part|render_(?:master|video|scene|demo|muse)|compose_demo_video|tts_timeline|build_s\d+|assemble_master|prepare_segmented_audio/i;
 
 const RECURSIVE_GREP_RE =
   /(?:^|[\\/\s"'`])(?:grep|egrep|fgrep)\b[^\n]*?(?:\s-[a-zA-Z]*[rR]|\s--recursive\b)/i;
@@ -224,7 +233,11 @@ export function classifyResourceIntent(
       }
       // `node ".../detach.mjs" -- <actual-heavy-command>` MUST inspect the full segment
       const checkTarget = /detach\.mjs/i.test(seg) ? seg : unquoted;
-      const heavyMatch = checkTarget.match(HEAVY_EXEC_RE) || seg.match(/(?:build-dmg\.sh|build-app\.(?:sh|ps1)|render_part|compose_demo_video|tts_timeline)/i);
+      const heavyMatch =
+        checkTarget.match(HEAVY_EXEC_RE) ||
+        seg.match(
+          /(?:build-dmg\.sh|build-app\.(?:sh|ps1)|render_part|render_(?:master|video|scene|demo|muse)|compose_demo_video|tts_timeline|build_s\d+|assemble_master|prepare_segmented_audio)/i,
+        );
       if (heavyMatch) {
         const token = (heavyMatch[1] || heavyMatch[0] || "heavy-job").trim();
         return { kind: "heavy", label: path.basename(token) };
@@ -274,12 +287,18 @@ interface ActiveLease {
 }
 
 interface Waiter {
+  kind: "heavy" | "scan";
+  roomId: string;
+  ownerName?: string;
+  label: string;
+  enqueuedAt: string;
   resolve: () => void;
 }
 
 export class ResourceTrafficLightGate {
   private readonly leases = new Map<string, ActiveLease>();
   private readonly waiters: Waiter[] = [];
+  private readonly listeners = new Set<(snap: TrafficLightSnapshot) => void>();
   private readonly jobsFilePathOverride?: string;
   private readonly defaultWaitTimeoutMs: number;
   private readonly defaultPollIntervalMs: number;
@@ -413,7 +432,39 @@ export class ResourceTrafficLightGate {
       scanLimit: host.scanSlots,
       queueLength: this.waiters.length,
       holders,
+      ...(this.waiters.length > 0
+        ? {
+            waiters: this.waiters.map((w) => ({
+              kind: w.kind,
+              roomId: w.roomId,
+              ...(w.ownerName ? { ownerName: w.ownerName } : {}),
+              label: w.label,
+              enqueuedAt: w.enqueuedAt,
+            })),
+          }
+        : {}),
     };
+  }
+
+  subscribe(listener: (snap: TrafficLightSnapshot) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  emitSnapshot(snap: TrafficLightSnapshot = this.getSnapshot()): void {
+    for (const fn of Array.from(this.listeners)) {
+      try {
+        fn(snap);
+      } catch {
+        // ignore listener failure
+      }
+    }
+  }
+
+  canAcquireNow(kind: "heavy" | "scan", snap: TrafficLightSnapshot = this.getSnapshot()): boolean {
+    return this.canGrant(kind, snap);
   }
 
   private canGrant(kind: "heavy" | "scan", snap: TrafficLightSnapshot): boolean {
@@ -450,6 +501,7 @@ export class ResourceTrafficLightGate {
       startedAtMs: now,
       startedAt: new Date(now).toISOString(),
     });
+    this.emitSnapshot();
     let released = false;
     return {
       leaseId: id,
@@ -458,6 +510,7 @@ export class ResourceTrafficLightGate {
         released = true;
         if (this.leases.delete(id)) {
           this.wakeWaiters();
+          this.emitSnapshot();
         }
       },
     };
@@ -550,7 +603,7 @@ export class ResourceTrafficLightGate {
             `🚦 宿主机算力红绿灯暂为${snap.light === "red" ? "🔴 红灯（高负载保护）" : "🟡 黄灯（算力排队中）"}：` +
             `${snap.reason}${holdersText ? `；当前占用：${holdersText}` : ""}。` +
             `已等待 ${Math.round((Date.now() - startAt) / 1000)}s 仍未空闲，请勿强行并发拉起重任务；` +
-            `可先跳过/改为轻量操作，或用 tedcub_schedule(purpose="self_check", delaySeconds=120) 延后自动再跑。`,
+            `可先跳过/改为轻量操作，或调用 tedcub_schedule(purpose="self_check", waitForResource="${kind}", delaySeconds=120) 登记算力排队（前序槽位一空闲即刻自动唤醒，无需干等满 120s）。`,
           release: () => {},
         };
       }
@@ -571,12 +624,23 @@ export class ResourceTrafficLightGate {
           clearTimeout(timer);
           opts.signal?.removeEventListener("abort", finish);
           const idx = this.waiters.indexOf(waiterObj);
-          if (idx >= 0) this.waiters.splice(idx, 1);
+          if (idx >= 0) {
+            this.waiters.splice(idx, 1);
+            this.emitSnapshot();
+          }
           resolve();
         };
 
-        waiterObj = { resolve: finish };
+        waiterObj = {
+          kind,
+          roomId: opts.roomId,
+          ownerName: opts.ownerName,
+          label: opts.label,
+          enqueuedAt: new Date().toISOString(),
+          resolve: finish,
+        };
         this.waiters.push(waiterObj);
+        this.emitSnapshot();
         timer = setTimeout(finish, Math.min(pollIntervalMs, remaining));
         opts.signal?.addEventListener("abort", finish, { once: true });
       });
@@ -605,7 +669,7 @@ export class ResourceTrafficLightGate {
       return [
         `🚦 Host Compute Traffic Light: ${icon} (${snap.host.cpuCores}c/${snap.host.totalMemGB}GB · heavy ${snap.heavyUsed}/${snap.heavyLimit} · scan ${snap.scanUsed}/${snap.scanLimit} · load ${snap.host.load1m.toFixed(1)})`,
         holdersText ? `Active heavy/scan jobs: ${holdersText}` : "",
-        `Rule: Do NOT launch concurrent video renders, heavy builds, or broad recursive grep/find scans. Serialize heavy work (max ${snap.heavyLimit} at a time) or defer via tedcub_schedule(purpose="self_check").`,
+        `Rule: Do NOT launch concurrent video renders, heavy builds, or broad recursive grep/find scans. Serialize heavy work (max ${snap.heavyLimit} at a time) or queue via tedcub_schedule(purpose="self_check", waitForResource="heavy", delaySeconds=120) so you wake up immediately once the slot frees.`,
       ]
         .filter(Boolean)
         .join("\n");
@@ -615,7 +679,7 @@ export class ResourceTrafficLightGate {
     return [
       `🚦 宿主机算力红绿灯：${icon}（${snap.host.cpuCores}核/${snap.host.totalMemGB}GB · 重算力槽 ${snap.heavyUsed}/${snap.heavyLimit} · 检索槽 ${snap.scanUsed}/${snap.scanLimit} · 负载 ${snap.host.load1m.toFixed(1)}）`,
       holdersText ? `当前占用任务：${holdersText}` : "",
-      `协同纪律：严禁并发拉起多个视频渲染/重编译/宽目录递归扫描；如需执行重任务请串行等待（本机并发上限 ${snap.heavyLimit}）或用 tedcub_schedule(purpose="self_check") 错峰延后。`,
+      `协同纪律：严禁并发拉起多个视频渲染/重编译/宽目录递归扫描；如需执行重任务请串行等待（本机并发上限 ${snap.heavyLimit}）或调用 tedcub_schedule(purpose="self_check", waitForResource="heavy", delaySeconds=120) 登记算力排队（槽位空闲即秒级唤醒）。`,
     ]
       .filter(Boolean)
       .join("\n");

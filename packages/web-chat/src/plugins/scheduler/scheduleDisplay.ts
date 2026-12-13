@@ -1,4 +1,4 @@
-import type { ScheduledTask } from "../../api";
+import type { ScheduledTask, TrafficLightSnapshot } from "../../api";
 
 const MS_PER_DAY = 86_400_000;
 export const PROGRAMMATIC_WAIT_MAX_SPAN_MS = 5 * 60 * 60 * 1000;
@@ -331,6 +331,24 @@ export interface RoomWaitingScheduleSummary {
   nextRunAt: string;
   nextRunAtMs: number;
   count: number;
+  pid?: number;
+  jobStartedAtMs?: number;
+  waitForResource?: "heavy" | "scan";
+  createdAtMs?: number;
+}
+
+export interface RoomResourceActivity {
+  kind: "background_running" | "resource_queued" | "waiting_schedule";
+  roomId: string;
+  title: string;
+  count: number;
+  taskId?: string;
+  nextRunAtMs?: number;
+  startedAtMs?: number;
+  pid?: number;
+  resourceKind?: "heavy" | "scan";
+  queuePosition?: number;
+  blockerNames?: string[];
 }
 
 /**
@@ -356,6 +374,16 @@ export function computeWaitingScheduleByRoom(
   const byRoom: Record<string, RoomWaitingScheduleSummary> = {};
 
   const upsert = (targetRoomId: string, task: ScheduledTask, nextRunAtMs: number) => {
+    const jobStartedParsed = task.selfCheckMeta?.jobStartedAt
+      ? Date.parse(task.selfCheckMeta.jobStartedAt)
+      : NaN;
+    const createdParsed = task.createdAt ? Date.parse(task.createdAt) : NaN;
+    const jobStartedAtMs = Number.isFinite(jobStartedParsed)
+      ? jobStartedParsed
+      : Number.isFinite(createdParsed)
+        ? createdParsed
+        : undefined;
+    const createdAtMs = Number.isFinite(createdParsed) ? createdParsed : nextRunAtMs;
     const existing = byRoom[targetRoomId];
     if (!existing) {
       byRoom[targetRoomId] = {
@@ -367,6 +395,10 @@ export function computeWaitingScheduleByRoom(
         nextRunAt: task.nextRunAt!,
         nextRunAtMs,
         count: 1,
+        pid: task.selfCheckMeta?.pid,
+        jobStartedAtMs,
+        waitForResource: task.selfCheckMeta?.waitForResource,
+        createdAtMs,
       };
       return;
     }
@@ -379,6 +411,10 @@ export function computeWaitingScheduleByRoom(
       existing.purpose = task.purpose;
       existing.nextRunAt = task.nextRunAt!;
       existing.nextRunAtMs = nextRunAtMs;
+      existing.pid = task.selfCheckMeta?.pid;
+      existing.jobStartedAtMs = jobStartedAtMs;
+      existing.waitForResource = task.selfCheckMeta?.waitForResource;
+      existing.createdAtMs = createdAtMs;
     }
   };
 
@@ -404,6 +440,193 @@ export function computeWaitingScheduleByRoom(
   }
 
   return byRoom;
+}
+
+/**
+ * Formats an elapsed duration stopwatch (`MM:SS` or `H:MM:SS`) for live background tasks.
+ */
+export function formatElapsedStopwatch(startedAtMs: number, nowMs: number): string {
+  if (!Number.isFinite(startedAtMs)) return "00:00";
+  const elapsedSec = Math.max(0, Math.floor((nowMs - startedAtMs) / 1000));
+  const pad2 = (n: number) => String(n).padStart(2, "0");
+  if (elapsedSec < 3600) {
+    const mins = Math.floor(elapsedSec / 60);
+    const secs = elapsedSec % 60;
+    return `${pad2(mins)}:${pad2(secs)}`;
+  }
+  const hrs = Math.floor(elapsedSec / 3600);
+  const mins = Math.floor((elapsedSec % 3600) / 60);
+  const secs = elapsedSec % 60;
+  return `${hrs}:${pad2(mins)}:${pad2(secs)}`;
+}
+
+/**
+ * Unifies active `self_check` schedules and live `trafficLight` holders/waiters into
+ * per-room activity states (`background_running` / `resource_queued` / `waiting_schedule`)
+ * so the user can always tell whether an AI partner is actively running in background vs queued.
+ */
+export function computeRoomResourceActivityByRoom(
+  waitingScheduleByRoom: Record<string, RoomWaitingScheduleSummary>,
+  trafficLight: TrafficLightSnapshot | null | undefined,
+  rooms?: ReadonlyArray<{
+    id: string;
+    name?: string;
+    kind?: string;
+    parentGroupId?: string;
+    archived?: boolean;
+  }>,
+): Record<string, RoomResourceActivity> {
+  const result: Record<string, RoomResourceActivity> = {};
+  const roomById = rooms ? new Map(rooms.map((r) => [r.id, r])) : null;
+  const activeGroupIds = rooms
+    ? new Set(rooms.filter((r) => r.kind === "group" && !r.archived).map((r) => r.id))
+    : null;
+
+  const projectToParentGroup = (sourceRoomId: string, item: RoomResourceActivity) => {
+    if (!roomById || !activeGroupIds) return;
+    const src = roomById.get(sourceRoomId);
+    if (src?.kind === "direct" && src.parentGroupId && activeGroupIds.has(src.parentGroupId)) {
+      const gid = src.parentGroupId;
+      const existing = result[gid];
+      const rank = (k: RoomResourceActivity["kind"]) =>
+        k === "background_running" ? 3 : k === "resource_queued" ? 2 : 1;
+      if (!existing || rank(item.kind) > rank(existing.kind)) {
+        result[gid] = { ...item };
+      }
+    }
+  };
+
+  const holders = trafficLight?.holders || [];
+  const waiters = trafficLight?.waiters || [];
+
+  const getBlockerNames = (kind: "heavy" | "scan"): string[] => {
+    const names: string[] = [];
+    for (const h of holders) {
+      if (h.kind !== kind) continue;
+      const roomName = h.roomId ? roomById?.get(h.roomId)?.name : undefined;
+      const label = h.ownerName || roomName || h.label;
+      if (label && !names.includes(label)) names.push(label);
+    }
+    return names;
+  };
+
+  // Compute queue positions across both in-process waiters and scheduled `waitForResource` tasks
+  const queuedEntriesByKind: Record<"heavy" | "scan", Array<{ roomId: string; ts: number }>> = {
+    heavy: [],
+    scan: [],
+  };
+  for (const w of waiters) {
+    if (!w.roomId) continue;
+    const ts = Date.parse(w.enqueuedAt) || 0;
+    queuedEntriesByKind[w.kind].push({ roomId: w.roomId, ts });
+  }
+  for (const summary of Object.values(waitingScheduleByRoom)) {
+    if (!summary.waitForResource) continue;
+    if (queuedEntriesByKind[summary.waitForResource].some((e) => e.roomId === summary.roomId)) continue;
+    queuedEntriesByKind[summary.waitForResource].push({
+      roomId: summary.roomId,
+      ts: summary.createdAtMs ?? summary.nextRunAtMs,
+    });
+  }
+  queuedEntriesByKind.heavy.sort((a, b) => a.ts - b.ts);
+  queuedEntriesByKind.scan.sort((a, b) => a.ts - b.ts);
+
+  // 1. Detached OS background jobs (`trafficLight.holders`) take highest precedence
+  for (const h of holders) {
+    if (h.source !== "detached" || !h.roomId || h.roomId === "detached") continue;
+    const sched = waitingScheduleByRoom[h.roomId];
+    const startedAtMs = Date.parse(h.startedAt);
+    const activity: RoomResourceActivity = {
+      kind: "background_running",
+      roomId: h.roomId,
+      title: sched?.title || h.label,
+      count: sched?.count || 1,
+      taskId: sched?.taskId,
+      nextRunAtMs: sched?.nextRunAtMs,
+      startedAtMs: Number.isFinite(startedAtMs) ? startedAtMs : sched?.jobStartedAtMs,
+      pid: h.pid ?? sched?.pid,
+      resourceKind: h.kind,
+    };
+    result[h.roomId] = activity;
+    projectToParentGroup(h.roomId, activity);
+  }
+
+  // 2. Waiting schedules (`self_check` / programmatic wait)
+  for (const [roomId, sched] of Object.entries(waitingScheduleByRoom)) {
+    if (result[roomId]) continue;
+    if (sched.waitForResource) {
+      const idx = queuedEntriesByKind[sched.waitForResource].findIndex((e) => e.roomId === sched.roomId);
+      const activity: RoomResourceActivity = {
+        kind: "resource_queued",
+        roomId: sched.roomId,
+        title: sched.title,
+        count: sched.count,
+        taskId: sched.taskId,
+        nextRunAtMs: sched.nextRunAtMs,
+        startedAtMs: sched.jobStartedAtMs,
+        resourceKind: sched.waitForResource,
+        queuePosition: idx >= 0 ? idx + 1 : 1,
+        blockerNames: getBlockerNames(sched.waitForResource),
+      };
+      result[roomId] = activity;
+      projectToParentGroup(roomId, activity);
+      continue;
+    }
+
+    if (sched.pid) {
+      const matchingHolder = holders.find((h) => h.pid === sched.pid);
+      const holderStart = matchingHolder ? Date.parse(matchingHolder.startedAt) : NaN;
+      const activity: RoomResourceActivity = {
+        kind: "background_running",
+        roomId: sched.roomId,
+        title: sched.title,
+        count: sched.count,
+        taskId: sched.taskId,
+        nextRunAtMs: sched.nextRunAtMs,
+        startedAtMs: Number.isFinite(holderStart) ? holderStart : sched.jobStartedAtMs,
+        pid: sched.pid,
+        resourceKind: matchingHolder?.kind,
+      };
+      result[roomId] = activity;
+      projectToParentGroup(roomId, activity);
+      continue;
+    }
+
+    const activity: RoomResourceActivity = {
+      kind: "waiting_schedule",
+      roomId: sched.roomId,
+      title: sched.title,
+      count: sched.count,
+      taskId: sched.taskId,
+      nextRunAtMs: sched.nextRunAtMs,
+      startedAtMs: sched.jobStartedAtMs,
+    };
+    result[roomId] = activity;
+  }
+
+  // 3. In-process waiters from `trafficLight.waiters` (e.g. during active 20s acquire queue)
+  for (const w of waiters) {
+    if (!w.roomId || result[w.roomId]?.kind === "background_running") continue;
+    const idx = queuedEntriesByKind[w.kind].findIndex((e) => e.roomId === w.roomId);
+    const enqueuedMs = Date.parse(w.enqueuedAt);
+    const sched = waitingScheduleByRoom[w.roomId];
+    const activity: RoomResourceActivity = {
+      kind: "resource_queued",
+      roomId: w.roomId,
+      title: w.label,
+      count: sched?.count || 1,
+      taskId: sched?.taskId,
+      nextRunAtMs: sched?.nextRunAtMs,
+      startedAtMs: Number.isFinite(enqueuedMs) ? enqueuedMs : undefined,
+      resourceKind: w.kind,
+      queuePosition: idx >= 0 ? idx + 1 : 1,
+      blockerNames: getBlockerNames(w.kind),
+    };
+    result[w.roomId] = activity;
+    projectToParentGroup(w.roomId, activity);
+  }
+
+  return result;
 }
 
 /**

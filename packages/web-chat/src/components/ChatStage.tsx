@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
   AlarmClock,
   ArrowDown,
   ArrowLeft,
@@ -9,6 +10,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
   Coffee,
   Copy,
   FileText,
@@ -45,6 +47,8 @@ import {
 } from "../api";
 import {
   formatCountdownCapsule,
+  formatElapsedStopwatch,
+  type RoomResourceActivity,
   type RoomWaitingScheduleSummary,
   useCountdownNowMs,
 } from "../plugins/scheduler";
@@ -191,6 +195,7 @@ interface ChatStageProps {
   onOpenAuthSettings?: () => void;
   onTogglePreventSleep?: (roomId: string, nextValue: boolean) => Promise<void> | void;
   waitingSchedule?: RoomWaitingScheduleSummary | null;
+  roomResourceActivity?: RoomResourceActivity | null;
   onOpenScheduler?: (opts?: {
     mode?: "notify" | "execute";
     roomId?: string;
@@ -1053,6 +1058,9 @@ const ChatMessageList = React.memo(function ChatMessageList({
 });
 
 const roomScrollStore = createRoomScrollStore(120);
+const EMPTY_PERSONAS: Persona[] = [];
+const EMPTY_ROOMS: VirtualRoom[] = [];
+const EMPTY_STRING_LIST: string[] = [];
 
 export function ChatStage({
   room,
@@ -1083,9 +1091,9 @@ export function ChatStage({
   streamingPersona,
   streamingBadgeText = null,
   streamingStartedAt = null,
-  allPersonas = [],
-  allRooms = [],
-  runningRoomIds = [],
+  allPersonas = EMPTY_PERSONAS,
+  allRooms = EMPTY_ROOMS,
+  runningRoomIds = EMPTY_STRING_LIST,
   reviewRunning,
   liveReview,
   composerRef,
@@ -1127,6 +1135,7 @@ export function ChatStage({
   onOpenAuthSettings,
   onTogglePreventSleep,
   waitingSchedule = null,
+  roomResourceActivity = null,
   onOpenScheduler,
   onAcknowledgeUnread,
   onNotice,
@@ -1145,7 +1154,21 @@ export function ChatStage({
     return false;
   }, [allRooms, reviewRunning, room.id, room.kind, runningRoomIds, sending]);
   const isPreventSleepLive = preventSleepEnabled && isRoomProcessRunning;
-  const showWaitingScheduleCapsule = Boolean(waitingSchedule && !isRoomProcessRunning);
+  const activeBackgroundOrWait = !isRoomProcessRunning
+    ? roomResourceActivity ??
+      (waitingSchedule
+        ? {
+            kind: "waiting_schedule" as const,
+            roomId: waitingSchedule.roomId,
+            title: waitingSchedule.title,
+            count: waitingSchedule.count,
+            taskId: waitingSchedule.taskId,
+            nextRunAtMs: waitingSchedule.nextRunAtMs,
+            startedAtMs: waitingSchedule.jobStartedAtMs,
+          }
+        : null)
+    : null;
+  const showWaitingScheduleCapsule = Boolean(activeBackgroundOrWait);
   const headerCountdownNowMs = useCountdownNowMs(showWaitingScheduleCapsule);
   const activePersona: Persona | null =
     room.personas.find((p) => p.id === room.activePersonaId) || room.personas[0] || null;
@@ -1843,12 +1866,16 @@ export function ChatStage({
 
   const { language, fontScale, t } = useAppPreferences();
   const headerWaitingCountdown =
-    showWaitingScheduleCapsule && waitingSchedule
+    showWaitingScheduleCapsule && activeBackgroundOrWait?.nextRunAtMs !== undefined
       ? formatCountdownCapsule(
-          waitingSchedule.nextRunAtMs,
+          activeBackgroundOrWait.nextRunAtMs,
           headerCountdownNowMs,
           language === "en",
         )
+      : "";
+  const headerElapsedStopwatch =
+    showWaitingScheduleCapsule && activeBackgroundOrWait?.startedAtMs !== undefined
+      ? formatElapsedStopwatch(activeBackgroundOrWait.startedAtMs, headerCountdownNowMs)
       : "";
   const prevFontScaleRef = useRef<number>(fontScale);
   useLayoutEffect(() => {
@@ -2184,12 +2211,12 @@ export function ChatStage({
             onContinueAborted={onContinueAborted}
           />
 
-          {/* Inline Waiting-Schedule Stopwatch Capsule under latest reply */}
+          {/* Inline Background-Job / Resource-Queue / Waiting-Schedule Stopwatch Capsule under latest reply */}
           {!sending &&
             !reviewRunning &&
             !isViewingHistoricalSegment &&
             showWaitingScheduleCapsule &&
-            waitingSchedule && (
+            activeBackgroundOrWait && (
               <div className="flex w-full min-w-0 gap-2.5">
                 <div className="w-8 shrink-0" aria-hidden="true" />
                 <div className="flex min-w-0 flex-1 items-start">
@@ -2199,46 +2226,111 @@ export function ChatStage({
                       onOpenScheduler?.({
                         mode: "execute",
                         roomId: room.id,
-                        taskId: waitingSchedule.taskId,
+                        taskId: activeBackgroundOrWait.taskId,
                       })
                     }
                     title={
-                      waitingSchedule.count > 1
+                      activeBackgroundOrWait.kind === "background_running"
                         ? language === "en"
-                          ? `${waitingSchedule.title} (+${waitingSchedule.count - 1} more) · Click to view scheduled executions`
-                          : `${waitingSchedule.title}（另有 ${waitingSchedule.count - 1} 个定时等待）· 点击查看右侧定时执行`
-                        : language === "en"
-                          ? `${waitingSchedule.title} · Click to view scheduled executions`
-                          : `${waitingSchedule.title} · 点击查看右侧定时执行`
+                          ? `${activeBackgroundOrWait.title}${activeBackgroundOrWait.pid ? ` (PID ${activeBackgroundOrWait.pid})` : ""} · Running in background`
+                          : `${activeBackgroundOrWait.title}${activeBackgroundOrWait.pid ? ` (PID ${activeBackgroundOrWait.pid})` : ""} · 后台运行中，点击查看定时复查`
+                        : activeBackgroundOrWait.kind === "resource_queued"
+                          ? language === "en"
+                            ? `${activeBackgroundOrWait.title} · Queued behind Traffic Light (wakes automatically when slot frees)`
+                            : `${activeBackgroundOrWait.title} · 算力红绿灯排队中（槽位空闲即秒级唤醒）`
+                          : activeBackgroundOrWait.count > 1
+                            ? language === "en"
+                              ? `${activeBackgroundOrWait.title} (+${activeBackgroundOrWait.count - 1} more) · Click to view scheduled executions`
+                              : `${activeBackgroundOrWait.title}（另有 ${activeBackgroundOrWait.count - 1} 个定时等待）· 点击查看右侧定时执行`
+                            : language === "en"
+                              ? `${activeBackgroundOrWait.title} · Click to view scheduled executions`
+                              : `${activeBackgroundOrWait.title} · 点击查看右侧定时执行`
                     }
-                    aria-label={
-                      language === "en"
-                        ? `Waiting ${headerWaitingCountdown}`
-                        : `正在等待 ${headerWaitingCountdown}`
-                    }
-                    className="group inline-flex max-w-full cursor-pointer items-center gap-2 rounded-full bg-amber-50 px-3 py-1.5 text-[12px] font-medium text-amber-700 ring-1 ring-amber-200/80 shadow-2xs transition hover:bg-amber-100/80"
+                    className={`group inline-flex max-w-full cursor-pointer flex-wrap items-center gap-2 rounded-full px-3 py-1.5 text-[12px] font-medium ring-1 shadow-2xs transition ${
+                      activeBackgroundOrWait.kind === "background_running"
+                        ? "bg-teal-50 text-teal-700 ring-teal-200/80 hover:bg-teal-100/80"
+                        : "bg-amber-50 text-amber-700 ring-amber-200/80 hover:bg-amber-100/80"
+                    }`}
                   >
-                    <AlarmClock className="h-3.5 w-3.5 shrink-0 text-amber-600" strokeWidth={2.1} />
-                    <span className="inline-flex shrink-0 items-center">
-                      <span>{language === "en" ? "Waiting" : "正在等待"}</span>
-                      <span
-                        className="sidebar-typing-dots ml-[3px] inline-flex shrink-0 items-center gap-[2.5px] pt-[1px]"
-                        aria-hidden="true"
-                      >
-                        <span />
-                        <span />
-                        <span />
-                      </span>
-                    </span>
-                    {headerWaitingCountdown && (
-                      <span className="rounded-full bg-amber-100 px-2 py-0.5 font-mono text-[11.5px] font-semibold tabular-nums text-amber-800">
-                        {headerWaitingCountdown}
-                      </span>
-                    )}
-                    {waitingSchedule.count > 1 && (
-                      <span className="shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10.5px] font-semibold tabular-nums text-amber-800">
-                        +{waitingSchedule.count - 1}
-                      </span>
+                    {activeBackgroundOrWait.kind === "background_running" ? (
+                      <>
+                        <Activity className="h-3.5 w-3.5 shrink-0 text-teal-600" strokeWidth={2.1} />
+                        <span className="inline-flex shrink-0 items-center gap-1.5">
+                          <span>{language === "en" ? "Running in background" : "后台运行中"}</span>
+                          <span className="sidebar-status-dot-pulse h-1.5 w-1.5 rounded-full bg-teal-500" />
+                        </span>
+                        {headerElapsedStopwatch && (
+                          <span className="rounded-full bg-teal-100 px-2 py-0.5 font-mono text-[11.5px] font-semibold tabular-nums text-teal-800">
+                            {language === "en" ? `Elapsed ${headerElapsedStopwatch}` : `已运行 ${headerElapsedStopwatch}`}
+                          </span>
+                        )}
+                        {headerWaitingCountdown && (
+                          <span className="text-[11px] text-teal-600/90 tabular-nums">
+                            {language === "en" ? `Check in ${headerWaitingCountdown}` : `${headerWaitingCountdown} 后复查`}
+                          </span>
+                        )}
+                      </>
+                    ) : activeBackgroundOrWait.kind === "resource_queued" ? (
+                      <>
+                        <Clock className="h-3.5 w-3.5 shrink-0 text-amber-600" strokeWidth={2.1} />
+                        <span className="inline-flex shrink-0 items-center">
+                          <span>
+                            {language === "en"
+                              ? `Queued #${activeBackgroundOrWait.queuePosition ?? 1}`
+                              : `算力排队 #${activeBackgroundOrWait.queuePosition ?? 1}`}
+                            {activeBackgroundOrWait.blockerNames?.length
+                              ? language === "en"
+                                ? ` · Waiting for ${activeBackgroundOrWait.blockerNames[0]}`
+                                : ` · 等 ${activeBackgroundOrWait.blockerNames[0]} 释放`
+                              : ""}
+                          </span>
+                          <span
+                            className="sidebar-typing-dots ml-[3px] inline-flex shrink-0 items-center gap-[2.5px] pt-[1px]"
+                            aria-hidden="true"
+                          >
+                            <span />
+                            <span />
+                            <span />
+                          </span>
+                        </span>
+                        {headerElapsedStopwatch && (
+                          <span className="rounded-full bg-amber-100 px-2 py-0.5 font-mono text-[11.5px] font-semibold tabular-nums text-amber-800">
+                            {language === "en" ? `Waited ${headerElapsedStopwatch}` : `已等 ${headerElapsedStopwatch}`}
+                          </span>
+                        )}
+                        {headerWaitingCountdown && (
+                          <span className="text-[11px] text-amber-600/90 tabular-nums">
+                            {language === "en"
+                              ? `Auto-wake on free · ${headerWaitingCountdown}`
+                              : `空闲即秒醒 · ${headerWaitingCountdown}`}
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <AlarmClock className="h-3.5 w-3.5 shrink-0 text-amber-600" strokeWidth={2.1} />
+                        <span className="inline-flex shrink-0 items-center">
+                          <span>{language === "en" ? "Waiting" : "正在等待"}</span>
+                          <span
+                            className="sidebar-typing-dots ml-[3px] inline-flex shrink-0 items-center gap-[2.5px] pt-[1px]"
+                            aria-hidden="true"
+                          >
+                            <span />
+                            <span />
+                            <span />
+                          </span>
+                        </span>
+                        {headerWaitingCountdown && (
+                          <span className="rounded-full bg-amber-100 px-2 py-0.5 font-mono text-[11.5px] font-semibold tabular-nums text-amber-800">
+                            {headerWaitingCountdown}
+                          </span>
+                        )}
+                        {activeBackgroundOrWait.count > 1 && (
+                          <span className="shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10.5px] font-semibold tabular-nums text-amber-800">
+                            +{activeBackgroundOrWait.count - 1}
+                          </span>
+                        )}
+                      </>
                     )}
                   </button>
                 </div>
@@ -2478,23 +2570,6 @@ export function ChatStage({
               roomPreferredLlm={room.preferredLlm}
               roomAuthState={room.authState}
               enableMentions={enableMentions}
-              mentionStatusHint={
-                isGroup
-                  ? defaultGroupSpeaker?.persona
-                    ? defaultGroupSpeaker.isPipelineCoordinated
-                      ? language === "en"
-                        ? `Lead: ${defaultGroupSpeaker.persona.name}`
-                        : `当前主控：${defaultGroupSpeaker.persona.name} · 多选仅本轮`
-                      : language === "en"
-                        ? `Current: ${defaultGroupSpeaker.persona.name} (1-pick switches, multi is 1-turn)`
-                        : `当前：${defaultGroupSpeaker.persona.name} · 选1人切换，多选仅本轮`
-                    : undefined
-                  : activePersona
-                    ? language === "en"
-                      ? `Main chat: ${activePersona.name} (@ is 1-turn only)`
-                      : `主线：${activePersona.name} · @仅本轮生效`
-                    : undefined
-              }
               placeholder={
                 sending || reviewRunning
                   ? t("chat.composerStreamingPlaceholder")

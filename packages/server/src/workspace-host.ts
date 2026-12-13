@@ -21,11 +21,15 @@ export interface WorkspaceHostDeps {
   emitRoomMessagesUpdated?: (roomId: string, room?: VirtualRoom) => void;
 }
 
-function resolveDailyBudget(): number {
+function resolveDailyBudget(engine: ChatSopEngine): number {
   const raw = process.env.TEDCUB_DISPATCH_DAILY_BUDGET;
   if (raw !== undefined && raw.trim() !== "") {
     const n = Number(raw);
     if (Number.isFinite(n) && n >= 0) return Math.floor(n);
+  }
+  const configured = engine.authManager.getPolicy().governance?.dispatchDailyBudget;
+  if (typeof configured === "number" && Number.isFinite(configured) && configured >= 0) {
+    return Math.floor(configured);
   }
   return DEFAULT_DISPATCH_DAILY_BUDGET;
 }
@@ -100,6 +104,8 @@ export function createWorkspaceHost(deps: WorkspaceHostDeps): WorkspaceHost {
     afterRoomMessagesChanged(roomId, room) {
       deps.emitRoomMessagesUpdated?.(roomId, room ?? kernel.getRoom(roomId) ?? undefined);
     },
-    dailyBudget: resolveDailyBudget,
+    dailyBudget: () => resolveDailyBudget(engine),
+    createdEmployeeDefaultPreset: () =>
+      engine.authManager.getPolicy().governance?.createdEmployeeDefaultPreset ?? "inherit",
   };
 }

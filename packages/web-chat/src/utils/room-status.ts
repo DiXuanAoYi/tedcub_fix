@@ -7,6 +7,8 @@
  *     ──(turn starts)──▶ typing (green "正在打字...")
  *     ──(background approval needed)──▶ waiting_approval (orange "等待确认" + pulsing dot)
  *     ──(approval resolved)──▶ typing
+ *     ──(active detached background job / PID check)──▶ background_running (teal "后台运行中" + stopwatch)
+ *     ──(queued behind host compute traffic light)──▶ resource_queued (amber "算力排队中" + queue pos/timer)
  *     ──(active programmatic wait schedule pending)──▶ waiting_schedule (amber "正在等待" + countdown)
  *     ──(turn completes with no active schedule)──▶ awaiting_reply (orange "有新回复" + orange dot)
  *     ──(turn fails, whether viewing or away)──▶ error (rose "回复异常" + dot)
@@ -17,6 +19,8 @@ export type RoomActivityStatus =
   | "idle"
   | "typing"
   | "waiting_approval"
+  | "background_running"
+  | "resource_queued"
   | "waiting_schedule"
   | "awaiting_reply"
   | "error";
@@ -86,6 +90,8 @@ export function buildRoomActivityStatusMap(
   unreadByRoom: Record<string, UnreadRoomStatus>,
   extraTypingRoomIds: string[] = [],
   waitingScheduleRoomIds: string[] = [],
+  resourceQueuedRoomIds: string[] = [],
+  backgroundRunningRoomIds: string[] = [],
 ): Record<string, RoomActivityStatus> {
   const result: Record<string, RoomActivityStatus> = {};
 
@@ -96,6 +102,18 @@ export function buildRoomActivityStatusMap(
   for (const roomId of waitingScheduleRoomIds) {
     if (roomId && result[roomId] !== "error") {
       result[roomId] = "waiting_schedule";
+    }
+  }
+
+  for (const roomId of resourceQueuedRoomIds) {
+    if (roomId && result[roomId] !== "error") {
+      result[roomId] = "resource_queued";
+    }
+  }
+
+  for (const roomId of backgroundRunningRoomIds) {
+    if (roomId && result[roomId] !== "error") {
+      result[roomId] = "background_running";
     }
   }
 
@@ -121,6 +139,8 @@ export const PINNED_COLLAPSED_LIMIT = 5;
 const COLLAPSED_PINNED_STATUS_PRIORITY: Record<RoomActivityStatus, number> = {
   waiting_approval: 4,
   typing: 3,
+  background_running: 2,
+  resource_queued: 2,
   waiting_schedule: 2,
   error: 1,
   awaiting_reply: 1,

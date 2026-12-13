@@ -1,4 +1,10 @@
-import { isManagerRoom, MANAGER_PRIVILEGE_LINE, requestToggleManager } from "../utils/manager-registry";
+import {
+  isManagerRoom,
+  MANAGER_PRIVILEGE_LINE,
+  requestOpenRoom,
+  requestToggleManager,
+  resolveSupervisorForRoom,
+} from "../utils/manager-registry";
 import React, { useEffect, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
@@ -269,6 +275,7 @@ export function ContactDetailStage({
         r.kind !== "group" &&
         (r.primaryPersonaId === persona.id || r.personas[0]?.id === persona.id),
     ) || null;
+  const directSupervisor = directRoom ? resolveSupervisorForRoom(directRoom, rooms) : null;
   const isChatCleared = Boolean(directRoom?.archived && directRoom?.clearedAt);
   const memberGroups = rooms.filter(
     (r) => r.kind === "group" && !r.archived && r.personas.some((p) => p.id === persona.id),
@@ -398,6 +405,26 @@ export function ContactDetailStage({
                   >
                     {isManagerRoom(directRoom) ? "主管" : "员工"}
                   </span>
+                  {directSupervisor && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const supRoom = rooms.find((r) => r.id === directSupervisor.roomId);
+                        const supPid = supRoom?.primaryPersonaId || supRoom?.personas[0]?.id;
+                        if (supPid && personas.some((p) => p.id === supPid)) {
+                          onSelectContact({ kind: "persona", id: supPid });
+                        } else {
+                          requestOpenRoom(directSupervisor.roomId);
+                        }
+                      }}
+                      title={isEn ? "View supervisor" : "点击查看当前主管"}
+                      className="inline-flex max-w-[200px] items-center rounded-md bg-rose-50 px-2 py-0.5 text-[11.5px] font-medium text-rose-700 ring-1 ring-rose-200/80 transition hover:bg-rose-100"
+                    >
+                      <span className="truncate">
+                        {isEn ? `Supervisor · ${directSupervisor.name}` : `主管 · ${directSupervisor.name}`}
+                      </span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => requestToggleManager(directRoom)}

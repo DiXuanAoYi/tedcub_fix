@@ -19,18 +19,22 @@ import {
   type TrailSign,
   type VirtualRoom,
 } from "@chat-sop/sop-kernel";
-import type {
-  ApprovalDecision,
-  HarnessAuthPolicy,
-  PermissionProfilePreset,
+import {
+  normalizeWorkspaceGovernance,
+  type ApprovalDecision,
+  type HarnessAuthPolicy,
+  type PermissionProfilePreset,
 } from "@chat-sop/harness-auth";
 import {
   ChatSopEngine,
+  countDispatchesToday,
   detectInstalledExternalClis,
   disposeIdleAgyAcpDaemons,
   getPiCapabilitiesSnapshot,
   handleTedcubMcpRequestAsync,
+  hasDispatchDailyOverrideToday,
   IosSimulatorPluginManager,
+  isManagerRoom,
   processGuard,
   resourceGate,
   stopAllManagedServicesSync,
@@ -63,8 +67,8 @@ function readAppVersionMeta(): {
   build: string;
   displayVersion: string;
 } {
-  let version = "0.1.25";
-  let build = "033";
+  let version = "0.1.26";
+  let build = "034";
   try {
     const raw = JSON.parse(fs.readFileSync(path.join(prototypeRoot, "package.json"), "utf8")) as {
       version?: string;
@@ -290,7 +294,13 @@ const app = new Hono();
 const activeTurnHub = new ActiveTurnHub(createInflightTurnHooks(kernel));
 const squadRunner = new SquadPipelineRunner({ kernel, engine, activeTurnHub });
 reconcileInterruptedTurns(kernel);
-const schedulerRunner = new SchedulerRunner({ kernel, engine, activeTurnHub });
+const schedulerRunner = new SchedulerRunner({
+  kernel,
+  engine,
+  activeTurnHub,
+  resourceGate,
+  onRoomMessagesChanged: emitRoomMessagesUpdated,
+});
 function emitListenerSet<T>(listeners: Set<(payload: T) => void>, payload: T): void {
   for (const fn of Array.from(listeners)) {
     try {
@@ -785,6 +795,7 @@ app.get("/api/health", async (c) => {
       approvalPolicy: authPolicy.approvalPolicy,
       allowedDirectoriesCount: authPolicy.allowedDirectories.length,
       pendingCount: engine.authManager.listPending().length,
+      governance: normalizeWorkspaceGovernance(authPolicy.governance),
     },
     sopCore,
     hub: {
@@ -1927,6 +1938,8 @@ app.get("/api/rooms/turn-events", (c) => {
     let unsubRoomUpdated: (() => void) | null = null;
     let unsubRoomDeleted: (() => void) | null = null;
     let unsubRoomMessagesUpdated: (() => void) | null = null;
+    let unsubAuthEvents: (() => void) | null = null;
+    let unsubTrafficLight: (() => void) | null = null;
     const closeSubscriber = () => {
       if (closed) return;
       closed = true;
@@ -1944,6 +1957,10 @@ app.get("/api/rooms/turn-events", (c) => {
       unsubRoomDeleted = null;
       unsubRoomMessagesUpdated?.();
       unsubRoomMessagesUpdated = null;
+      unsubAuthEvents?.();
+      unsubAuthEvents = null;
+      unsubTrafficLight?.();
+      unsubTrafficLight = null;
       resolveDone();
     };
 
@@ -1976,6 +1993,24 @@ app.get("/api/rooms/turn-events", (c) => {
           runningRoomIds: activeTurnHub.listRunningRoomIds(),
           recentlyFinishedRoomIds: activeTurnHub.listRecentlyFinishedRoomIds(),
           statuses: activeTurnHub.listActiveTurnStatuses(),
+        }),
+      }),
+    );
+    enqueue(() =>
+      stream.writeSSE({
+        event: "pending_approvals_snapshot",
+        data: JSON.stringify({
+          type: "pending_approvals_snapshot",
+          pending: engine.authManager.listPending(),
+        }),
+      }),
+    );
+    enqueue(() =>
+      stream.writeSSE({
+        event: "traffic_light_updated",
+        data: JSON.stringify({
+          type: "traffic_light_updated",
+          trafficLight: resourceGate.getSnapshot(),
         }),
       }),
     );
@@ -2054,6 +2089,34 @@ app.get("/api/rooms/turn-events", (c) => {
         unsubRoomMessagesUpdated = () => {
           roomMessagesUpdateListeners.delete(onRoomMessagesUpdated);
         };
+        unsubAuthEvents = engine.authManager.subscribe((ev) => {
+          if (ev.type === "permission_request") {
+            enqueue(() =>
+              stream.writeSSE({
+                event: "permission_request",
+                data: JSON.stringify(ev),
+              }),
+            );
+          } else if (ev.type === "permission_resolved") {
+            enqueue(() =>
+              stream.writeSSE({
+                event: "permission_resolved",
+                data: JSON.stringify(ev),
+              }),
+            );
+          }
+        });
+        unsubTrafficLight = resourceGate.subscribe((snapshot) => {
+          enqueue(() =>
+            stream.writeSSE({
+              event: "traffic_light_updated",
+              data: JSON.stringify({
+                type: "traffic_light_updated",
+                trafficLight: snapshot,
+              }),
+            }),
+          );
+        });
         await donePromise;
       }
     } finally {
@@ -2072,6 +2135,10 @@ app.get("/api/rooms/turn-events", (c) => {
       unsubRoomDeleted = null;
       unsubRoomMessagesUpdated?.();
       unsubRoomMessagesUpdated = null;
+      unsubAuthEvents?.();
+      unsubAuthEvents = null;
+      unsubTrafficLight?.();
+      unsubTrafficLight = null;
       if (reqSignal) {
         reqSignal.removeEventListener("abort", closeSubscriber);
       }
@@ -3919,9 +3986,29 @@ app.post("/api/config/context", async (c) => {
 
 // ==================== Standardized Harness Authorization (Layer 2B) ====================
 
+function buildManagersGovernanceSnapshot() {
+  return kernel
+    .listRooms()
+    .filter((r) => isManagerRoom(r))
+    .map((r) => {
+      const p = r.personas.find((x) => x.id === r.primaryPersonaId) || r.personas[0];
+      const orchestrate = r.authState?.capabilities?.orchestrate === "ask" ? "ask" : "allow";
+      return {
+        roomId: r.id,
+        name: p?.name || r.name,
+        role: p?.role || "",
+        avatar: p?.avatar,
+        orchestrate: orchestrate as "allow" | "ask",
+        dispatchesToday: countDispatchesToday(kernel, r.id),
+        dailyOverrideActive: hasDispatchDailyOverrideToday(kernel, r.id),
+      };
+    });
+}
+
 app.get("/api/auth/policy", (c) => {
   return c.json({
     policy: engine.authManager.getPolicy(),
+    managers: buildManagersGovernanceSnapshot(),
     pending: engine.authManager.listPending(),
     audit: engine.authManager.getAuditLog(30),
     platform: process.platform,
@@ -3937,6 +4024,7 @@ app.put("/api/auth/policy", async (c) => {
     : engine.authManager.updatePolicy(body);
   return c.json({
     policy,
+    managers: buildManagersGovernanceSnapshot(),
     pending: engine.authManager.listPending(),
     audit: engine.authManager.getAuditLog(30),
   });

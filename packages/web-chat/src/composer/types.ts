@@ -38,6 +38,7 @@ export interface ComposerTriggerPlugin {
   readonly id: string;
   readonly trigger: string;
   readonly headerText: string;
+  readonly headerTextEn?: string;
   readonly multiSelect?: boolean;
   readonly emptyText: (query: string) => string;
   match(beforeCaret: string, caretIndex: number): ComposerTriggerMatch | null;

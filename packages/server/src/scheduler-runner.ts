@@ -1,16 +1,25 @@
 import fs from "node:fs";
-import type { ChatSopEngine } from "@chat-sop/harness-pi";
+import {
+  recordDispatchReceipt,
+  resourceGate as defaultResourceGate,
+  type ChatSopEngine,
+  type ResourceTrafficLightGate,
+  type TrafficLightSnapshot,
+} from "@chat-sop/harness-pi";
 import type {
   ScheduledTask,
   ScheduledTaskMode,
   ScheduledTaskPurpose,
   ScheduledTaskSelfCheckMeta,
   SopKernel,
+  VirtualRoom,
 } from "@chat-sop/sop-kernel";
 import type { ActiveTurnHub } from "./active-turns.js";
 
 const MAX_TIMER_SLEEP_MS = 30_000;
 const BUSY_ROOM_RETRY_MS = 5_000;
+const RESOURCE_MONITOR_INTERVAL_MS = 3_000;
+const RESOURCE_WAIT_ROLLOVER_MS = 90_000;
 
 export interface SchedulerTriggeredEvent {
   type: "scheduler_triggered";
@@ -124,7 +133,11 @@ export function probeSelfCheckTarget(
   };
 }
 
-export function buildScheduledExecuteTriggerText(task: ScheduledTask, nowMs = Date.now()): string {
+export function buildScheduledExecuteTriggerText(
+  task: ScheduledTask,
+  nowMs = Date.now(),
+  earlyWakeReason?: string,
+): string {
   if (task.purpose !== "self_check") {
     return `[定时执行 · ${task.title}]\n${task.prompt}`;
   }
@@ -135,16 +148,21 @@ export function buildScheduledExecuteTriggerText(task: ScheduledTask, nowMs = Da
   const anchors: string[] = [];
   if (meta?.pid) anchors.push(`PID=${meta.pid}`);
   if (meta?.logPath) anchors.push(`日志=${meta.logPath}`);
+  if (meta?.waitForResource) anchors.push(`算力排队=${meta.waitForResource}`);
   if (meta?.jobStartedAt) anchors.push(`发起=${meta.jobStartedAt}`);
   if (meta?.estimatedSeconds) anchors.push(`上轮预估剩余=${meta.estimatedSeconds}s`);
   const anchorLine = anchors.length > 0 ? `\n后台锚点：${anchors.join(" | ")}` : "";
+  const earlyLine = earlyWakeReason ? `\n⚡ 提前唤醒原因：${earlyWakeReason}` : "";
   const probe = probeSelfCheckTarget(meta, nowMs);
   const probeLine = probe ? `\n${probe.summaryLine}` : "";
-  const guidance =
-    attempt < maxAttempts
+  const guidance = meta?.waitForResource
+    ? attempt < maxAttempts
+      ? `如槽位已空闲，请立即启动原定重任务（长任务用 \`$TEDCUB_DETACH_SCRIPT\` 脱离启动并改用带 \`pid\`/\`logPath\` 的 \`self_check\` 跟踪）；若仍被其他任务占用，请调用 \`tedcub_schedule(purpose="self_check", waitForResource="${meta.waitForResource}", attempt=${nextAttempt}, maxAttempts=${maxAttempts}, delaySeconds=120)\` 继续排队后结束本轮。`
+      : `已达第 ${attempt}/${maxAttempts} 次自动复查上限：请检查当前宿主机算力与任务状态后停止自动排队，向用户汇报现状。`
+    : attempt < maxAttempts
       ? `请用单次命令检查进程与日志（如 \`ps -p <pid>\` + \`tail -n 40 <logPath>\` 及 \`__TEDCUB_EXIT:\` 标记）：若已完成或报错请直接向用户汇报结果/产物路径并结束（不要再设复查）；若仍在正常推进，请根据当前日志进度重算剩余秒数 ETA，调用 \`tedcub_schedule\`（\`purpose="self_check"\`, \`attempt=${nextAttempt}\`, \`maxAttempts=${maxAttempts}\`, \`delaySeconds=clamp(ETA*0.65, 60, 600)\`, 沿用 \`pid\`/\`logPath\`）后简洁告知当前进度并结束本轮。`
       : `已达第 ${attempt}/${maxAttempts} 次自动复查上限：请检查一次当前进程与日志尾部后停止自动续约，直接向用户汇报最新进展与日志路径并询问是否继续等待。`;
-  return `[后台任务自动复查 #${attempt}/${maxAttempts} · ${task.title}]\n${task.prompt}${anchorLine}${probeLine}\n${guidance}`;
+  return `[后台任务自动复查 #${attempt}/${maxAttempts} · ${task.title}]\n${task.prompt}${anchorLine}${earlyLine}${probeLine}\n${guidance}`;
 }
 
 function extractPreview(text?: string, maxLen = 140): string {
@@ -155,12 +173,17 @@ function extractPreview(text?: string, maxLen = 140): string {
 
 export class SchedulerRunner {
   private timer: NodeJS.Timeout | null = null;
+  private monitorTimer: NodeJS.Timeout | null = null;
   private started = false;
   private disposed = false;
+  private lastTrafficFingerprint = "";
+  private inGateCallback = false;
   private readonly inFlightTaskIds = new Set<string>();
   private readonly triggerListeners = new Set<(ev: SchedulerTriggeredEvent) => void>();
   private readonly unsubKernel: () => void;
   private readonly unsubTurns: () => void;
+  private readonly unsubResourceGate: () => void;
+  private readonly resourceGate: ResourceTrafficLightGate;
 
   subscribeTriggered(listener: (ev: SchedulerTriggeredEvent) => void): () => void {
     this.triggerListeners.add(listener);
@@ -184,8 +207,11 @@ export class SchedulerRunner {
       kernel: SopKernel;
       engine: ChatSopEngine;
       activeTurnHub: ActiveTurnHub;
+      resourceGate?: ResourceTrafficLightGate;
+      onRoomMessagesChanged?: (roomId: string, room?: VirtualRoom) => void;
     },
   ) {
+    this.resourceGate = deps.resourceGate || defaultResourceGate;
     this.unsubKernel = this.deps.kernel.onScheduledTasksChanged(() => {
       if (this.started && !this.disposed) {
         this.armNextTick(100);
@@ -194,6 +220,17 @@ export class SchedulerRunner {
     this.unsubTurns = this.deps.activeTurnHub.subscribeGlobalStatus((ev) => {
       if (this.started && !this.disposed && ev.status !== "running") {
         this.armNextTick(150);
+        this.checkResourceAndDetachedWakeups();
+      }
+    });
+    this.unsubResourceGate = this.resourceGate.subscribe((snap) => {
+      if (this.started && !this.disposed && !this.inGateCallback) {
+        this.inGateCallback = true;
+        try {
+          this.checkResourceAndDetachedWakeups(snap, false);
+        } finally {
+          this.inGateCallback = false;
+        }
       }
     });
   }
@@ -203,6 +240,7 @@ export class SchedulerRunner {
     this.started = true;
     this.deps.kernel.purgeCompletedScheduledTasks();
     this.armNextTick(500);
+    this.startResourceMonitor();
   }
 
   stop(): void {
@@ -212,8 +250,94 @@ export class SchedulerRunner {
       clearTimeout(this.timer);
       this.timer = null;
     }
+    if (this.monitorTimer) {
+      clearInterval(this.monitorTimer);
+      this.monitorTimer = null;
+    }
     this.unsubKernel();
     this.unsubTurns();
+    this.unsubResourceGate();
+  }
+
+  private startResourceMonitor(): void {
+    if (this.monitorTimer || this.disposed) return;
+    this.monitorTimer = setInterval(() => {
+      if (!this.started || this.disposed) return;
+      this.checkResourceAndDetachedWakeups(undefined, true);
+    }, RESOURCE_MONITOR_INTERVAL_MS);
+    this.monitorTimer.unref?.();
+  }
+
+  private fingerprintSnapshot(snap: TrafficLightSnapshot): string {
+    const holders = snap.holders
+      .map((h) => `${h.id}:${h.roomId}:${h.pid ?? ""}:${h.kind}`)
+      .join(",");
+    const waiters = (snap.waiters || [])
+      .map((w) => `${w.kind}:${w.roomId}`)
+      .join(",");
+    return `${snap.light}|${snap.heavyUsed}/${snap.heavyLimit}|${snap.scanUsed}/${snap.scanLimit}|${snap.queueLength}|${holders}|${waiters}`;
+  }
+
+  checkResourceAndDetachedWakeups(
+    explicitSnap?: TrafficLightSnapshot,
+    emitOnDiff = true,
+  ): void {
+    if (!this.started || this.disposed) return;
+    const snap = explicitSnap ?? this.resourceGate.getSnapshot();
+    const fp = this.fingerprintSnapshot(snap);
+    if (fp !== this.lastTrafficFingerprint) {
+      this.lastTrafficFingerprint = fp;
+      if (emitOnDiff && !this.inGateCallback) {
+        this.inGateCallback = true;
+        try {
+          this.resourceGate.emitSnapshot(snap);
+        } finally {
+          this.inGateCallback = false;
+        }
+      }
+    }
+
+    const activeTasks = this.deps.kernel.listScheduledTasks({ status: "active" });
+    if (activeTasks.length === 0) return;
+    const now = Date.now();
+
+    // 1. Early wakeup when a detached OS job monitored by self_check(pid) has exited.
+    for (const task of activeTasks) {
+      if (task.purpose !== "self_check" || !task.selfCheckMeta?.pid) continue;
+      if (this.inFlightTaskIds.has(task.id)) continue;
+      if (this.deps.activeTurnHub.getRunningRun(task.roomId)) continue;
+      const room = this.deps.kernel.getRoom(task.roomId);
+      if (!room || room.deletedAt) continue;
+      const probe = probeSelfCheckTarget(task.selfCheckMeta, now);
+      if (probe && (probe.exitCode !== null || probe.pidAlive === false)) {
+        void this.executeTask(task, {
+          isManualRun: false,
+          earlyWakeReason: `后台进程 PID ${task.selfCheckMeta.pid} 已退出，立即提前唤醒验收日志与产物`,
+        });
+      }
+    }
+
+    // 2. FIFO instant wakeup when a queued compute slot (`waitForResource`) becomes free.
+    for (const kind of ["heavy", "scan"] as const) {
+      if (!this.resourceGate.canAcquireNow(kind, snap)) continue;
+      const candidates = activeTasks
+        .filter(
+          (t) =>
+            t.purpose === "self_check" &&
+            t.selfCheckMeta?.waitForResource === kind &&
+            !this.inFlightTaskIds.has(t.id) &&
+            !this.deps.activeTurnHub.getRunningRun(t.roomId),
+        )
+        .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+      const next = candidates[0];
+      if (!next) continue;
+      const room = this.deps.kernel.getRoom(next.roomId);
+      if (!room || room.deletedAt) continue;
+      void this.executeTask(next, {
+        isManualRun: false,
+        earlyWakeReason: `宿主机算力红绿灯已转为绿灯（${kind === "heavy" ? "重算力" : "检索"}槽位空闲），已秒级提前唤醒你继续执行`,
+      });
+    }
   }
 
   nudge(): void {
@@ -280,6 +404,23 @@ export class SchedulerRunner {
         continue;
       }
 
+      const waitKind = task.selfCheckMeta?.waitForResource;
+      if (waitKind && !this.resourceGate.canAcquireNow(waitKind)) {
+        const attempt = task.selfCheckMeta?.attempt ?? 1;
+        const maxAttempts = task.selfCheckMeta?.maxAttempts ?? 24;
+        if (attempt < maxAttempts) {
+          // 0-Token rollover while slot is still occupied — avoid burning LLM turns in queue.
+          this.deps.kernel.updateScheduledTask(task.id, {
+            runAt: new Date(now + RESOURCE_WAIT_ROLLOVER_MS).toISOString(),
+            selfCheckMeta: {
+              ...task.selfCheckMeta,
+              attempt: attempt + 1,
+            },
+          });
+          continue;
+        }
+      }
+
       void this.executeTask(task, { isManualRun: false });
     }
 
@@ -317,7 +458,7 @@ export class SchedulerRunner {
 
   private async executeTask(
     task: ScheduledTask,
-    options: { isManualRun: boolean },
+    options: { isManualRun: boolean; earlyWakeReason?: string },
   ): Promise<void> {
     if (this.disposed || this.inFlightTaskIds.has(task.id)) return;
     this.inFlightTaskIds.add(task.id);
@@ -382,7 +523,7 @@ export class SchedulerRunner {
       return;
     }
 
-    const triggerText = buildScheduledExecuteTriggerText(task);
+    const triggerText = buildScheduledExecuteTriggerText(task, Date.now(), options.earlyWakeReason);
     const activeModel = this.deps.engine.getActiveModelInfo().model;
     const run = this.deps.activeTurnHub.createRun(task.roomId, triggerText, undefined, activeModel, {
       source: "schedule",
@@ -421,6 +562,13 @@ export class SchedulerRunner {
         personaAvatar: result.assistantMessage?.personaAvatar || task.personaAvatar,
         triggeredAt: new Date().toISOString(),
       });
+      if (task.purpose === "self_check") {
+        this.maybeSettlePendingDispatchReport(
+          task.roomId,
+          true,
+          result.assistantMessage?.content || preview,
+        );
+      }
     } catch (err) {
       const message = (err as Error).message || String(err);
       this.deps.activeTurnHub.failRun(run, message);
@@ -430,12 +578,43 @@ export class SchedulerRunner {
         executedAtMs: Date.now(),
         isManualRun: options.isManualRun,
       });
+      if (task.purpose === "self_check") {
+        this.maybeSettlePendingDispatchReport(task.roomId, false, message);
+      }
     } finally {
       this.deps.activeTurnHub.markRunSettled(run);
       this.inFlightTaskIds.delete(task.id);
       if (this.started && !this.disposed) {
         this.armNextTick();
       }
+    }
+  }
+
+  private maybeSettlePendingDispatchReport(roomId: string, ok: boolean, summaryText: string): void {
+    try {
+      const room = this.deps.kernel.getRoom(roomId);
+      const pending = room?.pendingDispatchReport;
+      if (!pending) return;
+      const stillChecking = this.deps.kernel
+        .listScheduledTasks({ roomId, status: "active" })
+        .some((t) => t.purpose === "self_check");
+      if (stillChecking) return;
+
+      const dispatchAtMs = Date.parse(pending.dispatchAt);
+      recordDispatchReceipt(this.deps.kernel, {
+        workerRoomId: roomId,
+        fallbackSupervisorRoomId: pending.requestedByRoomId,
+        dispatchAtMs: Number.isFinite(dispatchAtMs) ? dispatchAtMs : undefined,
+        ok,
+        preview: summaryText,
+        phaseLabel: "self_check_done",
+        host: this.deps.onRoomMessagesChanged
+          ? { afterRoomMessagesChanged: this.deps.onRoomMessagesChanged }
+          : undefined,
+      });
+      this.deps.kernel.updateRoom(roomId, { pendingDispatchReport: null });
+    } catch {
+      // Non-fatal receipt bookkeeping must never disrupt scheduler loop
     }
   }
 }

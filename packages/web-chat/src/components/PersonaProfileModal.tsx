@@ -9,7 +9,12 @@ import {
 import { isEphemeralSquadPersona } from "../plugins/squad-board";
 import { useAppPreferences } from "../preferences";
 import { PersonaAvatar, PixelAvatarEditor } from "./PersonaAvatar";
-import { MANAGER_PRIVILEGE_LINE, useIsManagerName } from "../utils/manager-registry";
+import {
+  MANAGER_PRIVILEGE_LINE,
+  requestOpenRoom,
+  useIsManagerName,
+  useSupervisorForPersona,
+} from "../utils/manager-registry";
 
 function cleanBio(persona: Persona): string {
   const raw = (persona.bio || "").trim();
@@ -50,6 +55,7 @@ export function PersonaProfileModal({
   const [avatar, setAvatar] = useState("");
   const [bio, setBio] = useState("");
   const isManagerPersona = useIsManagerName(persona?.name);
+  const supervisor = useSupervisorForPersona(persona?.id);
   const [saving, setSaving] = useState(false);
   const [togglingContacts, setTogglingContacts] = useState(false);
   const [inlineNotice, setInlineNotice] = useState<string | null>(null);
@@ -154,6 +160,23 @@ export function PersonaProfileModal({
                   {(!persona.name.includes(displayRole(persona)) || isUnknown) && (
                     <div className="mt-0.5 truncate text-xs text-slate-500">
                       {displayRole(persona)}
+                    </div>
+                  )}
+                  {!isManagerPersona && supervisor && (
+                    <div className="mt-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          requestOpenRoom(supervisor.roomId);
+                          onOpenChange(false);
+                        }}
+                        title={isEn ? "Open supervisor chat" : "点击打开该主管对话"}
+                        className="inline-flex max-w-full items-center rounded-md bg-rose-50 px-2 py-0.5 text-[10.5px] font-medium text-rose-700 ring-1 ring-rose-200/80 transition hover:bg-rose-100"
+                      >
+                        <span className="truncate">
+                          {isEn ? `Supervisor · ${supervisor.name}` : `主管 · ${supervisor.name}`}
+                        </span>
+                      </button>
                     </div>
                   )}
                 </div>

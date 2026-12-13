@@ -3648,11 +3648,19 @@ export class ChatSopEngine {
           locale: turnLocale,
           disabledPluginIds: options?.disabledContextPlugins,
         });
+    const handoffContrib = turnContextExtras.contributions.find(
+      (c) => c.pluginId === "supervisor-handoff" && typeof c.meta?.handoffAt === "string",
+    );
+    const deliveredHandoffAt =
+      typeof handoffContrib?.meta?.handoffAt === "string" ? handoffContrib.meta.handoffAt : null;
+
     if (options?.origin === "user") {
-      // Deferred to the turn's `finally`: later in-turn saves hold stale room snapshots and would clobber a grant written now.
+      // Grant immediately so tools called within THIS same turn can read the newly `@`-mentioned room,
+      // and keep an idempotent re-flush in `finally` in case any in-turn room mutation touched authState.
       const mentionRoom = context.room;
       const mentionParent = context.parentGroup ?? null;
       const mentionContribs = turnContextExtras.contributions;
+      this.grantMentionReadAccess(roomId, mentionRoom, mentionParent, mentionContribs);
       this.pendingMentionGrants.set(roomId, () =>
         this.grantMentionReadAccess(roomId, mentionRoom, mentionParent, mentionContribs),
       );
@@ -6203,11 +6211,23 @@ export class ChatSopEngine {
       `[trace ${trace.traceId}] mode=${trace.engineMode} sop=${sopActivation.mode} status=${trace.status} model=${trace.model} pre=${preTurnMs}ms ttft=${ttftMs ?? "-"}ms llm=${llmTotalMs}ms total=${totalMs}ms steps=${finalSteps.length}${toolErrEvents.length > 0 ? ` toolErrs=${toolErrEvents.length}` : ""}`,
     );
 
+    if (deliveredHandoffAt && !runError) {
+      try {
+        const current = this.kernel.getRoom(roomId);
+        if (current?.pendingHandoffNotice?.at === deliveredHandoffAt) {
+          this.kernel.updateRoom(roomId, { pendingHandoffNotice: null });
+        }
+      } catch {
+        // ignore non-fatal handoff notice cleanup failure
+      }
+    }
+
+    const latestRoomSnapshot = this.kernel.getRoom(roomId) || room;
     const result: SendMessageResult = {
       userMessage,
       assistantMessage,
       rollover,
-      room,
+      room: latestRoomSnapshot,
       toolAudit,
       steps: finalSteps,
       plan: finalPlan,

@@ -1,9 +1,12 @@
 export { SchedulerTab } from "./SchedulerTab";
 export {
+  computeRoomResourceActivityByRoom,
   computeScheduleIndicator,
   computeWaitingScheduleByRoom,
   formatCountdownCapsule,
+  formatElapsedStopwatch,
   isProgrammaticWaitTask,
+  type RoomResourceActivity,
   type RoomWaitingScheduleSummary,
   type ScheduleIndicatorState,
 } from "./scheduleDisplay";

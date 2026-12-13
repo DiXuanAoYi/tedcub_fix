@@ -48,7 +48,9 @@
 | **SOP.md 原生内核 & 沉浸阅读体验** | 原生内嵌 **[SOP.md](https://github.com/hooosberg/SOP.md)**（`sop-md`），搭配全宽对称正文、Markdown 内嵌图片与窄栏高清视频预览、内置零隐私 `app-screenshot-studio` 截屏技能及本机 SQLite 存档与回收站恢复。 |
 
 <details>
-<summary><strong>近期重要版本演进（v0.1.1 – v0.1.25）</strong></summary>
+<summary><strong>近期重要版本演进（v0.1.1 – v0.1.26）</strong></summary>
+
+- **v0.1.26 — 独立「权限管理」治理面板、算力排队秒级唤醒、主管零阻塞交接与 `@` 浮层崩溃根治**：新增独立「设置 → 权限管理」三段式治理面板（`PermissionsSettingsPanel.tsx`，收口新建默认权限、主管每日 30 单软免审及批准后当日免审、默认调度模式、主管新建员工默认权限与在任主管一览），并通过 `/api/rooms/turn-events` 全局 SSE 持久同步异步审批卡（`BUG-20261213-16` / `FEAT-20261213-02`）；升级算力排队空闲即刻 FIFO 秒级唤醒（`waitForResource`）、侧栏与气泡「后台运行 / 算力排队」双态实时码表胶囊及用户 `@` 当轮立即可读授权（`FEAT-20261213-03`）；落地轻量「最后派单指针」与零阻塞 `action="handoff"` 动态改投在途及 `self_check` 终审回执（`supervisor-handoff-plugin.ts`）和员工极简主管标签（`FEAT-20261213-04`）；从根源消除 `@` 搭档浮层 `React Error #185` 死循环黑屏（`BUG-20261214-01`：稳定模块级空数组常量、原始值布局依赖、根节点 `AppErrorBoundary` 兜底与 `overflow: clip`），并将 `@` 浮层提示精简收口为顶部单行（`FEAT-20261214-01`）。
 
 - **v0.1.25 — 新建角色构建期置顶防回弹与侧边栏置顶折叠上限调优**：修复草稿新建搭档首轮 `<persona_init>` 名字/头像生成期间点击置顶会被开轮旧快照帧（`speaker_resolved` / `turn_status` / `aborted`）回弹覆盖的竞态（`BUG-20261213-15`）：后端 `ActiveTurnHub` 新增按 `updatedAt` 协调的 `pickNewerRoomSnapshot` 与 `syncRoom` 实时同步，`engine.ts` 推帧前实时回查 `kernel.getRoom`；前端 `room-status.ts` 新增 `mergeFreshRoomSnapshot` / `mergeFreshRoomList` 结合 `App.tsx` 序列化乐观置顶保护全面收敛 `setRooms`；同步将侧边栏置顶区默认折叠上限 `PINNED_COLLAPSED_LIMIT` 由 `2` 调优至 `5` 并补齐双语提示与前后端回归用例。
 

@@ -29,6 +29,8 @@ import {
 } from "../api";
 import {
   formatCountdownCapsule,
+  formatElapsedStopwatch,
+  type RoomResourceActivity,
   type RoomWaitingScheduleSummary,
   useCountdownNowMs,
 } from "../plugins/scheduler";
@@ -53,6 +55,7 @@ interface SidebarProps {
   typingRoomIds?: string[];
   roomStatusMap?: Record<string, RoomActivityStatus>;
   waitingScheduleByRoom?: Record<string, RoomWaitingScheduleSummary>;
+  roomResourceActivityByRoom?: Record<string, RoomResourceActivity>;
   activeTurnStartedAtByRoom?: Record<string, number>;
   draftMode: boolean;
   health: HealthInfo | null;
@@ -256,6 +259,56 @@ const SidebarRoomItem = React.memo(function SidebarRoomItem({
               aria-hidden="true"
             />
           </div>
+        ) : activityStatus === "background_running" ? (
+          <div
+            title={waitingTitle || undefined}
+            className="flex min-w-0 items-center justify-between gap-1.5 text-[11.5px] font-medium text-teal-600"
+            aria-label={
+              waitingCountdown
+                ? `${t("sidebar.statusBackgroundRunning")} ${waitingCountdown}`
+                : t("sidebar.statusBackgroundRunning")
+            }
+          >
+            <span className="inline-flex min-w-0 items-center gap-1.5">
+              <span className="truncate">{t("sidebar.statusBackgroundRunning")}</span>
+              <span
+                className="sidebar-status-dot-pulse h-1.5 w-1.5 shrink-0 rounded-full bg-teal-500 shadow-[0_0_0_2px_rgba(20,184,166,0.2)]"
+                aria-hidden="true"
+              />
+            </span>
+            {waitingCountdown && (
+              <span className="inline-flex shrink-0 items-center rounded-full bg-teal-50 px-1.5 py-[1px] font-mono text-[10px] font-semibold leading-tight tabular-nums text-teal-700 ring-1 ring-teal-200/80">
+                {waitingCountdown}
+              </span>
+            )}
+          </div>
+        ) : activityStatus === "resource_queued" ? (
+          <div
+            title={waitingTitle || undefined}
+            className="flex min-w-0 items-center justify-between gap-1.5 text-[11.5px] font-medium text-amber-600"
+            aria-label={
+              waitingCountdown
+                ? `${t("sidebar.statusResourceQueued")} ${waitingCountdown}`
+                : t("sidebar.statusResourceQueued")
+            }
+          >
+            <span className="inline-flex min-w-0 items-center">
+              <span className="truncate">{t("sidebar.statusResourceQueued")}</span>
+              <span
+                className="sidebar-typing-dots ml-[3px] inline-flex shrink-0 items-center gap-[2.5px] pt-[1px]"
+                aria-hidden="true"
+              >
+                <span />
+                <span />
+                <span />
+              </span>
+            </span>
+            {waitingCountdown && (
+              <span className="inline-flex shrink-0 items-center rounded-full bg-amber-50 px-1.5 py-[1px] font-mono text-[10px] font-semibold leading-tight tabular-nums text-amber-700 ring-1 ring-amber-200/80">
+                {waitingCountdown}
+              </span>
+            )}
+          </div>
         ) : activityStatus === "waiting_schedule" ? (
           <div
             title={waitingTitle || undefined}
@@ -361,6 +414,7 @@ export const Sidebar = React.memo(function Sidebar({
   typingRoomIds = [],
   roomStatusMap,
   waitingScheduleByRoom,
+  roomResourceActivityByRoom,
   activeTurnStartedAtByRoom,
   draftMode,
   health,
@@ -398,7 +452,8 @@ export const Sidebar = React.memo(function Sidebar({
   const pendingRevealRoomIdRef = useRef<string | null>(null);
   const typingRoomSet = useMemo(() => new Set(typingRoomIds), [typingRoomIds]);
   const hasWaitingSchedules = Boolean(
-    waitingScheduleByRoom && Object.keys(waitingScheduleByRoom).length > 0,
+    (waitingScheduleByRoom && Object.keys(waitingScheduleByRoom).length > 0) ||
+      (roomResourceActivityByRoom && Object.keys(roomResourceActivityByRoom).length > 0),
   );
   const countdownNowMs = useCountdownNowMs(hasWaitingSchedules);
 
@@ -610,11 +665,49 @@ export const Sidebar = React.memo(function Sidebar({
   const renderSidebarRoom = (room: VirtualRoom) => {
     const activityStatus: RoomActivityStatus =
       roomStatusMap?.[room.id] ?? (typingRoomSet.has(room.id) ? "typing" : "idle");
+    const resAct = roomResourceActivityByRoom?.[room.id];
     const waitingInfo =
       activityStatus === "waiting_schedule" ? waitingScheduleByRoom?.[room.id] : undefined;
-    const waitingCountdown = waitingInfo
-      ? formatCountdownCapsule(waitingInfo.nextRunAtMs, countdownNowMs, language === "en")
-      : "";
+    let waitingCountdown = "";
+    let waitingTitle = "";
+    if (activityStatus === "background_running" && resAct?.kind === "background_running") {
+      const elapsed =
+        resAct.startedAtMs !== undefined
+          ? formatElapsedStopwatch(resAct.startedAtMs, countdownNowMs)
+          : resAct.nextRunAtMs !== undefined
+            ? formatCountdownCapsule(resAct.nextRunAtMs, countdownNowMs, language === "en")
+            : "";
+      waitingCountdown = elapsed;
+      const checkEta =
+        resAct.nextRunAtMs !== undefined
+          ? formatCountdownCapsule(resAct.nextRunAtMs, countdownNowMs, language === "en")
+          : "";
+      waitingTitle =
+        language === "en"
+          ? `${resAct.title}${resAct.pid ? ` (PID ${resAct.pid})` : ""}${elapsed ? ` · Elapsed ${elapsed}` : ""}${checkEta ? ` · Next check ${checkEta}` : ""}`
+          : `${resAct.title}${resAct.pid ? ` (PID ${resAct.pid})` : ""}${elapsed ? ` · 已运行 ${elapsed}` : ""}${checkEta ? ` · ${checkEta} 后复查` : ""}`;
+    } else if (activityStatus === "resource_queued" && resAct?.kind === "resource_queued") {
+      const posPrefix = resAct.queuePosition ? `#${resAct.queuePosition} ` : "";
+      const timerPart =
+        resAct.nextRunAtMs !== undefined
+          ? formatCountdownCapsule(resAct.nextRunAtMs, countdownNowMs, language === "en")
+          : resAct.startedAtMs !== undefined
+            ? formatElapsedStopwatch(resAct.startedAtMs, countdownNowMs)
+            : "";
+      waitingCountdown = `${posPrefix}${timerPart}`.trim();
+      const blockerText = resAct.blockerNames?.length ? resAct.blockerNames.join("、") : "";
+      waitingTitle =
+        language === "en"
+          ? `Queued #${resAct.queuePosition ?? 1} for ${resAct.resourceKind ?? "compute"} slot${blockerText ? ` (waiting for ${blockerText})` : ""}`
+          : `算力排队 #${resAct.queuePosition ?? 1}${blockerText ? `（等待 ${blockerText} 释放槽位）` : ""} · 空闲即秒醒`;
+    } else if (waitingInfo) {
+      waitingCountdown = formatCountdownCapsule(
+        waitingInfo.nextRunAtMs,
+        countdownNowMs,
+        language === "en",
+      );
+      waitingTitle = waitingInfo.title || "";
+    }
     const activeTs = activeTurnStartedAtByRoom?.[room.id] ?? 0;
     const roomUpdatedMs = Date.parse(room.updatedAt || "") || 0;
     const displayUpdatedAt =
@@ -627,7 +720,7 @@ export const Sidebar = React.memo(function Sidebar({
         active={!draftMode && room.id === activeRoomId}
         activityStatus={activityStatus}
         waitingCountdown={waitingCountdown}
-        waitingTitle={waitingInfo?.title || ""}
+        waitingTitle={waitingTitle}
         multiSelectMode={multiSelectMode}
         selected={selectedRoomIds.has(room.id)}
         onSelect={() => onSelectRoom(room.id)}

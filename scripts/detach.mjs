@@ -51,7 +51,7 @@ function inferCategory(cmdParts) {
   }
   const full = cmdParts.join(" ");
   if (
-    /(?:^|[\\/\s"'])(?:ffmpeg|ffprobe|hyperframes|remotion|xcodebuild|swift\s+build|cargo\s+build|docker\s+build|cmake\s+--build)\b|build-dmg\.sh|build-app\.(?:sh|ps1)|render_part|compose_demo_video|tts_timeline/i.test(
+    /(?:^|[\\/\s"'])(?:ffmpeg|ffprobe|hyperframes|remotion|xcodebuild|swift\s+build|cargo\s+build|docker\s+build|cmake\s+--build)\b|build-dmg\.sh|build-app\.(?:sh|ps1)|render_part|render_(?:master|video|scene|demo|muse)|compose_demo_video|tts_timeline|build_s\d+|assemble_master|prepare_segmented_audio/i.test(
       full,
     )
   ) {

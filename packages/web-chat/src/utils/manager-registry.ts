@@ -31,21 +31,60 @@ export function findDirectRoomForPersona(rooms: VirtualRoom[], personaId: string
   );
 }
 
-// ---- tiny external store: which names currently wear the red ring ----
+export interface SupervisorPointerInfo {
+  roomId: string;
+  name: string;
+}
+
+export function resolveSupervisorForRoom(
+  room: VirtualRoom | null | undefined,
+  rooms: VirtualRoom[],
+): SupervisorPointerInfo | null {
+  if (!room || room.deletedAt || (room.kind || "direct") !== "direct") return null;
+  if (isManagerRoom(room) || !room.supervisorRoomId) return null;
+  const sup = rooms.find((r) => r.id === room.supervisorRoomId);
+  if (!sup || !isManagerRoom(sup)) return null;
+  return {
+    roomId: sup.id,
+    name: primaryPersonaOf(sup)?.name || sup.name,
+  };
+}
+
+// ---- tiny external store: which names currently wear the red ring + supervisor pointers ----
 let managerNames = new Set<string>();
+let supervisorByPersonaId = new Map<string, SupervisorPointerInfo>();
 let version = 0;
 const listeners = new Set<() => void>();
 
 export function syncManagerNames(rooms: VirtualRoom[]): void {
-  const next = new Set<string>();
+  const nextNames = new Set<string>();
   for (const r of rooms) {
     if (!isManagerRoom(r)) continue;
     const p = primaryPersonaOf(r);
-    if (p?.name) next.add(p.name);
-    if (r.name) next.add(r.name);
+    if (p?.name) nextNames.add(p.name);
+    if (r.name) nextNames.add(r.name);
   }
-  if (next.size === managerNames.size && Array.from(next).every((n) => managerNames.has(n))) return;
-  managerNames = next;
+
+  const nextSupervisors = new Map<string, SupervisorPointerInfo>();
+  for (const r of rooms) {
+    const sup = resolveSupervisorForRoom(r, rooms);
+    if (!sup) continue;
+    const pid = primaryPersonaOf(r)?.id;
+    if (pid) nextSupervisors.set(pid, sup);
+  }
+
+  const namesSame =
+    nextNames.size === managerNames.size && Array.from(nextNames).every((n) => managerNames.has(n));
+  const supsSame =
+    nextSupervisors.size === supervisorByPersonaId.size &&
+    Array.from(nextSupervisors.entries()).every(([k, v]) => {
+      const prev = supervisorByPersonaId.get(k);
+      return prev?.roomId === v.roomId && prev?.name === v.name;
+    });
+  if (namesSame && supsSame) return;
+
+  managerNames = nextNames;
+  supervisorByPersonaId = nextSupervisors;
   version += 1;
   for (const fn of Array.from(listeners)) fn();
 }
@@ -58,6 +97,11 @@ function subscribe(fn: () => void): () => void {
 export function useIsManagerName(name?: string): boolean {
   useSyncExternalStore(subscribe, () => version);
   return Boolean(name && managerNames.has(name));
+}
+
+export function useSupervisorForPersona(personaId?: string): SupervisorPointerInfo | null {
+  useSyncExternalStore(subscribe, () => version);
+  return personaId ? supervisorByPersonaId.get(personaId) ?? null : null;
 }
 
 // ---- promote / demote request channel (App owns the confirm dialog + API call) ----

@@ -275,7 +275,7 @@ export interface ChatMessage {
     fromPersonaName?: string;
     reason?: string;
     /** Manager-room bookkeeping lines written by tedcub_workspace (zero-token, never wake an AI). */
-    workspaceEvent?: "dispatch_out" | "dispatch_receipt" | "workspace_result";
+    workspaceEvent?: "dispatch_out" | "dispatch_receipt" | "workspace_result" | "dispatch_daily_override";
     /** Room the event relates to (the worker room for dispatch_out / receipt). */
     targetRoomId?: string;
     targetName?: string;
@@ -385,6 +385,26 @@ export interface RoomAuthState {
   updatedAt: string;
 }
 
+export interface PendingDispatchReport {
+  /** Manager room that originated (or took over) the pending dispatch report. */
+  requestedByRoomId: string;
+  /** ISO timestamp when the dispatch started. */
+  dispatchAt: string;
+  /** Optional dispatch reason for clear receipt context. */
+  reason?: string;
+  /** True once the initial dispatch turn settled while detached self_check work stayed active. */
+  awaitingSelfCheck?: boolean;
+}
+
+export interface PendingSupervisorHandoffNotice {
+  fromRoomId?: string;
+  fromName?: string;
+  toRoomId: string;
+  toName: string;
+  reason?: string;
+  at: string;
+}
+
 export interface VirtualRoom {
   id: string;
   kind?: ChatRoomKind;
@@ -393,6 +413,14 @@ export interface VirtualRoom {
   parentGroupId?: string;
   /** True when the user explicitly opened or chatted in this 1-on-1 room (keeps auto squad sub-rooms out of Sidebar). */
   userInitiatedDirect?: boolean;
+  /** Current direct supervisor room id for an employee room (set on create/dispatch/handoff). */
+  supervisorRoomId?: string;
+  /** ISO timestamp of the latest supervisor assignment or handoff. */
+  supervisorAssignedAt?: string;
+  /** Pending cross-turn dispatch report (persists across detached self_check hops until final settlement). */
+  pendingDispatchReport?: PendingDispatchReport;
+  /** One-shot handoff notice delivered silently on the worker's next turn (zero-blocking even when busy). */
+  pendingHandoffNotice?: PendingSupervisorHandoffNotice;
   pinned?: boolean;
   pinnedAt?: string;
   archived?: boolean;
@@ -825,6 +853,8 @@ export interface ScheduledTaskSelfCheckMeta {
   jobStartedAt?: string;
   /** AI's estimated total remaining seconds when creating this check-in */
   estimatedSeconds?: number;
+  /** Optional host compute slot kind this check-in is waiting for ("heavy" | "scan"). */
+  waitForResource?: "heavy" | "scan";
 }
 
 export interface ScheduledTask {

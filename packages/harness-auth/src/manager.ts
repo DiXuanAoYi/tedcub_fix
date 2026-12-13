@@ -1,7 +1,12 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { createPresetPolicy, evaluatePolicy, normalizeDirPath } from "./policy.js";
+import {
+  createPresetPolicy,
+  evaluatePolicy,
+  normalizeDirPath,
+  normalizeWorkspaceGovernance,
+} from "./policy.js";
 import type {
   ApprovalDecision,
   AuthAuditEntry,
@@ -121,6 +126,7 @@ export class HarnessAuthManager {
           deniedPaths: Array.isArray(parsed.deniedPaths)
             ? parsed.deniedPaths
             : base.deniedPaths,
+          governance: normalizeWorkspaceGovernance(parsed.governance),
         };
       }
     } catch {
@@ -174,12 +180,14 @@ export class HarnessAuthManager {
 
   applyPreset(preset: PermissionProfilePreset): HarnessAuthPolicy {
     const next = createPresetPolicy(preset, this.policy.allowedDirectories);
+    next.governance = normalizeWorkspaceGovernance(this.policy.governance);
     this.policy = next;
     this.savePolicy(next);
     return this.getPolicy();
   }
 
   updatePolicy(patch: Partial<HarnessAuthPolicy>): HarnessAuthPolicy {
+    const prevGovernance = normalizeWorkspaceGovernance(this.policy.governance);
     const base = patch.preset && patch.preset !== this.policy.preset
       ? createPresetPolicy(patch.preset, patch.allowedDirectories ?? this.policy.allowedDirectories)
       : this.policy;
@@ -196,6 +204,7 @@ export class HarnessAuthManager {
         : base.allowedDirectories,
       commandRules: Array.isArray(patch.commandRules) ? patch.commandRules : base.commandRules,
       deniedPaths: Array.isArray(patch.deniedPaths) ? patch.deniedPaths : base.deniedPaths,
+      governance: normalizeWorkspaceGovernance(patch.governance, prevGovernance),
       updatedAt: new Date().toISOString(),
     };
     this.policy = next;

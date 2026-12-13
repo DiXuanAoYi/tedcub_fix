@@ -3,12 +3,14 @@ import test from "node:test";
 import type { ScheduledTask } from "../../api";
 import {
   computeElapsedCalendarDays,
+  computeRoomResourceActivityByRoom,
   computeScheduleIndicator,
   computeWaitingScheduleByRoom,
   filterVisibleScheduledTasks,
   formatCountdownCapsule,
   formatDateTimeFull,
   formatElapsedDayBadge,
+  formatElapsedStopwatch,
   getTaskStatusBadge,
   getTaskUnreadTone,
   isProgrammaticWaitTask,
@@ -416,4 +418,93 @@ test("formatCountdownCapsule formats seconds, hours, days, and due state cleanly
   assert.equal(formatCountdownCapsule(base + 3_905_000, base, false), "1:05:05");
   assert.equal(formatCountdownCapsule(base + (2 * 86_400 + 3 * 3600) * 1000, base, false), "2天3时");
   assert.equal(formatCountdownCapsule(base + (2 * 86_400 + 3 * 3600) * 1000, base, true), "2d 3h");
+});
+
+test("formatElapsedStopwatch and computeRoomResourceActivityByRoom distinguish background jobs vs traffic-light queue", () => {
+  const base = Date.parse("2026-12-13T10:00:00.000Z");
+  assert.equal(formatElapsedStopwatch(base - 138_000, base), "02:18");
+  assert.equal(formatElapsedStopwatch(base - 3_725_000, base), "1:02:05");
+
+  const queuedTaskA = makeTask({
+    id: "q_a",
+    title: "等待渲染槽位 A",
+    mode: "execute",
+    purpose: "self_check",
+    status: "active",
+    roomId: "room_q1",
+    createdAt: "2026-12-13T09:58:00.000Z",
+    nextRunAt: "2026-12-13T10:02:00.000Z",
+    selfCheckMeta: {
+      attempt: 1,
+      maxAttempts: 24,
+      waitForResource: "heavy",
+    },
+  });
+  const queuedTaskB = makeTask({
+    id: "q_b",
+    title: "等待渲染槽位 B",
+    mode: "execute",
+    purpose: "self_check",
+    status: "active",
+    roomId: "room_q2",
+    createdAt: "2026-12-13T09:59:00.000Z",
+    nextRunAt: "2026-12-13T10:02:30.000Z",
+    selfCheckMeta: {
+      attempt: 1,
+      maxAttempts: 24,
+      waitForResource: "heavy",
+    },
+  });
+
+  const waiting = computeWaitingScheduleByRoom([queuedTaskA, queuedTaskB], []);
+  const activity = computeRoomResourceActivityByRoom(
+    waiting,
+    {
+      light: "yellow",
+      reason: "重算力槽位 1/1 已占满",
+      host: {
+        platform: "darwin",
+        arch: "arm64",
+        cpuCores: 8,
+        totalMemGB: 16,
+        freeMemGB: 4,
+        load1m: 2.1,
+        heavySlots: 1,
+        scanSlots: 1,
+      },
+      heavyUsed: 1,
+      heavyLimit: 1,
+      scanUsed: 0,
+      scanLimit: 1,
+      queueLength: 0,
+      holders: [
+        {
+          id: "job_render",
+          source: "detached",
+          kind: "heavy",
+          roomId: "room_renderer",
+          ownerName: "Tedcub · 宣传片制作",
+          label: "assemble_master.py",
+          pid: 98765,
+          startedAt: "2026-12-13T09:57:00.000Z",
+          elapsedMs: 180_000,
+        },
+      ],
+    },
+    [
+      { id: "room_renderer", name: "Tedcub · 宣传片制作", kind: "direct" },
+      { id: "room_q1", name: "齐衡", kind: "direct" },
+      { id: "room_q2", name: "苏砚秋", kind: "direct" },
+    ],
+  );
+
+  // Detached render room lights up as background_running even without a self_check task
+  assert.equal(activity.room_renderer?.kind, "background_running");
+  assert.equal(activity.room_renderer?.pid, 98765);
+  // Queued rooms preserve FIFO queue positions & blocker name
+  assert.equal(activity.room_q1?.kind, "resource_queued");
+  assert.equal(activity.room_q1?.queuePosition, 1);
+  assert.deepEqual(activity.room_q1?.blockerNames, ["Tedcub · 宣传片制作"]);
+  assert.equal(activity.room_q2?.kind, "resource_queued");
+  assert.equal(activity.room_q2?.queuePosition, 2);
 });

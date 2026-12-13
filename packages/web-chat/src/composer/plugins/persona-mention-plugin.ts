@@ -109,7 +109,8 @@ function collectRecentMentionTargets(
 export const personaMentionPlugin: ComposerTriggerPlugin = {
   id: "persona-mention",
   trigger: "@",
-  headerText: "点选 1 人或顺便多选几位搭档（勾选即带上对号）",
+  headerText: "勾选对象 · @可调取其聊天记录",
+  headerTextEn: "Select partners · @ shares their chat history",
   multiSelect: true,
   emptyText: (query) =>
     query

@@ -5,6 +5,7 @@ import {
   Cpu,
   Info,
   Puzzle,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Trash2,
@@ -30,11 +31,13 @@ import { AboutSettingsPanel } from "./AboutSettingsPanel";
 import { ArchiveManagerDialog } from "./ArchiveManagerDialog";
 import { GeneralSettingsPanel } from "./GeneralSettingsPanel";
 import { LlmSettingsDialog } from "./LlmSettingsDialog";
+import { PermissionsSettingsPanel } from "./PermissionsSettingsPanel";
 import { PluginsDialog } from "./PluginsDialog";
 import { SopInspectorDrawer } from "./SopInspectorDrawer";
 
 export type SettingsTabId =
   | "general"
+  | "permissions"
   | "model"
   | "plugins"
   | "archive"
@@ -57,6 +60,13 @@ const SETTINGS_NAV_ITEMS: SettingsNavItem[] = [
     labelKey: "settings.nav.general.label",
     subtitleKey: "settings.nav.general.subtitle",
     icon: SlidersHorizontal,
+    group: "general",
+  },
+  {
+    id: "permissions",
+    labelKey: "settings.nav.permissions.label",
+    subtitleKey: "settings.nav.permissions.subtitle",
+    icon: ShieldCheck,
     group: "general",
   },
   {
@@ -128,6 +138,7 @@ export function SettingsWindow({
   onOpenIosSimulatorTab,
   onSaveLlmAndContext,
   onAuthPolicyUpdated,
+  onRoomUpdated,
   onRestoredFromTrash,
   onAllChatsCleared,
   activeChatCount,
@@ -172,6 +183,7 @@ export function SettingsWindow({
     };
   }) => Promise<void>;
   onAuthPolicyUpdated: () => void;
+  onRoomUpdated?: (room: VirtualRoom) => void;
   onRestoredFromTrash: (
     rooms: VirtualRoom[],
     restoredRoom: VirtualRoom,
@@ -399,10 +411,14 @@ export function SettingsWindow({
 
             {/* Active Setting View */}
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-              {activeTab === "general" && (
-                <GeneralSettingsPanel
+              {activeTab === "general" && <GeneralSettingsPanel />}
+
+              {activeTab === "permissions" && (
+                <PermissionsSettingsPanel
                   health={health}
-                  onDefaultAuthUpdated={onAuthPolicyUpdated}
+                  onPolicyUpdated={onAuthPolicyUpdated}
+                  onRoomUpdated={onRoomUpdated}
+                  onOpenDiagnostics={() => onTabChange("diag")}
                 />
               )}
 

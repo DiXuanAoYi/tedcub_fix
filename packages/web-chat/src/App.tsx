@@ -108,6 +108,7 @@ import {
   type SquadRemoveSpec,
 } from "./plugins/squad-board";
 import {
+  computeRoomResourceActivityByRoom,
   computeScheduleIndicator,
   computeWaitingScheduleByRoom,
   createSchedulerTab,
@@ -337,6 +338,7 @@ export default function App() {
   );
 
   const [health, setHealth] = useState<HealthInfo | null>(null);
+  const [liveTrafficLight, setLiveTrafficLight] = useState<HealthInfo["trafficLight"]>(undefined);
   const [hub, setHub] = useState<SopHubSnapshot | null>(null);
   const [rooms, setRooms] = useState<VirtualRoom[]>([]);
   const [personas, setPersonas] = useState<Persona[]>([]);
@@ -406,6 +408,7 @@ export default function App() {
     loadDismissedPromptIds(),
   );
   const [pendingApprovals, setPendingApprovals] = useState<PendingApprovalRequest[]>([]);
+  const [globalPendingApprovals, setGlobalPendingApprovals] = useState<PendingApprovalRequest[]>([]);
   const [streamingPersona, setStreamingPersona] = useState<Persona | null>(null);
   const [streamingStartedAt, setStreamingStartedAt] = useState<number | null>(null);
   const [draftNotices, setDraftNotices] = useState<string[]>([]);
@@ -1172,6 +1175,7 @@ export default function App() {
       api.listTraces(),
     ]);
     setHealth(h);
+    setLiveTrafficLight(h.trafficLight);
     setHub(hubRes.hub);
     reconcileFreshRoomList(r.rooms);
     setPersonas(r.personas);
@@ -1184,6 +1188,7 @@ export default function App() {
     try {
       const [h, hubRes] = await Promise.all([api.health(), api.getHub()]);
       setHealth(h);
+      setLiveTrafficLight(h.trafficLight);
       setHub(hubRes.hub);
     } catch {
       // ignore transient refresh failure
@@ -1951,6 +1956,27 @@ export default function App() {
           void loadRoomMessages(roomId).catch(() => {});
         }
       },
+      onPendingApprovalsSnapshot: (pending) => {
+        setGlobalPendingApprovals(pending);
+      },
+      onPermissionRequest: (request) => {
+        setGlobalPendingApprovals((prev) => {
+          const idx = prev.findIndex((p) => p.requestId === request.requestId);
+          if (idx >= 0) {
+            const copy = prev.slice();
+            copy[idx] = request;
+            return copy;
+          }
+          return [...prev, request];
+        });
+      },
+      onPermissionResolved: ({ requestId }) => {
+        setGlobalPendingApprovals((prev) => prev.filter((p) => p.requestId !== requestId));
+        setPendingApprovals((prev) => prev.filter((p) => p.requestId !== requestId));
+      },
+      onTrafficLightUpdated: (snapshot) => {
+        setLiveTrafficLight(snapshot);
+      },
       onStatus: (ev) => {
         if (ev.room) {
           const updatedRoom = ev.room;
@@ -2149,6 +2175,7 @@ export default function App() {
           upsertFreshRoom(res.room);
         }
         setPendingApprovals((prev) => prev.filter((p) => p.requestId !== requestId));
+        setGlobalPendingApprovals((prev) => prev.filter((p) => p.requestId !== requestId));
         setLiveSquadFlowsByGroup((prev) => {
           let changed = false;
           const next: Record<string, SquadLiveFlowSnapshot> = {};
@@ -4667,11 +4694,12 @@ export default function App() {
 
   // ==================== WeChat Actions ====================
 
-  // 升职 / 降职（主管 ⇄ 员工）：老板专属手动动作；降职立即生效，升职先确认。
+  // 升职 / 降职（主管 ⇄ 员工）：老板专属手动动作；降职立即生效，升职先确认（套用权限管理中的新晋主管默认调度模式）。
   const applyManagerRank = useCallback(async (room: VirtualRoom, promote: boolean) => {
     try {
+      const defaultManagerMode = health?.auth?.governance?.defaultManagerMode || "allow";
       const res = await api.updateRoomAuth(room.id, {
-        capabilities: { orchestrate: promote ? "allow" : null },
+        capabilities: { orchestrate: promote ? defaultManagerMode : null },
       });
       if (res.room) {
         upsertFreshRoom(res.room);
@@ -4679,7 +4707,7 @@ export default function App() {
     } catch (err) {
       appendSystemNotice(`${promote ? "升职" : "降职"}失败：${(err as Error).message}`);
     }
-  }, []);
+  }, [health?.auth?.governance?.defaultManagerMode]);
 
   useEffect(() => {
     registerManagerToggle((room) => {
@@ -6590,9 +6618,35 @@ export default function App() {
     [uiPlugins.scheduler, scheduledTasks, rooms],
   );
 
+  const effectiveTrafficLight = liveTrafficLight ?? health?.trafficLight ?? null;
+
+  const roomResourceActivityByRoom = useMemo(
+    () => computeRoomResourceActivityByRoom(waitingScheduleByRoom, effectiveTrafficLight, rooms),
+    [waitingScheduleByRoom, effectiveTrafficLight, rooms],
+  );
+
   const waitingScheduleRoomIds = useMemo(
-    () => Object.keys(waitingScheduleByRoom),
-    [waitingScheduleByRoom],
+    () =>
+      Object.entries(roomResourceActivityByRoom)
+        .filter(([, a]) => a.kind === "waiting_schedule")
+        .map(([id]) => id),
+    [roomResourceActivityByRoom],
+  );
+
+  const resourceQueuedRoomIds = useMemo(
+    () =>
+      Object.entries(roomResourceActivityByRoom)
+        .filter(([, a]) => a.kind === "resource_queued")
+        .map(([id]) => id),
+    [roomResourceActivityByRoom],
+  );
+
+  const backgroundJobRoomIds = useMemo(
+    () =>
+      Object.entries(roomResourceActivityByRoom)
+        .filter(([, a]) => a.kind === "background_running")
+        .map(([id]) => id),
+    [roomResourceActivityByRoom],
   );
 
   const roomStatusMap = useMemo(
@@ -6602,12 +6656,16 @@ export default function App() {
         unreadRoomStatuses,
         typingRoomIds,
         waitingScheduleRoomIds,
+        resourceQueuedRoomIds,
+        backgroundJobRoomIds,
       ),
     [
       projectedLiveRoomTurnStatuses,
       unreadRoomStatuses,
       typingRoomIds,
       waitingScheduleRoomIds,
+      resourceQueuedRoomIds,
+      backgroundJobRoomIds,
     ],
   );
 
@@ -6905,7 +6963,7 @@ export default function App() {
         />
       )}
 
-      <div className="tedcub-frosted-base relative flex h-full w-full max-w-full overflow-hidden text-slate-900">
+      <div className="tedcub-frosted-base relative flex h-full w-full max-w-full overflow-clip text-slate-900">
         {/* WeChat-aligned Leftmost Vertical Activity Rail (76px, directly on native Apple frosted baseplate) */}
         <div className="hidden h-full shrink-0 md:flex">
           <ActivityRail
@@ -6964,6 +7022,7 @@ export default function App() {
               typingRoomIds={typingRoomIds}
               roomStatusMap={roomStatusMap}
               waitingScheduleByRoom={waitingScheduleByRoom}
+              roomResourceActivityByRoom={roomResourceActivityByRoom}
               activeTurnStartedAtByRoom={projectedLiveTurnStartedAt}
               draftMode={draftMode}
               health={health}
@@ -6992,7 +7051,7 @@ export default function App() {
         <main className="tedcub-safe-top flex h-full min-w-0 flex-1 p-0 md:py-2 md:pr-2 md:pl-0">
           <div
             ref={unifiedCardRef}
-            className="tedcub-unified-card relative h-full min-w-0 flex-1 overflow-hidden"
+            className="tedcub-unified-card relative h-full min-w-0 flex-1 overflow-clip"
           >
             {activeRail === "token-opt" && (
               <div className="absolute inset-0 z-30 flex flex-col overflow-hidden bg-white">
@@ -7039,6 +7098,7 @@ export default function App() {
                       typingRoomIds={typingRoomIds}
                       roomStatusMap={roomStatusMap}
                       waitingScheduleByRoom={waitingScheduleByRoom}
+                      roomResourceActivityByRoom={roomResourceActivityByRoom}
                       activeTurnStartedAtByRoom={projectedLiveTurnStartedAt}
                       draftMode={draftMode}
                       health={health}
@@ -7072,7 +7132,7 @@ export default function App() {
             <div
               style={centerSlotStyle}
               aria-hidden={isVisualRightExpanded}
-              className={`tedcub-pane-layer tedcub-pane-layer--center flex min-w-0 flex-col overflow-hidden bg-white ${paneAnimClass} ${
+              className={`tedcub-pane-layer tedcub-pane-layer--center flex min-w-0 flex-col overflow-clip bg-white ${paneAnimClass} ${
                 isCenterIdleHidden
                   ? "tedcub-pane-layer--idle-hidden"
                   : isVisualRightExpanded
@@ -7190,17 +7250,27 @@ export default function App() {
                     interactivePrompt={activeInteractivePrompt}
                     onSubmitInteractivePrompt={handleSubmitInteractivePrompt}
                     onDismissInteractivePrompt={handleDismissInteractivePrompt}
-                    pendingApprovals={
-                      activeSquadLiveFlow?.pendingApprovals &&
-                      activeSquadLiveFlow.pendingApprovals.length > 0
-                        ? [
-                            ...pendingApprovals,
-                            ...activeSquadLiveFlow.pendingApprovals.filter(
-                              (sa) => !pendingApprovals.some((pa) => pa.requestId === sa.requestId),
-                            ),
-                          ]
-                        : pendingApprovals
-                    }
+                    pendingApprovals={(() => {
+                      const merged: PendingApprovalRequest[] = [];
+                      const seen = new Set<string>();
+                      const pushUnique = (list?: PendingApprovalRequest[]) => {
+                        if (!list) return;
+                        for (const item of list) {
+                          if (!seen.has(item.requestId)) {
+                            seen.add(item.requestId);
+                            merged.push(item);
+                          }
+                        }
+                      };
+                      pushUnique(pendingApprovals);
+                      pushUnique(
+                        globalPendingApprovals.filter(
+                          (item) => !item.roomId || item.roomId === selectedRoom.id,
+                        ),
+                      );
+                      pushUnique(activeSquadLiveFlow?.pendingApprovals);
+                      return merged;
+                    })()}
                     streamingPersona={
                       activeSquadLiveFlow ? activeSquadLiveFlow.speaker : streamingPersona
                     }
@@ -7227,6 +7297,7 @@ export default function App() {
                     onOpenAuthSettings={() => setShowRoomAuthModal(true)}
                     onTogglePreventSleep={handleTogglePreventSleep}
                     waitingSchedule={waitingScheduleByRoom[selectedRoom.id] ?? null}
+                    roomResourceActivity={roomResourceActivityByRoom[selectedRoom.id] ?? null}
                     onOpenScheduler={uiPlugins.scheduler ? handleOpenScheduler : undefined}
                     onInputChange={handleInputChange}
                     onAttachmentsChange={handleAttachmentsChange}
@@ -7477,6 +7548,7 @@ export default function App() {
         onAuthPolicyUpdated={() => {
           void refreshSopStatus();
         }}
+        onRoomUpdated={upsertFreshRoom}
         onRestoredFromTrash={(updatedRooms, restoredRoom, updatedPersonas) => {
           if ((sending || reviewRunning) && restoredRoom.id !== activeRoomId) {
             detachForegroundTurnToBackground();

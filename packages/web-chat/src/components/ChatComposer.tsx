@@ -189,6 +189,10 @@ const AUTH_PRESET_OPTIONS: Array<{
   },
 ];
 
+const EMPTY_PERSONAS: Persona[] = [];
+const EMPTY_ROOMS: VirtualRoom[] = [];
+const EMPTY_STRING_LIST: string[] = [];
+
 export function ChatComposer({
   value,
   attachments,
@@ -199,16 +203,15 @@ export function ChatComposer({
   placeholder,
   isGroup = false,
   currentRoomId,
-  groupMembers = [],
-  rooms = [],
-  runningRoomIds = [],
+  groupMembers = EMPTY_PERSONAS,
+  rooms = EMPTY_ROOMS,
+  runningRoomIds = EMPTY_STRING_LIST,
   health = null,
   roomPreferredLlm = null,
   roomAuthState = null,
   draftAuthPreset = null,
   pluginRegistry = defaultComposerPluginRegistry,
   enableMentions = true,
-  mentionStatusHint,
   autoFocus = false,
   minRows = 1,
   onChange,
@@ -243,7 +246,6 @@ export function ChatComposer({
   draftAuthPreset?: PermissionProfilePreset | null;
   pluginRegistry?: ComposerPluginRegistry;
   enableMentions?: boolean;
-  mentionStatusHint?: string;
   autoFocus?: boolean;
   minRows?: number;
   onChange: (val: string) => void;
@@ -708,8 +710,11 @@ export function ChatComposer({
     (!disabled || (streaming && allowSendWhileStreaming));
   const hasTopAttachmentsZone = attachments.length > 0 || dragActive;
 
+  const hasActiveTrigger = Boolean(activeTrigger);
+  const activeTriggerPluginId = activeTrigger?.plugin.id ?? null;
+
   useLayoutEffect(() => {
-    if (!activeTrigger) return;
+    if (!hasActiveTrigger) return;
     const updateLayout = () => {
       const root = composerRootRef.current;
       if (!root || typeof window === "undefined") return;
@@ -717,7 +722,7 @@ export function ChatComposer({
       let scrollParent: HTMLElement | null = root.parentElement;
       while (scrollParent) {
         const overflowY = window.getComputedStyle(scrollParent).overflowY;
-        if (overflowY === "auto" || overflowY === "scroll" || overflowY === "hidden") {
+        if (overflowY === "auto" || overflowY === "scroll" || overflowY === "hidden" || overflowY === "clip") {
           break;
         }
         scrollParent = scrollParent.parentElement;
@@ -732,22 +737,22 @@ export function ChatComposer({
       const spaceBelow = Math.floor(bottomBoundary - rect.bottom - 8);
       const cap = Math.min(352, Math.floor(window.innerHeight * 0.52));
 
-      if (spaceAbove < 190 && spaceBelow > spaceAbove + 36) {
-        setMentionPopoverLayout({
-          placement: "below",
-          maxHeightPx: Math.max(140, Math.min(cap, spaceBelow)),
-        });
-      } else {
-        setMentionPopoverLayout({
-          placement: "above",
-          maxHeightPx: Math.max(140, Math.min(cap, spaceAbove)),
-        });
-      }
+      const nextPlacement: "above" | "below" =
+        spaceAbove < 190 && spaceBelow > spaceAbove + 36 ? "below" : "above";
+      const nextMaxHeightPx = Math.max(
+        140,
+        Math.min(cap, nextPlacement === "below" ? spaceBelow : spaceAbove),
+      );
+      setMentionPopoverLayout((prev) =>
+        prev.placement === nextPlacement && prev.maxHeightPx === nextMaxHeightPx
+          ? prev
+          : { placement: nextPlacement, maxHeightPx: nextMaxHeightPx },
+      );
     };
     updateLayout();
     window.addEventListener("resize", updateLayout);
     return () => window.removeEventListener("resize", updateLayout);
-  }, [activeTrigger, value, attachments.length]);
+  }, [hasActiveTrigger, activeTriggerPluginId, value, attachments.length]);
 
   useEffect(() => {
     if (!activeTrigger || suggestions.length === 0) return;
@@ -794,16 +799,12 @@ export function ChatComposer({
             mentionPopoverLayout.placement === "below" ? "top-full mt-2" : "bottom-full mb-2"
           }`}
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-3 py-1.5">
-            <span className="text-[10.5px] font-medium text-slate-500">
-              {activeTrigger.plugin.headerText}
+          <div className="flex items-center border-b border-slate-100 bg-slate-50/70 px-3 py-1.5">
+            <span className="truncate text-[10.5px] font-medium text-slate-500">
+              {!isZh && activeTrigger.plugin.headerTextEn
+                ? activeTrigger.plugin.headerTextEn
+                : activeTrigger.plugin.headerText}
             </span>
-            {mentionStatusHint && (
-              <span className="inline-flex max-w-full items-center gap-1 truncate rounded-full bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600 ring-1 ring-slate-200/80">
-                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
-                <span className="truncate">{mentionStatusHint}</span>
-              </span>
-            )}
           </div>
           {suggestions.length > 0 ? (
             <div ref={mentionListRef} className="min-h-0 flex-1 overflow-y-auto p-1.5">
@@ -883,56 +884,46 @@ export function ChatComposer({
               <span>{activeTrigger.plugin.emptyText(activeTrigger.match.query)}</span>
             </div>
           )}
-          {activeTrigger.plugin.multiSelect && suggestions.length > 0 && (
+          {activeTrigger.plugin.multiSelect && suggestions.length > 0 && selectedMentionMap.size > 0 && (
             <div className="flex items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/75 px-3 py-1.5">
-              {selectedMentionMap.size > 0 ? (
-                <>
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span className="truncate text-[11px] font-medium text-slate-700">
-                      {isZh
-                        ? `已选 ${selectedMentionMap.size} 位${
-                            selectedMentionMap.size === 1 ? "（可继续多选）" : "（本轮一次性接入）"
-                          }`
-                        : `${selectedMentionMap.size} selected`}
-                    </span>
-                    <button
-                      type="button"
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        setSelectedMentionMap(new Map());
-                      }}
-                      className="shrink-0 text-[11px] text-slate-400 transition hover:text-slate-700"
-                    >
-                      {isZh ? "清空" : "Clear"}
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      confirmSelectedMentions();
-                    }}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-medium text-white shadow-2xs transition hover:bg-blue-700"
-                  >
-                    <Check className="h-3 w-3" strokeWidth={2.5} />
-                    <span>
-                      {selectedMentionMap.size === 1
-                        ? isZh
-                          ? `插入 ${Array.from(selectedMentionMap.values())[0].insertText.trim()}`
-                          : `Insert ${Array.from(selectedMentionMap.values())[0].insertText.trim()}`
-                        : isZh
-                          ? `确认插入 (${selectedMentionMap.size})`
-                          : `Insert (${selectedMentionMap.size})`}
-                    </span>
-                  </button>
-                </>
-              ) : (
-                <span className="text-[10.5px] text-slate-400">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="truncate text-[11px] font-medium text-slate-700">
                   {isZh
-                    ? "点击勾选 1 人或多人，按 Enter 插入高亮项（Tab 可勾选）"
-                    : "Click to multi-select, Enter to insert highlighted, Tab to toggle"}
+                    ? `已选 ${selectedMentionMap.size} 位${
+                        selectedMentionMap.size === 1 ? "（可继续多选）" : "（本轮一次性接入）"
+                      }`
+                    : `${selectedMentionMap.size} selected`}
                 </span>
-              )}
+                <button
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    setSelectedMentionMap(new Map());
+                  }}
+                  className="shrink-0 text-[11px] text-slate-400 transition hover:text-slate-700"
+                >
+                  {isZh ? "清空" : "Clear"}
+                </button>
+              </div>
+              <button
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  confirmSelectedMentions();
+                }}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-medium text-white shadow-2xs transition hover:bg-blue-700"
+              >
+                <Check className="h-3 w-3" strokeWidth={2.5} />
+                <span>
+                  {selectedMentionMap.size === 1
+                    ? isZh
+                      ? `插入 ${Array.from(selectedMentionMap.values())[0].insertText.trim()}`
+                      : `Insert ${Array.from(selectedMentionMap.values())[0].insertText.trim()}`
+                    : isZh
+                      ? `确认插入 (${selectedMentionMap.size})`
+                      : `Insert (${selectedMentionMap.size})`}
+                </span>
+              </button>
             </div>
           )}
         </div>

@@ -28,6 +28,10 @@ import {
   sortSidebarRooms,
   type RoomActivityStatus,
 } from "../utils/room-status";
+import {
+  requestOpenRoom,
+  resolveSupervisorForRoom,
+} from "../utils/manager-registry";
 import { PersonaAvatar } from "./PersonaAvatar";
 
 type InfoSubView = "overview" | "pick_member" | "create_persona";
@@ -320,6 +324,8 @@ export function ChatInfoSheet({
       setBusy(false);
     }
   };
+
+  const directSupervisor = !isGroup ? resolveSupervisorForRoom(room, allRooms) : null;
 
   const subHeaderTitle =
     subView === "pick_member"
@@ -666,6 +672,24 @@ export function ChatInfoSheet({
                   </div>
                 )}
               </div>
+              {directSupervisor && (
+                <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-slate-100 pt-2.5">
+                  <span className="shrink-0 text-[11.5px] text-slate-400">
+                    {language === "en" ? "Supervisor" : "当前主管"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      requestOpenRoom(directSupervisor.roomId);
+                      onClose?.();
+                    }}
+                    title={language === "en" ? "Open supervisor chat" : "跳转到该主管对话"}
+                    className="inline-flex max-w-[185px] items-center rounded-md bg-rose-50 px-2 py-0.5 text-[11px] font-medium text-rose-700 ring-1 ring-rose-200/80 transition hover:bg-rose-100"
+                  >
+                    <span className="truncate">{directSupervisor.name}</span>
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* 2. WeChat Avatar Grid (Members + `+` to drill into picker + `-` to remove) */}

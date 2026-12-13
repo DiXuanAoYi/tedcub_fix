@@ -69,14 +69,20 @@ import type {
 import type {
   ApprovalDecision,
   AuthAuditEntry,
+  CreatedEmployeePresetPolicy,
   HarnessAuthPolicy,
+  ManagerDispatchMode,
   PendingApprovalRequest,
   PermissionProfilePreset,
+  WorkspaceGovernanceConfig,
 } from "@chat-sop/harness-auth";
 import type {
   ProviderModulePublicState,
   ProviderPluginDescriptor,
 } from "@chat-sop/provider-plugins";
+import type { TrafficLightSnapshot } from "@chat-sop/harness-pi";
+
+export type { TrafficLightSnapshot };
 
 export {
   ALL_PERSONA_AVATARS,
@@ -468,7 +474,9 @@ export interface HealthInfo {
     approvalPolicy: string;
     allowedDirectoriesCount: number;
     pendingCount: number;
+    governance?: WorkspaceGovernanceConfig;
   };
+  trafficLight?: TrafficLightSnapshot;
   sopCore: UpstreamCoreStatus;
   hub: {
     connected: boolean;
@@ -827,6 +835,10 @@ export interface GlobalTurnEventsHandlers {
   onRoomUpdated?: (room: VirtualRoom) => void;
   onRoomDeleted?: (roomId: string) => void;
   onRoomMessagesUpdated?: (ev: { roomId: string; room?: VirtualRoom }) => void;
+  onPendingApprovalsSnapshot?: (pending: PendingApprovalRequest[]) => void;
+  onPermissionRequest?: (request: PendingApprovalRequest) => void;
+  onPermissionResolved?: (ev: { requestId: string; roomId?: string }) => void;
+  onTrafficLightUpdated?: (snapshot: TrafficLightSnapshot) => void;
 }
 
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
@@ -1637,6 +1649,46 @@ export const api = {
         // Ignore malformed frame
       }
     };
+    const onPendingApprovalsSnapshot = (e: MessageEvent) => {
+      try {
+        const data = JSON.parse(e.data) as { pending?: PendingApprovalRequest[] };
+        if (Array.isArray(data?.pending)) {
+          handlers.onPendingApprovalsSnapshot?.(data.pending);
+        }
+      } catch {
+        // Ignore malformed frame
+      }
+    };
+    const onPermissionRequest = (e: MessageEvent) => {
+      try {
+        const data = JSON.parse(e.data) as { request?: PendingApprovalRequest };
+        if (data?.request?.requestId) {
+          handlers.onPermissionRequest?.(data.request);
+        }
+      } catch {
+        // Ignore malformed frame
+      }
+    };
+    const onPermissionResolved = (e: MessageEvent) => {
+      try {
+        const data = JSON.parse(e.data) as { requestId?: string; roomId?: string };
+        if (data?.requestId) {
+          handlers.onPermissionResolved?.({ requestId: data.requestId, roomId: data.roomId });
+        }
+      } catch {
+        // Ignore malformed frame
+      }
+    };
+    const onTrafficLightUpdated = (e: MessageEvent) => {
+      try {
+        const data = JSON.parse(e.data) as { trafficLight?: TrafficLightSnapshot };
+        if (data?.trafficLight) {
+          handlers.onTrafficLightUpdated?.(data.trafficLight);
+        }
+      } catch {
+        // Ignore malformed frame
+      }
+    };
     es.addEventListener("turn_statuses_snapshot", onSnapshot as EventListener);
     es.addEventListener("turn_status", onTurnStatus as EventListener);
     es.addEventListener("scheduler_updated", onSchedulerUpdated as EventListener);
@@ -1645,6 +1697,10 @@ export const api = {
     es.addEventListener("room_updated", onRoomUpdated as EventListener);
     es.addEventListener("room_deleted", onRoomDeleted as EventListener);
     es.addEventListener("room_messages_updated", onRoomMessagesUpdated as EventListener);
+    es.addEventListener("pending_approvals_snapshot", onPendingApprovalsSnapshot as EventListener);
+    es.addEventListener("permission_request", onPermissionRequest as EventListener);
+    es.addEventListener("permission_resolved", onPermissionResolved as EventListener);
+    es.addEventListener("traffic_light_updated", onTrafficLightUpdated as EventListener);
     return () => {
       es.removeEventListener("turn_statuses_snapshot", onSnapshot as EventListener);
       es.removeEventListener("turn_status", onTurnStatus as EventListener);
@@ -1654,6 +1710,10 @@ export const api = {
       es.removeEventListener("room_updated", onRoomUpdated as EventListener);
       es.removeEventListener("room_deleted", onRoomDeleted as EventListener);
       es.removeEventListener("room_messages_updated", onRoomMessagesUpdated as EventListener);
+      es.removeEventListener("pending_approvals_snapshot", onPendingApprovalsSnapshot as EventListener);
+      es.removeEventListener("permission_request", onPermissionRequest as EventListener);
+      es.removeEventListener("permission_resolved", onPermissionResolved as EventListener);
+      es.removeEventListener("traffic_light_updated", onTrafficLightUpdated as EventListener);
       es.close();
     };
   },
@@ -2091,6 +2151,15 @@ export const api = {
   getAuthPolicy: () =>
     jsonFetch<{
       policy: HarnessAuthPolicy;
+      managers?: Array<{
+        roomId: string;
+        name: string;
+        role: string;
+        avatar?: string;
+        orchestrate: ManagerDispatchMode;
+        dispatchesToday: number;
+        dailyOverrideActive: boolean;
+      }>;
       pending: PendingApprovalRequest[];
       audit: AuthAuditEntry[];
       platform: string;
@@ -2101,6 +2170,15 @@ export const api = {
   ) =>
     jsonFetch<{
       policy: HarnessAuthPolicy;
+      managers?: Array<{
+        roomId: string;
+        name: string;
+        role: string;
+        avatar?: string;
+        orchestrate: ManagerDispatchMode;
+        dispatchesToday: number;
+        dailyOverrideActive: boolean;
+      }>;
       pending: PendingApprovalRequest[];
       audit: AuthAuditEntry[];
     }>("/api/auth/policy", {

@@ -70,6 +70,8 @@ import type {
   PagedDatasetResult,
   PagedRoomMessagesResult,
   PagedTrashResult,
+  PendingDispatchReport,
+  PendingSupervisorHandoffNotice,
   Persona,
   RewindMode,
   RewindPreviewResult,
@@ -2345,6 +2347,10 @@ export class SopKernel {
       squadState?: RoomSquadState | null;
       preferredLlm?: { mode: string; model: string } | null;
       authState?: RoomAuthState | null;
+      supervisorRoomId?: string | null;
+      supervisorAssignedAt?: string | null;
+      pendingDispatchReport?: PendingDispatchReport | null;
+      pendingHandoffNotice?: PendingSupervisorHandoffNotice | null;
     },
   ): VirtualRoom {
     const room = this.requireRoom(roomId);
@@ -2444,6 +2450,28 @@ export class SopKernel {
     }
     if (patch.authState !== undefined) {
       room.authState = patch.authState === null ? undefined : structuredClone(patch.authState);
+    }
+    if (patch.supervisorRoomId !== undefined) {
+      room.supervisorRoomId =
+        patch.supervisorRoomId === null ? undefined : patch.supervisorRoomId.trim() || undefined;
+    }
+    if (patch.supervisorAssignedAt !== undefined) {
+      room.supervisorAssignedAt =
+        patch.supervisorAssignedAt === null
+          ? undefined
+          : patch.supervisorAssignedAt.trim() || undefined;
+    }
+    if (patch.pendingDispatchReport !== undefined) {
+      room.pendingDispatchReport =
+        patch.pendingDispatchReport === null
+          ? undefined
+          : structuredClone(patch.pendingDispatchReport);
+    }
+    if (patch.pendingHandoffNotice !== undefined) {
+      room.pendingHandoffNotice =
+        patch.pendingHandoffNotice === null
+          ? undefined
+          : structuredClone(patch.pendingHandoffNotice);
     }
     room.updatedAt = now;
     this.storage.saveRoom(room);
@@ -4762,12 +4790,12 @@ export class SopKernel {
         : undefined;
     const attempt =
       typeof raw.attempt === "number" && Number.isFinite(raw.attempt) && raw.attempt >= 1
-        ? Math.min(20, Math.round(raw.attempt))
+        ? Math.min(48, Math.round(raw.attempt))
         : 1;
     const maxAttempts =
       typeof raw.maxAttempts === "number" && Number.isFinite(raw.maxAttempts) && raw.maxAttempts >= 1
-        ? Math.min(20, Math.max(attempt, Math.round(raw.maxAttempts)))
-        : 8;
+        ? Math.min(48, Math.max(attempt, Math.round(raw.maxAttempts)))
+        : 24;
     const estimatedSeconds =
       typeof raw.estimatedSeconds === "number" &&
       Number.isFinite(raw.estimatedSeconds) &&
@@ -4778,6 +4806,10 @@ export class SopKernel {
       typeof raw.jobStartedAt === "string" && Number.isFinite(Date.parse(raw.jobStartedAt))
         ? raw.jobStartedAt
         : fallbackNowIso;
+    const waitForResource =
+      raw.waitForResource === "heavy" || raw.waitForResource === "scan"
+        ? raw.waitForResource
+        : undefined;
     return {
       ...(pid !== undefined ? { pid } : {}),
       ...(logPath !== undefined ? { logPath } : {}),
@@ -4785,6 +4817,7 @@ export class SopKernel {
       maxAttempts,
       jobStartedAt,
       ...(estimatedSeconds !== undefined ? { estimatedSeconds } : {}),
+      ...(waitForResource ? { waitForResource } : {}),
     };
   }
 
@@ -4828,11 +4861,15 @@ export class SopKernel {
         const sameLog =
           selfCheckMeta?.logPath !== undefined &&
           prev.selfCheckMeta?.logPath === selfCheckMeta.logPath;
+        const sameResourceWait =
+          selfCheckMeta?.waitForResource !== undefined &&
+          prev.selfCheckMeta?.waitForResource === selfCheckMeta.waitForResource;
         const noAnchorMatch =
           selfCheckMeta?.pid === undefined &&
           selfCheckMeta?.logPath === undefined &&
+          selfCheckMeta?.waitForResource === undefined &&
           prev.title === cleanTitle;
-        if (samePid || sameLog || noAnchorMatch) {
+        if (samePid || sameLog || sameResourceWait || noAnchorMatch) {
           this.storage.deleteScheduledTask(prev.id);
         }
       }

@@ -15,6 +15,19 @@ export type ToolCapability =
 
 export type PermissionProfilePreset = "readonly" | "workspace" | "full-auto";
 
+export type ManagerDispatchMode = "allow" | "ask";
+
+export type CreatedEmployeePresetPolicy = "inherit" | PermissionProfilePreset;
+
+export interface WorkspaceGovernanceConfig {
+  /** Daily auto-approved dispatch budget per manager (0 = disabled; exceeding triggers one-shot daily unlock card). */
+  dispatchDailyBudget: number;
+  /** Default orchestrate mode when promoting a partner to manager ("allow" = auto within budget, "ask" = confirm each). */
+  defaultManagerMode: ManagerDispatchMode;
+  /** Default permission preset for new employees created by a manager via tedcub_workspace.create. */
+  createdEmployeeDefaultPreset: CreatedEmployeePresetPolicy;
+}
+
 export interface CommandRule {
   pattern: string;
   action: PermissionAction;
@@ -30,6 +43,7 @@ export interface HarnessAuthPolicy {
   capabilities: Record<ToolCapability, PermissionAction>;
   commandRules: CommandRule[];
   deniedPaths: string[];
+  governance?: WorkspaceGovernanceConfig;
   updatedAt: string;
 }
 

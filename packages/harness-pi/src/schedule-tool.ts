@@ -29,12 +29,13 @@ export interface TedcubScheduleParams {
   maxAttempts?: number;
   estimatedSeconds?: number;
   jobStartedAt?: string;
+  waitForResource?: string;
 }
 
 function formatTaskLine(task: ScheduledTask): string {
   const modeLabel =
     task.purpose === "self_check"
-      ? `self_check/后台复查 #${task.selfCheckMeta?.attempt ?? 1}/${task.selfCheckMeta?.maxAttempts ?? 24}`
+      ? `self_check/后台复查 #${task.selfCheckMeta?.attempt ?? 1}/${task.selfCheckMeta?.maxAttempts ?? 24}${task.selfCheckMeta?.waitForResource ? ` [wait=${task.selfCheckMeta.waitForResource}]` : ""}`
       : task.mode === "notify"
         ? "notify/提醒"
         : "execute/执行";
@@ -160,6 +161,11 @@ export function executeTedcubScheduleTool(
         ? Math.min(3600, Math.max(15, Math.round(rawDelay)))
         : rawDelay;
 
+    const waitForResource =
+      params.waitForResource === "heavy" || params.waitForResource === "scan"
+        ? params.waitForResource
+        : undefined;
+
     const task = kernel.createScheduledTask({
       title: typeof params.title === "string" ? params.title : undefined,
       mode: resolvedMode,
@@ -181,6 +187,7 @@ export function executeTedcubScheduleTool(
                   ? Math.round(params.estimatedSeconds)
                   : undefined,
               jobStartedAt: typeof params.jobStartedAt === "string" ? params.jobStartedAt : undefined,
+              ...(waitForResource ? { waitForResource } : {}),
             }
           : undefined,
       roomId: targetRoomId,
@@ -204,7 +211,9 @@ export function executeTedcubScheduleTool(
       ok: true,
       text:
         purpose === "self_check"
-          ? `已设置后台任务复查定时（请简洁告知用户后立即结束本轮等待唤醒）：\n${formatTaskLine(task)}`
+          ? waitForResource
+            ? `已登记宿主机算力排队（等待 ${waitForResource} 槽位空闲即刻自动唤醒，兜底复查 ${delaySeconds ?? "-"}s，请简短告知用户正在排队后结束本轮）：\n${formatTaskLine(task)}`
+            : `已设置后台任务复查定时（请简洁告知用户后立即结束本轮等待唤醒）：\n${formatTaskLine(task)}`
           : `已创建定时任务：\n${formatTaskLine(task)}`,
       data: { task },
     };
