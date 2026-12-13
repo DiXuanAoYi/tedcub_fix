@@ -10,8 +10,11 @@ import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
 import {
+  aggregateTokenOptimizationSummary,
   normalizeAppLocale,
+  resolveEffectiveSoftTokenLimit,
   SopKernel,
+  TOKEN_LIMIT_PRESETS,
   type ChatAttachment,
   type TrailSign,
   type VirtualRoom,
@@ -40,8 +43,15 @@ import {
 } from "./inflight-recovery.js";
 import { createWorkspaceHost } from "./workspace-host.js";
 import { SchedulerRunner } from "./scheduler-runner.js";
-import { SleepGuard } from "./sleep-guard.js";
+import { SleepGuard, type GlobalSleepGuardMode } from "./sleep-guard.js";
 import { SquadPipelineRunner } from "./squad-runner.js";
+import {
+  isAllowedLocalOrLanOrigin,
+  isLoopbackRemoteAddress,
+  LAN_SESSION_COOKIE_NAME,
+  LanAccessManager,
+  LanListenerManager,
+} from "./lan-access.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const prototypeRoot = path.resolve(__dirname, "../../..");
@@ -52,8 +62,8 @@ function readAppVersionMeta(): {
   build: string;
   displayVersion: string;
 } {
-  let version = "0.1.21";
-  let build = "029";
+  let version = "0.1.22";
+  let build = "030";
   try {
     const raw = JSON.parse(fs.readFileSync(path.join(prototypeRoot, "package.json"), "utf8")) as {
       version?: string;
@@ -302,10 +312,16 @@ function emitRoomMessagesUpdated(roomId: string, room?: VirtualRoom): void {
   emitListenerSet(roomMessagesUpdateListeners, { roomId, room });
 }
 
+const lanAccess = new LanAccessManager(defaultDataDir);
+
 const sleepGuard = new SleepGuard({
   listRooms: () => kernel.listRooms(),
   listRunningTurnRoomIds: () => activeTurnHub.listRunningRoomIds(),
+  listRunningInteractiveTurnRoomIds: () => activeTurnHub.listRunningInteractiveRoomIds(),
   isSquadGroupRunning: (groupRoomId) => squadRunner.isGroupRunning(groupRoomId),
+  hasRunningScheduledWork: () => activeTurnHub.hasRunningScheduleTurn(),
+  getGlobalMode: () => lanAccess.getEffectiveSleepGuardMode(),
+  getGlobalIdleTimeoutMs: () => lanAccess.getEffectiveSleepGuardIdleMs(),
   autoResetDelayMs: 300,
   onAutoResetRooms: (roomIds) => {
     for (const roomId of roomIds) {
@@ -335,6 +351,9 @@ squadRunner.subscribeRunningState(() => {
 squadRunner.subscribe(() => {
   sleepGuard.sync();
 });
+kernel.onScheduledTasksChanged(() => {
+  sleepGuard.sync();
+});
 const iosSimulatorPlugin = new IosSimulatorPluginManager({ dataDir: defaultDataDir });
 engine.setIosSimulatorPlugin(iosSimulatorPlugin);
 const mcpAuthToken = crypto.randomBytes(20).toString("hex");
@@ -342,11 +361,66 @@ app.use(
   "/api/*",
   cors({
     origin: (origin) =>
-      origin && /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(origin)
+      origin && isAllowedLocalOrLanOrigin(origin, lanAccess.getConfig().enabled)
         ? origin
         : undefined,
+    credentials: true,
   }),
 );
+
+function getRemoteAddressFromContext(c: Context): string {
+  const envObj = c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined;
+  if (!envObj?.incoming) {
+    // Synthetic Hono `app.request(...)` calls without a Node HTTP socket have no `incoming`.
+    return "127.0.0.1";
+  }
+  return envObj.incoming.socket?.remoteAddress || "";
+}
+
+app.use("/api/*", async (c, next) => {
+  const remoteAddr = getRemoteAddressFromContext(c);
+  const isLoopback = isLoopbackRemoteAddress(remoteAddr);
+  const reqPath = c.req.path;
+  if (!isLoopback) {
+    if (!lanAccess.getConfig().enabled) {
+      return c.json({ error: "LAN access is disabled" }, 403);
+    }
+    if (
+      reqPath !== "/api/lan/status" &&
+      reqPath !== "/api/lan/login" &&
+      reqPath !== "/api/lan/logout"
+    ) {
+      if (reqPath === "/api/mcp") {
+        return c.json({ error: "MCP endpoint is localhost-only" }, 403);
+      }
+      const ok = lanAccess.isRequestAuthenticated({
+        cookieHeader: c.req.header("cookie"),
+        authorizationHeader: c.req.header("authorization"),
+        passcodeHeader: c.req.header("x-tedcub-lan-code"),
+      });
+      if (!ok) {
+        return c.json({ error: "LAN authentication required", lanAuthRequired: true }, 401);
+      }
+    }
+  }
+  const method = c.req.method.toUpperCase();
+  const isMutatingUserApi =
+    (method === "POST" || method === "PATCH" || method === "PUT" || method === "DELETE") &&
+    reqPath !== "/api/lan/login" &&
+    reqPath !== "/api/lan/logout" &&
+    reqPath !== "/api/runtime/trim-idle" &&
+    reqPath !== "/api/runtime/system-wake" &&
+    reqPath !== "/api/plugins/ios-simulator/tab-closed" &&
+    reqPath !== "/api/mcp";
+  const isRemoteRoomRead =
+    !isLoopback &&
+    method === "GET" &&
+    /^\/api\/rooms\/[^/]+\/messages$/.test(reqPath);
+  if (isMutatingUserApi || isRemoteRoomRead) {
+    sleepGuard.recordActivity();
+  }
+  return next();
+});
 
 let workspaceHost: ReturnType<typeof createWorkspaceHost> | null = null;
 
@@ -636,11 +710,45 @@ function streamAttachedRunResponse(
 
 // ==================== Health & Upstream SOP Core ====================
 
+function getActiveTokenOptimizationState(options?: { syncIfAuto?: boolean }) {
+  const ctx = kernel.getContextConfig();
+  const llm = engine.getLlmPublicConfig();
+  const mode = ctx.rolloverSoftTokenMode === "manual" ? "manual" : "auto";
+  const resolved = resolveEffectiveSoftTokenLimit({
+    mode,
+    configuredLimit: ctx.rolloverSoftTokenLimit,
+    provider: llm.mode,
+    model: llm.model,
+  });
+  if (
+    options?.syncIfAuto &&
+    mode === "auto" &&
+    resolved.profile.matched &&
+    resolved.effectiveLimit !== ctx.rolloverSoftTokenLimit
+  ) {
+    kernel.updateContextConfig({
+      rolloverSoftTokenLimit: resolved.effectiveLimit,
+      rolloverSoftTokenMode: "auto",
+    });
+  }
+  const latestCtx = kernel.getContextConfig();
+  return {
+    mode: latestCtx.rolloverSoftTokenMode === "manual" ? ("manual" as const) : ("auto" as const),
+    configuredLimit: latestCtx.rolloverSoftTokenLimit,
+    effectiveLimit: resolved.effectiveLimit,
+    presets: [...TOKEN_LIMIT_PRESETS],
+    provider: llm.mode,
+    model: llm.model,
+    profile: resolved.profile,
+  };
+}
+
 app.get("/api/health", async (c) => {
   await engine.refreshOllamaStateIfStale(10_000);
   const hub = kernel.getHubSnapshot();
   const sopCore = kernel.getUpstreamCoreStatus();
   const authPolicy = engine.authManager.getPolicy();
+  const tokenOptimization = getActiveTokenOptimizationState({ syncIfAuto: true });
   return c.json({
     ok: true,
     app: appVersionMeta,
@@ -652,8 +760,14 @@ app.get("/api/health", async (c) => {
       codeMtimeMs: serverBootCodeMtimeMs,
       activeTurnCount: activeTurnHub.listRunningRoomIds().length,
       sleepGuard: sleepGuard.getSnapshot(),
+      lan: {
+        enabled: lanAccess.getConfig().enabled,
+        sleepGuardMode: lanAccess.getConfig().sleepGuardMode,
+        sleepGuardIdleMinutes: lanAccess.getConfig().sleepGuardIdleMinutes,
+      },
     },
     kernelConfig: kernel.getContextConfig(),
+    tokenOptimization,
     llm: engine.getLlmPublicConfig(),
     modules: engine.getModulesPublicState(),
     providers: engine.listProviderPlugins(),
@@ -2827,6 +2941,37 @@ app.post("/api/runtime/trim-idle", (c) => {
   });
 });
 
+app.post("/api/runtime/user-activity", (c) => {
+  if (!isLoopbackRemoteAddress(getRemoteAddressFromContext(c))) {
+    return c.json({ error: "Loopback only" }, 403);
+  }
+  const snapshot = sleepGuard.recordActivity();
+  return c.json({ ok: true, sleepGuard: snapshot });
+});
+
+app.post("/api/runtime/system-wake", async (c) => {
+  if (!isLoopbackRemoteAddress(getRemoteAddressFromContext(c))) {
+    return c.json({ error: "Loopback only" }, 403);
+  }
+  const body = (await c.req.json().catch(() => ({}))) as {
+    isDisplayAsleep?: boolean;
+    hidIdleSeconds?: number;
+  };
+  const isGenuineUserWake =
+    body.isDisplayAsleep === false ||
+    (typeof body.hidIdleSeconds === "number" &&
+      Number.isFinite(body.hidIdleSeconds) &&
+      body.hidIdleSeconds < 45);
+  // DarkWake must never refresh idle sleep countdown; only sync existing scheduled work.
+  const snapshot = isGenuineUserWake ? sleepGuard.recordActivity() : sleepGuard.sync();
+  schedulerRunner.nudge();
+  return c.json({
+    ok: true,
+    isGenuineUserWake,
+    sleepGuard: snapshot,
+  });
+});
+
 app.post("/api/rooms/:id/rollover", async (c) => {
   const roomId = c.req.param("id");
   let reason = "手动触发无感切段实验";
@@ -3657,11 +3802,14 @@ app.post("/api/config/llm", async (c) => {
       });
     }
   }
+  const tokenOptimization = getActiveTokenOptimizationState({ syncIfAuto: result.applied });
   return c.json({
     ok: result.applied,
     applied: result.applied,
     warning: result.warning || null,
     llm: effective,
+    kernelConfig: kernel.getContextConfig(),
+    tokenOptimization,
     modules: engine.getModulesPublicState(),
     providers: engine.listProviderPlugins(),
     detectedClis: detectInstalledExternalClis(),
@@ -3669,15 +3817,36 @@ app.post("/api/config/llm", async (c) => {
   });
 });
 
+app.get("/api/token-optimization/summary", (c) => {
+  const daysRaw = c.req.query("days");
+  const parsedDays = daysRaw !== undefined ? Number(daysRaw) : 14;
+  const days = Number.isFinite(parsedDays) && parsedDays >= 0 ? Math.floor(parsedDays) : 14;
+  const baseline = c.req.query("baseline") || "standard";
+  const tokenOptimization = getActiveTokenOptimizationState({ syncIfAuto: true });
+  const traces = kernel.listAllTraces();
+  const summary = aggregateTokenOptimizationSummary(traces, { days, baseline });
+  return c.json({
+    summary,
+    context: kernel.getContextConfig(),
+    tokenOptimization,
+  });
+});
+
 app.get("/api/config/context", (c) => {
-  return c.json({ context: kernel.getContextConfig() });
+  const tokenOptimization = getActiveTokenOptimizationState({ syncIfAuto: true });
+  return c.json({ context: kernel.getContextConfig(), tokenOptimization });
 });
 
 app.post("/api/config/context", async (c) => {
   const body = await c.req.json();
+  const nextMode =
+    body.rolloverSoftTokenMode === "auto" || body.rolloverSoftTokenMode === "manual"
+      ? body.rolloverSoftTokenMode
+      : undefined;
   const next = kernel.updateContextConfig({
     rolloverSoftTokenLimit:
       typeof body.rolloverSoftTokenLimit === "number" ? body.rolloverSoftTokenLimit : undefined,
+    rolloverSoftTokenMode: nextMode,
     rolloverWindowTurns:
       typeof body.rolloverWindowTurns === "number" ? body.rolloverWindowTurns : undefined,
     autoRolloverBaton:
@@ -3691,8 +3860,12 @@ app.post("/api/config/context", async (c) => {
         ? body.workspaceRootDir
         : undefined,
   });
+  const tokenOptimization = getActiveTokenOptimizationState({
+    syncIfAuto: next.rolloverSoftTokenMode === "auto",
+  });
   return c.json({
-    context: next,
+    context: kernel.getContextConfig(),
+    tokenOptimization,
     hub: kernel.getHubSnapshot(),
     defaultWorkDir: kernel.resolveDefaultWorkDir(),
   });
@@ -3836,6 +4009,127 @@ app.post("/api/auth/pending/:requestId/resolve", async (c) => {
   });
 });
 
+const bindHost = (process.env.TEDCUB_HOST || "127.0.0.1").trim() || "127.0.0.1";
+const lanListenerManager = new LanListenerManager({
+  fetch: app.fetch,
+  port,
+  mainBindHost: bindHost,
+  logger: console,
+});
+
+function buildLanStatusResponse(isLoopback: boolean, authenticated: boolean) {
+  const cfg = lanAccess.getConfig();
+  if (!authenticated) {
+    return {
+      ok: true,
+      enabled: cfg.enabled,
+      authenticated: false,
+      isLoopback: false,
+      requiresAuth: true,
+    };
+  }
+  if (isLoopback && cfg.enabled) {
+    lanListenerManager.sync(true);
+  }
+  return {
+    ok: true,
+    enabled: cfg.enabled,
+    authenticated: true,
+    isLoopback,
+    requiresAuth: false,
+    port,
+    sleepGuardMode: cfg.sleepGuardMode,
+    sleepGuardIdleMinutes: cfg.sleepGuardIdleMinutes,
+    sleepGuard: sleepGuard.getSnapshot(),
+    ...(isLoopback
+      ? {
+          passcode: cfg.passcode,
+          endpoints: lanAccess.buildEndpoints(port),
+          listener: lanListenerManager.getStatus(),
+        }
+      : {}),
+  };
+}
+
+app.get("/api/lan/status", (c) => {
+  const isLoopback = isLoopbackRemoteAddress(getRemoteAddressFromContext(c));
+  const isAuthed =
+    isLoopback ||
+    lanAccess.isRequestAuthenticated({
+      cookieHeader: c.req.header("cookie"),
+      authorizationHeader: c.req.header("authorization"),
+      passcodeHeader: c.req.header("x-tedcub-lan-code"),
+    });
+  return c.json(buildLanStatusResponse(isLoopback, isAuthed));
+});
+
+app.post("/api/lan/config", async (c) => {
+  if (!isLoopbackRemoteAddress(getRemoteAddressFromContext(c))) {
+    return c.json({ error: "Only desktop localhost can modify LAN settings" }, 403);
+  }
+  const body = (await c.req.json().catch(() => ({}))) as {
+    enabled?: boolean;
+    sleepGuardMode?: GlobalSleepGuardMode;
+    sleepGuardIdleMinutes?: number;
+  };
+  const updated = lanAccess.updateConfig({
+    enabled: typeof body.enabled === "boolean" ? body.enabled : undefined,
+    sleepGuardMode:
+      body.sleepGuardMode === "off" ||
+      body.sleepGuardMode === "ac-only" ||
+      body.sleepGuardMode === "always"
+        ? body.sleepGuardMode
+        : undefined,
+    sleepGuardIdleMinutes:
+      typeof body.sleepGuardIdleMinutes === "number" && Number.isFinite(body.sleepGuardIdleMinutes)
+        ? body.sleepGuardIdleMinutes
+        : undefined,
+  });
+  lanListenerManager.sync(updated.enabled);
+  sleepGuard.recordActivity();
+  return c.json(buildLanStatusResponse(true, true));
+});
+
+app.post("/api/lan/rotate", (c) => {
+  if (!isLoopbackRemoteAddress(getRemoteAddressFromContext(c))) {
+    return c.json({ error: "Only desktop localhost can rotate LAN passcode" }, 403);
+  }
+  lanAccess.rotatePasscode();
+  return c.json(buildLanStatusResponse(true, true));
+});
+
+app.post("/api/lan/login", async (c) => {
+  const isLoopback = isLoopbackRemoteAddress(getRemoteAddressFromContext(c));
+  if (!isLoopback && !lanAccess.getConfig().enabled) {
+    return c.json({ ok: false, error: "LAN access is disabled" }, 403);
+  }
+  const body = (await c.req.json().catch(() => ({}))) as {
+    passcode?: string;
+    pairToken?: string;
+  };
+  const ok =
+    (typeof body.pairToken === "string" && lanAccess.verifyPairingToken(body.pairToken)) ||
+    (typeof body.passcode === "string" && lanAccess.verifyPasscode(body.passcode));
+  if (!ok) {
+    return c.json({ ok: false, error: "访问码错误，请核对电脑端常规设置中的 6 位访问码" }, 401);
+  }
+  sleepGuard.recordActivity();
+  const cookieVal = encodeURIComponent(lanAccess.issueSessionCookieValue());
+  c.header(
+    "Set-Cookie",
+    `${LAN_SESSION_COOKIE_NAME}=${cookieVal}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`,
+  );
+  return c.json({ ok: true, authenticated: true });
+});
+
+app.post("/api/lan/logout", (c) => {
+  c.header(
+    "Set-Cookie",
+    `${LAN_SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`,
+  );
+  return c.json({ ok: true });
+});
+
 // ==================== Static Web UI Hosting (Standalone Desktop Shell Mode) ====================
 
 const webDistDir = path.resolve(prototypeRoot, "packages/web-chat/dist");
@@ -3909,7 +4203,8 @@ app.get("*", (c) => {
   }
   const ext = path.extname(safePath).toLowerCase();
   const mime = MIME_TYPES[ext] || "application/octet-stream";
-  const cacheControl = ext === ".html" ? "no-cache" : "public, max-age=31536000, immutable";
+  const isHashedAsset = relPath.startsWith("assets/") && ext !== ".html";
+  const cacheControl = isHashedAsset ? "public, max-age=31536000, immutable" : "no-cache";
   const content = fs.readFileSync(safePath);
   const total = content.byteLength;
   const rangeHeader = c.req.header("range");
@@ -3962,13 +4257,14 @@ app.get("*", (c) => {
   });
 });
 
-const bindHost = (process.env.TEDCUB_HOST || "127.0.0.1").trim() || "127.0.0.1";
 const httpServer = serve({ fetch: app.fetch, port, hostname: bindHost }, (info) => {
   engine.setLocalMcpEndpoint({
     url: `http://127.0.0.1:${info.port}/api/mcp`,
     authToken: mcpAuthToken,
   });
   schedulerRunner.start();
+  lanListenerManager.sync(lanAccess.getConfig().enabled);
+  sleepGuard.sync();
   const hub = kernel.getHubSnapshot();
   const core = kernel.getUpstreamCoreStatus();
   const authPolicy = engine.authManager.getPolicy();
@@ -4000,6 +4296,7 @@ function handleGracefulShutdown(signal: string, exitCode = 0): void {
   shutdownStarted = true;
   stopPeriodicWhitelistReaper();
   schedulerRunner.stop();
+  lanListenerManager.dispose();
   sleepGuard.dispose();
   iosSimulatorPlugin.disposeSync();
   const stoppedServices = stopAllManagedServicesSync();

@@ -40,12 +40,16 @@
 | **4-Category Modular Per-Room AI Routing** | Cleanly splits models into **Free Fallback** (`9Router` / `ZenGate`), **External CLIs** (`Antigravity agy` 20-model lineup incl. `xhigh`, `Claude Code`, `Codex`, `OpenCode` with pre-enable health gates), **Custom API** (OpenAI-compatible), and **Offline Local AI** (lazy pure-CLI `Ollama` strictly separated from online fallback). Each room switches **Module + Model** independently and runs concurrently. |
 | **1-Click Auto-Bootstrap & Single-Page Controls** | Launch with a single **"Auto-Configure & Launch"** button that scans installed local CLIs, wires the **9Router → ZenGate** free fallback chain with live terminal logs, and checks optional offline Ollama — managed cleanly in a single-page **Models & Context** panel. |
 | **Multi-Agent Group Pipelines & Task Mindmap** | Spin up pixel-avatar AI teammates in a group chat, track real-time execution states on the **Task Mindmap**, run independent steps in **DAG parallel waves** (`dependsOn`), pause or steer mid-flight, and resume cleanly without restarting from scratch. |
+| **Token Optimization & API Market-Value Usage** | Dedicated **Token Optimization** view in the primary rail with **model-aware rollover sweet spots** (auto-matching Claude / Codex / Gemini / local models), live savings gauge vs official clients, daily billable curves, and **Usage & Value** breakdown converting even free/local models into official API equivalent market value. |
+| **LAN Mobile Companion & AC Sleep Guard** | Opt-in **LAN Mobile Access** (default off) lets iPhone/mobile Safari join via **QR scan + 6-digit passcode** as a full-screen PWA on the same Wi-Fi or Tailscale — paired with **DarkWake-safe Mac Auto-Sleep** (`ac-only` / `always` / `off`) and adaptive **System / EN / 中文** language switching. |
 | **Token-Saving Memory & Zero-Waste Cross-Chat** | **60k/90k U-curve rollover** + byte-frozen system prefix (**87%–88.4% KV cache hit rate**, **-86% uncached input**) + **0ms handoff batons** + **3-tier lazy tool schemas** (**-71% chat overhead**). A high-confidence topic guard prevents casual chat bloat while **on-demand cross-chat recall** and **`@partner` / `@group`** pull in neighboring progress instantly. |
 | **Per-Room Security, Scheduler & Sleep Guard** | Tightened fresh-install baseline (**Read-Only** by default) with a 3-tier permission switcher right next to the composer; SQLite-persistent **dual-mode scheduler** (0-token `notify` vs auto-`execute` + CC0 chimes); per-room top-right **Prevent Sleep** toggle (`caffeinate -i` on macOS / `SetThreadExecutionState` on Windows, with auto-reset); plus on-demand plugins like **iOS Simulator** (macOS only, zero idle process on tab close). |
 | **SOP.md Native Core & Clean Reading** | Natively embeds **[SOP.md](https://github.com/hooosberg/SOP.md)** (`sop-md`), full-width symmetric prose, inline local image & narrow-pane video previews, built-in zero-PII `app-screenshot-studio` skill, and local SQLite history with Trash recovery. |
 
 <details>
-<summary><strong>Recent Milestone Highlights (v0.1.1 – v0.1.21)</strong></summary>
+<summary><strong>Recent Milestone Highlights (v0.1.1 – v0.1.22)</strong></summary>
+
+- **v0.1.22 — Token Optimization & API Market-Value Usage, LAN Mobile Companion (PWA) + Sleep Guard, System-Adaptive Language & macOS Dock Reopen Hardening**: Added a dedicated **Token Optimization & Usage** workspace in the left rail (`TokenOptimizationStage.tsx`, `model-token-profile.ts`) with automatic per-model rollover sweet-spot matching, client comparison gauge, daily savings charts, and **API Market-Value** billing across all models (showing official equivalent market value even for free aggregators & local Ollama); launched opt-in **LAN Mobile Access** (`lan-access.ts`, QR + 6-digit pairing, `MobileNavDrawer.tsx`, PWA manifest) paired with **DarkWake-safe Mac Auto-Sleep** (`ac-only` / `always` / `off`); added **Follow System** adaptive language switching (`preferences.tsx`, `i18n.ts`) with complete EN/ZH parity across diagnostics & model pills; hardened macOS Dock reopen & WebContent auto-recovery (`main.swift` `isReleasedWhenClosed = false`), filtered toolchain noise in `hot-context.ts`, fixed true first-token `ttftMs` measurement (`agy-acp-client.ts`), and calibrated multi-tool bottleneck thresholds (`diagnostics.ts`).
 
 - **v0.1.21 — 3-Tier Cross-Room Permissions, Dual-Channel Tool Unification, Mid-Turn Watermark Baton, Unified Trash & Notarized macOS Release**: Added a single pure cross-room access gate (`room-access.ts`, Root Owner / Sudo Manager / User Employee tiers) closing cross-room wake, raw-chat read, SOP-state write, schedule-hijack, and missing-header fallback gaps (F2/F9–F12) across both MCP and direct tool paths, plus manager-only `tedcub_workspace` dispatch, multi-manager equal deliberation without auto-hijacking pipelines, red manager avatar rings, right-click/profile rank promotion & demotion, and unified pinned/unpinned sidebar activity sorting; unified `mcp-bridge.ts` and direct `tools.ts` onto one single-source `tedcub_*` surface with guarded `run_command`; added in-turn context watermark rollover (`turn-watermark.ts`) carrying reasoning conclusions & read/edited file batons plus zero-tool wrap-up, bounded self-iteration auto-recovery, `tedcub_restart_core`, and `scripts/detach.mjs`; unified 3-layer chat hiding & Trash recovery (`trash`/`restore` batch operations, gentle UI copy), `@` popup scroll-containment, `Esc` stop confirmation dialog, and `ms → s → Xm XXs → Xh XXm XXs` duration formatting; and shipped Apple **Developer ID signed & notarized** `Tedcub-macOS.dmg` alongside automated embedded-resource Zero-PII/secrets verification and hidden raw internal bundle IDs in Settings UI.
 
@@ -92,18 +96,32 @@
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="./docs/assets/dmg-installer.png" alt="Tedcub macOS DMG Installer Window" /><br />
-      <sub><strong>3. Clean macOS Installer</strong> — Silver installer disk volume clearly separated from <code>Tedcub.app</code>.</sub>
+      <img src="./docs/assets/token-opt-en.png" alt="Tedcub Token Optimization & Model-Aware Sweet Spot View" /><br />
+      <sub><strong>3. Token Optimization & Model Sweet-Spot Control</strong> — Auto-matches optimal rollover thresholds per model with live vs-official savings gauges & daily curves.</sub>
     </td>
     <td width="50%" align="center">
-      <img src="./docs/assets/welcome-prompt-en.png" alt="Single-Page Models & Maintenance Prompts" /><br />
-      <sub><strong>4. Single-Page Modular Control & AI Maintenance</strong> — Toggle channels per category, switch models per room, or copy one prompt for external AI setup/upgrades.</sub>
+      <img src="./docs/assets/usage-bill-en.png" alt="Tedcub Usage & API Market-Value Billing View" /><br />
+      <sub><strong>4. API Market-Value Usage & Provider Breakdown</strong> — Converts raw tokens, KV cache reads, and free/local model runs into transparent official API equivalent value.</sub>
     </td>
   </tr>
   <tr>
-    <td colspan="2" align="center">
-      <img src="./docs/assets/windows-desktop-preview.png" alt="Tedcub Native Windows 11 WebView2 Desktop App" width="760" /><br />
-      <sub><strong>5. Native Windows 10/11 WebView2 Desktop Shell</strong> — Lightweight native <code>Tedcub.exe</code> with pixel-art crew, native titlebar, and zero Electron overhead.</sub>
+    <td width="50%" align="center">
+      <img src="./docs/assets/mobile-companion-en.png" alt="Tedcub LAN Mobile Companion & iPhone PWA" /><br />
+      <sub><strong>5. LAN Mobile Companion (QR + PWA) & Sleep Guard</strong> — Toggle on to pair iPhone Safari over Wi-Fi/Tailscale with 6-digit code & AC-only auto-sleep protection.</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="./docs/assets/dmg-installer.png" alt="Tedcub macOS DMG Installer Window" /><br />
+      <sub><strong>6. Clean Notarized macOS Installer</strong> — Apple Developer ID signed & notarized <code>Tedcub.app</code> clearly separated on the silver installer disk.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="./docs/assets/welcome-prompt-en.png" alt="Single-Page Models & Maintenance Prompts" /><br />
+      <sub><strong>7. Single-Page Modular Control & AI Maintenance</strong> — Toggle channels per category, switch models per room, or copy one prompt for external AI setup/upgrades.</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="./docs/assets/windows-desktop-preview.png" alt="Tedcub Native Windows 11 WebView2 Desktop App" /><br />
+      <sub><strong>8. Native Windows 10/11 WebView2 Desktop Shell</strong> — Lightweight native <code>Tedcub.exe</code> with pixel-art crew, native titlebar, and zero Electron overhead.</sub>
     </td>
   </tr>
 </table>

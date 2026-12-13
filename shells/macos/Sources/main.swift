@@ -203,6 +203,9 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     private var lastReportedWindowOccluded: Bool?
     private var activePreviewSound: NSSound?
     private var activeNotificationSounds: [ObjectIdentifier: NSSound] = [:]
+    private var lastActivityPingAt: Date = .distantPast
+    private var isEnsuringCore = false
+    private var lastWebRecoveryAt: Date = .distantPast
     private let defaultPort: Int = {
         if let raw = ProcessInfo.processInfo.environment["PORT"], let p = Int(raw), p > 0 {
             return p
@@ -249,9 +252,32 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag {
-            window.makeKeyAndOrderFront(nil)
+        if let win = self.window {
+            if win.isMiniaturized {
+                win.deminiaturize(nil)
+            }
+            if !flag || !win.isVisible {
+                win.makeKeyAndOrderFront(nil)
+            }
+            // If core went down while window was closed/hidden (e.g. attached core self-restarted), recover automatically
+            if webView?.url == nil || webView?.url?.scheme == "about" {
+                ensureCoreAndLoad()
+            } else {
+                checkHealth { [weak self] alive in
+                    if !alive {
+                        DispatchQueue.main.async {
+                            self?.loadStartupSplash(subtitle: "正在重新连接本地核心服务…")
+                            self?.ensureCoreAndLoad()
+                        }
+                    }
+                }
+            }
+        } else {
+            setupWindow()
+            loadStartupSplash()
+            ensureCoreAndLoad()
         }
+        NSApp.activate(ignoringOtherApps: true)
         return true
     }
 
@@ -260,6 +286,7 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         // Zero-polling focus refresh (avoids wasteful background timers while keeping TCC status live)
         permissionPanel.refreshStatusIfVisible()
         pushSystemAppearanceToWeb(force: false)
+        notifyUserActivityIfNeeded()
         webView?.evaluateJavaScript(
             "window.dispatchEvent(new CustomEvent('tedcub:window-focus'));",
             completionHandler: nil
@@ -406,6 +433,12 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             name: NSWorkspace.willSleepNotification,
             object: nil
         )
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(handleSystemDidWake),
+            name: NSWorkspace.didWakeNotification,
+            object: nil
+        )
     }
 
     @objc private func handleSystemWillSleep(_ notification: Notification) {
@@ -416,6 +449,63 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         req.httpMethod = "POST"
         req.timeoutInterval = 1.0
         URLSession.shared.dataTask(with: req).resume()
+    }
+
+    @objc private func handleSystemDidWake(_ notification: Notification) {
+        guard let url = URL(string: "http://127.0.0.1:\(defaultPort)/api/runtime/system-wake") else {
+            return
+        }
+        let isDisplayAsleep = CGDisplayIsAsleep(CGMainDisplayID()) != 0
+        let hidIdleSeconds = CGEventSource.secondsSinceLastEventType(
+            .combinedSessionState,
+            eventType: CGEventType(rawValue: ~0)!
+        )
+        if !isDisplayAsleep || hidIdleSeconds < 45 {
+            lastActivityPingAt = Date()
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = 1.5
+        let payload: [String: Any] = [
+            "isDisplayAsleep": isDisplayAsleep,
+            "hidIdleSeconds": hidIdleSeconds,
+        ]
+        req.httpBody = try? JSONSerialization.data(withJSONObject: payload, options: [])
+        URLSession.shared.dataTask(with: req).resume()
+    }
+
+    private func notifyUserActivityIfNeeded() {
+        let now = Date()
+        if now.timeIntervalSince(lastActivityPingAt) < 15.0 {
+            return
+        }
+        lastActivityPingAt = now
+        guard let url = URL(string: "http://127.0.0.1:\(defaultPort)/api/runtime/user-activity") else {
+            return
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 1.0
+        URLSession.shared.dataTask(with: req) { [weak self] _, _, error in
+            guard let self = self, let err = error as? URLError else { return }
+            if err.code == .cannotConnectToHost || err.code == .networkConnectionLost {
+                self.recoverCoreIfDisconnected()
+            }
+        }.resume()
+    }
+
+    private func recoverCoreIfDisconnected() {
+        let now = Date()
+        if now.timeIntervalSince(lastWebRecoveryAt) < 4.0 || isEnsuringCore {
+            return
+        }
+        lastWebRecoveryAt = now
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, !self.isAppTerminating else { return }
+            self.loadStartupSplash(subtitle: "正在重新连接本地核心服务…")
+            self.ensureCoreAndLoad()
+        }
     }
 
     private func pushWindowOcclusionToWeb(force: Bool) {
@@ -645,7 +735,22 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     }
 
     @objc private func reloadWebView() {
-        webView.reload()
+        if webView.url == nil || webView.url?.scheme == "about" {
+            loadStartupSplash(subtitle: "正在连接本地核心服务…")
+            ensureCoreAndLoad()
+            return
+        }
+        checkHealth { [weak self] alive in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if alive {
+                    self.webView.reload()
+                } else {
+                    self.loadStartupSplash(subtitle: "正在重新连接本地核心服务…")
+                    self.ensureCoreAndLoad()
+                }
+            }
+        }
     }
 
     // MARK: - Window & WKWebView + Native Shell Bridge Injection
@@ -720,6 +825,9 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             backing: .buffered,
             defer: false
         )
+        // Critical: AppKit defaults NSWindow.isReleasedWhenClosed to true; keeping it true frees the
+        // window on Cmd+W / red close button and causes EXC_BAD_ACCESS in applicationShouldHandleReopen.
+        window.isReleasedWhenClosed = false
         window.title = "Tedcub"
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
@@ -816,6 +924,8 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     }
 
     private func ensureCoreAndLoad() {
+        if isEnsuringCore { return }
+        isEnsuringCore = true
         fetchCoreHealth { [weak self] health in
             guard let self = self else { return }
             if let health = health {
@@ -825,6 +935,7 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
                     self.resolveActiveTurnCount(health: health) { activeCount in
                         if activeCount > 0 {
                             NSLog("[Tedcub] Stale core (%@) has %d active turn(s); attaching without interrupting.", staleReason, activeCount)
+                            self.isEnsuringCore = false
                             DispatchQueue.main.async {
                                 self.webView.load(URLRequest(url: self.targetAppURL))
                             }
@@ -838,6 +949,7 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
                         self.waitForHealthDown(attemptsLeft: 16) { stopped in
                             if !stopped {
                                 NSLog("[Tedcub] Stale core did not exit in time; attaching to existing core.")
+                                self.isEnsuringCore = false
                                 DispatchQueue.main.async {
                                     self.webView.load(URLRequest(url: self.targetAppURL))
                                 }
@@ -849,6 +961,7 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
                     return
                 }
 
+                self.isEnsuringCore = false
                 DispatchQueue.main.async {
                     self.webView.load(URLRequest(url: self.targetAppURL))
                 }
@@ -875,6 +988,7 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
                     }
                     return
                 }
+                self.isEnsuringCore = false
                 DispatchQueue.main.async {
                     if ready {
                         self.webView.load(URLRequest(url: self.targetAppURL))
@@ -884,6 +998,7 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
                 }
             }
         } else {
+            self.isEnsuringCore = false
             DispatchQueue.main.async {
                 self.showBootError("未找到可用的 Tedcub 核心目录或 Node.js 运行时。请先在项目目录执行 npm run build:web 后重新打开，或先运行 npm run dev。")
             }
@@ -1388,6 +1503,29 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         pushSystemAppearanceToWeb(force: true)
         pushWindowOcclusionToWeb(force: true)
         emitUpdateStateToWebView(TedcubUpdater.shared.snapshot())
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        let nsErr = error as NSError
+        if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
+            return
+        }
+        NSLog("[Tedcub] Provisional navigation failed: %@", error.localizedDescription)
+        recoverCoreIfDisconnected()
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        let nsErr = error as NSError
+        if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
+            return
+        }
+        NSLog("[Tedcub] Navigation failed: %@", error.localizedDescription)
+        recoverCoreIfDisconnected()
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        NSLog("[Tedcub] WKWebView content process terminated; reloading UI.")
+        recoverCoreIfDisconnected()
     }
 
     func webView(

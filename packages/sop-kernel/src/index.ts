@@ -8,6 +8,7 @@ export * from "./upstream-core.js";
 export * from "./diagnostics.js";
 export * from "./hot-context.js";
 export * from "./rollover.js";
+export * from "./model-token-profile.js";
 export * from "./file-rewind.js";
 export * from "./scheduler.js";
 export * from "./fallback-workspace.js";

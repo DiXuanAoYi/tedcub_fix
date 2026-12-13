@@ -744,6 +744,21 @@ export class ActiveTurnHub {
     return out;
   }
 
+  listRunningInteractiveRoomIds(): string[] {
+    const out: string[] = [];
+    for (const [roomId, run] of this.runsByRoom.entries()) {
+      if (run.status === "running" && run.source !== "schedule") out.push(roomId);
+    }
+    return out;
+  }
+
+  hasRunningScheduleTurn(): boolean {
+    for (const run of this.runsByRoom.values()) {
+      if (run.status === "running" && run.source === "schedule") return true;
+    }
+    return false;
+  }
+
   listRecentlyFinishedRoomIds(): string[] {
     const out: string[] = [];
     for (const [roomId, run] of this.runsByRoom.entries()) {

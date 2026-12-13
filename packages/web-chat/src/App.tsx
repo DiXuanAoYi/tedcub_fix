@@ -33,6 +33,8 @@ import { ContactsSidebar } from "./components/ContactsSidebar";
 import { DraftStage } from "./components/DraftStage";
 import type { LiveReviewState } from "./components/GroupReviewStage";
 import { HistorySearchDialog } from "./components/HistorySearchDialog";
+import { LanAuthGate } from "./components/LanAuthGate";
+import { MobileNavDrawer } from "./components/MobileNavDrawer";
 import { PersonaAvatar } from "./components/PersonaAvatar";
 import { PersonaProfileModal } from "./components/PersonaProfileModal";
 import { ResizableDivider } from "./components/ResizableDivider";
@@ -123,6 +125,7 @@ import {
   formatFontScalePercent,
   useAppPreferences,
 } from "./preferences";
+import { TokenOptimizationStage } from "./components/TokenOptimizationStage";
 import {
   findDirectRoomForPersona,
   isManagerRoom,
@@ -286,6 +289,27 @@ export default function App() {
   const initialWorkspace = initialWorkspaceRef.current;
 
   const [booting, setBooting] = useState<boolean>(true);
+  const isLocalHostOrigin =
+    typeof window !== "undefined" &&
+    (window.location.hostname === "127.0.0.1" ||
+      window.location.hostname === "localhost" ||
+      window.location.hostname === "::1");
+  const [lanGate, setLanGate] = useState<{
+    checked: boolean;
+    enabled: boolean;
+    authenticated: boolean;
+    isLoopback: boolean;
+    pairing: boolean;
+    errorMessage: string | null;
+  }>(() => ({
+    checked: isLocalHostOrigin,
+    enabled: true,
+    authenticated: isLocalHostOrigin,
+    isLoopback: isLocalHostOrigin,
+    pairing: false,
+    errorMessage: null,
+  }));
+  const lanReady = lanGate.isLoopback || lanGate.authenticated;
   const workspaceHydratedRef = useRef<boolean>(false);
   const userNavigatedDuringBootRef = useRef<boolean>(false);
   const pendingProfilePersonaIdRef = useRef<string | null>(
@@ -917,6 +941,12 @@ export default function App() {
   activeRailRef.current = activeRail;
   const nextSegIdRef = useRef<string | null>(nextSegId);
   nextSegIdRef.current = nextSegId;
+  const paginationMetaRef = useRef({
+    oldestPrevSegId,
+    hasMoreOlderMessages,
+    olderCursor,
+  });
+  paginationMetaRef.current = { oldestPrevSegId, hasMoreOlderMessages, olderCursor };
   const viewingSegmentRoomIdRef = useRef<string | null>(viewingSegmentRoomId);
   viewingSegmentRoomIdRef.current = viewingSegmentRoomId;
   const globalTurnSseSnapshotReceivedRef = useRef<boolean>(false);
@@ -1457,6 +1487,7 @@ export default function App() {
 
   // Connect global backend-authoritative Squad Pipeline SSE (100% refresh-decoupled)
   useEffect(() => {
+    if (!lanReady) return;
     return connectSquadBackendSync({
       onHydrated: ({ liveFlows }) => {
         const prevLiveIds = prevSquadLiveGroupIdsRef.current;
@@ -1494,7 +1525,7 @@ export default function App() {
         appendSystemNotice(message, roomId);
       },
     });
-  }, [invalidateRoomMessagesCache, loadRoomMessages, appendSystemNotice]);
+  }, [lanReady, invalidateRoomMessagesCache, loadRoomMessages, appendSystemNotice]);
 
   // Sync unified squad pipeline live snapshots & paused micro-control state
   useEffect(() => {
@@ -1537,7 +1568,81 @@ export default function App() {
     };
   }, [activeRoomId, draftMode]);
 
+  const checkLanGate = useCallback(async () => {
+    if (isLocalHostOrigin) return;
+    const url = new URL(window.location.href);
+    const pairToken = url.searchParams.get("pair")?.trim() || "";
+    let pairError: string | null = null;
+
+    if (pairToken) {
+      setLanGate((prev) => ({ ...prev, pairing: true, errorMessage: null }));
+      url.searchParams.delete("pair");
+      window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+      try {
+        await api.loginLan({ pairToken });
+      } catch (err) {
+        pairError = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    try {
+      const status = await api.getLanStatus();
+      setLanGate({
+        checked: true,
+        enabled: status.enabled,
+        authenticated: status.isLoopback || status.authenticated,
+        isLoopback: status.isLoopback,
+        pairing: false,
+        errorMessage: pairError,
+      });
+    } catch (err) {
+      setLanGate({
+        checked: true,
+        enabled: false,
+        authenticated: false,
+        isLoopback: false,
+        pairing: false,
+        errorMessage: pairError || (err instanceof Error ? err.message : String(err)),
+      });
+    }
+  }, [isLocalHostOrigin]);
+
   useEffect(() => {
+    void checkLanGate();
+  }, [checkLanGate]);
+
+  useEffect(() => {
+    const onAuthRequired = () => {
+      if (isLocalHostOrigin) return;
+      setLanGate((prev) => ({
+        ...prev,
+        checked: true,
+        authenticated: false,
+        isLoopback: false,
+        pairing: false,
+      }));
+    };
+    window.addEventListener("tedcub:lan-auth-required", onAuthRequired);
+    return () => window.removeEventListener("tedcub:lan-auth-required", onAuthRequired);
+  }, [isLocalHostOrigin]);
+
+  const handleSubmitLanPasscode = useCallback(
+    async (passcode: string) => {
+      try {
+        await api.loginLan({ passcode });
+        await checkLanGate();
+      } catch (err) {
+        setLanGate((prev) => ({
+          ...prev,
+          errorMessage: err instanceof Error ? err.message : String(err),
+        }));
+      }
+    },
+    [checkLanGate],
+  );
+
+  useEffect(() => {
+    if (!lanReady) return;
     Promise.all([
       refreshAll(),
       api
@@ -1665,11 +1770,11 @@ export default function App() {
         workspaceHydratedRef.current = true;
         setBooting(false);
       });
-  }, [refreshAll, pickFirstVisibleRoom]);
+  }, [lanReady, refreshAll, pickFirstVisibleRoom]);
 
   // Keep schedule indicator (today / expired-unread / none) in sync for ActivityRail & Workspace quick card
   useEffect(() => {
-    if (!uiPlugins.scheduler) {
+    if (!lanReady || !uiPlugins.scheduler) {
       setScheduleIndicator(null);
       return;
     }
@@ -1690,10 +1795,11 @@ export default function App() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [uiPlugins.scheduler, scheduleRefreshSeq]);
+  }, [lanReady, uiPlugins.scheduler, scheduleRefreshSeq]);
 
   // Global real-time room turn status state machine subscription (zero-polling SSE)
   useEffect(() => {
+    if (!lanReady) return;
     return api.subscribeGlobalTurnEvents({
       onSchedulerUpdated: () => {
         setScheduleRefreshSeq((n) => n + 1);
@@ -1962,6 +2068,7 @@ export default function App() {
       },
     });
   }, [
+    lanReady,
     clearLiveRoomTurnStatus,
     clearUnreadRoomStatus,
     markUnreadRoomStatus,
@@ -1971,6 +2078,7 @@ export default function App() {
   ]);
 
   useEffect(() => {
+    if (!lanReady) return;
     let cancelled = false;
     api
       .getIosSimulatorStatus(false)
@@ -2947,6 +3055,9 @@ export default function App() {
     setShowSearch(false);
     setMobileSidebarOpen(false);
     setRightDrawerExpanded(false);
+    if (viewportWidth < 680 && isPreviewOpen) {
+      setRightPaneOpen(false);
+    }
   };
 
   const handleSelectRoomRef = useRef<((roomId: string) => void) | null>(null);
@@ -2955,6 +3066,9 @@ export default function App() {
       setActiveRail("chats");
       clearUnreadRoomStatus(roomId);
       setMobileSidebarOpen(false);
+      if (viewportWidth < 680 && isPreviewOpen) {
+        handleCollapseRightPane();
+      }
       return;
     }
     if (sending || reviewRunning) {
@@ -3041,6 +3155,9 @@ export default function App() {
     setShowSearch(false);
     setMobileSidebarOpen(false);
     setRightDrawerExpanded(false);
+    if (viewportWidth < 680 && isPreviewOpen) {
+      setRightPaneOpen(false);
+    }
     const nextRoomObj = rooms.find((r) => r.id === roomId);
     if (nextRoomObj && (nextRoomObj.kind === "group" || nextRoomObj.personas.length > 1)) {
       setPreferredSquadGroupId(nextRoomObj.id);
@@ -4035,13 +4152,32 @@ export default function App() {
         finalizeLiveTaskPlan(targetRoomId, "stopped");
         if (ev.partialSaved && ev.userMessage && ev.assistantMessage) {
           loadSeqRef.current += 1;
-          setMessages((prev) =>
-            dedup([
+          setMessages((prev) => {
+            const nextMsgs = dedup([
               ...prev.filter((m) => m.id !== tempId),
               ev.userMessage!,
               ev.assistantMessage!,
-            ]),
-          );
+            ]);
+            if (
+              targetRoomId &&
+              !nextSegIdRef.current &&
+              viewingSegmentRoomIdRef.current === targetRoomId
+            ) {
+              const segId = ev.room?.activeSegmentId || roomsRef.current.find((r) => r.id === targetRoomId)?.activeSegmentId || "";
+              if (segId) {
+                cacheRoomSegmentWindow(targetRoomId, {
+                  segmentId: segId,
+                  previousSegmentId: paginationMetaRef.current.oldestPrevSegId,
+                  nextSegmentId: null,
+                  messages: nextMsgs,
+                  hasMoreOlder: paginationMetaRef.current.hasMoreOlderMessages,
+                  nextBeforeTs: paginationMetaRef.current.olderCursor?.beforeTs ?? null,
+                  nextBeforeId: paginationMetaRef.current.olderCursor?.beforeId ?? null,
+                });
+              }
+            }
+            return nextMsgs;
+          });
         } else {
           // Aborted during thinking before any text emitted -> remove optimistic bubble & restore input
           // only when the server explicitly provides `restoredUserText` (user Stop, not force-abort on delete/clear).
@@ -4132,13 +4268,29 @@ export default function App() {
           );
           syncSegmentPaginationState(targetRoomId, freshSeg);
         } else {
-          setMessages((prev) =>
-            dedup([
+          setMessages((prev) => {
+            const nextMsgs = dedup([
               ...prev.filter((m) => m.id !== tempId),
               res.userMessage,
               res.assistantMessage,
-            ]),
-          );
+            ]);
+            if (
+              targetRoomId &&
+              !nextSegIdRef.current &&
+              viewingSegmentRoomIdRef.current === targetRoomId
+            ) {
+              cacheRoomSegmentWindow(targetRoomId, {
+                segmentId: res.room.activeSegmentId,
+                previousSegmentId: paginationMetaRef.current.oldestPrevSegId,
+                nextSegmentId: null,
+                messages: nextMsgs,
+                hasMoreOlder: paginationMetaRef.current.hasMoreOlderMessages,
+                nextBeforeTs: paginationMetaRef.current.olderCursor?.beforeTs ?? null,
+                nextBeforeId: paginationMetaRef.current.olderCursor?.beforeId ?? null,
+              });
+            }
+            return nextMsgs;
+          });
         }
         api
           .listTrails()
@@ -6581,6 +6733,18 @@ export default function App() {
     setSelectedContact(ref);
   }, []);
 
+  const handleSelectContactFromMobile = useCallback(
+    (ref: SelectedContactRef) => {
+      setSelectedContact(ref);
+      setActiveRail("contacts");
+      setMobileSidebarOpen(false);
+      if (viewportWidth < 680 && isPreviewOpen) {
+        handleCollapseRightPane();
+      }
+    },
+    [viewportWidth, isPreviewOpen, handleCollapseRightPane],
+  );
+
   const handleSelectRightTabStable = useCallback((tabId: string) => {
     setActiveRightTabId(tabId);
     setRightPaneRevealSeq((n) => n + 1);
@@ -6681,6 +6845,30 @@ export default function App() {
     zIndex: 16,
   };
 
+  if (!lanReady) {
+    if (!lanGate.checked && !lanGate.pairing) {
+      return <div className="h-full w-full bg-slate-50" />;
+    }
+    return (
+      <LanAuthGate
+        enabled={lanGate.enabled}
+        pairing={lanGate.pairing}
+        errorMessage={lanGate.errorMessage}
+        onSubmitPasscode={handleSubmitLanPasscode}
+        onRetryStatus={checkLanGate}
+      />
+    );
+  }
+
+  const mobileAlertTone: "attention" | "typing" | null =
+    attentionCount > 0 ? "attention" : typingRoomIds.length > 0 ? "typing" : null;
+  const mobileDrawerWidth = Math.max(260, Math.min(328, Math.round(viewportWidth * 0.85)));
+  const hasAppUpdateForBadge =
+    appUpdateState?.status === "available" ||
+    appUpdateState?.status === "downloading" ||
+    appUpdateState?.status === "verifying" ||
+    appUpdateState?.status === "installing";
+
   return (
     <>
       {/* Transparent full-viewport capture layer while resizing so iframes never steal pointer events */}
@@ -6709,53 +6897,88 @@ export default function App() {
           />
         </div>
 
-        {/* Mobile Responsive Sidebar Overlay */}
-        {mobileSidebarOpen && (
-          <div className="fixed inset-0 z-40 flex md:hidden">
-            <div
-              onClick={() => setMobileSidebarOpen(false)}
-              className="fixed inset-0 bg-slate-900/32"
+        {/* Mobile Responsive WeChat-Style Navigation Drawer */}
+        <MobileNavDrawer
+          open={mobileSidebarOpen}
+          widthPx={mobileDrawerWidth}
+          activeRail={activeRail}
+          attentionCount={attentionCount}
+          typingCount={typingRoomIds.length}
+          schedulerEnabled={uiPlugins.scheduler}
+          schedulerActive={isPreviewOpen && isSchedulerOpen}
+          scheduleIndicator={scheduleIndicator}
+          hasAppUpdate={hasAppUpdateForBadge}
+          health={health}
+          onClose={() => setMobileSidebarOpen(false)}
+          onSelectRail={(rail) => handleSelectRailStable(rail)}
+          onOpenScheduler={() => {
+            setMobileSidebarOpen(false);
+            handleToggleSchedulerFromRailStable();
+          }}
+          onOpenSettings={() => {
+            setMobileSidebarOpen(false);
+            openSettingsWindow("general");
+          }}
+        >
+          {activeRail === "contacts" ? (
+            <ContactsSidebar
+              personas={personas}
+              rooms={rooms}
+              selectedContact={selectedContact}
+              width={mobileDrawerWidth}
+              hideRightBorder
+              onSelectContact={handleSelectContactFromMobile}
+              onCreatePersona={handleCreateContactPersona}
+              onRequestBatchCleanContacts={handleRequestBatchCleanContactsStable}
             />
-            <div className="relative z-10 h-full shadow-2xl">
-              <Sidebar
-                rooms={rooms}
-                activeRoomId={activeRoomId}
-                typingRoomIds={typingRoomIds}
-                roomStatusMap={roomStatusMap}
-                activeTurnStartedAtByRoom={projectedLiveTurnStartedAt}
-                draftMode={draftMode}
-                health={health}
-                hasAppUpdate={
-                  appUpdateState?.status === "available" ||
-                  appUpdateState?.status === "downloading" ||
-                  appUpdateState?.status === "verifying" ||
-                  appUpdateState?.status === "installing"
-                }
-                showBrandAndSettings
-                onStartDraft={() => handleStartDraft()}
-                onSelectRoom={handleSelectRoom}
-                onSelectMessageHit={(roomId, segmentId, messageId) =>
-                  void handleJumpToSearchMessage(roomId, segmentId, messageId)
-                }
-                onTogglePin={handleTogglePin}
-                onRequestDeleteRoom={(r) => setConfirmDeleteRoom(r)}
-                onRequestBatchDeleteRooms={handleRequestBatchDeleteRoomsStable}
-                onRequestBatchCreateGroup={handleRequestBatchCreateGroupStable}
-                onOpenSettings={() => {
-                  setMobileSidebarOpen(false);
-                  openSettingsWindow("general");
-                }}
-              />
-            </div>
-          </div>
-        )}
+          ) : (
+            <Sidebar
+              rooms={rooms}
+              activeRoomId={activeRoomId}
+              typingRoomIds={typingRoomIds}
+              roomStatusMap={roomStatusMap}
+              activeTurnStartedAtByRoom={projectedLiveTurnStartedAt}
+              draftMode={draftMode}
+              health={health}
+              hasAppUpdate={hasAppUpdateForBadge}
+              width={mobileDrawerWidth}
+              hideRightBorder
+              showBrandAndSettings={false}
+              onStartDraft={() => handleStartDraft()}
+              onSelectRoom={handleSelectRoom}
+              onSelectMessageHit={(roomId, segmentId, messageId) =>
+                void handleJumpToSearchMessage(roomId, segmentId, messageId)
+              }
+              onTogglePin={handleTogglePin}
+              onRequestDeleteRoom={(r) => setConfirmDeleteRoom(r)}
+              onRequestBatchDeleteRooms={handleRequestBatchDeleteRoomsStable}
+              onRequestBatchCreateGroup={handleRequestBatchCreateGroupStable}
+              onOpenSettings={() => {
+                setMobileSidebarOpen(false);
+                openSettingsWindow("general");
+              }}
+            />
+          )}
+        </MobileNavDrawer>
 
         {/* Outer Frosted Bezel Frame holding ONE Unified Floating Rounded White Card (Pure-GPU 3-Layer Sliding Blocks) */}
-        <main className="flex h-full min-w-0 flex-1 p-0 md:py-2 md:pr-2 md:pl-0">
+        <main className="tedcub-safe-top flex h-full min-w-0 flex-1 p-0 md:py-2 md:pr-2 md:pl-0">
           <div
             ref={unifiedCardRef}
             className="tedcub-unified-card relative h-full min-w-0 flex-1 overflow-hidden"
           >
+            {activeRail === "token-opt" && (
+              <div className="absolute inset-0 z-30 flex flex-col overflow-hidden bg-white">
+                <TokenOptimizationStage
+                  health={health}
+                  onToggleMobileSidebar={() => setMobileSidebarOpen(true)}
+                  onConfigUpdated={async () => {
+                    await refreshAll();
+                  }}
+                  onOpenModelSettings={() => openSettingsWindow("model")}
+                />
+              </div>
+            )}
             {/* Layer 1: Left Column (pure GPU translate3d, 0 internal reflow) */}
             {hasDesktopLeft && (
               <div
@@ -6843,6 +7066,7 @@ export default function App() {
                   onSavePersonaProfile={handleSavePersonaProfile}
                   leftSidebarCollapsed={hasDesktopLeft && isPreviewOpen}
                   onExpandLeftSidebar={handleCollapseRightPane}
+                  onToggleMobileSidebar={() => setMobileSidebarOpen(true)}
                   rightPaneOpen={isPreviewOpen}
                   onToggleRightPane={canToggleRightPane ? handleToggleArtifactDrawer : undefined}
                 />
@@ -6883,6 +7107,7 @@ export default function App() {
                     onSelectAuthPreset={handleQuickSelectAuthPreset}
                     onOpenAuthSettings={() => openSettingsWindow("general")}
                     onToggleMobileSidebar={() => setMobileSidebarOpen(true)}
+                    mobileAlertTone={mobileAlertTone}
                     notices={draftNotices}
                     onNotice={(msg) => appendSystemNotice(msg)}
                     onRefreshHealth={async () => {
@@ -6894,6 +7119,7 @@ export default function App() {
                     room={selectedRoom}
                     runningRoomIds={backgroundRunningRoomIds}
                     layoutWidthPx={centerSlotWidth}
+                    isVisible={activeRail === "chats"}
                     messages={viewingSegmentRoomId === selectedRoom.id ? messages : []}
                     messagesReady={viewingSegmentRoomId === selectedRoom.id}
                     oldestPrevSegId={
@@ -6992,6 +7218,7 @@ export default function App() {
                     returnToGroup={observeReturnGroup}
                     onReturnToGroup={(groupId) => handleSelectRoom(groupId)}
                     onToggleMobileSidebar={() => setMobileSidebarOpen(true)}
+                    mobileAlertTone={mobileAlertTone}
                     leftSidebarCollapsed={hasDesktopLeft && isPreviewOpen}
                     onExpandLeftSidebar={handleCollapseRightPane}
                     onAcknowledgeUnread={acknowledgeRoomUnread}

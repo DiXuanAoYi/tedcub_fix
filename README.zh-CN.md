@@ -41,12 +41,16 @@
 | **四象限模块化按房自由路由** | 清晰划分 **免费保底模型（`9Router` / `ZenGate`）**、**本机外接 CLI（`Antigravity agy` 20 模型含 `xhigh` / `Claude Code` / `Codex` / `OpenCode`，开启前自动体检）**、**独立模型 API** 与 **离线本地模型（纯 CLI 懒启停 `Ollama`，专供断网场景且不混入在线保底）**。每个聊天窗独立热切「模块 + 模型」，多房并发互不串流。 |
 | **10 秒单按钮自驱动引导 + 单页管控** | 欢迎页点击 **「一键自动配置并启动」** 即可自动扫描本机 CLI、配通 **9Router → ZenGate** 免费保底链并输出实时终端进度；所有模型开关、体检与复制运维提示词收敛于极简单页 **「模型与上下文」**。 |
 | **多角色像素群聊 + 任务脑图 + DAG 并发** | 对话中随时拉起像素头像 AI 搭档群聊分工，右侧任务脑图实时呈现待命 / 运行 / 完成状态；支持无依赖步骤 **DAG 并发波次执行**、中途暂停、插话纠偏与断点续传，绝不推倒重来。 |
+| **Token 优化与 API 等价市值用量账单** | 左侧主导航轨直达独立全屏 **Token 优化** 工作台：支持**按当前模型自动匹配最佳分段甜点区**、与官方客户端实时省流对比仪表盘与每日曲线，并将包括免费模型 / 本地 Ollama 在内的全部消耗统一折算为**官方 API 等价市值**与模型/通道明细。 |
+| **局域网手机端（PWA）与防休眠协同** | 默认关闭、按需一键开启的**手机端局域网访问**：支持同 Wi-Fi / Tailscale 下 **iPhone 相机扫码 + 6 位访问码**直连并添加到主屏幕全屏运行，联动 **DarkWake 免疫的 Mac 插电防休眠策略**（`ac-only` / `always` / `off`）及**跟随系统自适应中英双语**。 |
 | **省流长记忆引擎 & 零浪费跨聊引用** | **60k/90k U 型切段** + 字节冻结 System 前缀（KV 缓存命中 **87%–88.4%**、未缓存输入直降 **86%**）+ **0ms 交接棒** + **三档工具按需加载**（聊天态 Schema **-71%**）。高置信度话题守卫防止闲聊乱塞上下文，需要时支持 AI **按需查近聊目录**或由你 **`@搭档` / `@群聊`** 秒级带入进度摘要。 |
 | **按房安全授权 · 双模定时 · 单房防休眠** | 首次安装默认收紧为安全**「只读观察」**，聊天框旁直连三档权限胶囊与独立目录授权；内置 SQLite 持久化**双模定时插件**（0 Token 消耗通知 vs 自动唤醒执行 + 禅意提示音）；对话右上角支持**单房防休眠开关**（macOS `caffeinate -i` / Windows `SetThreadExecutionState`，任务结束自动复位）；外接插件（如 macOS 专属 **iOS 模拟器**）按需安装、关闭标签停服归零。 |
 | **SOP.md 原生内核 & 沉浸阅读体验** | 原生内嵌 **[SOP.md](https://github.com/hooosberg/SOP.md)**（`sop-md`），搭配全宽对称正文、Markdown 内嵌图片与窄栏高清视频预览、内置零隐私 `app-screenshot-studio` 截屏技能及本机 SQLite 存档与回收站恢复。 |
 
 <details>
-<summary><strong>近期重要版本演进（v0.1.1 – v0.1.21）</strong></summary>
+<summary><strong>近期重要版本演进（v0.1.1 – v0.1.22）</strong></summary>
+
+- **v0.1.22 — Token 优化与 API 等价市值账单、局域网手机端（PWA）与 DarkWake 免疫防休眠、系统自适应语言及 Mac 关窗重开加固**：左侧主导航轨新增全屏 **Token 优化与用量账单**视图（`TokenOptimizationStage.tsx`、`model-token-profile.ts`），支持按模型自动匹配分段甜点区、与官方客户端省流对比仪表盘及每日消耗曲线，并将免费聚合池与本地 Ollama 等全部用量统一按官方 API 等价市值呈现；新增默认关闭、扫码 + 6 位访问码鉴权的**局域网手机端访问**（`lan-access.ts`、`MobileNavDrawer.tsx`、PWA 主屏模式）并联动 DarkWake 免疫的 Mac 插电防休眠策略；界面语言新增**跟随系统（自适应）**并补齐诊断面板与本地通道英文适配；修复 macOS 关窗后点 Dock 图标闪退与内核自重启断连自愈（`main.swift`），拦截 `hot-context.ts` 工具链噪声路径，修正真首包 `ttftMs` 统计与多工具长回合诊断阈值。
 
 - **v0.1.21 — 三层跨房权限、双通道工具单一真源、回合内水位接力、回收站统一与苹果公证直装发布**：新增唯一跨房权限闸门（`room-access.ts`，老板 Root / 主管 Sudo / 员工 User 三层）并由 MCP 与原生工具双通道共用，新增主管专用 `tedcub_workspace` 单向派单、多主管平等会商护栏、主管红框头像与升降职、侧栏统一激活排序及深色模式 75 处补全；合并 `mcp-bridge.ts` 与直连 `tools.ts` 为唯一 `tedcub_*` 工具面并补齐受控 `run_command`；落地回合内水位接力（`turn-watermark.ts` 携带推理结论与已读/已改文件清单换段、触顶 0-工具收尾汇报）、有界防中断续跑、`tedcub_restart_core` 空闲平滑自重启与 `scripts/detach.mjs` 独立后台脱离器；统一聊天隐藏与回收站三层机制（批量 `trash`/`restore` 与温和提示文案），修复 `@` 浮层滚动穿透，新增 `Esc` 中止二次确认与 `ms → s → Xm XXs → Xh XXm XXs` 耗时进位；同时升级 `Tedcub-macOS.dmg` 为 **Developer ID 签名 + 苹果公证装订**直装免拦截包（含内嵌资源零路径/零密钥验尸与设置页隐藏内部原始 Bundle ID）。
 
@@ -93,18 +97,32 @@
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="./docs/assets/dmg-installer.png" alt="Tedcub macOS 精装 DMG 安装窗口" /><br />
-      <sub><strong>3. 精装 macOS 银色安装盘</strong> — 安装盘图标与 <code>Tedcub.app</code> 本体清晰区分，拖入 Applications 即完成安装。</sub>
+      <img src="./docs/assets/token-opt-zh.png" alt="Tedcub Token 优化仪表盘与模型自动匹配" /><br />
+      <sub><strong>3. Token 优化与模型分段甜点区</strong> — 按当前模型自动匹配最佳切段阈值，直观对比官方客户端净省比例与每日消耗曲线。</sub>
     </td>
     <td width="50%" align="center">
-      <img src="./docs/assets/welcome-prompt-en.png" alt="单页模型管控与 AI 运维提示词" /><br />
-      <sub><strong>4. 单页模块化管控 & 外部 AI 运维</strong> — 四类通道一目了然，随时按房切模型，或复制一行提示词交给外部 AI 安装插件与升级。</sub>
+      <img src="./docs/assets/usage-bill-zh.png" alt="Tedcub 用量账单与官方 API 等价市值统计" /><br />
+      <sub><strong>4. 用量账单与官方 API 等价市值</strong> — 精确统计新鲜输入、KV 缓存命中与输出，免费/本地模型同样折算官方 API 等价市值。</sub>
     </td>
   </tr>
   <tr>
-    <td colspan="2" align="center">
-      <img src="./docs/assets/windows-desktop-preview.png" alt="Tedcub Windows 11 原生 WebView2 桌面端实拍" width="760" /><br />
-      <sub><strong>5. Windows 10/11 原生 WebView2 桌面端</strong> — 轻量原生 <code>Tedcub.exe</code>，支持解压即用便携包，像素搭档与原生标题栏开箱即顺手。</sub>
+    <td width="50%" align="center">
+      <img src="./docs/assets/mobile-companion-zh.png" alt="Tedcub 局域网手机端扫码访问与 iPhone PWA" /><br />
+      <sub><strong>5. 局域网手机端（扫码直连 / PWA）& 防休眠</strong> — 按需开启后用 iPhone 相机扫码配对，插电自动保活不断连、合盖/拔电安心休眠。</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="./docs/assets/dmg-installer.png" alt="Tedcub macOS 精装 DMG 安装窗口" /><br />
+      <sub><strong>6. 苹果公证精装 macOS 银色安装盘</strong> — Developer ID 签名公证免拦截，拖入 Applications 即完成安装。</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="./docs/assets/welcome-prompt-en.png" alt="单页模型管控与 AI 运维提示词" /><br />
+      <sub><strong>7. 单页模块化管控 & 外部 AI 运维</strong> — 四类通道一目了然，随时按房切模型，或复制一行提示词交给外部 AI 安装插件与升级。</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="./docs/assets/windows-desktop-preview.png" alt="Tedcub Windows 11 原生 WebView2 桌面端实拍" /><br />
+      <sub><strong>8. Windows 10/11 原生 WebView2 桌面端</strong> — 轻量原生 <code>Tedcub.exe</code>，支持解压即用便携包，像素搭档与原生标题栏开箱即顺手。</sub>
     </td>
   </tr>
 </table>

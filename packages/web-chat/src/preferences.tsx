@@ -10,6 +10,7 @@ import {
 
 export type AppThemeMode = "light" | "dark" | "system";
 export type ResolvedTheme = "light" | "dark";
+export type AppLanguageMode = AppLanguage | "system";
 
 export const DEFAULT_FONT_SCALE = 1;
 export const MIN_FONT_SCALE = 0.85;
@@ -55,7 +56,7 @@ const LEGACY_PREFERENCES_STORAGE_KEY = "tedcub_app_preferences_v1";
 
 interface PersistedPreferences {
   theme: AppThemeMode;
-  language: AppLanguage;
+  language: AppLanguageMode;
   sound: SoundPreferences;
   fontScale: number;
 }
@@ -80,9 +81,39 @@ function getSystemTheme(): ResolvedTheme {
   return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
-function detectDefaultLanguage(): AppLanguage {
-  // English-first global default; users can switch to Simplified Chinese anytime with one click
+export function resolveSystemLanguage(candidates?: readonly string[]): AppLanguage {
+  const list =
+    candidates && candidates.length > 0
+      ? candidates
+      : typeof navigator !== "undefined"
+        ? navigator.languages && navigator.languages.length > 0
+          ? navigator.languages
+          : navigator.language
+            ? [navigator.language]
+            : []
+        : [];
+  for (const raw of list) {
+    const tag = String(raw || "").trim().toLowerCase();
+    if (!tag) continue;
+    if (tag === "zh" || tag.startsWith("zh-") || tag.startsWith("zh_")) {
+      return "zh-CN";
+    }
+    if (tag === "en" || tag.startsWith("en-") || tag.startsWith("en_")) {
+      return "en";
+    }
+  }
   return "en";
+}
+
+export function normalizeLanguageMode(raw: unknown): AppLanguageMode {
+  if (raw === "zh-CN" || raw === "en" || raw === "system") {
+    return raw;
+  }
+  return "system";
+}
+
+function resolveEffectiveLanguage(mode: AppLanguageMode, systemLanguage: AppLanguage): AppLanguage {
+  return mode === "system" ? systemLanguage : mode;
 }
 
 export function loadAppPreferences(): PersistedPreferences {
@@ -94,10 +125,7 @@ export function loadAppPreferences(): PersistedPreferences {
         parsed.theme === "light" || parsed.theme === "dark" || parsed.theme === "system"
           ? parsed.theme
           : "system";
-      const language: AppLanguage =
-        parsed.language === "zh-CN" || parsed.language === "en"
-          ? parsed.language
-          : detectDefaultLanguage();
+      const language = normalizeLanguageMode(parsed.language);
       const sound = normalizeSoundPreferences(parsed.sound);
       const fontScale = normalizeFontScale(parsed.fontScale);
       return { theme, language, sound, fontScale };
@@ -108,10 +136,7 @@ export function loadAppPreferences(): PersistedPreferences {
     const legacyRaw = window.localStorage.getItem(LEGACY_PREFERENCES_STORAGE_KEY);
     if (legacyRaw) {
       const parsed = JSON.parse(legacyRaw) as Partial<PersistedPreferences>;
-      const language: AppLanguage =
-        parsed.language === "zh-CN" || parsed.language === "en"
-          ? parsed.language
-          : detectDefaultLanguage();
+      const language = normalizeLanguageMode(parsed.language);
       const migrated: PersistedPreferences = {
         theme: "system",
         language,
@@ -126,7 +151,7 @@ export function loadAppPreferences(): PersistedPreferences {
   }
   return {
     theme: "system",
-    language: detectDefaultLanguage(),
+    language: "system",
     sound: DEFAULT_SOUND_PREFERENCES,
     fontScale: DEFAULT_FONT_SCALE,
   };
@@ -160,7 +185,8 @@ export function applyFontScaleToDocument(fontScale: number): void {
 export function bootstrapAppPreferences(): void {
   const prefs = loadAppPreferences();
   const resolved = prefs.theme === "system" ? getSystemTheme() : prefs.theme;
-  applyThemeToDocument(resolved, prefs.language);
+  const resolvedLang = resolveEffectiveLanguage(prefs.language, resolveSystemLanguage());
+  applyThemeToDocument(resolved, resolvedLang);
   applyFontScaleToDocument(prefs.fontScale);
   void shellBridge.setAppearance?.(prefs.theme);
 }
@@ -168,11 +194,12 @@ export function bootstrapAppPreferences(): void {
 interface AppPreferencesContextValue {
   theme: AppThemeMode;
   resolvedTheme: ResolvedTheme;
+  languageMode: AppLanguageMode;
   language: AppLanguage;
   sound: SoundPreferences;
   fontScale: number;
   setTheme: (theme: AppThemeMode) => void;
-  setLanguage: (lang: AppLanguage) => void;
+  setLanguage: (lang: AppLanguageMode) => void;
   updateSound: (patch: Partial<SoundPreferences>) => void;
   setFontScale: (scale: number) => void;
   stepFontScale: (direction: 1 | -1) => number;
@@ -185,6 +212,7 @@ const AppPreferencesContext = createContext<AppPreferencesContextValue | null>(n
 export function AppPreferencesProvider({ children }: { children: React.ReactNode }) {
   const [prefs, setPrefs] = useState<PersistedPreferences>(() => loadAppPreferences());
   const [systemTheme, setSystemTheme] = useState<ResolvedTheme>(() => getSystemTheme());
+  const [systemLanguage, setSystemLanguage] = useState<AppLanguage>(() => resolveSystemLanguage());
   const fontScaleRef = useRef<number>(prefs.fontScale);
   fontScaleRef.current = prefs.fontScale;
 
@@ -218,9 +246,14 @@ export function AppPreferencesProvider({ children }: { children: React.ReactNode
     };
     const handleVisibilityChange = () => {
       syncOcclusionDataset();
+      setSystemLanguage(resolveSystemLanguage());
+    };
+    const handleLanguageChange = () => {
+      setSystemLanguage(resolveSystemLanguage());
     };
     syncOcclusionDataset();
     window.addEventListener("tedcub:window-occlusion", handleNativeOcclusion);
+    window.addEventListener("languagechange", handleLanguageChange);
     document.addEventListener("visibilitychange", handleVisibilityChange);
 
     if (isNativeMacShell()) {
@@ -234,6 +267,7 @@ export function AppPreferencesProvider({ children }: { children: React.ReactNode
         cancelled = true;
         window.removeEventListener("tedcub:system-appearance", handleNativeAppearance);
         window.removeEventListener("tedcub:window-occlusion", handleNativeOcclusion);
+        window.removeEventListener("languagechange", handleLanguageChange);
         document.removeEventListener("visibilitychange", handleVisibilityChange);
       };
     }
@@ -243,6 +277,7 @@ export function AppPreferencesProvider({ children }: { children: React.ReactNode
         cancelled = true;
         window.removeEventListener("tedcub:system-appearance", handleNativeAppearance);
         window.removeEventListener("tedcub:window-occlusion", handleNativeOcclusion);
+        window.removeEventListener("languagechange", handleLanguageChange);
         document.removeEventListener("visibilitychange", handleVisibilityChange);
       };
     }
@@ -257,16 +292,18 @@ export function AppPreferencesProvider({ children }: { children: React.ReactNode
       cancelled = true;
       window.removeEventListener("tedcub:system-appearance", handleNativeAppearance);
       window.removeEventListener("tedcub:window-occlusion", handleNativeOcclusion);
+      window.removeEventListener("languagechange", handleLanguageChange);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       mq.removeEventListener("change", onChange);
     };
   }, []);
 
   const resolvedTheme: ResolvedTheme = prefs.theme === "system" ? systemTheme : prefs.theme;
+  const resolvedLanguage: AppLanguage = resolveEffectiveLanguage(prefs.language, systemLanguage);
 
   useEffect(() => {
-    applyThemeToDocument(resolvedTheme, prefs.language);
-  }, [resolvedTheme, prefs.language]);
+    applyThemeToDocument(resolvedTheme, resolvedLanguage);
+  }, [resolvedTheme, resolvedLanguage]);
 
   useEffect(() => {
     applyFontScaleToDocument(prefs.fontScale);
@@ -284,7 +321,7 @@ export function AppPreferencesProvider({ children }: { children: React.ReactNode
     });
   }, []);
 
-  const setLanguage = useCallback((language: AppLanguage) => {
+  const setLanguage = useCallback((language: AppLanguageMode) => {
     setPrefs((prev) => {
       const next = { ...prev, language };
       saveAppPreferences(next);
@@ -339,13 +376,14 @@ export function AppPreferencesProvider({ children }: { children: React.ReactNode
     });
   }, []);
 
-  const t = useCallback((key: I18nKey) => translate(prefs.language, key), [prefs.language]);
+  const t = useCallback((key: I18nKey) => translate(resolvedLanguage, key), [resolvedLanguage]);
 
   const value = useMemo<AppPreferencesContextValue>(
     () => ({
       theme: prefs.theme,
       resolvedTheme,
-      language: prefs.language,
+      languageMode: prefs.language,
+      language: resolvedLanguage,
       sound: prefs.sound,
       fontScale: prefs.fontScale,
       setTheme,
@@ -359,6 +397,7 @@ export function AppPreferencesProvider({ children }: { children: React.ReactNode
     [
       prefs.theme,
       prefs.language,
+      resolvedLanguage,
       prefs.sound,
       prefs.fontScale,
       resolvedTheme,
@@ -380,10 +419,12 @@ export function AppPreferencesProvider({ children }: { children: React.ReactNode
 export function useAppPreferences(): AppPreferencesContextValue {
   const ctx = useContext(AppPreferencesContext);
   if (!ctx) {
+    const fallbackLang = resolveSystemLanguage();
     return {
       theme: "system",
       resolvedTheme: getSystemTheme(),
-      language: "zh-CN",
+      languageMode: "system",
+      language: fallbackLang,
       sound: DEFAULT_SOUND_PREFERENCES,
       fontScale: DEFAULT_FONT_SCALE,
       setTheme: () => {},
@@ -392,7 +433,7 @@ export function useAppPreferences(): AppPreferencesContextValue {
       setFontScale: () => {},
       stepFontScale: () => DEFAULT_FONT_SCALE,
       resetFontScale: () => {},
-      t: (key) => translate("zh-CN", key),
+      t: (key) => translate(fallbackLang, key),
     };
   }
   return ctx;

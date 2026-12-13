@@ -216,6 +216,12 @@ export class SchedulerRunner {
     this.unsubTurns();
   }
 
+  nudge(): void {
+    if (this.started && !this.disposed) {
+      this.armNextTick(100);
+    }
+  }
+
   private armNextTick(explicitDelayMs?: number): void {
     if (this.disposed) return;
     if (this.timer) {

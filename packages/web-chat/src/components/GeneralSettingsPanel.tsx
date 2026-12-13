@@ -23,8 +23,10 @@ import {
   formatChatBodyFontPx,
   formatFontScalePercent,
   useAppPreferences,
+  type AppLanguageMode,
   type AppThemeMode,
 } from "../preferences";
+import { LanSettingsSection } from "./LanSettingsSection";
 import { SoundSettingsSection } from "./SoundSettingsSection";
 
 const DEFAULT_AUTH_OPTIONS: Array<{
@@ -67,6 +69,7 @@ export function GeneralSettingsPanel({
   const {
     theme,
     resolvedTheme,
+    languageMode,
     language,
     fontScale,
     setTheme,
@@ -134,9 +137,10 @@ export function GeneralSettingsPanel({
   ];
 
   const languageOptions: {
-    id: AppLanguage;
+    id: AppLanguageMode;
     label: string;
   }[] = [
+    { id: "system", label: t("general.language.system") },
     { id: "en", label: t("general.language.en") },
     { id: "zh-CN", label: t("general.language.zh") },
   ];
@@ -407,14 +411,20 @@ export function GeneralSettingsPanel({
 
       {/* Interface Language Section */}
       <section className="space-y-3">
-        <h3 className="flex items-center gap-1.5 text-[13.5px] font-semibold text-slate-900">
-          <Globe className="h-4 w-4 text-slate-500" />
-          {t("general.language.title")}
-        </h3>
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="flex items-center gap-1.5 text-[13.5px] font-semibold text-slate-900">
+            <Globe className="h-4 w-4 text-slate-500" />
+            {t("general.language.title")}
+          </h3>
+          <span className="shrink-0 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-medium text-slate-600">
+            {t("general.appearance.activeLabel")}:{" "}
+            {language === "zh-CN" ? t("general.language.zh") : t("general.language.en")}
+          </span>
+        </div>
 
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
           {languageOptions.map((opt) => {
-            const active = language === opt.id;
+            const active = languageMode === opt.id;
             return (
               <button
                 key={opt.id}
@@ -444,6 +454,11 @@ export function GeneralSettingsPanel({
 
       {/* Notification Sounds & Chimes Section */}
       <SoundSettingsSection />
+
+      <div className="border-t border-slate-100" />
+
+      {/* Mobile & LAN Access Section */}
+      <LanSettingsSection />
 
       <div className="border-t border-slate-100" />
 

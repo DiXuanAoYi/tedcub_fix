@@ -122,6 +122,7 @@ const ZH_CN = {
   "general.fontSize.shortcutHud": "文字大小",
 
   "general.language.title": "界面语言",
+  "general.language.system": "跟随系统",
   "general.language.zh": "简体中文",
   "general.language.en": "English",
 
@@ -163,6 +164,9 @@ const ZH_CN = {
   "rail.chats": "聊天",
   "rail.contacts": "联系人",
   "rail.schedules": "定时与提醒",
+  "rail.schedules.short": "定时",
+  "rail.tokenOpt": "Token 优化",
+  "rail.tokenOpt.short": "Token",
   "rail.settings": "设置",
 
   "contacts.title": "通讯录",
@@ -346,6 +350,7 @@ const EN: Record<I18nKey, string> = {
   "general.fontSize.shortcutHud": "Text Size",
 
   "general.language.title": "Interface Language",
+  "general.language.system": "System",
   "general.language.zh": "简体中文",
   "general.language.en": "English",
 
@@ -386,6 +391,9 @@ const EN: Record<I18nKey, string> = {
   "rail.chats": "Chats",
   "rail.contacts": "Contacts",
   "rail.schedules": "Schedules & Reminders",
+  "rail.schedules.short": "Schedule",
+  "rail.tokenOpt": "Token Optimization",
+  "rail.tokenOpt.short": "Tokens",
   "rail.settings": "Settings",
 
   "contacts.title": "Contacts",

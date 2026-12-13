@@ -7,6 +7,8 @@ import {
   formatChatBodyFontPx,
   formatFontScalePercent,
   normalizeFontScale,
+  normalizeLanguageMode,
+  resolveSystemLanguage,
   stepFontScaleValue,
 } from "./preferences";
 
@@ -53,4 +55,19 @@ test("formatFontScalePercent and formatChatBodyFontPx reflect scaled 14px chat b
   assert.equal(formatChatBodyFontPx(1.5), "21");
   assert.equal(formatFontScalePercent(0.85), 85);
   assert.equal(formatChatBodyFontPx(0.85), "11.9");
+});
+
+test("resolveSystemLanguage and normalizeLanguageMode follow OS language cleanly", () => {
+  assert.equal(resolveSystemLanguage(["zh-CN", "en-US"]), "zh-CN");
+  assert.equal(resolveSystemLanguage(["zh-Hans-CN"]), "zh-CN");
+  assert.equal(resolveSystemLanguage(["zh-TW"]), "zh-CN");
+  assert.equal(resolveSystemLanguage(["en-US", "zh-CN"]), "en");
+  assert.equal(resolveSystemLanguage(["ja-JP"]), "en");
+  assert.equal(resolveSystemLanguage([]), "en");
+
+  assert.equal(normalizeLanguageMode(undefined), "system");
+  assert.equal(normalizeLanguageMode("invalid"), "system");
+  assert.equal(normalizeLanguageMode("system"), "system");
+  assert.equal(normalizeLanguageMode("zh-CN"), "zh-CN");
+  assert.equal(normalizeLanguageMode("en"), "en");
 });

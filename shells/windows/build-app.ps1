@@ -16,8 +16,8 @@ Write-Host "[tedcub-win] Root: $RootDir"
 
 # 1. Read version & build from package.json
 $PkgJson = Get-Content (Join-Path $RootDir "package.json") -Raw | ConvertFrom-Json
-$AppVersion = if ($PkgJson.version) { [string]$PkgJson.version } else { "0.1.21" }
-$AppBuild = if ($PkgJson.tedcubBuild) { [string]$PkgJson.tedcubBuild } else { "029" }
+$AppVersion = if ($PkgJson.version) { [string]$PkgJson.version } else { "0.1.22" }
+$AppBuild = if ($PkgJson.tedcubBuild) { [string]$PkgJson.tedcubBuild } else { "030" }
 Write-Host "[tedcub-win] Version: v$AppVersion ($AppBuild)"
 
 # 2. Build Web UI & Precompiled Server Bundle

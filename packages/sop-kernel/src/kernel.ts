@@ -597,6 +597,9 @@ export class SopKernel {
       ) {
         this.config.rolloverWindowTurns = Math.min(30, Math.round(raw.rolloverWindowTurns));
       }
+      if (raw.rolloverSoftTokenMode === "auto" || raw.rolloverSoftTokenMode === "manual") {
+        this.config.rolloverSoftTokenMode = raw.rolloverSoftTokenMode;
+      }
       if (typeof raw.autoRolloverBaton === "boolean") {
         this.config.autoRolloverBaton = raw.autoRolloverBaton;
       }
@@ -642,6 +645,7 @@ export class SopKernel {
   getContextConfig(): ContextStrategyConfig {
     return {
       rolloverSoftTokenLimit: this.config.rolloverSoftTokenLimit,
+      rolloverSoftTokenMode: this.config.rolloverSoftTokenMode ?? "auto",
       rolloverWindowTurns: this.config.rolloverWindowTurns,
       autoRolloverBaton: this.config.autoRolloverBaton ?? true,
       rolloverCarryoverTurns: this.config.rolloverCarryoverTurns ?? 2,
@@ -651,6 +655,9 @@ export class SopKernel {
   }
 
   updateContextConfig(patch: Partial<ContextStrategyConfig>): ContextStrategyConfig {
+    if (patch.rolloverSoftTokenMode === "auto" || patch.rolloverSoftTokenMode === "manual") {
+      this.config.rolloverSoftTokenMode = patch.rolloverSoftTokenMode;
+    }
     if (
       typeof patch.rolloverSoftTokenLimit === "number" &&
       Number.isFinite(patch.rolloverSoftTokenLimit)
@@ -1213,6 +1220,10 @@ export class SopKernel {
 
   listTraces(limit = 30): TurnTrace[] {
     return this.diagnostics.listRecent(limit);
+  }
+
+  listAllTraces(): TurnTrace[] {
+    return this.diagnostics.listAll();
   }
 
   recordToolError(entry: ToolErrorLogEntry): void {

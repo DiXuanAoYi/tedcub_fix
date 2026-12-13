@@ -1281,32 +1281,48 @@ export function LlmSettingsDialog({
               </div>
 
               <div>
-                <label className="mb-1 block text-[11px] text-slate-500">
-                  {isZh
-                    ? "单段上限"
-                    : "Soft segment token limit"}
-                </label>
+                <div className="mb-1 flex items-center justify-between text-[11px] text-slate-500">
+                  <label>
+                    {isZh ? "单段上限" : "Soft segment token limit"}
+                  </label>
+                  {health?.tokenOptimization?.profile.matched && (
+                    <span className="text-[10.5px] text-emerald-600">
+                      {health.tokenOptimization.mode === "auto"
+                        ? isZh
+                          ? `自动匹配 ${Math.round((health.tokenOptimization.profile.recommendedSoftTokenLimit ?? 60000) / 1000)}K`
+                          : `Auto ${Math.round((health.tokenOptimization.profile.recommendedSoftTokenLimit ?? 60000) / 1000)}K`
+                        : isZh
+                          ? "手动固定"
+                          : "Manual"}
+                    </span>
+                  )}
+                </div>
                 <div className="grid grid-cols-5 gap-1">
                   {[
                     { value: 16000, label: "16K" },
                     { value: 32000, label: "32K" },
-                    { value: 60000, label: isZh ? "60K 推荐" : "60K Rec" },
+                    { value: 60000, label: "60K" },
                     { value: 90000, label: "90K" },
                     { value: 120000, label: "120K" },
-                  ].map((opt) => (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      onClick={() => setSoftTokenLimit(opt.value)}
-                      className={`rounded-lg border px-1.5 py-1.5 text-[11px] font-medium transition ${
-                        softTokenLimit === opt.value
-                          ? "border-slate-900 bg-slate-900 text-white"
-                          : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
+                  ].map((opt) => {
+                    const isRec =
+                      health?.tokenOptimization?.profile.matched &&
+                      health.tokenOptimization.profile.recommendedSoftTokenLimit === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => setSoftTokenLimit(opt.value)}
+                        className={`rounded-lg border px-1.5 py-1.5 text-[11px] font-medium transition ${
+                          softTokenLimit === opt.value
+                            ? "border-slate-900 bg-slate-900 text-white"
+                            : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+                        }`}
+                      >
+                        {isRec ? `${opt.label}${isZh ? " 推荐" : " Rec"}` : opt.label}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 

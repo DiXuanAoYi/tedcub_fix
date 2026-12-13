@@ -27,6 +27,7 @@ import {
   type VirtualRoom,
 } from "../api";
 import { MacOsPermissionsSection } from "./MacOsPermissionsSection";
+import { useAppPreferences } from "../preferences";
 
 export function SopInspectorDrawer({
   open,
@@ -61,6 +62,8 @@ export function SopInspectorDrawer({
   onSynced: (msg: string, ok: boolean) => void;
   embedded?: boolean;
 }) {
+  const { language } = useAppPreferences();
+  const isZh = language !== "en";
   const [syncing, setSyncing] = useState<"local" | "upstream" | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateCheck, setUpdateCheck] = useState<SopUpstreamUpdateCheck | null>(null);
@@ -672,6 +675,93 @@ export function SopInspectorDrawer({
           {/* Tab 4: Diagnostics */}
           <Tabs.Content value="diag" className="flex-1 space-y-5 overflow-y-auto p-4 text-xs">
             <MacOsPermissionsSection active={open && tab === "diag"} />
+
+            {traces.length > 0 && (() => {
+              const totalInput = traces.reduce((sum, tr) => sum + (tr.contextStats.inputTokens || 0), 0);
+              const totalCacheRead = traces.reduce(
+                (sum, tr) => sum + (tr.contextStats.cacheReadTokens || 0),
+                0,
+              );
+              const cacheDenom = totalInput + totalCacheRead;
+              const cacheHitPct =
+                cacheDenom > 0 && totalCacheRead > 0
+                  ? `${((totalCacheRead / cacheDenom) * 100).toFixed(1)}%`
+                  : "-";
+              const ttftValues = traces
+                .map((tr) => tr.timings.ttftMs)
+                .filter((v): v is number => typeof v === "number" && v >= 0);
+              const avgTtftLabel =
+                ttftValues.length > 0
+                  ? `${(
+                      ttftValues.reduce((sum, v) => sum + v, 0) /
+                      ttftValues.length /
+                      1000
+                    ).toFixed(1)}s`
+                  : "-";
+              const rolloverCount = traces.filter((tr) => tr.rolloverTriggered).length;
+              const rolloverPct = `${Math.round((rolloverCount / traces.length) * 100)}%`;
+              const errorTraces = traces.filter(
+                (tr) => tr.status === "error" || Boolean(tr.error),
+              ).length;
+              return (
+                <div className="space-y-2 rounded-xl border border-slate-200/80 bg-white p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-800">
+                      {isZh
+                        ? `近期运行概览（近 ${traces.length} 轮）`
+                        : `Recent Overview (last ${traces.length} turns)`}
+                    </span>
+                    <span className="font-mono text-[10.5px] text-slate-400">
+                      {isZh ? `工具异常 ${toolErrors.length}` : `Tool errors ${toolErrors.length}`}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="rounded-lg bg-slate-50/80 px-2.5 py-2">
+                      <div className="text-[10.5px] text-slate-500">
+                        {isZh ? "KV 缓存命中率" : "KV Cache Hit Rate"}
+                      </div>
+                      <div className="mt-0.5 font-mono text-sm font-semibold text-emerald-700">
+                        {cacheHitPct}
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-slate-50/80 px-2.5 py-2">
+                      <div className="text-[10.5px] text-slate-500">
+                        {isZh ? "平均首包 (TTFT)" : "Avg TTFT"}
+                      </div>
+                      <div className="mt-0.5 font-mono text-sm font-semibold text-slate-900">
+                        {avgTtftLabel}
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-slate-50/80 px-2.5 py-2">
+                      <div className="text-[10.5px] text-slate-500">
+                        {isZh ? "切段触发率" : "Rollover Rate"}
+                      </div>
+                      <div className="mt-0.5 font-mono text-sm font-semibold text-slate-900">
+                        {rolloverPct}
+                        <span className="ml-1 text-[10.5px] font-normal text-slate-400">
+                          ({rolloverCount}/{traces.length})
+                        </span>
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-slate-50/80 px-2.5 py-2">
+                      <div className="text-[10.5px] text-slate-500">
+                        {isZh ? "异常轮次" : "Error Turns"}
+                      </div>
+                      <div
+                        className={`mt-0.5 font-mono text-sm font-semibold ${
+                          errorTraces > 0 ? "text-rose-700" : "text-emerald-700"
+                        }`}
+                      >
+                        {errorTraces}
+                        <span className="ml-1 text-[10.5px] font-normal text-slate-400">
+                          / {traces.length}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
 
             {toolErrors.length > 0 && (
               <div className="space-y-2 rounded-xl border border-rose-200/80 bg-rose-50/45 p-3">

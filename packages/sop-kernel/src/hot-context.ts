@@ -446,6 +446,8 @@ export function isScratchScriptPath(filePath: string): boolean {
 export function isNoisePath(filePath: string, allowedMountRoots: string[] = []): boolean {
   const normalized = filePath.replace(/\\/g, "/").trim();
   if (!normalized || !path.isAbsolute(normalized)) return true;
+  // Reject malformed / pseudo paths extracted from HTML/SVG/glob snippets (e.g. "/><rect", "/Applications/*Muse*")
+  if (/[<>*`"\r\n]/.test(normalized)) return true;
   if (
     normalized.includes("/.gemini/antigravity/brain/") ||
     normalized.includes("/scratch/") ||
@@ -460,13 +462,30 @@ export function isNoisePath(filePath: string, allowedMountRoots: string[] = []):
     const mNorm = path.resolve(m).replace(/\\/g, "/");
     return normalized === mNorm || normalized.startsWith(mNorm + "/");
   });
-  if (
-    !inAllowedMount &&
-    (normalized.startsWith("/var/folders/") ||
+  if (!inAllowedMount) {
+    if (
+      normalized.startsWith("/var/folders/") ||
       normalized.startsWith("/tmp/") ||
-      normalized.startsWith("/private/tmp/"))
-  ) {
-    return true;
+      normalized.startsWith("/private/tmp/") ||
+      normalized === "/opt/homebrew" ||
+      normalized.startsWith("/opt/homebrew/") ||
+      normalized === "/Applications" ||
+      normalized.startsWith("/Applications/") ||
+      normalized.startsWith("/System/") ||
+      normalized.startsWith("/Library/") ||
+      normalized.startsWith("/usr/") ||
+      normalized.startsWith("/bin/") ||
+      normalized.startsWith("/sbin/") ||
+      normalized.includes("/.local/bin") ||
+      normalized.includes("/.local/share") ||
+      normalized.includes("/.cargo/") ||
+      normalized.includes("/.npm/") ||
+      normalized.includes("/.cache/") ||
+      normalized.includes("/Library/Caches/") ||
+      normalized.includes("/Library/Application Support/")
+    ) {
+      return true;
+    }
   }
   return false;
 }

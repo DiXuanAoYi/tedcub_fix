@@ -35,6 +35,7 @@ export function DraftStage({
   onSelectAuthPreset,
   onOpenAuthSettings,
   onToggleMobileSidebar,
+  mobileAlertTone = null,
   leftSidebarCollapsed = false,
   onExpandLeftSidebar,
   rightPaneOpen = false,
@@ -67,6 +68,7 @@ export function DraftStage({
   onSelectAuthPreset?: (preset: PermissionProfilePreset) => Promise<void> | void;
   onOpenAuthSettings?: () => void;
   onToggleMobileSidebar: () => void;
+  mobileAlertTone?: "attention" | "typing" | null;
   leftSidebarCollapsed?: boolean;
   onExpandLeftSidebar?: () => void;
   rightPaneOpen?: boolean;
@@ -96,9 +98,14 @@ export function DraftStage({
             type="button"
             onClick={onToggleMobileSidebar}
             title={t("chat.openMobileSidebar")}
-            className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200/70 md:hidden"
+            className="relative flex h-7 w-7 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200/70 md:hidden"
           >
             <Menu className="h-4 w-4" />
+            {mobileAlertTone === "attention" ? (
+              <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-orange-500" />
+            ) : mobileAlertTone === "typing" ? (
+              <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-emerald-500" />
+            ) : null}
           </button>
           {leftSidebarCollapsed && onExpandLeftSidebar && (
             <button

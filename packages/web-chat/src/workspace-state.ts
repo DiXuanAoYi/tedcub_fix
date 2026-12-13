@@ -31,7 +31,7 @@ const VALID_SETTINGS_TABS: ReadonlySet<SettingsTabId> = new Set<SettingsTabId>([
   "about",
 ]);
 
-export type RailSectionId = "chats" | "contacts";
+export type RailSectionId = "chats" | "contacts" | "token-opt";
 
 export interface SelectedContactRef {
   kind: "persona" | "room";
@@ -199,7 +199,12 @@ function parseWorkspaceState(raw: string | null): PersistedWorkspaceState | null
         : tabs[0]?.id ?? null;
     const rightOpen = Boolean(rawRightPane.open);
 
-    const rail: RailSectionId = parsed.rail === "contacts" ? "contacts" : "chats";
+    const rail: RailSectionId =
+      parsed.rail === "contacts"
+        ? "contacts"
+        : parsed.rail === "token-opt"
+          ? "token-opt"
+          : "chats";
     const rawContact = parsed.selectedContact as Record<string, unknown> | null | undefined;
     const selectedContact: SelectedContactRef | null =
       rawContact &&

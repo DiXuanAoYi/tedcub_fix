@@ -5654,6 +5654,15 @@ export class ChatSopEngine {
           model: turnModelInfo.model,
           provider: turnModelInfo.provider,
         });
+        const hasRealUsageOnAbort = inputTokens > 0 || cacheReadTokens > 0 || outputTokens > 0;
+        if (!hasRealUsageOnAbort && assistantText.trim().length > 0) {
+          const promptChars =
+            context.systemPrompt.length +
+            userText.length +
+            context.windowMessages.reduce((sum, m) => sum + (m.content?.length || 0), 0);
+          inputTokens = Math.max(1, Math.ceil(promptChars / 3.2));
+          outputTokens = Math.max(1, Math.ceil(assistantText.length / 3.2));
+        }
         const totalMs = Date.now() - t0;
         const trace: TurnTrace = {
           traceId,
@@ -5672,6 +5681,7 @@ export class ChatSopEngine {
             windowMessagesCount: context.windowMessages.length,
             inputTokens,
             outputTokens,
+            cacheReadTokens,
           },
           toolEvents: toolTraces,
           sopActivation,
@@ -5680,7 +5690,11 @@ export class ChatSopEngine {
             ? "运行中追加消息触发断点切换（已保留已输出内容）"
             : "用户手动停止生成（已保留已输出内容）",
         };
-        this.kernel.recordTrace(trace);
+        try {
+          this.kernel.recordTrace(trace);
+        } catch {
+          // ignore diagnostics disk error so chat turn never fails
+        }
 
         onEvent?.({
           type: "aborted",
@@ -5902,6 +5916,25 @@ export class ChatSopEngine {
           : "external-cli"
         : undefined,
     );
+    // Fallback token estimation when a provider/gateway omits usage metadata on a completed turn
+    // (e.g. Ollama, custom OpenAI-compatible relays, or external CLIs without final usage frames).
+    if (
+      inputTokens === 0 &&
+      cacheReadTokens === 0 &&
+      outputTokens === 0 &&
+      !runError &&
+      assistantText.trim().length > 0
+    ) {
+      const windowChars = context.windowMessages.reduce((sum, m) => sum + (m.content?.length || 0), 0);
+      const promptChars = context.systemPrompt.length + windowChars + userText.length;
+      const estimatedIn = Math.max(1, Math.ceil(promptChars / 3.2));
+      const estimatedOut = Math.max(1, Math.ceil(assistantText.length / 3.2));
+      inputTokens = estimatedIn;
+      outputTokens = estimatedOut;
+      if (watermarkInputTokens === 0) watermarkInputTokens = estimatedIn;
+      if (watermarkOutputTokens === 0) watermarkOutputTokens = estimatedOut;
+    }
+
     const postRes = this.kernel.postTurn(roomId, assistantText, {
       persona: effectivePersona,
       isTaskBoundary: true,
@@ -5967,7 +6000,11 @@ export class ChatSopEngine {
       error: runError,
     };
 
-    this.kernel.recordTrace(trace);
+    try {
+      this.kernel.recordTrace(trace);
+    } catch {
+      // ignore diagnostics disk error so chat turn never fails
+    }
     const toolErrEvents = toolTraces.filter((t) => t.status === "error");
     for (const te of toolErrEvents) {
       try {

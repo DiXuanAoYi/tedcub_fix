@@ -432,8 +432,10 @@ export interface VirtualRoom {
 }
 
 export interface ContextStrategyConfig {
-  /** Soft token ceiling per active segment before silent rollover (default 12000). */
+  /** Soft token ceiling per active segment before silent rollover (default 60000). */
   rolloverSoftTokenLimit: number;
+  /** Whether soft token limit auto-matches known models ("auto") or stays manually pinned ("manual"). */
+  rolloverSoftTokenMode?: "auto" | "manual";
   /** Legacy window turns setting (retained for compatibility). */
   rolloverWindowTurns: number;
   /** Whether to auto-generate a concise Baton summary on segment rollover (default true). */
@@ -449,6 +451,7 @@ export interface ContextStrategyConfig {
 export interface KernelConfig {
   dataDir: string;
   rolloverSoftTokenLimit: number;
+  rolloverSoftTokenMode?: "auto" | "manual";
   rolloverWindowTurns: number;
   autoRolloverBaton?: boolean;
   rolloverCarryoverTurns?: number;

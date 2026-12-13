@@ -4,6 +4,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import {
   AlertTriangle,
   Check,
+  Menu,
   MessageSquare,
   PanelLeft,
   PanelRight,
@@ -35,6 +36,7 @@ interface ContactDetailStageProps {
   ) => Promise<void>;
   leftSidebarCollapsed?: boolean;
   onExpandLeftSidebar?: () => void;
+  onToggleMobileSidebar?: () => void;
   rightPaneOpen?: boolean;
   onToggleRightPane?: () => void;
 }
@@ -57,6 +59,7 @@ export function ContactDetailStage({
   onSavePersonaProfile,
   leftSidebarCollapsed = false,
   onExpandLeftSidebar,
+  onToggleMobileSidebar,
   rightPaneOpen = false,
   onToggleRightPane,
 }: ContactDetailStageProps) {
@@ -100,6 +103,17 @@ export function ContactDetailStage({
       className="flex h-[52px] shrink-0 select-none items-center justify-between gap-2 border-b border-slate-200/65 bg-white pl-5 pr-3"
     >
       <div className="flex min-w-0 items-center gap-2">
+        {onToggleMobileSidebar && (
+          <button
+            type="button"
+            onClick={onToggleMobileSidebar}
+            title={t("chat.openMobileSidebar")}
+            aria-label={t("chat.openMobileSidebar")}
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 md:hidden"
+          >
+            <Menu className="h-4 w-4" />
+          </button>
+        )}
         {leftSidebarCollapsed && onExpandLeftSidebar && (
           <button
             type="button"

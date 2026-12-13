@@ -39,6 +39,7 @@ export interface ChannelProbeResult {
   reachable?: boolean;
   retryable?: boolean;
   standby?: boolean;
+  localOffline?: boolean;
   targetUrl?: string;
 }
 
@@ -854,6 +855,22 @@ export class ChannelHealthMonitor {
           probedAt,
         });
       }
+      const isLocalLoopback = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(\/|$)/i.test(
+        probeUrl,
+      );
+      if (isConnRefused && isLocalLoopback) {
+        return finish({
+          ok: false,
+          reachable: false,
+          retryable: true,
+          localOffline: true,
+          stage: "local",
+          targetUrl: probeUrl,
+          latencyMs: Math.max(1, this.now() - start),
+          error: "本地服务未启动（连接被拒绝）",
+          probedAt,
+        });
+      }
       return finish({
         ok: false,
         reachable: false,
@@ -1041,8 +1058,16 @@ export class ChannelHealthMonitor {
           ? rec.lastProbe.latencyMs
           : null;
 
+    const isLocalOffline = Boolean(
+      rec.lastProbe && !rec.lastProbe.ok && rec.lastProbe.localOffline && rec.consecutiveFailures === 0,
+    );
+
     let circuitState: ChannelCircuitState = "healthy";
-    if (!available || (rec.lastProbe && !rec.lastProbe.ok && rec.lastProbe.retryable === false)) {
+    if (
+      !available ||
+      isLocalOffline ||
+      (rec.lastProbe && !rec.lastProbe.ok && rec.lastProbe.retryable === false)
+    ) {
       circuitState = "unavailable";
     } else if (cooling) {
       circuitState = "cooling";
@@ -1073,34 +1098,38 @@ export class ChannelHealthMonitor {
     const fluencyScore = clampScore(score);
 
     const statusLabelZh =
-      circuitState === "unavailable"
-        ? "不可用"
-        : circuitState === "cooling"
-          ? `保护中 (${cooldownRemainingSec}s·自动探活)`
-          : circuitState === "flaky"
-            ? `偶发波动 · ${fluencyScore}分`
-            : rec.lastProbe?.ok
-              ? rec.lastProbe.standby
-                ? "休眠待命 · 0功耗"
-                : `通畅 · ${fluencyScore}分 (${rec.lastProbe.latencyMs}ms)`
-              : sampleCount > 0
-                ? `通畅 · ${fluencyScore}分`
-                : "通畅 · 待命";
+      isLocalOffline
+        ? "未启动 · 本地离线"
+        : circuitState === "unavailable"
+          ? "不可用"
+          : circuitState === "cooling"
+            ? `保护中 (${cooldownRemainingSec}s·自动探活)`
+            : circuitState === "flaky"
+              ? `偶发波动 · ${fluencyScore}分`
+              : rec.lastProbe?.ok
+                ? rec.lastProbe.standby
+                  ? "休眠待命 · 0功耗"
+                  : `通畅 · ${fluencyScore}分 (${rec.lastProbe.latencyMs}ms)`
+                : sampleCount > 0
+                  ? `通畅 · ${fluencyScore}分`
+                  : "通畅 · 待命";
 
     const statusLabelEn =
-      circuitState === "unavailable"
-        ? "Unavailable"
-        : circuitState === "cooling"
-          ? `Protected (${cooldownRemainingSec}s·auto-probe)`
-          : circuitState === "flaky"
-            ? `Flaky · ${fluencyScore}`
-            : rec.lastProbe?.ok
-              ? rec.lastProbe.standby
-                ? "Standby · 0W"
-                : `Healthy · ${fluencyScore} (${rec.lastProbe.latencyMs}ms)`
-              : sampleCount > 0
-                ? `Healthy · ${fluencyScore}`
-                : "Healthy · Ready";
+      isLocalOffline
+        ? "Not Running · Local Offline"
+        : circuitState === "unavailable"
+          ? "Unavailable"
+          : circuitState === "cooling"
+            ? `Protected (${cooldownRemainingSec}s·auto-probe)`
+            : circuitState === "flaky"
+              ? `Flaky · ${fluencyScore}`
+              : rec.lastProbe?.ok
+                ? rec.lastProbe.standby
+                  ? "Standby · 0W"
+                  : `Healthy · ${fluencyScore} (${rec.lastProbe.latencyMs}ms)`
+                : sampleCount > 0
+                  ? `Healthy · ${fluencyScore}`
+                  : "Healthy · Ready";
 
     return {
       mode,

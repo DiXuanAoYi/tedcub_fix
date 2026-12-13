@@ -247,6 +247,7 @@ export interface ChannelHealthStatus {
     reachable?: boolean;
     retryable?: boolean;
     standby?: boolean;
+    localOffline?: boolean;
     targetUrl?: string;
   } | null;
   statusLabelZh: string;
@@ -266,6 +267,173 @@ export interface FallbackPolicyStatus {
   lastWorking: { mode: LlmProviderMode; model: string; updatedAt: string } | null;
 }
 
+export type LanSleepGuardMode = "off" | "ac-only" | "always";
+
+export interface LanInterfaceEndpoint {
+  interfaceName: string;
+  ip: string;
+  kind: "lan" | "tailscale" | "other";
+  url: string;
+  pairUrl: string;
+}
+
+export interface LanAccessStatus {
+  ok: boolean;
+  enabled: boolean;
+  authenticated: boolean;
+  isLoopback: boolean;
+  requiresAuth?: boolean;
+  port?: number;
+  sleepGuardMode?: LanSleepGuardMode;
+  sleepGuardIdleMinutes?: number;
+  sleepGuard?: {
+    supported: boolean;
+    active: boolean;
+    activeRoomIds: string[];
+    globalMode: LanSleepGuardMode;
+    assertionFlag: "-i" | "-s" | null;
+    pid: number | null;
+    idleTimeoutMs?: number;
+    idleTimedOut?: boolean;
+    idleRemainingMs?: number | null;
+    lastActivityAt?: number;
+  };
+  passcode?: string;
+  endpoints?: LanInterfaceEndpoint[];
+  listener?: {
+    boundIps: string[];
+    errors: Record<string, string>;
+  };
+}
+
+export interface ModelTokenProfileInfo {
+  matched: boolean;
+  familyLabel: string;
+  recommendedSoftTokenLimit: number | null;
+  recommendedHardTokenLimit: number | null;
+  contextTier: "large-200k+" | "mid-64k-128k" | "local-compact" | "unknown";
+  referenceInputUsdPer1M: number;
+  referenceOutputUsdPer1M?: number;
+  reasonZh: string;
+  reasonEn: string;
+}
+
+export interface ActiveTokenOptimizationState {
+  mode: "auto" | "manual";
+  configuredLimit: number;
+  effectiveLimit: number;
+  presets: number[];
+  provider: string;
+  model: string;
+  profile: ModelTokenProfileInfo;
+}
+
+export type TokenBenchmarkId = "conservative" | "standard" | "large_window";
+
+export interface TokenBenchmarkProfile {
+  id: TokenBenchmarkId;
+  labelZh: string;
+  labelEn: string;
+  shortLabelZh: string;
+  shortLabelEn: string;
+  compactThresholdTokens: number;
+  cliffThresholdTokens: number;
+  cliffMultiplier: number;
+}
+
+export interface TokenOptimizationDailyPoint {
+  date: string;
+  turns: number;
+  freshInputTokens: number;
+  cacheReadTokens: number;
+  outputTokens: number;
+  rawTotalTokens: number;
+  rawApiEquivalentUsd: number;
+  tedcubBillableTokens: number;
+  baselineBillableTokens: number;
+  estimatedSavedTokens: number;
+  estimatedSavedUsd: number;
+  rolloverCount: number;
+}
+
+export interface TokenRawModelBreakdown {
+  provider: string;
+  model: string;
+  familyLabel: string;
+  turns: number;
+  toolCalls: number;
+  freshInputTokens: number;
+  cacheReadTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  apiEquivalentUsd: number;
+  apiEquivalentCny: number;
+  referenceInputUsdPer1M: number;
+  referenceOutputUsdPer1M: number;
+}
+
+export interface TokenRawUsageSummary {
+  turns: number;
+  toolCalls: number;
+  freshInputTokens: number;
+  cacheReadTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  apiEquivalentUsd: number;
+  apiEquivalentCny: number;
+  byModel: TokenRawModelBreakdown[];
+}
+
+export interface TokenOptimizationMechanisms {
+  rollover: {
+    count: number;
+    tedcubMedianDepth: number;
+    baselineAvgDepth: number;
+    savedTokens: number;
+  };
+  cliffShield: {
+    safeRate: number;
+    tedcubCliffTurns: number;
+    baselineCliffTurns: number;
+    savedTokens: number;
+  };
+  sopPrefixLock: {
+    cacheHitRate: number;
+    cacheReadTokens: number;
+    avgSystemPromptChars: number;
+    uniqueSegments: number;
+  };
+}
+
+export interface TokenOptimizationSummaryResponse {
+  summary: {
+    days: number;
+    benchmark: TokenBenchmarkProfile;
+    cacheDiscountFactor: number;
+    usdToCnyRate: number;
+    totals: {
+      turns: number;
+      freshInputTokens: number;
+      cacheReadTokens: number;
+      outputTokens: number;
+      totalPromptTokens: number;
+      cacheHitRate: number;
+      rolloverCount: number;
+      tedcubBillableTokens: number;
+      baselineBillableTokens: number;
+      netSavingsRate: number;
+      estimatedSavedTokens: number;
+      estimatedSavedUsd: number;
+      estimatedSavedCny: number;
+    };
+    mechanisms: TokenOptimizationMechanisms;
+    rawUsage: TokenRawUsageSummary;
+    dailySeries: TokenOptimizationDailyPoint[];
+  };
+  context: ContextStrategyConfig;
+  tokenOptimization: ActiveTokenOptimizationState;
+}
+
 export interface HealthInfo {
   ok: boolean;
   app?: {
@@ -275,6 +443,7 @@ export interface HealthInfo {
     displayVersion: string;
   };
   kernelConfig: ContextStrategyConfig;
+  tokenOptimization?: ActiveTokenOptimizationState;
   llm: {
     mode: LlmProviderMode;
     apiProtocol: "anthropic-messages" | "openai-completions";
@@ -670,6 +839,9 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
     const errText = await res.text();
     try {
       const parsed = JSON.parse(errText);
+      if (res.status === 401 && parsed?.lanAuthRequired && typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("tedcub:lan-auth-required"));
+      }
       throw new Error(parsed.error || errText || `HTTP ${res.status}`);
     } catch (e) {
       if (e instanceof Error && e.message !== errText) throw e;
@@ -1890,8 +2062,18 @@ export const api = {
       body: JSON.stringify(typeof timeoutMs === "number" ? { timeoutMs } : {}),
     }),
 
+  getTokenOptimizationSummary: (days = 14, baseline: TokenBenchmarkId = "standard") =>
+    jsonFetch<TokenOptimizationSummaryResponse>(
+      `/api/token-optimization/summary?days=${encodeURIComponent(String(days))}&baseline=${encodeURIComponent(baseline)}`,
+    ),
+
   updateContextConfig: (payload: Partial<ContextStrategyConfig>) =>
-    jsonFetch<{ context: ContextStrategyConfig; hub?: SopHubSnapshot; defaultWorkDir?: string }>(
+    jsonFetch<{
+      context: ContextStrategyConfig;
+      tokenOptimization?: ActiveTokenOptimizationState;
+      hub?: SopHubSnapshot;
+      defaultWorkDir?: string;
+    }>(
       "/api/config/context",
       {
         method: "POST",
@@ -2223,6 +2405,36 @@ export const api = {
       serverStopped: boolean;
       status: IosSimulatorPluginStatus;
     }>("/api/plugins/ios-simulator/tab-closed", {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+
+  getLanStatus: () => jsonFetch<LanAccessStatus>("/api/lan/status"),
+
+  updateLanConfig: (patch: {
+    enabled?: boolean;
+    sleepGuardMode?: LanSleepGuardMode;
+    sleepGuardIdleMinutes?: number;
+  }) =>
+    jsonFetch<LanAccessStatus>("/api/lan/config", {
+      method: "POST",
+      body: JSON.stringify(patch),
+    }),
+
+  rotateLanPasscode: () =>
+    jsonFetch<LanAccessStatus>("/api/lan/rotate", {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+
+  loginLan: (payload: { passcode?: string; pairToken?: string }) =>
+    jsonFetch<{ ok: boolean; authenticated: boolean }>("/api/lan/login", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  logoutLan: () =>
+    jsonFetch<{ ok: boolean }>("/api/lan/logout", {
       method: "POST",
       body: JSON.stringify({}),
     }),

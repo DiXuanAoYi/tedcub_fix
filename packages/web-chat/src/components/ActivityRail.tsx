@@ -1,5 +1,5 @@
 import React from "react";
-import { AlarmClock, MessageCircle, Settings, Users } from "lucide-react";
+import { AlarmClock, Gauge, MessageCircle, Settings, Users } from "lucide-react";
 import type { HealthInfo } from "../api";
 import { useAppPreferences } from "../preferences";
 import type { ScheduleIndicatorState } from "../plugins/scheduler";
@@ -169,6 +169,17 @@ export const ActivityRail = React.memo(function ActivityRail({
             ) : null}
           </button>
         )}
+        {/* 4. Token Optimization (standalone savings & context strategy panel) */}
+        <button
+          type="button"
+          onClick={() => onSelectRail("token-opt")}
+          title={t("rail.tokenOpt")}
+          aria-label={t("rail.tokenOpt")}
+          aria-pressed={activeRail === "token-opt" && !schedulerActive}
+          className={navBtnCls(activeRail === "token-opt" && !schedulerActive)}
+        >
+          <Gauge className="h-[19px] w-[19px]" />
+        </button>
       </div>
 
       {/* Bottom: Settings Gear (top-right rose dot when app update available; bottom-right amber dot when model offline) */}

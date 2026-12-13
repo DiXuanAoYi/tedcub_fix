@@ -248,10 +248,10 @@ export function SettingsWindow({
         <Dialog.Overlay className="tedcub-dialog-overlay fixed inset-0 z-40 bg-slate-900/28" />
         <Dialog.Content
           onOpenAutoFocus={(e) => e.preventDefault()}
-          className="tedcub-dialog-content fixed left-1/2 top-1/2 z-50 flex h-[82vh] max-h-[720px] w-[94vw] max-w-[920px] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-2xl outline-none"
+          className="tedcub-dialog-content tedcub-safe-top tedcub-safe-bottom fixed left-1/2 top-1/2 z-50 flex h-[100dvh] w-screen max-w-none -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-none border-0 border-slate-200/90 bg-white shadow-2xl outline-none md:h-[82vh] md:max-h-[720px] md:w-[94vw] md:max-w-[920px] md:rounded-2xl md:border"
         >
           {/* Left Navigation Sidebar (padding lives inside overflow scroll viewport so borders/shadows never clip) */}
-          <nav className="flex w-[216px] shrink-0 flex-col border-r border-slate-200/80 bg-[#f5f7fa] py-3">
+          <nav className="hidden w-[216px] shrink-0 flex-col border-r border-slate-200/80 bg-[#f5f7fa] py-3 md:flex">
             <div className="mb-3 px-5 pt-0.5">
               <Dialog.Title className="text-[14px] font-semibold tracking-tight text-slate-900">
                 {t("settings.title")}
@@ -359,7 +359,7 @@ export function SettingsWindow({
           {/* Right Content Stage */}
           <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-white">
             {/* Minimalist Single-Row Panel Header */}
-            <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-6 py-3.5">
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-4 py-3 md:px-6 md:py-3.5">
               <h2 className="min-w-0 truncate text-[15px] font-semibold text-slate-900">
                 {t(activeMeta.labelKey)}
               </h2>
@@ -372,6 +372,29 @@ export function SettingsWindow({
                   <X className="h-4 w-4" />
                 </button>
               </Dialog.Close>
+            </div>
+
+            {/* Mobile Horizontal Tab Strip (replaces desktop left sidebar on < 768px) */}
+            <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-slate-200/70 bg-[#f5f7fa] px-3 py-2 md:hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+              {SETTINGS_NAV_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onTabChange(item.id)}
+                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12px] transition ${
+                      active
+                        ? "border-slate-300 bg-white font-semibold text-slate-900 shadow-2xs"
+                        : "border-transparent text-slate-600 hover:bg-slate-200/60"
+                    }`}
+                  >
+                    <Icon className={`h-3.5 w-3.5 ${active ? "text-slate-900" : "text-slate-400"}`} />
+                    <span>{t(item.labelKey)}</span>
+                  </button>
+                );
+              })}
             </div>
 
             {/* Active Setting View */}

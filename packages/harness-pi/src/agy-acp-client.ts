@@ -1532,6 +1532,7 @@ export async function runAgyAcpTurn(
               ? u.text
               : "";
         if (!chunk) return;
+        if (ttftMs === null) ttftMs = Date.now() - startedAt;
 
         closeTransientThinkingSteps();
         if (!activeThinkStepId) {
@@ -1573,6 +1574,7 @@ export async function runAgyAcpTurn(
       }
 
       if (kind === "tool_call" || kind === "tool_call_update") {
+        if (ttftMs === null) ttftMs = Date.now() - startedAt;
         const callIdKey = String(u.toolCallId || u.id || "");
         const explicitName =
           (typeof u._meta?.toolName === "string" && u._meta.toolName.trim()) ||
