@@ -11,8 +11,8 @@ $StageDir = Join-Path $RootDir "dist\windows-portable"
 
 $PkgJson = Get-Content (Join-Path $RootDir "package.json") -Raw | ConvertFrom-Json
 $ServerPkg = Get-Content (Join-Path $RootDir "packages\server\package.json") -Raw | ConvertFrom-Json
-$AppVersion = if ($PkgJson.version) { [string]$PkgJson.version } else { "0.1.24" }
-$AppBuild = if ($PkgJson.tedcubBuild) { [string]$PkgJson.tedcubBuild } else { "032" }
+$AppVersion = if ($PkgJson.version) { [string]$PkgJson.version } else { "0.1.25" }
+$AppBuild = if ($PkgJson.tedcubBuild) { [string]$PkgJson.tedcubBuild } else { "033" }
 
 Write-Host "[tedcub-win-zip] Packaging Tedcub v$AppVersion ($AppBuild) portable Windows x64 archive..."
 

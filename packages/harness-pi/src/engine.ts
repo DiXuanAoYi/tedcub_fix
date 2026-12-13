@@ -3709,7 +3709,10 @@ export class ChatSopEngine {
     const tPreEnd = Date.now();
     const preTurnMs = tPreEnd - t0;
 
-    onEvent?.({ type: "speaker_resolved", persona: context.persona, room: context.room });
+    const latestSpeakerRoom = this.kernel.getRoom(roomId) || context.room;
+    const latestSpeakerPersona =
+      latestSpeakerRoom.personas.find((p) => p.id === context.persona.id) || context.persona;
+    onEvent?.({ type: "speaker_resolved", persona: latestSpeakerPersona, room: latestSpeakerRoom });
     onEvent?.({ type: "status", text: `${sopDetail} (${preTurnMs}ms)` });
 
     // Real-time stream stripper for hidden `<persona_init>...</persona_init>` tag
@@ -5656,6 +5659,7 @@ export class ChatSopEngine {
         estimatedTokens: 0,
         meta: { kind: "normal", aborted: true, steps: Array.from(stepsMap.values()) },
       };
+      const discardedRoom = this.kernel.getRoom(roomId) || context.room;
       onEvent?.({
         type: "aborted",
         roomId,
@@ -5665,7 +5669,7 @@ export class ChatSopEngine {
         userMessage,
         assistantMessage: discardedAssistant,
         rollover: { triggered: false },
-        room: context.room,
+        room: discardedRoom,
         toolAudit,
         steps: Array.from(stepsMap.values()),
         sopActivation,
@@ -5675,7 +5679,7 @@ export class ChatSopEngine {
           traceId,
           timestamp: nowIso,
           roomId,
-          roomName: context.room.name,
+          roomName: discardedRoom.name,
           segmentId: context.segmentId,
           personaName: context.persona.name,
           engineMode: turnModelInfo.provider,
@@ -5948,7 +5952,10 @@ export class ChatSopEngine {
       }
 
       // Case 2b: Manual Stop during thinking (no text emitted yet) -> rollback user turn cleanly & return text to composer
-      const updatedRoom = this.kernel.rollbackAbortedUserTurn(roomId, userMessage.id) || context.room;
+      const updatedRoom =
+        this.kernel.rollbackAbortedUserTurn(roomId, userMessage.id) ||
+        this.kernel.getRoom(roomId) ||
+        context.room;
       const nowIso = new Date().toISOString();
       const emptyAssistant: ChatMessage = {
         id: `aborted_${Date.now()}`,

@@ -143,6 +143,8 @@ import { playNotificationSlotSound } from "./audio";
 import {
   buildRoomActivityStatusMap,
   loadUnreadRoomStatuses,
+  mergeFreshRoomList,
+  mergeFreshRoomSnapshot,
   resolveTerminalUnreadStatus,
   saveUnreadRoomStatuses,
   type LiveRoomTurnStatus,
@@ -408,6 +410,27 @@ export default function App() {
   const [streamingStartedAt, setStreamingStartedAt] = useState<number | null>(null);
   const [draftNotices, setDraftNotices] = useState<string[]>([]);
   const pendingRoomNoticesRef = useRef<Record<string, ChatMessage[]>>({});
+  const pendingPinByRoomRef = useRef<Record<string, { pinned: boolean; token: number }>>({});
+  const pinMutationSeqRef = useRef(0);
+
+  const upsertFreshRoom = useCallback((incoming: VirtualRoom) => {
+    const pendingPin = pendingPinByRoomRef.current[incoming.id]?.pinned;
+    setRooms((prev) => {
+      const existing = prev.find((r) => r.id === incoming.id);
+      const merged = mergeFreshRoomSnapshot(
+        existing,
+        incoming,
+        pendingPin !== undefined ? { pendingPin } : undefined,
+      );
+      return existing
+        ? prev.map((r) => (r.id === incoming.id ? merged : r))
+        : [merged, ...prev];
+    });
+  }, []);
+
+  const reconcileFreshRoomList = useCallback((incomingList: VirtualRoom[]) => {
+    setRooms((prev) => mergeFreshRoomList(incomingList, prev, pendingPinByRoomRef.current));
+  }, []);
 
   // Per-room recent rewind info for one-click Undo banner (also preserves pre-rewind draft cleanly)
   const [lastRewindByRoom, setLastRewindByRoom] = useState<
@@ -1150,7 +1173,7 @@ export default function App() {
     ]);
     setHealth(h);
     setHub(hubRes.hub);
-    setRooms(r.rooms);
+    reconcileFreshRoomList(r.rooms);
     setPersonas(r.personas);
     setTrails(t.trails);
     setTraces(trRes.traces);
@@ -1239,12 +1262,7 @@ export default function App() {
   const applyLlmSwitchedEvent = useCallback((ev: LlmSwitchedEvent) => {
     if (!ev.temporary) {
       if (ev.room) {
-        const updatedRoom = ev.room;
-        setRooms((prev) =>
-          prev.some((r) => r.id === updatedRoom.id)
-            ? prev.map((r) => (r.id === updatedRoom.id ? updatedRoom : r))
-            : [updatedRoom, ...prev],
-        );
+        upsertFreshRoom(ev.room);
       } else if (ev.roomId) {
         setRooms((prev) =>
           prev.map((r) =>
@@ -1294,7 +1312,7 @@ export default function App() {
       }
       return prev;
     });
-  }, []);
+  }, [upsertFreshRoom]);
 
   const handleQuickSelectModel = useCallback(
     async (modelId: string, mode?: LlmProviderMode) => {
@@ -1325,7 +1343,7 @@ export default function App() {
             : prev,
         );
         if (res.room) {
-          setRooms((prev) => prev.map((r) => (r.id === res.room!.id ? res.room! : r)));
+          upsertFreshRoom(res.room);
         }
       } catch (err) {
         appendSystemNotice(`切换模型失败：${(err as Error).message}`);
@@ -1343,7 +1361,7 @@ export default function App() {
       try {
         const res = await api.updateRoomAuth(activeRoomId, { preset });
         if (res.room) {
-          setRooms((prev) => prev.map((r) => (r.id === res.room!.id ? res.room! : r)));
+          upsertFreshRoom(res.room);
         }
       } catch (err) {
         appendSystemNotice(`切换本聊天权限失败：${(err as Error).message}`, activeRoomId);
@@ -1826,7 +1844,7 @@ export default function App() {
         playNotificationSlotSound("scheduleTrigger", soundPrefsRef.current);
         api
           .listRooms()
-          .then((res) => setRooms(res.rooms))
+          .then((res) => reconcileFreshRoomList(res.rooms))
           .catch(() => {});
 
         const isViewingNow =
@@ -1905,7 +1923,7 @@ export default function App() {
           }
           api
             .listRooms()
-            .then((res) => setRooms(res.rooms))
+            .then((res) => reconcileFreshRoomList(res.rooms))
             .catch(() => {});
         }
       },
@@ -1936,11 +1954,7 @@ export default function App() {
       onStatus: (ev) => {
         if (ev.room) {
           const updatedRoom = ev.room;
-          setRooms((prev) =>
-            prev.some((r) => r.id === updatedRoom.id)
-              ? prev.map((r) => (r.id === updatedRoom.id ? updatedRoom : r))
-              : [updatedRoom, ...prev],
-          );
+          upsertFreshRoom(updatedRoom);
           if (updatedRoom.personas.length > 0) {
             setPersonas((prev) => {
               const byId = new Map(prev.map((p) => [p.id, p]));
@@ -2132,7 +2146,7 @@ export default function App() {
       try {
         const res = await api.resolvePendingApproval(requestId, decision);
         if (res.room) {
-          setRooms((prev) => prev.map((r) => (r.id === res.room!.id ? res.room! : r)));
+          upsertFreshRoom(res.room);
         }
         setPendingApprovals((prev) => prev.filter((p) => p.requestId !== requestId));
         setLiveSquadFlowsByGroup((prev) => {
@@ -2466,7 +2480,7 @@ export default function App() {
                 void loadRoomMessages(targetRoomId).catch(() => {});
                 api
                   .listRooms()
-                  .then((res) => setRooms(res.rooms))
+                  .then((res) => reconcileFreshRoomList(res.rooms))
                   .catch(() => {});
               }
             },
@@ -2481,11 +2495,7 @@ export default function App() {
               setStopping(false);
 
               if (snap.room) {
-                setRooms((prev) =>
-                  prev.some((r) => r.id === snap.room!.id)
-                    ? prev.map((r) => (r.id === snap.room!.id ? snap.room! : r))
-                    : [snap.room!, ...prev],
-                );
+                upsertFreshRoom(snap.room);
               }
 
               if (snap.kind === "group_review") {
@@ -2677,7 +2687,7 @@ export default function App() {
                 handledTerminal = true;
                 clearStopFallbackTimer();
                 clearLiveRoomTurnStatus(targetRoomId);
-                setRooms((prev) => prev.map((r) => (r.id === ev.room.id ? ev.room : r)));
+                upsertFreshRoom(ev.room);
                 await loadRoomMessages(targetRoomId).catch(() => {});
                 setLiveReview(null);
               },
@@ -2686,14 +2696,14 @@ export default function App() {
                 handledTerminal = true;
                 clearStopFallbackTimer();
                 clearLiveRoomTurnStatus(targetRoomId);
-                setRooms((prev) => prev.map((r) => (r.id === ev.room.id ? ev.room : r)));
+                upsertFreshRoom(ev.room);
                 await loadRoomMessages(targetRoomId).catch(() => {});
                 setLiveReview(null);
               },
               onSpeakerResolved: (persona, updatedRoom) => {
                 if (attachCtrl.signal.aborted) return;
                 setStreamingPersona(persona);
-                setRooms((prev) => prev.map((r) => (r.id === updatedRoom.id ? updatedRoom : r)));
+                upsertFreshRoom(updatedRoom);
                 setPersonas((prev) =>
                   prev.some((p) => p.id === persona.id)
                     ? prev.map((p) => (p.id === persona.id ? persona : p))
@@ -2702,7 +2712,7 @@ export default function App() {
               },
               onPersonaInitialized: (persona, updatedRoom) => {
                 if (attachCtrl.signal.aborted) return;
-                setRooms((prev) => prev.map((r) => (r.id === updatedRoom.id ? updatedRoom : r)));
+                upsertFreshRoom(updatedRoom);
                 setPersonas((prev) =>
                   prev.some((p) => p.id === persona.id)
                     ? prev.map((p) => (p.id === persona.id ? persona : p))
@@ -2747,7 +2757,7 @@ export default function App() {
                 invalidateRoomMessagesCache(targetRoomId);
                 finalizeLiveTaskPlan(targetRoomId, "stopped");
                 if (ev.room) {
-                  setRooms((prev) => prev.map((r) => (r.id === ev.room!.id ? ev.room! : r)));
+                  upsertFreshRoom(ev.room);
                 }
                 if (ev.partialSaved && ev.userMessage && ev.assistantMessage) {
                   loadSeqRef.current += 1;
@@ -2787,17 +2797,13 @@ export default function App() {
           void api
             .listRooms()
             .then((listed) => {
-              setRooms(listed.rooms);
+              reconcileFreshRoomList(listed.rooms);
               setPersonas(listed.personas);
             })
             .catch(() => {});
         }
                 finalizeLiveTaskPlan(targetRoomId, "completing", res.plan);
-                setRooms((prev) =>
-                  prev.some((r) => r.id === res.room.id)
-                    ? prev.map((r) => (r.id === res.room.id ? res.room : r))
-                    : [res.room, ...prev],
-                );
+                upsertFreshRoom(res.room);
                 if (res.room.personas.length > 0) {
                   setPersonas((prev) => {
                     const byId = new Map(prev.map((p) => [p.id, p]));
@@ -3482,7 +3488,7 @@ export default function App() {
             if (isDetached()) return;
             clearStopFallbackTimer();
             clearLiveRoomTurnStatus(groupRoom.id);
-            setRooms((prev) => prev.map((r) => (r.id === ev.room.id ? ev.room : r)));
+            upsertFreshRoom(ev.room);
             await loadRoomMessages(groupRoom.id);
             setLiveReview(null);
           },
@@ -3490,7 +3496,7 @@ export default function App() {
             if (isDetached()) return;
             clearStopFallbackTimer();
             clearLiveRoomTurnStatus(groupRoom.id);
-            setRooms((prev) => prev.map((r) => (r.id === ev.room.id ? ev.room : r)));
+            upsertFreshRoom(ev.room);
             await loadRoomMessages(groupRoom.id);
             setLiveReview(null);
           },
@@ -3615,9 +3621,7 @@ export default function App() {
           try {
             const freshRoomRes = await api.getRoom(targetRoomForTurn.id);
             effectiveTargetRoom = freshRoomRes.room;
-            setRooms((prev) =>
-              prev.map((r) => (r.id === freshRoomRes.room.id ? freshRoomRes.room : r)),
-            );
+            upsertFreshRoom(freshRoomRes.room);
             const freshSeg = await api.getMessages(targetRoomForTurn.id);
             syncedMessagesBeforeSend = freshSeg.messages;
           } catch {
@@ -3700,7 +3704,7 @@ export default function App() {
               content: text,
             });
             clearLastRewindForRoom(effectiveTargetRoom.id);
-            setRooms(recRes.rooms);
+            reconcileFreshRoomList(recRes.rooms);
             invalidateRoomMessagesCache(effectiveTargetRoom.id);
             await loadRoomMessages(effectiveTargetRoom.id).catch(() => {});
             await handleExecuteSquadPlan(
@@ -3751,7 +3755,7 @@ export default function App() {
               content: text,
             });
             clearLastRewindForRoom(effectiveTargetRoom.id);
-            setRooms(recRes.rooms);
+            reconcileFreshRoomList(recRes.rooms);
             invalidateRoomMessagesCache(effectiveTargetRoom.id);
             await loadRoomMessages(effectiveTargetRoom.id).catch(() => {});
             await handleResumeSquadFlow(pausedForResume.key, "with_latest");
@@ -3862,9 +3866,7 @@ export default function App() {
           const updatedWithFollowUp = await recordSquadFollowUpForGroup(effectiveTargetRoom, text);
           if (updatedWithFollowUp) {
             effectiveTargetRoom = updatedWithFollowUp;
-            setRooms((prev) =>
-              prev.map((r) => (r.id === updatedWithFollowUp.id ? updatedWithFollowUp : r)),
-            );
+            upsertFreshRoom(updatedWithFollowUp);
           }
           if (pausedForThisGroup?.groupRoomId === effectiveTargetRoom.id) {
             steerContinuation = true;
@@ -3906,12 +3908,6 @@ export default function App() {
           : { ...prev, [targetRoomForTurn.id]: "typing" },
       );
       markLiveRoomTurnStarted(targetRoomForTurn.id);
-      const optimisticUpdatedAt = new Date().toISOString();
-      setRooms((prev) =>
-        prev.map((r) =>
-          r.id === targetRoomForTurn.id ? { ...r, updatedAt: optimisticUpdatedAt } : r,
-        ),
-      );
       setBackgroundRunningRoomIds((prev) =>
         prev.includes(targetRoomForTurn.id) ? prev : [...prev, targetRoomForTurn.id],
       );
@@ -4034,7 +4030,7 @@ export default function App() {
       onRoomCreated: (newRoom: VirtualRoom) => {
         targetRoomId = newRoom.id;
         liveRoomRunIdsRef.current[newRoom.id] = currentRunId;
-        setRooms((prev) => [newRoom, ...prev.filter((r) => r.id !== newRoom.id)]);
+        upsertFreshRoom(newRoom);
         setLiveRoomTurnStatuses((prev) => ({ ...prev, [newRoom.id]: "typing" }));
         markLiveRoomTurnStarted(newRoom.id);
         setBackgroundRunningRoomIds((prev) =>
@@ -4060,7 +4056,7 @@ export default function App() {
         );
       },
       onSpeakerResolved: (persona: Persona, updatedRoom: VirtualRoom) => {
-        setRooms((prev) => prev.map((r) => (r.id === updatedRoom.id ? updatedRoom : r)));
+        upsertFreshRoom(updatedRoom);
         setPersonas((prev) =>
           prev.some((p) => p.id === persona.id)
             ? prev.map((p) => (p.id === persona.id ? persona : p))
@@ -4070,9 +4066,7 @@ export default function App() {
         setStreamingPersona(persona);
       },
       onPersonaInitialized: (persona: Persona, updatedRoom: VirtualRoom) => {
-        setRooms((prev) =>
-          prev.map((r) => (r.id === updatedRoom.id ? updatedRoom : r)),
-        );
+        upsertFreshRoom(updatedRoom);
         setPersonas((prev) =>
           prev.some((p) => p.id === persona.id)
             ? prev.map((p) => (p.id === persona.id ? persona : p))
@@ -4129,7 +4123,7 @@ export default function App() {
           invalidateRoomMessagesCache(targetRoomId);
         }
         if (ev.room) {
-          setRooms((prev) => prev.map((r) => (r.id === ev.room!.id ? ev.room! : r)));
+          upsertFreshRoom(ev.room);
         }
         if (isDetached()) return;
         clearStopFallbackTimer();
@@ -4210,18 +4204,13 @@ export default function App() {
           void api
             .listRooms()
             .then((listed) => {
-              setRooms(listed.rooms);
+              reconcileFreshRoomList(listed.rooms);
               setPersonas(listed.personas);
             })
             .catch(() => {});
         }
 
-        setRooms((prev) => {
-          const exists = prev.some((r) => r.id === res.room.id);
-          return exists
-            ? prev.map((r) => (r.id === res.room.id ? res.room : r))
-            : [res.room, ...prev];
-        });
+        upsertFreshRoom(res.room);
         // Sync any newly conjured group host persona into personas registry state
         if (res.room.personas.length > 0) {
           setPersonas((prev) => {
@@ -4602,7 +4591,7 @@ export default function App() {
       const res = await api.rewindToMessage(roomId, msg.id, mode, revertPaths);
       invalidateRoomMessagesCache(roomId);
       cacheRoomSegmentWindow(roomId, res.segment);
-      setRooms(res.rooms);
+      reconcileFreshRoomList(res.rooms);
       if (!draftModeRef.current && activeRoomIdRef.current === roomId) {
         setMessages(res.segment.messages);
         syncSegmentPaginationState(roomId, res.segment);
@@ -4685,8 +4674,7 @@ export default function App() {
         capabilities: { orchestrate: promote ? "allow" : null },
       });
       if (res.room) {
-        const updated = res.room;
-        setRooms((curr) => curr.map((r) => (r.id === updated.id ? updated : r)));
+        upsertFreshRoom(res.room);
       }
     } catch (err) {
       appendSystemNotice(`${promote ? "升职" : "降职"}失败：${(err as Error).message}`);
@@ -4721,10 +4709,33 @@ export default function App() {
   });
 
   const handleTogglePin = async (room: VirtualRoom) => {
+    const latestRoom = roomsRef.current.find((r) => r.id === room.id) || room;
+    const prevPinned = Boolean(latestRoom.pinned);
+    const prevPinnedAt = latestRoom.pinnedAt;
+    const nextPinned = !prevPinned;
+    const nextPinnedAt = nextPinned ? new Date().toISOString() : undefined;
+    const token = ++pinMutationSeqRef.current;
+    pendingPinByRoomRef.current[room.id] = { pinned: nextPinned, token };
+    setRooms((prev) =>
+      prev.map((r) =>
+        r.id === room.id ? { ...r, pinned: nextPinned, pinnedAt: nextPinnedAt } : r,
+      ),
+    );
     try {
-      const res = await api.updateRoom(room.id, { pinned: !room.pinned });
-      setRooms(res.rooms);
+      const res = await api.updateRoom(room.id, { pinned: nextPinned });
+      if (pendingPinByRoomRef.current[room.id]?.token === token) {
+        delete pendingPinByRoomRef.current[room.id];
+      }
+      reconcileFreshRoomList(res.rooms);
     } catch (err) {
+      if (pendingPinByRoomRef.current[room.id]?.token === token) {
+        delete pendingPinByRoomRef.current[room.id];
+        setRooms((prev) =>
+          prev.map((r) =>
+            r.id === room.id ? { ...r, pinned: prevPinned, pinnedAt: prevPinnedAt } : r,
+          ),
+        );
+      }
       appendSystemNotice(`操作失败：${(err as Error).message}`);
     }
   };
@@ -4736,7 +4747,7 @@ export default function App() {
       );
       try {
         const res = await api.updateRoom(roomId, { preventSleep: nextValue });
-        setRooms(res.rooms);
+        reconcileFreshRoomList(res.rooms);
       } catch (err) {
         setRooms((curr) =>
           curr.map((r) => (r.id === roomId ? { ...r, preventSleep: !nextValue } : r)),
@@ -4797,31 +4808,33 @@ export default function App() {
   const applyExternalRoomUpdated = useCallback(
     (updatedRoom: VirtualRoom) => {
       const prevRooms = roomsRef.current;
-      const prevRoom = prevRooms.find((r) => r.id === updatedRoom.id) || null;
-      const nextRooms = prevRooms.some((r) => r.id === updatedRoom.id)
-        ? prevRooms.map((r) => (r.id === updatedRoom.id ? updatedRoom : r))
-        : [updatedRoom, ...prevRooms];
-      setRooms((prev) =>
-        prev.some((r) => r.id === updatedRoom.id)
-          ? prev.map((r) => (r.id === updatedRoom.id ? updatedRoom : r))
-          : [updatedRoom, ...prev],
+      const prevRoom = prevRooms.find((r) => r.id === updatedRoom.id) || undefined;
+      const pendingPin = pendingPinByRoomRef.current[updatedRoom.id]?.pinned;
+      const merged = mergeFreshRoomSnapshot(
+        prevRoom,
+        updatedRoom,
+        pendingPin !== undefined ? { pendingPin } : undefined,
       );
-      if (updatedRoom.personas.length > 0) {
+      const nextRooms = prevRoom
+        ? prevRooms.map((r) => (r.id === updatedRoom.id ? merged : r))
+        : [merged, ...prevRooms];
+      upsertFreshRoom(updatedRoom);
+      if (merged.personas.length > 0) {
         setPersonas((prev) => {
           const byId = new Map(prev.map((p) => [p.id, p]));
-          for (const p of updatedRoom.personas) byId.set(p.id, p);
+          for (const p of merged.personas) byId.set(p.id, p);
           return Array.from(byId.values());
         });
       }
-      if (updatedRoom.clearedTs && updatedRoom.clearedTs !== prevRoom?.clearedTs) {
-        invalidateRoomMessagesCache(updatedRoom.id);
+      if (merged.clearedTs && merged.clearedTs !== prevRoom?.clearedTs) {
+        invalidateRoomMessagesCache(merged.id);
       }
-      if (updatedRoom.archived && !prevRoom?.archived) {
-        cleanupRemovedRoomState(updatedRoom.id);
-        evacuateRemovedRoomsIfActive(new Set([updatedRoom.id]), nextRooms);
+      if (merged.archived && !prevRoom?.archived) {
+        cleanupRemovedRoomState(merged.id);
+        evacuateRemovedRoomsIfActive(new Set([merged.id]), nextRooms);
       }
     },
-    [invalidateRoomMessagesCache, cleanupRemovedRoomState, evacuateRemovedRoomsIfActive],
+    [upsertFreshRoom, invalidateRoomMessagesCache, cleanupRemovedRoomState, evacuateRemovedRoomsIfActive],
   );
 
   const applyExternalRoomDeleted = useCallback(
@@ -5992,7 +6005,7 @@ export default function App() {
       const res = await api.forceRollover(roomId);
       invalidateRoomMessagesCache(roomId);
       cacheRoomSegmentWindow(roomId, res.segment);
-      setRooms((prev) => prev.map((r) => (r.id === res.room.id ? res.room : r)));
+      upsertFreshRoom(res.room);
       setMessages((prev) => {
         const seen = new Set<string>();
         return [...prev, ...res.segment.messages].filter((m) => {
@@ -7416,7 +7429,7 @@ export default function App() {
         allRooms={rooms}
         onOpenChange={setShowRoomAuthModal}
         onRoomUpdated={(updatedRoom) => {
-          setRooms((prev) => prev.map((r) => (r.id === updatedRoom.id ? updatedRoom : r)));
+          upsertFreshRoom(updatedRoom);
         }}
       />
 

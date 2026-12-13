@@ -47,7 +47,9 @@
 | **SOP.md Native Core & Clean Reading** | Natively embeds **[SOP.md](https://github.com/hooosberg/SOP.md)** (`sop-md`), full-width symmetric prose, inline local image & narrow-pane video previews, built-in zero-PII `app-screenshot-studio` skill, and local SQLite history with Trash recovery. |
 
 <details>
-<summary><strong>Recent Milestone Highlights (v0.1.1 – v0.1.24)</strong></summary>
+<summary><strong>Recent Milestone Highlights (v0.1.1 – v0.1.25)</strong></summary>
+
+- **v0.1.25 — Mid-Initialization Room Pin Reconciliation & Expanded Pinned Sidebar Limit**: Fixed a race condition where pinning a newly created draft room before its first-turn `<persona_init>` name/avatar completed could revert mid-turn when stale `speaker_resolved` / `turn_status` / `aborted` frames arrived; added monotonic `updatedAt` room-snapshot reconciliation in `ActiveTurnHub` (`pickNewerRoomSnapshot`, `syncRoom`), live `kernel.getRoom` re-reads in `engine.ts`, and timestamp-aware `mergeFreshRoomSnapshot` / `mergeFreshRoomList` with serialized optimistic pin protection in `App.tsx` (`BUG-20261213-15`); and raised the default collapsed pinned sidebar limit (`PINNED_COLLAPSED_LIMIT`) from `2` to `5` with synchronized bilingual labels and regression coverage.
 
 - **v0.1.24 — Host Compute Traffic Light & Runaway Search Reaper**: Added a cross-platform hardware-adaptive host compute gate (`resource-gate.ts`, auto-scaling `heavySlots` from CPU cores/RAM and locking `scanSlots = 1`) with a zero-token green-light tail context plugin (`resource-traffic-light-plugin.ts`, injecting a compact 2-line host status alert only on yellow/red load) and unified FIFO queuing / staggered deferral across both external CLI and direct model API channels (`BUG-20261213-14`); updated `scripts/detach.mjs` to auto-register background heavy/scan jobs in a cross-room `runtime-jobs.json` ledger exposed at `/api/health`; and added runaway recursive `grep`/`find` descendant detection (`>=75s` CPU) and idle turn-end orphan search reaping (`process-guard.ts`, `agy-acp-client.ts`).
 

@@ -116,7 +116,7 @@ export function isActiveRoomStatus(status?: RoomActivityStatus): boolean {
   return status === "typing" || status === "waiting_approval";
 }
 
-export const PINNED_COLLAPSED_LIMIT = 2;
+export const PINNED_COLLAPSED_LIMIT = 5;
 
 const COLLAPSED_PINNED_STATUS_PRIORITY: Record<RoomActivityStatus, number> = {
   waiting_approval: 4,
@@ -128,7 +128,7 @@ const COLLAPSED_PINNED_STATUS_PRIORITY: Record<RoomActivityStatus, number> = {
 };
 
 /**
- * Selects up to `limit` (default 2) pinned rooms to remain visible when the pinned block is collapsed.
+ * Selects up to `limit` (default 5) pinned rooms to remain visible when the pinned block is collapsed.
  * Priority:
  *   1. Currently selected room (`activeRoomId`, when not in draft mode)
  *   2. Active / attention-needed rooms (`waiting_approval` > `typing` > `error` / `awaiting_reply`)
@@ -310,4 +310,61 @@ export function computeScrollIntoContainerTop(params: {
     return Math.max(0, params.scrollTop + (params.itemBottom - params.containerBottom));
   }
   return null;
+}
+
+/**
+ * Merges an incoming room snapshot without allowing stale in-flight turn/SSE frames
+ * (older `updatedAt` or outdated `pinned` flags while a pin toggle is in flight)
+ * to revert newer user mutations such as pinning a newly created chat.
+ */
+export function mergeFreshRoomSnapshot<
+  T extends { id: string; updatedAt: string; pinned?: boolean; pinnedAt?: string },
+>(
+  existing: T | undefined,
+  incoming: T,
+  options?: { pendingPin?: boolean },
+): T {
+  const applyPendingPin = (base: T, fallbackPinnedAt?: string): T => {
+    if (options?.pendingPin === undefined) return base;
+    const pinned = options.pendingPin;
+    return {
+      ...base,
+      pinned,
+      pinnedAt: pinned ? base.pinnedAt || fallbackPinnedAt || new Date().toISOString() : undefined,
+    };
+  };
+
+  if (!existing || existing.id !== incoming.id) {
+    return applyPendingPin(incoming);
+  }
+
+  const existingMs = parseIsoMs(existing.updatedAt);
+  const incomingMs = parseIsoMs(incoming.updatedAt);
+  const base = existingMs > incomingMs ? existing : incoming;
+  return applyPendingPin(base, existing.pinnedAt);
+}
+
+/**
+ * Reconciles a fresh server room list against current client state while preserving any
+ * newer local timestamps or in-flight optimistic pin toggles.
+ */
+export function mergeFreshRoomList<
+  T extends { id: string; updatedAt: string; pinned?: boolean; pinnedAt?: string },
+>(
+  incomingList: T[],
+  prevList: T[],
+  pendingPins?: Record<string, { pinned: boolean }>,
+): T[] {
+  const prevById = new Map<string, T>();
+  for (const room of prevList) {
+    prevById.set(room.id, room);
+  }
+  return incomingList.map((room) => {
+    const pending = pendingPins?.[room.id];
+    return mergeFreshRoomSnapshot(
+      prevById.get(room.id),
+      room,
+      pending ? { pendingPin: pending.pinned } : undefined,
+    );
+  });
 }

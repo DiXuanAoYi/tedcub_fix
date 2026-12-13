@@ -48,7 +48,9 @@
 | **SOP.md 原生内核 & 沉浸阅读体验** | 原生内嵌 **[SOP.md](https://github.com/hooosberg/SOP.md)**（`sop-md`），搭配全宽对称正文、Markdown 内嵌图片与窄栏高清视频预览、内置零隐私 `app-screenshot-studio` 截屏技能及本机 SQLite 存档与回收站恢复。 |
 
 <details>
-<summary><strong>近期重要版本演进（v0.1.1 – v0.1.24）</strong></summary>
+<summary><strong>近期重要版本演进（v0.1.1 – v0.1.25）</strong></summary>
+
+- **v0.1.25 — 新建角色构建期置顶防回弹与侧边栏置顶折叠上限调优**：修复草稿新建搭档首轮 `<persona_init>` 名字/头像生成期间点击置顶会被开轮旧快照帧（`speaker_resolved` / `turn_status` / `aborted`）回弹覆盖的竞态（`BUG-20261213-15`）：后端 `ActiveTurnHub` 新增按 `updatedAt` 协调的 `pickNewerRoomSnapshot` 与 `syncRoom` 实时同步，`engine.ts` 推帧前实时回查 `kernel.getRoom`；前端 `room-status.ts` 新增 `mergeFreshRoomSnapshot` / `mergeFreshRoomList` 结合 `App.tsx` 序列化乐观置顶保护全面收敛 `setRooms`；同步将侧边栏置顶区默认折叠上限 `PINNED_COLLAPSED_LIMIT` 由 `2` 调优至 `5` 并补齐双语提示与前后端回归用例。
 
 - **v0.1.24 — 宿主机算力红绿灯与失控搜索子进程协同治理**：新增跨平台硬件自适应算力红绿灯（`resource-gate.ts` 按 CPU 核数与内存自动计算重算力槽位 `heavySlots`、锁定 `scanSlots = 1`）、绿灯 0 Token / 黄红灯尾部 2 行实况注入插件（`resource-traffic-light-plugin.ts`）以及外接 CLI 与直连模型 API 双通道统一排队/错峰延后机制（`BUG-20261213-14`）；`scripts/detach.mjs` 启动长任务自动登记跨房共享 `runtime-jobs.json` 账本并同步暴露于 `/api/health`；`process-guard.ts` 与 `agy-acp-client.ts` 新增累计 CPU ≥75s 的失控递归 `grep`/`find` 子进程精准回收与 turn 结束空闲清扫。
 

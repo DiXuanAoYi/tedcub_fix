@@ -289,29 +289,84 @@ export class ActiveTurnHub {
     }
   }
 
+  private static pickNewerRoomSnapshot(
+    current: VirtualRoom | undefined,
+    incoming: VirtualRoom,
+  ): VirtualRoom {
+    if (!current || current.id !== incoming.id) return incoming;
+    const curMs = Date.parse(current.updatedAt || "");
+    const incMs = Date.parse(incoming.updatedAt || "");
+    if (Number.isFinite(curMs) && Number.isFinite(incMs) && curMs > incMs) {
+      return current;
+    }
+    return incoming;
+  }
+
+  /**
+   * Synchronizes out-of-band room metadata mutations (e.g. pinning, renaming, auth changes)
+   * into the active run so subsequent `turn_status`, `turn_snapshot`, or `speaker_resolved`
+   * frames never overwrite fresh state with a pre-mutation snapshot.
+   */
+  syncRoom(room: VirtualRoom): void {
+    const run = this.runsByRoom.get(room.id);
+    if (!run) return;
+    const nextRoom = ActiveTurnHub.pickNewerRoomSnapshot(run.room, room);
+    run.room = nextRoom;
+    if (run.persona && nextRoom.personas.length > 0) {
+      const matched = nextRoom.personas.find((p) => p.id === run.persona!.id);
+      if (matched) {
+        run.persona = matched;
+      }
+    }
+  }
+
   pushEvent(run: ActiveTurnRun, ev: HubTurnEvent): void {
     if (run.status !== "running") return;
 
     const prevApprovalCount = run.pendingApprovals.length;
+    let outboundEv: HubTurnEvent = ev;
 
     if (ev.type === "room_created") {
-      run.room = ev.room;
-      if (ev.room.personas[0] && !run.persona) {
-        run.persona = ev.room.personas[0];
+      run.room = ActiveTurnHub.pickNewerRoomSnapshot(run.room, ev.room);
+      if (run.room.personas[0] && !run.persona) {
+        run.persona = run.room.personas[0];
+      }
+      if (run.room !== ev.room) {
+        outboundEv = { ...ev, room: run.room };
       }
       this.bindRoom(run, ev.room.id);
     } else if (ev.type === "speaker_resolved") {
-      run.persona = ev.persona;
-      run.room = ev.room;
+      const nextRoom = ActiveTurnHub.pickNewerRoomSnapshot(run.room, ev.room);
+      const nextPersona =
+        nextRoom !== ev.room
+          ? nextRoom.personas.find((p) => p.id === ev.persona.id) || ev.persona
+          : ev.persona;
+      run.persona = nextPersona;
+      run.room = nextRoom;
+      if (nextRoom !== ev.room) {
+        outboundEv = { ...ev, room: nextRoom, persona: nextPersona };
+      }
       if (!run.roomId) this.bindRoom(run, ev.room.id);
     } else if (ev.type === "persona_initialized") {
-      run.persona = ev.persona;
-      run.room = ev.room;
+      const nextRoom = ActiveTurnHub.pickNewerRoomSnapshot(run.room, ev.room);
+      const nextPersona =
+        nextRoom !== ev.room
+          ? nextRoom.personas.find((p) => p.id === ev.persona.id) || ev.persona
+          : ev.persona;
+      run.persona = nextPersona;
+      run.room = nextRoom;
+      if (nextRoom !== ev.room) {
+        outboundEv = { ...ev, room: nextRoom, persona: nextPersona };
+      }
     } else if (ev.type === "llm_switched") {
       run.model = ev.model;
       if (!ev.temporary) {
         if (ev.room) {
-          run.room = ev.room;
+          const nextRoom = ActiveTurnHub.pickNewerRoomSnapshot(run.room, ev.room);
+          run.room = nextRoom;
+          if (nextRoom !== ev.room) {
+            outboundEv = { ...ev, room: nextRoom };
+          }
         } else if (run.room) {
           run.room = {
             ...run.room,
@@ -463,23 +518,35 @@ export class ActiveTurnHub {
       }
     } else if (ev.type === "review_done" || ev.type === "review_aborted") {
       run.status = ev.type === "review_done" ? "done" : "aborted";
-      run.terminalEvent = ev;
       run.finishedAt = Date.now();
-      run.room = ev.room;
+      const nextRoom = ActiveTurnHub.pickNewerRoomSnapshot(run.room, ev.room);
+      run.room = nextRoom;
+      if (nextRoom !== ev.room) {
+        outboundEv = { ...ev, room: nextRoom };
+      }
+      run.terminalEvent = outboundEv;
     } else if (ev.type === "done" || ev.type === "aborted" || ev.type === "error") {
       run.status = ev.type;
-      run.terminalEvent = ev;
       run.finishedAt = Date.now();
       if (ev.type === "done") {
-        run.room = ev.result.room;
+        const nextRoom = ActiveTurnHub.pickNewerRoomSnapshot(run.room, ev.result.room);
+        run.room = nextRoom;
+        if (nextRoom !== ev.result.room) {
+          outboundEv = { ...ev, result: { ...ev.result, room: nextRoom } };
+        }
       } else if (ev.type === "aborted" && ev.room) {
-        run.room = ev.room;
+        const nextRoom = ActiveTurnHub.pickNewerRoomSnapshot(run.room, ev.room);
+        run.room = nextRoom;
+        if (nextRoom !== ev.room) {
+          outboundEv = { ...ev, room: nextRoom };
+        }
       }
+      run.terminalEvent = outboundEv;
     }
 
     for (const sub of Array.from(run.subscribers)) {
       try {
-        sub(ev);
+        sub(outboundEv);
       } catch {
         run.subscribers.delete(sub);
       }
@@ -487,7 +554,7 @@ export class ActiveTurnHub {
 
     if (run.status === "running") {
       try {
-        this.hooks?.onRunEvent?.(run, ev);
+        this.hooks?.onRunEvent?.(run, outboundEv);
       } catch {
         // ignore persistence hook errors
       }
@@ -507,13 +574,15 @@ export class ActiveTurnHub {
       if (run.roomId && this.runsByRoom.get(run.roomId) === run) {
         const rid = run.roomId;
         if (ev.type === "done") {
+          const doneRoom =
+            outboundEv.type === "done" ? outboundEv.result.room : ev.result.room;
           this.emitGlobalStatus({
             type: "turn_status",
             roomId: rid,
             runId: run.runId,
             ...(run.source ? { source: run.source } : {}),
             status: "completed",
-            room: ev.result.room,
+            room: doneRoom,
             ...(ev.result.interactivePrompt || run.interactivePrompt
               ? { hasInteractivePrompt: true }
               : {}),
@@ -534,7 +603,7 @@ export class ActiveTurnHub {
             roomId: rid,
             runId: run.runId,
             status: "aborted",
-            room: ev.room ?? run.room,
+            room: (outboundEv.type === "aborted" ? outboundEv.room : ev.room) ?? run.room,
             partialSaved: ev.partialSaved,
             ...(run.abortReason ? { abortReason: run.abortReason } : {}),
             timestamp: Date.now(),

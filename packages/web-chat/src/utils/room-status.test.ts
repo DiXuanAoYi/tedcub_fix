@@ -3,6 +3,8 @@ import test from "node:test";
 import {
   buildRoomActivityStatusMap,
   computeScrollIntoContainerTop,
+  mergeFreshRoomList,
+  mergeFreshRoomSnapshot,
   resolveSidebarRevealPlan,
   resolveTerminalUnreadStatus,
   selectCollapsedPinnedRooms,
@@ -190,6 +192,19 @@ test("sortSidebarRooms and selectCollapsedPinnedRooms preserve awaiting_reply pr
     ["r1", "r2"],
   );
 
+  const sixPinnedRooms = [
+    { id: "p1", pinned: true, pinnedAt: "2026-12-11T01:00:00Z", updatedAt: "2026-12-11T01:00:00Z" },
+    { id: "p2", pinned: true, pinnedAt: "2026-12-11T02:00:00Z", updatedAt: "2026-12-11T02:00:00Z" },
+    { id: "p3", pinned: true, pinnedAt: "2026-12-11T03:00:00Z", updatedAt: "2026-12-11T03:00:00Z" },
+    { id: "p4", pinned: true, pinnedAt: "2026-12-11T04:00:00Z", updatedAt: "2026-12-11T04:00:00Z" },
+    { id: "p5", pinned: true, pinnedAt: "2026-12-11T05:00:00Z", updatedAt: "2026-12-11T05:00:00Z" },
+    { id: "p6", pinned: true, pinnedAt: "2026-12-11T06:00:00Z", updatedAt: "2026-12-11T06:00:00Z" },
+  ];
+  assert.deepEqual(
+    selectCollapsedPinnedRooms(sixPinnedRooms).map((r) => r.id),
+    ["p1", "p2", "p3", "p4", "p5"],
+  );
+
   const sortedFreshTyping = sortSidebarRooms(
     [
       { id: "idle_newer", updatedAt: "2026-12-11T05:00:00Z" },
@@ -320,4 +335,65 @@ test("computeScrollIntoContainerTop minimally adjusts scrollTop within visible b
     }),
     null,
   );
+});
+
+test("mergeFreshRoomSnapshot and mergeFreshRoomList protect mid-turn pin against stale snapshots", () => {
+  type TestRoom = { id: string; name: string; pinned?: boolean; pinnedAt?: string; updatedAt: string };
+  const staleUnpinned: TestRoom = {
+    id: "r_draft",
+    name: "新搭档",
+    pinned: false,
+    updatedAt: "2026-12-13T10:00:00.000Z",
+  };
+  const freshPinned: TestRoom = {
+    id: "r_draft",
+    name: "新搭档",
+    pinned: true,
+    pinnedAt: "2026-12-13T10:00:02.000Z",
+    updatedAt: "2026-12-13T10:00:02.000Z",
+  };
+
+  // Stale speaker_resolved / turn_status frame carrying older updatedAt must NOT revert pin
+  assert.deepEqual(mergeFreshRoomSnapshot(freshPinned, staleUnpinned), freshPinned);
+
+  // In-flight pin mutation overrides even a newer server snapshot until PATCH settles
+  const midTurnEmergedUnpinned: TestRoom = {
+    id: "r_draft",
+    name: "研发助手",
+    pinned: false,
+    updatedAt: "2026-12-13T10:00:05.000Z",
+  };
+  const preservedWhilePending = mergeFreshRoomSnapshot(freshPinned, midTurnEmergedUnpinned, {
+    pendingPin: true,
+  });
+  assert.equal(preservedWhilePending.pinned, true);
+  assert.equal(preservedWhilePending.pinnedAt, "2026-12-13T10:00:02.000Z");
+  assert.equal(preservedWhilePending.name, "研发助手");
+
+  // Unpinning mid-turn also stays protected while PATCH is in flight
+  const unpinnedWhilePending = mergeFreshRoomSnapshot(freshPinned, freshPinned, {
+    pendingPin: false,
+  });
+  assert.equal(unpinnedWhilePending.pinned, false);
+  assert.equal(unpinnedWhilePending.pinnedAt, undefined);
+
+  // Once pin is persisted on server, newer persona_initialized snapshot preserves pin & updates name
+  const emergedPinned: TestRoom = {
+    id: "r_draft",
+    name: "研发助手",
+    pinned: true,
+    pinnedAt: "2026-12-13T10:00:02.000Z",
+    updatedAt: "2026-12-13T10:00:06.000Z",
+  };
+  assert.deepEqual(mergeFreshRoomSnapshot(freshPinned, emergedPinned), emergedPinned);
+
+  // Reconciling full room list preserves pending pin and newer timestamps per room
+  const reconciled = mergeFreshRoomList<TestRoom>(
+    [staleUnpinned, { id: "r_other", name: "普通房", pinned: false, updatedAt: "2026-12-13T10:00:03.000Z" }],
+    [freshPinned, { id: "r_other", name: "普通房", pinned: false, updatedAt: "2026-12-13T10:00:01.000Z" }],
+    { r_other: { pinned: true } },
+  );
+  assert.equal(reconciled[0].pinned, true);
+  assert.equal(reconciled[1].pinned, true);
+  assert.ok(reconciled[1].pinnedAt);
 });

@@ -63,8 +63,8 @@ function readAppVersionMeta(): {
   build: string;
   displayVersion: string;
 } {
-  let version = "0.1.24";
-  let build = "032";
+  let version = "0.1.25";
+  let build = "033";
   try {
     const raw = JSON.parse(fs.readFileSync(path.join(prototypeRoot, "package.json"), "utf8")) as {
       version?: string;
@@ -303,6 +303,7 @@ function emitListenerSet<T>(listeners: Set<(payload: T) => void>, payload: T): v
 
 const roomUpdateListeners = new Set<(room: VirtualRoom) => void>();
 function emitRoomUpdated(room: VirtualRoom): void {
+  activeTurnHub.syncRoom(room);
   emitListenerSet(roomUpdateListeners, room);
 }
 
@@ -1026,6 +1027,9 @@ app.patch("/api/personas/:id", async (c) => {
       accentColor: typeof body.accentColor === "string" ? body.accentColor : undefined,
       inContacts: typeof body.inContacts === "boolean" ? body.inContacts : undefined,
     });
+    for (const updatedRoom of updatedRooms) {
+      emitRoomUpdated(updatedRoom);
+    }
     return c.json({ persona, updatedRooms, rooms: kernel.listRooms(), personas: kernel.listPersonas() });
   } catch (err) {
     return c.json({ error: (err as Error).message }, 404);
@@ -2446,7 +2450,7 @@ app.post("/api/groups/:id/review/stream", async (c) => {
       }),
     },
   });
-  run.room = group;
+  activeTurnHub.syncRoom(group);
 
   return streamAttachedRunResponse(c, run, {
     kickoff: () => {
