@@ -272,12 +272,25 @@ export function killProcessTreeSync(pid: number | undefined, detached = true): v
   signalProcessTree(pid, "SIGKILL", useProcessGroup);
 }
 
+export interface RunawaySearchProcessInfo {
+  pid: number;
+  comm: string;
+  cpuPercent: number;
+  cpuSeconds: number;
+}
+
 export interface ProcessTreeActivity {
   rootAlive: boolean;
   descendantCount: number;
   descendantNames: string[];
   totalCpuPercent: number;
   totalCpuSeconds: number;
+  runawaySearchProcesses: RunawaySearchProcessInfo[];
+}
+
+export interface ProbeProcessTreeOptions {
+  /** Threshold of accumulated CPU seconds before a descendant `grep`/`find` is flagged as runaway. Default 75s. */
+  runawaySearchCpuSeconds?: number;
 }
 
 function parsePsCpuTimeSeconds(raw: string): number {
@@ -306,16 +319,19 @@ function parsePsCpuTimeSeconds(raw: string): number {
 }
 
 const WRAPPER_SHELL_NAMES = new Set(["sh", "zsh", "bash", "dash", "fish", "env", "timeout"]);
+const RUNAWAY_SEARCH_NAMES = new Set(["grep", "egrep", "fgrep", "find"]);
 
 /**
  * Lightweight, non-blocking OS process-tree activity probe for a Tedcub-owned daemon PID.
  * Used by the long-running tool watchdog to verify whether local commands (e.g. video renders,
  * builds, ffmpeg, Playwright/Chrome) are actively working under `rootPid` instead of falsely
- * aborting them as an idle LLM stall.
+ * aborting them as an idle LLM stall, and to catch orphaned CPU-burning `grep`/`find` sweeps.
  */
 export async function probeProcessTreeActivity(
   rootPid: number | undefined | null,
+  options?: ProbeProcessTreeOptions,
 ): Promise<ProcessTreeActivity> {
+  const runawayCpuThreshold = Math.max(0, options?.runawaySearchCpuSeconds ?? 75);
   if (!rootPid || !Number.isInteger(rootPid) || rootPid <= 0) {
     return {
       rootAlive: false,
@@ -323,6 +339,7 @@ export async function probeProcessTreeActivity(
       descendantNames: [],
       totalCpuPercent: 0,
       totalCpuSeconds: 0,
+      runawaySearchProcesses: [],
     };
   }
   const rootAlive = isPidAlive(rootPid);
@@ -333,6 +350,7 @@ export async function probeProcessTreeActivity(
       descendantNames: [],
       totalCpuPercent: 0,
       totalCpuSeconds: 0,
+      runawaySearchProcesses: [],
     };
   }
 
@@ -349,6 +367,7 @@ export async function probeProcessTreeActivity(
             descendantNames: [],
             totalCpuPercent: 0,
             totalCpuSeconds: 0,
+            runawaySearchProcesses: [],
           });
           return;
         }
@@ -409,15 +428,27 @@ export async function probeProcessTreeActivity(
         let totalCpuSeconds = rootRow ? rootRow.cpuSec : 0;
         const primaryNames: string[] = [];
         const fallbackNames: string[] = [];
+        const runawaySearchProcesses: RunawaySearchProcessInfo[] = [];
 
         for (const r of rows) {
           if (r.pid === rootPid || !matchedPids.has(r.pid)) continue;
+          const cleanName = r.comm.replace(/^-/, "").trim();
+          const lowerName = cleanName.toLowerCase();
+          if (RUNAWAY_SEARCH_NAMES.has(lowerName) && r.cpuSec >= runawayCpuThreshold) {
+            runawaySearchProcesses.push({
+              pid: r.pid,
+              comm: cleanName,
+              cpuPercent: r.pcpu,
+              cpuSeconds: r.cpuSec,
+            });
+            // Do NOT count a runaway recursive grep/find toward healthy forward work
+            continue;
+          }
           descendantCount += 1;
           totalCpuPercent += r.pcpu;
           totalCpuSeconds += r.cpuSec;
-          const cleanName = r.comm.replace(/^-/, "").trim();
           if (!cleanName) continue;
-          if (WRAPPER_SHELL_NAMES.has(cleanName.toLowerCase())) {
+          if (WRAPPER_SHELL_NAMES.has(lowerName)) {
             if (!fallbackNames.includes(cleanName)) fallbackNames.push(cleanName);
           } else if (!primaryNames.includes(cleanName)) {
             primaryNames.push(cleanName);
@@ -431,10 +462,29 @@ export async function probeProcessTreeActivity(
           descendantNames,
           totalCpuPercent: Math.round(totalCpuPercent * 10) / 10,
           totalCpuSeconds: Math.round(totalCpuSeconds * 100) / 100,
+          runawaySearchProcesses,
         });
       },
     );
   });
+}
+
+/**
+ * Finds and terminates runaway or orphaned `grep`/`find` child processes clinging to a Tedcub
+ * daemon PID without killing the parent daemon or any detached (`detach.mjs`) background jobs.
+ */
+export async function reapRunawaySearchDescendants(
+  rootPid: number | undefined | null,
+  options?: { minCpuSeconds?: number; killAllSearch?: boolean },
+): Promise<RunawaySearchProcessInfo[]> {
+  const minCpuSeconds = options?.killAllSearch ? 0 : Math.max(0, options?.minCpuSeconds ?? 75);
+  const act = await probeProcessTreeActivity(rootPid, {
+    runawaySearchCpuSeconds: minCpuSeconds,
+  });
+  for (const proc of act.runawaySearchProcesses) {
+    killProcessTree(proc.pid, { graceMs: 200, detached: false });
+  }
+  return act.runawaySearchProcesses;
 }
 
 /**

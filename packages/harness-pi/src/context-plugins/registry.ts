@@ -7,6 +7,7 @@ import { personaMentionContextPlugin } from "./persona-mention-context-plugin.js
 import { squadDispatchContextPlugin } from "./squad-dispatch-context-plugin.js";
 import { hotWorkspaceContextPlugin } from "./hot-workspace-context-plugin.js";
 import { builtinSkillsContextPlugin } from "./builtin-skills-context-plugin.js";
+import { resourceTrafficLightContextPlugin } from "./resource-traffic-light-plugin.js";
 
 export interface CollectedTurnContext {
   contributions: TurnContextContribution[];
@@ -62,5 +63,6 @@ export function createDefaultTurnContextRegistry(): TurnContextPluginRegistry {
     squadDispatchContextPlugin,
     hotWorkspaceContextPlugin,
     builtinSkillsContextPlugin,
+    resourceTrafficLightContextPlugin,
   ]);
 }

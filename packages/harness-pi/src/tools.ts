@@ -496,7 +496,10 @@ export function createNativeSopTools(
         const child = spawn(isWin ? "cmd.exe" : "/bin/sh", isWin ? ["/d", "/s", "/c", params.command] : ["-c", params.command], {
           cwd,
           detached: !isWin,
-          env: process.env,
+          env: {
+            ...process.env,
+            TEDCUB_ROOM_ID: roomId,
+          },
           windowsHide: true,
           stdio: ["ignore", "pipe", "pipe"],
         });

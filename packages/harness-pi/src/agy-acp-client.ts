@@ -15,6 +15,7 @@ import {
   killProcessTree,
   probeProcessTreeActivity,
   processGuard,
+  reapRunawaySearchDescendants,
   resolvePlatformSpawn,
 } from "./process-guard.js";
 import {
@@ -61,6 +62,7 @@ const TEDCUB_ISOLATED_GEMINI_MD = [
   "- Complete Tool Loops: When navigating or opening any web page, complete the read/inspect step (`read_page` / extract content) before answering; never stop after only opening a tab.",
   "- Native Collaboration Hygiene: Inside Tedcub chats, never spawn rogue hidden `define_subagent` loops; collaborate cleanly within Tedcub's own conversation and squad flow.",
   "- Long-Running Background Handoff & Self-Check Timer: For heavy renders, builds, or batch jobs likely to exceed ~2 min (e.g. 5 min to 4 hours), NEVER block a single turn in foreground wait, `sleep`, `javascript_eval`/`wait` polling loops, or `agy`'s internal `schedule` tool (which stalls ACP and triggers the idle timeout). Instead: (1) launch it truly detached with `node \"$TEDCUB_DETACH_SCRIPT\" --log <abs-log> --cwd <abs-dir> -- <cmd> [args...]` (prints `{pid, logPath}` and appends the `__TEDCUB_EXIT:<code>__` sentinel when done). NEVER use plain `nohup <cmd> &` / `setsid` (macOS has no `setsid`; plain background jobs share the agent process group and are killed when the command or the idle agent daemon exits ~75s later, leaving logs without an exit marker); (2) call `call_mcp_tool(ServerName=\"tedcub-memory\", ToolName=\"tedcub_schedule\")` with `purpose=\"self_check\"`, `mode=\"execute\"`, `kind=\"once\"`, `pid`, `logPath`, `attempt=1` and smart ETA delay (`60–180s` on attempt 1 to catch early crashes & measure speed; on follow-up hops inspect `ps -p <pid>` + `tail <log>`, report immediately if done/failed, or re-schedule with `clamp(ETA*0.65, 60, 600)` and `attempt+1`, default up to 24 hops covering ~4h); (3) briefly inform the user and end the turn cleanly so the room stays responsive.",
+  "- Host Resource & Search Hygiene: Prefer `rg` or targeted subdirectories over broad recursive `grep -rn`/`find`; whenever a background `run_command` is superseded or takes too long, terminate it via `manage_task(kill)` instead of abandoning it; never launch parallel heavy video renders or native builds beyond host capacity (Tedcub's backend traffic-light gate serializes heavy slots and injects live tail alerts when busy).",
   "- Self-Iteration Safety (when editing Tedcub's own source): You run INSIDE Tedcub. NEVER `pkill`/`killall`/`kill` Tedcub or its node core, never `open -a Tedcub`/relaunch or replace `/Applications/Tedcub.app` yourself — that kills your own turn mid-way. After backend (`packages/*/src`) edits pass typecheck + the matching `npm run test:*` gate, call `call_mcp_tool(ServerName=\"tedcub-memory\", ToolName=\"tedcub_restart_core\")`: it pre-builds the server bundle (refuses on build errors so the app can never brick) and restarts the core only after every room is idle; then give your final summary and end the turn (do not wait or poll). Frontend-only edits just need `npm run build:web` + the user reloading. Rebuilding/reinstalling `Tedcub.app` (Swift shell changes) must be built detached and handed to the user to quit & reopen.",
   "- Stigmergic SOP Memory Writeback: When discovering a hard block (`x`), cooldown (`~`), precondition (`!`), or verified operational pitfall, persist it via `call_mcp_tool(ServerName=\"tedcub-memory\", ToolName=\"tedcub_append_trail\" | \"tedcub_sop_backprop\")`. When locating core files/scripts or confirming key decisions, persist them via `call_mcp_tool(ServerName=\"tedcub-memory\", ToolName=\"tedcub_register_asset\" | \"tedcub_update_sop_state\")` so future sessions gain compound speed.",
   "- User-Facing Scheduled Tasks: For user-requested reminders, dated memos, or recurring jobs, call `call_mcp_tool(ServerName=\"tedcub-memory\", ToolName=\"tedcub_schedule\")` with `purpose=\"user_task\"` (`mode=\"notify\"` for zero-token reminders, `mode=\"execute\"` to wake the partner); never call `tedcub_schedule` unnecessarily in casual chat.",
@@ -1000,6 +1002,7 @@ export async function runAgyAcpTurn(
   let lastToolActivityAt = Date.now();
   let lastObservedCpuSec = -1;
   let toolProbeInFlight = false;
+  let sawShellOrSearchTool = false;
 
   const formatElapsedBrief = (ms: number): string => {
     const totalSec = Math.max(1, Math.round(ms / 1000));
@@ -1040,6 +1043,23 @@ export async function runAgyAcpTurn(
       const pid = daemon.getPid();
       const act = await probeProcessTreeActivity(pid);
       if (abortedByUser || timedOut || activeToolSteps.size === 0) return;
+
+      if (act.runawaySearchProcesses.length > 0) {
+        for (const runaway of act.runawaySearchProcesses) {
+          killProcessTree(runaway.pid, { graceMs: 200, detached: false });
+        }
+        const killedLabel = act.runawaySearchProcesses
+          .map((r) => `${r.comm} (PID ${r.pid}, CPU ${Math.round(r.cpuSeconds)}s)`)
+          .join("、");
+        upsertStep({
+          id: `runaway_search_${Date.now()}`,
+          kind: "sop",
+          title: "已自动清理失控递归搜索子进程",
+          detail: killedLabel,
+          outputPreview: `检测到只读递归检索持续空烧 CPU 并已自动终止，主会话继续执行（请改用 rg 或窄目录）。`,
+          state: "done",
+        });
+      }
 
       const cpuAdvanced =
         lastObservedCpuSec >= 0 && act.totalCpuSeconds > lastObservedCpuSec + 0.05;
@@ -1384,6 +1404,7 @@ export async function runAgyAcpTurn(
       let showedInteractiveStep = false;
 
       const authRes = await opts.onPermissionRequest({
+        callId: permCallId || undefined,
         toolName: rawToolName,
         title,
         detail,
@@ -1641,6 +1662,9 @@ export async function runAgyAcpTurn(
           typeof (rawInputObj.CommandLine || rawInputObj.command || rawInputObj.cmd) === "string"
             ? String(rawInputObj.CommandLine || rawInputObj.command || rawInputObj.cmd)
             : undefined;
+        if (rawCommand || /^(?:run_command|bash|shell|execute|command|grep|find)/i.test(toolName)) {
+          sawShellOrSearchTool = true;
+        }
         const rawPaths = extractRawPathsFromToolInput(rawInputObj, rawCommand, cwd);
 
         // Observe raw tool_call BEFORE display truncation so ALL file/script actions are captured
@@ -2143,6 +2167,10 @@ export async function runAgyAcpTurn(
     }
     unregisterPermissionHandler?.();
     unregisterHandler?.();
+    const daemonPidBeforeEnd = daemon.getPid();
     daemon.endTurn();
+    if (sawShellOrSearchTool && daemon.isIdle() && daemonPidBeforeEnd) {
+      void reapRunawaySearchDescendants(daemonPidBeforeEnd, { killAllSearch: true });
+    }
   }
 }

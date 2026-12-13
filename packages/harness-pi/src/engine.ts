@@ -55,8 +55,14 @@ import {
 import {
   buildBuiltinSkillsCatalogPrompt,
   createDefaultTurnContextRegistry,
+  createResourceTrafficLightContextPlugin,
   type TurnContextPluginRegistry,
 } from "./context-plugins/index.js";
+import {
+  classifyResourceIntent,
+  resourceGate as defaultResourceGate,
+  type ResourceTrafficLightGate,
+} from "./resource-gate.js";
 import type { IosSimulatorPluginManager } from "./ios-simulator-plugin.js";
 import { resolveBuiltinSkillsDir } from "./capabilities.js";
 import { createDemoStreamFn } from "./demo-stream.js";
@@ -528,6 +534,7 @@ export class ChatSopEngine {
   public readonly authManager: HarnessAuthManager;
   public readonly providerRegistry: ProviderPluginRegistry;
   public readonly contextPlugins: TurnContextPluginRegistry;
+  public readonly resourceGate: ResourceTrafficLightGate;
 
   constructor(
     public readonly kernel: SopKernel,
@@ -537,6 +544,7 @@ export class ChatSopEngine {
       providerRegistry?: ProviderPluginRegistry;
       contextPlugins?: TurnContextPluginRegistry;
       channelHealth?: ChannelHealthMonitor;
+      resourceGate?: ResourceTrafficLightGate;
       retryBackoffMs?: number;
     },
   ) {
@@ -589,7 +597,16 @@ export class ChatSopEngine {
         },
       });
     this.providerRegistry = deps?.providerRegistry || createDefaultProviderRegistry();
-    this.contextPlugins = deps?.contextPlugins || createDefaultTurnContextRegistry();
+    this.resourceGate = deps?.resourceGate || defaultResourceGate;
+    if (deps?.contextPlugins) {
+      this.contextPlugins = deps.contextPlugins;
+    } else {
+      const reg = createDefaultTurnContextRegistry();
+      if (deps?.resourceGate) {
+        reg.register(createResourceTrafficLightContextPlugin(deps.resourceGate));
+      }
+      this.contextPlugins = reg;
+    }
     this.channelHealth = deps?.channelHealth || new ChannelHealthMonitor();
     this.retryBackoffMs =
       typeof deps?.retryBackoffMs === "number" && deps.retryBackoffMs >= 0
@@ -4076,6 +4093,18 @@ export class ChatSopEngine {
             : promptText;
       }
 
+      const activeCliLeases = new Map<string, () => void>();
+      const releaseAllCliLeases = () => {
+        for (const release of activeCliLeases.values()) {
+          try {
+            release();
+          } catch {
+            // ignore
+          }
+        }
+        activeCliLeases.clear();
+      };
+
       const cliCallbacks = {
         onStatus: (s: string) => onEvent?.({ type: "status", text: s }),
         onPlanUpdate: (steps: TaskPlanStep[]) => emitPlan(steps),
@@ -4115,6 +4144,25 @@ export class ChatSopEngine {
               reason: guardDecision.reason || "命中 SOP [x] 硬抑制护栏拦截",
             };
           }
+          const isRunningStatus = ev.status === "in_progress" || ev.status === "pending";
+          if (!isRunningStatus) {
+            const rel = activeCliLeases.get(ev.callId);
+            if (rel) {
+              activeCliLeases.delete(ev.callId);
+              rel();
+            }
+          } else if (!activeCliLeases.has(ev.callId)) {
+            const intent = classifyResourceIntent(ev.toolName, ev.command, ev.rawInput);
+            if (intent.kind !== "light") {
+              const obs = this.resourceGate.observeExternal({
+                kind: intent.kind,
+                roomId,
+                ownerName: context.persona.name,
+                label: intent.label,
+              });
+              activeCliLeases.set(ev.callId, obs.release);
+            }
+          }
           for (const p of ev.paths) {
             harvestedPaths.add(p);
             if (isScratchScriptPath(p) && !harvestedScratchScripts.has(p)) {
@@ -4136,6 +4184,7 @@ export class ChatSopEngine {
           return { blocked: false };
         },
         onPermissionRequest: async (req: {
+          callId?: string;
           toolName: string;
           title: string;
           detail?: string;
@@ -4190,6 +4239,59 @@ export class ChatSopEngine {
               reason: authResult.reason,
             });
           }
+          if (authResult.allowed) {
+            const intent = classifyResourceIntent(req.toolName, req.command, req.rawInput);
+            if (intent.kind !== "light") {
+              // Release any observational lease recorded on initial `tool_call` for this same callId
+              // so acquiring the authoritative queued slot never self-blocks.
+              if (req.callId) {
+                const preObs = activeCliLeases.get(req.callId);
+                if (preObs) {
+                  activeCliLeases.delete(req.callId);
+                  preObs();
+                }
+              }
+              const acq = await this.resourceGate.acquire({
+                kind: intent.kind,
+                roomId,
+                ownerName: context.persona.name,
+                label: intent.label,
+                signal: turnSignal,
+                onQueued: (snap) => {
+                  const holder = snap.holders[0];
+                  const waitNote = holder
+                    ? `${holder.ownerName || holder.roomId}: ${holder.label}`
+                    : snap.reason;
+                  onEvent?.({
+                    type: "status",
+                    text: isZhUi
+                      ? `🚦 宿主机算力排队中（等待 ${waitNote}）…`
+                      : `🚦 Host compute queued (waiting for ${waitNote})…`,
+                  });
+                  emitStep({
+                    id: `resource_queue_${Date.now()}`,
+                    kind: "sop",
+                    title: isZhUi ? "算力红绿灯 · 自动排队" : "Host Traffic Light · Queued",
+                    detail: waitNote,
+                    state: "done",
+                  });
+                },
+              });
+              if (!acq.granted) {
+                return {
+                  allowed: false,
+                  decision: "deny_policy" as const,
+                  reason: acq.reason || "宿主机算力繁忙，已延后重任务",
+                  capability: authResult.capability,
+                  sopGuardBlocked: true,
+                };
+              }
+              const leaseKey = req.callId || `unkeyed_${Date.now()}_${Math.random()}`;
+              const prevObs = activeCliLeases.get(leaseKey);
+              if (prevObs) prevObs();
+              activeCliLeases.set(leaseKey, acq.release);
+            }
+          }
           if (
             authResult.allowed &&
             isDirectFileWriteToolName(req.toolName) &&
@@ -4216,37 +4318,41 @@ export class ChatSopEngine {
       const midTurnRolloverTokens = computeEmergencyWatermark(
         this.kernel.getContextConfig().rolloverSoftTokenLimit,
       );
-      const runSelectedCli = (
+      const runSelectedCli = async (
         promptStr: string,
         sessionIdOverride?: string,
         midTurnRolloverOverride?: number,
       ) => {
         const effectiveMidTurnLimit =
           midTurnRolloverOverride !== undefined ? midTurnRolloverOverride : midTurnRolloverTokens;
-        return cliProviderMode === "gemini-cli"
-          ? runAgyCliTurn({
-              model: turnLlmConfig.model || "gemini-4-hydrogen-high",
-              prompt: promptStr,
-              roomId,
-              existingSessionId: sessionIdOverride,
-              cwd: resolvedTurnCwd,
-              mcpServers: acpMcpServers,
-              locale: turnLocale,
-              signal: turnSignal,
-              midTurnRolloverTokens: effectiveMidTurnLimit,
-              ...cliCallbacks,
-            })
-          : runExternalCliTurn(cliProviderMode, {
-              model: turnLlmConfig.model || "",
-              prompt: promptStr,
-              roomId,
-              existingSessionId: sessionIdOverride,
-              cwd: resolvedTurnCwd,
-              locale: turnLocale,
-              signal: turnSignal,
-              midTurnRolloverTokens: effectiveMidTurnLimit,
-              ...cliCallbacks,
-            });
+        try {
+          return cliProviderMode === "gemini-cli"
+            ? await runAgyCliTurn({
+                model: turnLlmConfig.model || "gemini-4-hydrogen-high",
+                prompt: promptStr,
+                roomId,
+                existingSessionId: sessionIdOverride,
+                cwd: resolvedTurnCwd,
+                mcpServers: acpMcpServers,
+                locale: turnLocale,
+                signal: turnSignal,
+                midTurnRolloverTokens: effectiveMidTurnLimit,
+                ...cliCallbacks,
+              })
+            : await runExternalCliTurn(cliProviderMode, {
+                model: turnLlmConfig.model || "",
+                prompt: promptStr,
+                roomId,
+                existingSessionId: sessionIdOverride,
+                cwd: resolvedTurnCwd,
+                locale: turnLocale,
+                signal: turnSignal,
+                midTurnRolloverTokens: effectiveMidTurnLimit,
+                ...cliCallbacks,
+              });
+        } finally {
+          releaseAllCliLeases();
+        }
       };
       let cliRes = await runSelectedCli(cliPrompt, existingCliSessionId);
 
@@ -4596,6 +4702,7 @@ export class ChatSopEngine {
       const piInteractiveHint = isZhTurn
         ? [
             "【交互确认工具】当需求存在关键分叉需要用户从 2–4 个选项中选择、需要「是/否」执行前确认、或在计划模式下需要分步收集多个确认项时，优先调用 `ask_user_question` 工具，调用后简洁说明即可结束本轮等待用户选择。",
+            "【算力与检索纪律】搜索代码优先用 `rg` 或窄子目录，禁止对宽父目录跑裸 `grep -rn`/`find`；严禁在同一对话或跨房并发拉起多个重视频渲染/编译任务（后端算力红绿灯会自动排队，忙时会在尾部播报占用实况）。",
             ...(schedulerEnabled
               ? [
                   '【定时提醒与后台复查工具】1) 用户明确提出提醒/备忘或定时任务时调用 `tedcub_schedule`（`purpose="user_task"`，纯提醒用 `mode="notify"`，要干活用 `mode="execute"`）；2) 若有预计超过 2 分钟的后台渲染/构建/脚本，必须用 `node "$TEDCUB_DETACH_SCRIPT" --log <日志绝对路径> -- <命令>` 脱离启动（勿用裸 `nohup … &`，会随本轮命令结束被整组回收），拿到 pid/logPath 后调用 `tedcub_schedule(purpose="self_check", mode="execute", kind="once", pid=..., logPath=..., delaySeconds=...)` 给自己设复查闹钟（首检 60–180s 抓早崩并测速，后续按进度外推 ETA×0.65 上限 600s）并立即结束本轮；日常对话无需调用。',
@@ -4604,6 +4711,7 @@ export class ChatSopEngine {
           ].join("\n")
         : [
             "[Interactive Prompt Tool] When a task has key ambiguities requiring 2-4 choices, a Yes/No confirmation before execution, or multi-step plan clarifications, prefer calling `ask_user_question`, then conclude concisely and wait for the user's answer.",
+            "[Host Resource & Search Hygiene] Prefer `rg` or targeted subdirectories over broad recursive `grep -rn`/`find`; never launch concurrent heavy video renders or native builds beyond host capacity (Tedcub's backend traffic-light gate serializes heavy slots and injects live tail alerts when busy).",
             ...(schedulerEnabled
               ? [
                   '[Scheduled Tasks & Self-Check Timers] (1) Call `tedcub_schedule(purpose="user_task")` when the user asks for a reminder, memo, or scheduled job (`mode="notify"` for 0-token alerts, `mode="execute"` to act); (2) For >2 min background renders/builds/scripts, run detached with PID+log and call `tedcub_schedule(purpose="self_check", mode="execute", kind="once")` (60–180s first check, then clamp(ETA*0.65, 60, 600)) and end the turn cleanly; never call in casual chat.',
@@ -4666,6 +4774,7 @@ export class ChatSopEngine {
         fastPath: fastPathCheck.hit,
         hasAttachments: Boolean(options?.attachments && options.attachments.length > 0),
       });
+      const activePiLeases = new Map<string, () => void>();
 
       const agent = new Agent({
         sessionId: `${roomId}:${context.segmentId}`,
@@ -4806,6 +4915,57 @@ export class ChatSopEngine {
             });
             return { block: true, reason: authDecision.reason };
           }
+          const resourceIntent = classifyResourceIntent(toolCall.name, piCommand, safeArgs);
+          if (resourceIntent.kind !== "light") {
+            const acq = await this.resourceGate.acquire({
+              kind: resourceIntent.kind,
+              roomId,
+              ownerName: context.persona.name,
+              label: resourceIntent.label,
+              signal: turnSignal,
+              onQueued: (snap) => {
+                const holder = snap.holders[0];
+                const waitNote = holder
+                  ? `${holder.ownerName || holder.roomId}: ${holder.label}`
+                  : snap.reason;
+                onEvent?.({
+                  type: "status",
+                  text: isZhUi
+                    ? `🚦 宿主机算力排队中（等待 ${waitNote}）…`
+                    : `🚦 Host compute queued (waiting for ${waitNote})…`,
+                });
+                emitStep({
+                  id: `resource_queue_${toolCall.id}`,
+                  kind: "sop",
+                  title: isZhUi ? "算力红绿灯 · 自动排队" : "Host Traffic Light · Queued",
+                  detail: waitNote,
+                  state: "done",
+                });
+              },
+            });
+            if (!acq.granted) {
+              const denyReason = acq.reason || "宿主机算力繁忙，已延后重任务";
+              blockedToolCallIds.add(toolCall.id);
+              toolAudit.push({ name: toolCall.name, status: "blocked", summary: denyReason });
+              toolTraces.push({ name: toolCall.name, status: "blocked", durationMs: 0, summary: denyReason });
+              emitStep({
+                id: `tool_${toolCall.id}`,
+                kind: "tool",
+                title: isZhUi ? `算力红绿灯延后 · ${toolCall.name}` : `Resource Gate Deferred · ${toolCall.name}`,
+                detail: denyReason,
+                state: "blocked",
+                durationMs: 0,
+              });
+              onEvent?.({
+                type: "tool_end",
+                toolName: toolCall.name,
+                status: "blocked",
+                durationMs: 0,
+              });
+              return { block: true, reason: denyReason };
+            }
+            activePiLeases.set(toolCall.id, acq.release);
+          }
           toolAudit.push({
             name: toolCall.name,
             status: "allowed",
@@ -4936,6 +5096,11 @@ export class ChatSopEngine {
           });
           onEvent?.({ type: "tool_start", toolName: ev.toolName, detail });
         } else if (ev.type === "tool_execution_end") {
+          const activeLeaseRelease = activePiLeases.get(ev.toolCallId);
+          if (activeLeaseRelease) {
+            activePiLeases.delete(ev.toolCallId);
+            activeLeaseRelease();
+          }
           if (isPlanToolName(ev.toolName)) return;
           if (!isInteractivePromptToolName(ev.toolName)) {
             piActiveToolCount = Math.max(0, piActiveToolCount - 1);
@@ -5082,6 +5247,14 @@ export class ChatSopEngine {
             runError = (err as Error).message;
           }
         } finally {
+          for (const rel of activePiLeases.values()) {
+            try {
+              rel();
+            } catch {
+              // ignore
+            }
+          }
+          activePiLeases.clear();
           triggerPiTimeout = null;
           pausePiIdleWatchdog();
           if (piMaxWallTimer) {

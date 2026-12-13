@@ -32,6 +32,7 @@ import {
   handleTedcubMcpRequestAsync,
   IosSimulatorPluginManager,
   processGuard,
+  resourceGate,
   stopAllManagedServicesSync,
   type EngineMode,
 } from "@chat-sop/harness-pi";
@@ -62,8 +63,8 @@ function readAppVersionMeta(): {
   build: string;
   displayVersion: string;
 } {
-  let version = "0.1.23";
-  let build = "031";
+  let version = "0.1.24";
+  let build = "032";
   try {
     const raw = JSON.parse(fs.readFileSync(path.join(prototypeRoot, "package.json"), "utf8")) as {
       version?: string;
@@ -137,6 +138,9 @@ if (!process.env.TEDCUB_DETACH_SCRIPT) {
 const defaultDataDir = process.env.TEDCUB_DATA_DIR?.trim()
   ? path.resolve(process.env.TEDCUB_DATA_DIR.trim())
   : path.resolve(prototypeRoot, "../data");
+if (!process.env.TEDCUB_RUNTIME_JOBS_FILE) {
+  process.env.TEDCUB_RUNTIME_JOBS_FILE = path.join(defaultDataDir, "runtime-jobs.json");
+}
 
 // Load user-persistent .env inside dataDir first (survives app bundle auto-updates),
 // then fall back to prototypeRoot/.env for any unset defaults without overriding explicit env vars.
@@ -760,6 +764,7 @@ app.get("/api/health", async (c) => {
       codeMtimeMs: serverBootCodeMtimeMs,
       activeTurnCount: activeTurnHub.listRunningRoomIds().length,
       sleepGuard: sleepGuard.getSnapshot(),
+      trafficLight: resourceGate.getSnapshot(),
       lan: {
         enabled: lanAccess.getConfig().enabled,
         sleepGuardMode: lanAccess.getConfig().sleepGuardMode,

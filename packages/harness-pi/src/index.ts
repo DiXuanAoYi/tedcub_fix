@@ -13,6 +13,7 @@ export * from "./service-lifecycle.js";
 export * from "./ios-simulator-plugin.js";
 export * from "./auto-bootstrap.js";
 export * from "./process-guard.js";
+export * from "./resource-gate.js";
 export * from "./turn-progress-monitor.js";
 export { disposeIdleAgyAcpDaemons } from "./agy-acp-client.js";
 export * from "./gemini-cli.js";

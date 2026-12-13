@@ -1,7 +1,7 @@
 {
   "name": "tedcub",
-  "version": "0.1.23",
-  "tedcubBuild": "031",
+  "version": "0.1.24",
+  "tedcubBuild": "032",
   "description": "Tedcub — Bring-Your-Own-AI SOP-native desktop chat OS powered by Pi Agent Core & SOP.md.",
   "license": "MIT",
   "private": true,

@@ -51,6 +51,7 @@ export interface RawAgyToolCallEvent {
 }
 
 export interface AgyPermissionPrompt {
+  callId?: string;
   toolName: string;
   title: string;
   detail?: string;

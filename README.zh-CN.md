@@ -48,7 +48,9 @@
 | **SOP.md 原生内核 & 沉浸阅读体验** | 原生内嵌 **[SOP.md](https://github.com/hooosberg/SOP.md)**（`sop-md`），搭配全宽对称正文、Markdown 内嵌图片与窄栏高清视频预览、内置零隐私 `app-screenshot-studio` 截屏技能及本机 SQLite 存档与回收站恢复。 |
 
 <details>
-<summary><strong>近期重要版本演进（v0.1.1 – v0.1.23）</strong></summary>
+<summary><strong>近期重要版本演进（v0.1.1 – v0.1.24）</strong></summary>
+
+- **v0.1.24 — 宿主机算力红绿灯与失控搜索子进程协同治理**：新增跨平台硬件自适应算力红绿灯（`resource-gate.ts` 按 CPU 核数与内存自动计算重算力槽位 `heavySlots`、锁定 `scanSlots = 1`）、绿灯 0 Token / 黄红灯尾部 2 行实况注入插件（`resource-traffic-light-plugin.ts`）以及外接 CLI 与直连模型 API 双通道统一排队/错峰延后机制（`BUG-20261213-14`）；`scripts/detach.mjs` 启动长任务自动登记跨房共享 `runtime-jobs.json` 账本并同步暴露于 `/api/health`；`process-guard.ts` 与 `agy-acp-client.ts` 新增累计 CPU ≥75s 的失控递归 `grep`/`find` 子进程精准回收与 turn 结束空闲清扫。
 
 - **v0.1.23 — 定时任务双轨分流、内联秒表胶囊、`.app` 包访达精准定位、`SOP.md v0.3.12` 正式内嵌与上游同步硬门禁**：新增 `isProgrammaticWaitTask` 双轨分流规则（AI 短时 `once+execute` <= 5h 与 `self_check` 完结即回收，与长周期/人工定时任务彻底隔离，`BUG-20261213-10`）；将等待倒计时收拢为 AI 回复下方的极简内联秒表胶囊与侧边栏呼吸动效（`BUG-20261213-11`、`BUG-20261213-13`），支持点击直达右侧高亮卡片并去除右上角弹窗打扰；修复 macOS `.app` 等复合文件包预览误判及点击「打开所在文件夹」却误启动应用的问题（`BUG-20261213-12`，统一走 `selectFile` / `open -R` 在访达定位选中）；正式将 `SOP.md v0.3.12`（`93bcfa1`）打入双端发行包，并在 `build-dmg.sh` 与 `export-oss.mjs` 前置 `sync-sop-core.mjs --check` 上游内核对齐门禁。
 
