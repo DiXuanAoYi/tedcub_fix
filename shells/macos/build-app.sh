@@ -26,16 +26,39 @@ if [[ "${TEDCUB_SKIP_SERVER_BUILD:-0}" != "1" ]]; then
   npm --prefix "${PROTOTYPE_DIR}" run build:server
 fi
 
-echo "[Tedcub macOS] Compiling native Swift WKWebView thin shell..."
-swiftc \
-  -O \
-  -framework Cocoa \
-  -framework WebKit \
-  -framework Security \
-  "${SCRIPT_DIR}/Sources/main.swift" \
-  "${SCRIPT_DIR}/Sources/PermissionAssistant.swift" \
-  "${SCRIPT_DIR}/Sources/TedcubUpdater.swift" \
-  -o "${MACOS_DIR}/Tedcub"
+MACOS_MIN_VERSION="${TEDCUB_MACOS_MIN_VERSION:-13.0}"
+# Default to a Universal binary (Apple Silicon arm64 + Intel x86_64) targeting macOS 13.0+
+# so a single Tedcub.app / Tedcub-macOS.dmg installs and runs natively across macOS 13–27+
+# on both Apple Silicon and Intel Macs (prevents host-SDK minos lockouts such as minos 27.2).
+BUILD_ARCHS="${TEDCUB_MACOS_ARCHS:-arm64 x86_64}"
+SWIFT_SOURCES=(
+  "${SCRIPT_DIR}/Sources/main.swift"
+  "${SCRIPT_DIR}/Sources/PermissionAssistant.swift"
+  "${SCRIPT_DIR}/Sources/TedcubUpdater.swift"
+)
+
+echo "[Tedcub macOS] Compiling native Swift WKWebView thin shell (archs: ${BUILD_ARCHS}, min macOS: ${MACOS_MIN_VERSION})..."
+SLICE_BINS=()
+for arch in ${BUILD_ARCHS}; do
+  slice_out="${MACOS_DIR}/Tedcub.${arch}"
+  echo "[Tedcub macOS]   -> swiftc target ${arch}-apple-macos${MACOS_MIN_VERSION}"
+  swiftc \
+    -O \
+    -target "${arch}-apple-macos${MACOS_MIN_VERSION}" \
+    -framework Cocoa \
+    -framework WebKit \
+    -framework Security \
+    "${SWIFT_SOURCES[@]}" \
+    -o "${slice_out}"
+  SLICE_BINS+=("${slice_out}")
+done
+
+if [[ "${#SLICE_BINS[@]}" -gt 1 ]]; then
+  lipo -create "${SLICE_BINS[@]}" -output "${MACOS_DIR}/Tedcub"
+  rm -f "${SLICE_BINS[@]}"
+else
+  mv "${SLICE_BINS[0]}" "${MACOS_DIR}/Tedcub"
+fi
 
 chmod +x "${MACOS_DIR}/Tedcub"
 
@@ -50,33 +73,29 @@ fi
 if [[ -x /usr/libexec/PlistBuddy ]]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${APP_VERSION}" "${CONTENTS_DIR}/Info.plist"
   /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${APP_BUILD}" "${CONTENTS_DIR}/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :LSMinimumSystemVersion ${MACOS_MIN_VERSION}" "${CONTENTS_DIR}/Info.plist"
 fi
 
-# Standalone DMG / embedded distribution mode: copy sanitized backend + built web-chat + vendored SOP core
-# into Tedcub.app/Contents/Resources/prototype so the app launches cleanly outside the source tree.
+# Standalone DMG / embedded distribution mode: copy sanitized prebuilt server + web-chat/dist +
+# vendored SOP core + lean production-only runtime node_modules (zero dev/arch-specific binaries)
+# into Tedcub.app/Contents/Resources/prototype so the Universal app launches cleanly on both
+# Apple Silicon and Intel Macs outside the source tree.
 EMBED_DIR="${RESOURCES_DIR}/prototype"
 if [[ "${TEDCUB_EMBED_SERVER:-0}" == "1" || "${TEDCUB_STRIP_LOCAL_PATH:-0}" == "1" ]]; then
-  echo "[Tedcub macOS] Embedding standalone server + web-chat/dist + vendor/sop-md into .app Resources..."
+  echo "[Tedcub macOS] Embedding standalone prebuilt server + web-chat/dist + vendor/sop-md + lean runtime node_modules..."
   rm -rf "${EMBED_DIR}"
-  mkdir -p "${EMBED_DIR}/packages" "${EMBED_DIR}/vendor"
-  cp "${PROTOTYPE_DIR}/package.json" "${EMBED_DIR}/package.json"
-  if [[ -f "${PROTOTYPE_DIR}/tsconfig.json" ]]; then
-    cp "${PROTOTYPE_DIR}/tsconfig.json" "${EMBED_DIR}/tsconfig.json"
-  fi
+  mkdir -p "${EMBED_DIR}/packages/server/dist" "${EMBED_DIR}/packages/web-chat" "${EMBED_DIR}/vendor" "${EMBED_DIR}/scripts"
   # Ensure fresh web-chat production dist before embedding (unless caller just built it)
   if [[ "${TEDCUB_SKIP_WEB_BUILD:-0}" != "1" || ! -d "${PROTOTYPE_DIR}/packages/web-chat/dist" ]]; then
     npm --prefix "${PROTOTYPE_DIR}" run build:web
   fi
-  for pkg in sop-kernel harness-auth provider-plugins harness-pi server; do
-    rsync -a --exclude 'verify-*.ts' --exclude 'monkey-ablation-runner.ts' --exclude '*.log' --exclude 'node_modules' \
-      --exclude '.env' --exclude '.env.*' --exclude '*.db' --exclude '*.db-*' --exclude '*.sqlite*' \
-      --exclude 'data' --exclude 'runs' --exclude '.tedcub' \
-      "${PROTOTYPE_DIR}/packages/${pkg}/" "${EMBED_DIR}/packages/${pkg}/"
-  done
-  mkdir -p "${EMBED_DIR}/packages/web-chat"
-  rsync -a "${PROTOTYPE_DIR}/packages/web-chat/dist/" "${EMBED_DIR}/packages/web-chat/dist/"
+  if [[ ! -f "${PROTOTYPE_DIR}/packages/server/dist/server.mjs" ]]; then
+    npm --prefix "${PROTOTYPE_DIR}" run build:server
+  fi
+  cp "${PROTOTYPE_DIR}/packages/server/dist/server.mjs" "${EMBED_DIR}/packages/server/dist/server.mjs"
+  rsync -a --exclude '.DS_Store' "${PROTOTYPE_DIR}/packages/web-chat/dist/" "${EMBED_DIR}/packages/web-chat/dist/"
   if [[ -d "${PROTOTYPE_DIR}/vendor/sop-md" ]]; then
-    rsync -a --exclude '__pycache__' --exclude '*.pyc' \
+    rsync -a --exclude '__pycache__' --exclude '*.pyc' --exclude '.DS_Store' \
       "${PROTOTYPE_DIR}/vendor/sop-md/" "${EMBED_DIR}/vendor/sop-md/"
   fi
   if [[ -d "${PROTOTYPE_DIR}/skills" ]]; then
@@ -84,10 +103,90 @@ if [[ "${TEDCUB_EMBED_SERVER:-0}" == "1" || "${TEDCUB_STRIP_LOCAL_PATH:-0}" == "
       "${PROTOTYPE_DIR}/skills/" "${EMBED_DIR}/skills/"
   fi
   # Long-job detach launcher exposed to agents as $TEDCUB_DETACH_SCRIPT
-  mkdir -p "${EMBED_DIR}/scripts"
   cp "${PROTOTYPE_DIR}/scripts/detach.mjs" "${EMBED_DIR}/scripts/detach.mjs"
-  # Copy runtime node_modules (excluding dev/frontend-only build caches)
-  rsync -a --exclude '.cache' "${PROTOTYPE_DIR}/node_modules/" "${EMBED_DIR}/node_modules/"
+
+  # Write lean runtime package.json & copy ONLY transitive runtime dependencies offline from local node_modules.
+  # This eliminates ~320MB of dev/frontend build tools (vite, esbuild, tailwindcss, lightningcss, rollup, canvas)
+  # and guarantees zero arm64-only dev Mach-O binaries inside the Universal .app bundle.
+  node -e '
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const protoDir = process.argv[1];
+    const embedDir = process.argv[2];
+    const srcModules = path.join(protoDir, "node_modules");
+    const dstModules = path.join(embedDir, "node_modules");
+    const rootPkg = JSON.parse(fs.readFileSync(path.join(protoDir, "package.json"), "utf8"));
+    const serverPkg = JSON.parse(fs.readFileSync(path.join(protoDir, "packages/server/package.json"), "utf8"));
+
+    const runtimeDeps = {};
+    for (const [k, v] of Object.entries(rootPkg.dependencies || {})) {
+      if (!k.startsWith("@chat-sop/")) runtimeDeps[k] = v;
+    }
+    for (const [k, v] of Object.entries(serverPkg.dependencies || {})) {
+      if (!k.startsWith("@chat-sop/")) runtimeDeps[k] = v;
+    }
+
+    const embedPkg = {
+      name: "tedcub",
+      version: rootPkg.version || "0.0.1",
+      tedcubBuild: rootPkg.tedcubBuild || "001",
+      private: true,
+      type: "module",
+      dependencies: runtimeDeps,
+    };
+    fs.writeFileSync(path.join(embedDir, "package.json"), JSON.stringify(embedPkg, null, 2) + "\n", "utf8");
+
+    fs.mkdirSync(dstModules, { recursive: true });
+    const visited = new Set();
+    const queue = Object.keys(runtimeDeps);
+
+    function enqueueFromPkgJson(pkgJsonPath) {
+      if (!fs.existsSync(pkgJsonPath)) return;
+      const j = JSON.parse(fs.readFileSync(pkgJsonPath, "utf8"));
+      for (const field of ["dependencies", "optionalDependencies"]) {
+        for (const dep of Object.keys(j[field] || {})) queue.push(dep);
+      }
+      for (const dep of Object.keys(j.peerDependencies || {})) {
+        if (fs.existsSync(path.join(srcModules, dep, "package.json"))) queue.push(dep);
+      }
+    }
+
+    function scanNestedNodeModules(dir) {
+      const nested = path.join(dir, "node_modules");
+      if (!fs.existsSync(nested)) return;
+      for (const ent of fs.readdirSync(nested, { withFileTypes: true })) {
+        if (!ent.isDirectory() || ent.name.startsWith(".")) continue;
+        if (ent.name.startsWith("@")) {
+          const scopeDir = path.join(nested, ent.name);
+          for (const sub of fs.readdirSync(scopeDir, { withFileTypes: true })) {
+            if (!sub.isDirectory()) continue;
+            const subDir = path.join(scopeDir, sub.name);
+            enqueueFromPkgJson(path.join(subDir, "package.json"));
+            scanNestedNodeModules(subDir);
+          }
+        } else {
+          const subDir = path.join(nested, ent.name);
+          enqueueFromPkgJson(path.join(subDir, "package.json"));
+          scanNestedNodeModules(subDir);
+        }
+      }
+    }
+
+    while (queue.length > 0) {
+      const pkg = queue.shift();
+      if (!pkg || visited.has(pkg)) continue;
+      const srcPkgDir = path.join(srcModules, pkg);
+      const pkgJsonPath = path.join(srcPkgDir, "package.json");
+      if (!fs.existsSync(pkgJsonPath)) continue;
+      visited.add(pkg);
+      const dstPkgDir = path.join(dstModules, pkg);
+      fs.mkdirSync(path.dirname(dstPkgDir), { recursive: true });
+      fs.cpSync(srcPkgDir, dstPkgDir, { recursive: true, dereference: true });
+      enqueueFromPkgJson(pkgJsonPath);
+      scanNestedNodeModules(srcPkgDir);
+    }
+    console.log(`[Tedcub macOS] Embedded ${visited.size} lean runtime node_modules packages.`);
+  ' "${PROTOTYPE_DIR}" "${EMBED_DIR}"
 else
   # Dev build: remove any stale embedded server so Tedcub.app uses the live workspace source tree
   rm -rf "${EMBED_DIR}"

@@ -1,7 +1,7 @@
 {
   "name": "tedcub",
-  "version": "0.1.26",
-  "tedcubBuild": "034",
+  "version": "0.1.27",
+  "tedcubBuild": "035",
   "description": "Tedcub — Bring-Your-Own-AI SOP-native desktop chat OS powered by Pi Agent Core & SOP.md.",
   "license": "MIT",
   "private": true,
@@ -24,6 +24,7 @@
     "build:macos:app": "bash shells/macos/build-app.sh",
     "desktop:macos": "bash shells/macos/build-app.sh && open dist/macos/Tedcub.app",
     "package:macos:dmg": "bash shells/macos/build-dmg.sh",
+    "verify:macos:dmg": "node scripts/verify-macos-release.mjs",
     "build:windows:app": "powershell -NoProfile -ExecutionPolicy Bypass -File shells/windows/build-app.ps1",
     "desktop:windows": "powershell -NoProfile -ExecutionPolicy Bypass -File shells/windows/build-app.ps1 -Launch",
     "package:windows:zip": "powershell -NoProfile -ExecutionPolicy Bypass -File shells/windows/build-zip.ps1",

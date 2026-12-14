@@ -2,7 +2,8 @@
 
 **作者**：Hooosberg（`hooosberg`）  
 **日期**：2026 年 12 月  
-**开源仓库**：[`github.com/hooosberg/SOP.md`](https://github.com/hooosberg/SOP.md)（`v0.3.12`，MIT，Zenodo DOI [`10.5281/zenodo.24857581`](https://doi.org/10.5281/zenodo.24857581)） · [`github.com/hooosberg/tedcub`](https://github.com/hooosberg/tedcub)（`v0.1.26`，MIT）  
+**开源仓库**：[`github.com/hooosberg/SOP.md`](https://github.com/hooosberg/SOP.md)（`v0.3.12`，MIT，软件仓 DOI [`10.5281/zenodo.24857581`](https://doi.org/10.5281/zenodo.24857581)） · [`github.com/hooosberg/tedcub`](https://github.com/hooosberg/tedcub)（`v0.1.26`，MIT）  
+**报告 DOI（Zenodo）**：[`10.5281/zenodo.25184179`](https://doi.org/10.5281/zenodo.25184179)（Concept DOI · 永久指向最新版 v3.1 [`10.5281/zenodo.25184180`](https://doi.org/10.5281/zenodo.25184180)）  
 **状态**：v3.1 候选发布版（协议 × 运行时双向对称报告 · 事实与逻辑双核审计定稿 — 2026-12-14）
 
 ---
@@ -304,3 +305,20 @@ npx tsx benchmarks/baton_retention_bench.mts
 ```
 
 *（关于零 PII 导出卫生与补丁状态的说明：内部轨迹回放测试 `test:universal-opt`、`test:watermark`、`test:trails-guard` 与 `test:summary` 运行于内部开发工作区——已于 2026-12-14 验证 100% 通过——因 `test:universal-opt` 会回放本机 SQLite 轨迹，故由 `scripts/export-oss.mjs` 从脱敏后的公开仓 `hooosberg/tedcub` 中排除。同理，经验参数 `g = 2,139` tokens/步取自本机 5 个真实生产会话统计，并作为显式输入参数传入 `eoq_ucurve_verify.mjs`。第 5 级中的 `summary.ts` 双语截断修复已在 `v0.1.26` 之后的工作树中验证通过，并将随下一次同步公开开源导出发版，届时 `hooosberg/tedcub` 可直接原样复现 `20/20` 结果。）*
+
+---
+
+## 9. 引用格式
+
+```bibtex
+@techreport{hooosberg2026soptedcub,
+  author      = {Hooosberg},
+  title       = {Procedural Long-Term Memory Meets Bounded Context Economics: Co-Designing SOP.md and Tedcub (v3.1)},
+  year        = {2026},
+  month       = dec,
+  institution = {Independent Systems Research},
+  publisher   = {Zenodo},
+  doi         = {10.5281/zenodo.25184179},
+  url         = {https://hooosberg.com/sop/report/}
+}
+```

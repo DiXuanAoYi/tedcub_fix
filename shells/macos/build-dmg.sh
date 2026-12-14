@@ -73,10 +73,69 @@ verify_sanitized_app_bundle() {
     fi
   fi
 
+  # Universal Binary & Minimum macOS Version Gate:
+  # Prevent shipping arm64-only or host-SDK-locked binaries (e.g., minos 27.2 showing a prohibition icon on macOS 13–15).
+  local main_bin="${APP_BUNDLE}/Contents/MacOS/Tedcub"
+  local expected_min_os="${TEDCUB_MACOS_MIN_VERSION:-13.0}"
+  local plist_min_os=""
+  if [[ -x /usr/libexec/PlistBuddy ]]; then
+    plist_min_os="$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "${APP_BUNDLE}/Contents/Info.plist" 2>/dev/null || true)"
+  fi
+  if [[ -z "${plist_min_os}" || "${plist_min_os}" != "${expected_min_os}" ]]; then
+    echo "[Tedcub DMG] FATAL: Info.plist LSMinimumSystemVersion='${plist_min_os}' != expected '${expected_min_os}'!" >&2
+    exit 1
+  fi
+
+  local bin_archs=""
+  bin_archs="$(lipo -archs "${main_bin}" 2>/dev/null || true)"
+  if [[ "${bin_archs}" != *"arm64"* || "${bin_archs}" != *"x86_64"* ]]; then
+    echo "[Tedcub DMG] FATAL: Tedcub executable is not a Universal binary (arm64 + x86_64)! Found archs: '${bin_archs}'" >&2
+    exit 1
+  fi
+
+  for slice_arch in arm64 x86_64; do
+    local slice_minos=""
+    slice_minos="$(vtool -arch "${slice_arch}" -show-build "${main_bin}" 2>/dev/null | awk '/minos/ {print $2; exit}' || true)"
+    if [[ -z "${slice_minos}" ]]; then
+      echo "[Tedcub DMG] FATAL: Could not read LC_BUILD_VERSION minos for ${slice_arch} slice!" >&2
+      exit 1
+    fi
+    local minos_ok=""
+    minos_ok="$(node -e '
+      const parse = (s) => s.split(".").map((n) => parseInt(n, 10) || 0);
+      const a = parse(process.argv[1]);
+      const b = parse(process.argv[2]);
+      for (let i = 0; i < 3; i++) {
+        if ((a[i] || 0) !== (b[i] || 0)) { console.log((a[i] || 0) < (b[i] || 0) ? "1" : "0"); process.exit(0); }
+      }
+      console.log("1");
+    ' "${slice_minos}" "${expected_min_os}")"
+    if [[ "${minos_ok}" != "1" ]]; then
+      echo "[Tedcub DMG] FATAL: ${slice_arch} slice minos (${slice_minos}) exceeds macOS floor (${expected_min_os})! Users on macOS 13–15 will see a prohibition icon." >&2
+      exit 1
+    fi
+  done
+
   local embed_dir="${APP_BUNDLE}/Contents/Resources/prototype"
   if [[ ! -d "${embed_dir}" ]]; then
     echo "[Tedcub DMG] FATAL: Embedded Resources/prototype missing in standalone DMG bundle!" >&2
     exit 1
+  fi
+
+  if [[ -d "${embed_dir}/node_modules" ]]; then
+    local single_arch_bins=""
+    while IFS= read -r -d '' bin_file; do
+      local ftype
+      ftype="$(file -b "${bin_file}")"
+      if echo "${ftype}" | grep -q "Mach-O" && ! echo "${ftype}" | grep -q "universal binary"; then
+        single_arch_bins+="${bin_file} (${ftype})"$'\n'
+      fi
+    done < <(find "${embed_dir}/node_modules" -type f \( -name "*.node" -o -name "*.dylib" -o -name "*.so" -o -perm +111 \) -print0)
+    if [[ -n "${single_arch_bins}" ]]; then
+      echo "[Tedcub DMG] FATAL: Non-universal Mach-O binary detected inside embedded node_modules (breaks Intel/Apple Silicon parity):" >&2
+      echo "${single_arch_bins}" | head -n 10 >&2
+      exit 1
+    fi
   fi
 
   local bad_files
@@ -100,7 +159,7 @@ verify_sanitized_app_bundle() {
     echo "${pii_hits}" | head -n 10 >&2
     exit 1
   fi
-  echo "[Tedcub DMG] Autopsy gate PASSED (Developer ID + Hardened Runtime + Timestamp, 0 local paths/secrets)."
+  echo "[Tedcub DMG] Autopsy gate PASSED (Universal arm64+x86_64, minos <= ${expected_min_os}, Developer ID + Hardened Runtime + Timestamp, 0 arch-locked deps, 0 local paths/secrets)."
 }
 
 verify_sanitized_app_bundle
@@ -230,6 +289,15 @@ else
   xcrun stapler staple "${DMG_PATH}"
   xcrun stapler validate "${DMG_PATH}"
   spctl -a -t open --context context:primary-signature -vv "${DMG_PATH}"
+fi
+
+if [[ "${TEDCUB_SKIP_POST_VERIFY:-0}" != "1" && -f "${PROTOTYPE_DIR}/scripts/verify-macos-release.mjs" ]]; then
+  echo "[Tedcub DMG] Running fixed post-packaging release verification gate (verify-macos-release.mjs)..."
+  VERIFY_ARGS=("${DMG_PATH}")
+  if [[ "${TEDCUB_SKIP_NOTARIZE:-0}" == "1" ]]; then
+    VERIFY_ARGS+=(--skip-notary)
+  fi
+  node "${PROTOTYPE_DIR}/scripts/verify-macos-release.mjs" "${VERIFY_ARGS[@]}"
 fi
 
 echo "[Tedcub DMG] Packaged & verified successfully: ${DMG_PATH}"

@@ -206,6 +206,7 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     private var lastActivityPingAt: Date = .distantPast
     private var isEnsuringCore = false
     private var lastWebRecoveryAt: Date = .distantPast
+    private var lastUnsupportedNodeFound: (path: String, version: String)? = nil
     private let defaultPort: Int = {
         if let raw = ProcessInfo.processInfo.environment["PORT"], let p = Int(raw), p > 0 {
             return p
@@ -999,8 +1000,28 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             }
         } else {
             self.isEnsuringCore = false
+            let hasProto = self.findPrototypeRoot() != nil
+            let unsupportedNode = self.lastUnsupportedNodeFound
             DispatchQueue.main.async {
-                self.showBootError("未找到可用的 Tedcub 核心目录或 Node.js 运行时。请先在项目目录执行 npm run build:web 后重新打开，或先运行 npm run dev。")
+                if !hasProto {
+                    self.showBootError(
+                        "应用包内缺少核心运行文件。请重新下载官方最新版 Tedcub-macOS.dmg 并将其拖入「应用程序」后重试。",
+                        title: "未找到 Tedcub 本地核心文件",
+                        showNodeGuide: false
+                    )
+                } else if let outdated = unsupportedNode {
+                    self.showBootError(
+                        "当前检测到 Node.js \(outdated.version)（\(outdated.path)），版本过低。Tedcub 依赖 Node.js 22.5 及以上版本内置的 SQLite 引擎，请升级后点击下方「重新检测」。",
+                        title: "需要升级 Node.js 运行时（22.5+）",
+                        showNodeGuide: true
+                    )
+                } else {
+                    self.showBootError(
+                        "Tedcub 本地核心需要 Node.js 22.5 或更高版本（同时支持 Apple Silicon 与 Intel Mac）。请安装后点击下方「重新检测」。",
+                        title: "未检测到 Node.js 22.5+ 运行时",
+                        showNodeGuide: true
+                    )
+                }
             }
         }
     }
@@ -1275,49 +1296,137 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         return nil
     }
 
-    private func findNodeBinary() -> String? {
+    private static func probeNodeVersion(atPath nodePath: String) -> (raw: String, major: Int, minor: Int)? {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: nodePath)
+        proc.arguments = ["-v"]
+        let outPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+        } catch {
+            return nil
+        }
+        proc.waitUntilExit()
+        guard proc.terminationStatus == 0 else { return nil }
+        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+        guard let raw = String(data: data, encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return nil
+        }
+        let cleaned = raw.hasPrefix("v") || raw.hasPrefix("V") ? String(raw.dropFirst()) : raw
+        let parts = cleaned.split(separator: ".")
+        guard let major = parts.first.flatMap({ Int($0.prefix { $0.isNumber }) }) else {
+            return nil
+        }
+        let minor = parts.count > 1 ? (Int(parts[1].prefix { $0.isNumber }) ?? 0) : 0
+        return (raw: raw, major: major, minor: minor)
+    }
+
+    private static func isSupportedNodeVersion(major: Int, minor: Int) -> Bool {
+        return major > 22 || (major == 22 && minor >= 5)
+    }
+
+    static func resolveNodeBinary(
+        onUnsupportedFound: ((String, String) -> Void)? = nil
+    ) -> (path: String, version: String?)? {
         let fm = FileManager.default
         let home = NSHomeDirectory()
-        var candidates = [
+        var candidates: [String] = []
+
+        if let envNode = ProcessInfo.processInfo.environment["TEDCUB_NODE_BIN"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !envNode.isEmpty {
+            candidates.append(envNode)
+        }
+
+        // Cover both Apple Silicon Homebrew (/opt/homebrew) and Intel Homebrew / nodejs.org pkg (/usr/local)
+        candidates.append(contentsOf: [
             "/opt/homebrew/bin/node",
+            "/opt/homebrew/opt/node/bin/node",
+            "/opt/homebrew/opt/node@22/bin/node",
             "/usr/local/bin/node",
+            "/usr/local/opt/node/bin/node",
+            "/usr/local/opt/node@22/bin/node",
             "\(home)/.volta/bin/node",
             "\(home)/.local/share/mise/shims/node",
             "\(home)/.asdf/shims/node",
             "\(home)/.fnm/current/bin/node",
+            "/opt/local/bin/node",
             "/usr/bin/node",
+        ])
+
+        // Scan nvm / fnm / mise / asdf versioned installations (highest semver first so Node 22.5+ is picked first)
+        let versionedDirs: [(root: String, suffix: String)] = [
+            ("\(home)/.nvm/versions/node", "bin/node"),
+            ("\(home)/.fnm/node-versions", "installation/bin/node"),
+            ("\(home)/.local/share/mise/installs/node", "bin/node"),
+            ("\(home)/.asdf/installs/nodejs", "bin/node"),
         ]
-        // Also scan nvm installations (highest semver first so Node 22+ is picked first)
-        let nvmVersionsDir = "\(home)/.nvm/versions/node"
-        if let entries = try? fm.contentsOfDirectory(atPath: nvmVersionsDir) {
-            let sorted = entries.sorted { $0.compare($1, options: .numeric) == .orderedDescending }
-            for ver in sorted {
-                candidates.append("\(nvmVersionsDir)/\(ver)/bin/node")
-            }
-        }
-        for path in candidates where fm.isExecutableFile(atPath: path) {
-            return path
-        }
-        // Final fallback: ask user's login shell where node lives
-        let probe = Process()
-        probe.executableURL = URL(fileURLWithPath: "/bin/zsh")
-        probe.arguments = ["-lc", "command -v node"]
-        let outPipe = Pipe()
-        probe.standardOutput = outPipe
-        probe.standardError = FileHandle.nullDevice
-        if (try? probe.run()) != nil {
-            probe.waitUntilExit()
-            if probe.terminationStatus == 0 {
-                let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-                if let resolved = String(data: data, encoding: .utf8)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines),
-                   !resolved.isEmpty,
-                   fm.isExecutableFile(atPath: resolved) {
-                    return resolved
+        for entry in versionedDirs {
+            if let versions = try? fm.contentsOfDirectory(atPath: entry.root) {
+                let sorted = versions.sorted { $0.compare($1, options: .numeric) == .orderedDescending }
+                for ver in sorted {
+                    candidates.append("\(entry.root)/\(ver)/\(entry.suffix)")
                 }
             }
         }
+
+        // Also ask user's login shell (zsh first, then bash for older Intel setups) where node lives
+        for shellPath in ["/bin/zsh", "/bin/bash"] where fm.isExecutableFile(atPath: shellPath) {
+            let probe = Process()
+            probe.executableURL = URL(fileURLWithPath: shellPath)
+            probe.arguments = ["-lc", "command -v node"]
+            let outPipe = Pipe()
+            probe.standardOutput = outPipe
+            probe.standardError = FileHandle.nullDevice
+            if (try? probe.run()) != nil {
+                probe.waitUntilExit()
+                if probe.terminationStatus == 0 {
+                    let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+                    if let resolved = String(data: data, encoding: .utf8)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines),
+                       !resolved.isEmpty {
+                        candidates.append(resolved)
+                    }
+                }
+            }
+        }
+
+        var seenRealPaths = Set<String>()
+        var highestOutdated: (path: String, raw: String, major: Int, minor: Int)? = nil
+
+        for rawPath in candidates {
+            guard fm.isExecutableFile(atPath: rawPath) else { continue }
+            let realPath = URL(fileURLWithPath: rawPath).standardizedFileURL.resolvingSymlinksInPath().path
+            if seenRealPaths.contains(realPath) { continue }
+            seenRealPaths.insert(realPath)
+
+            if let info = probeNodeVersion(atPath: rawPath) {
+                if isSupportedNodeVersion(major: info.major, minor: info.minor) {
+                    return (path: rawPath, version: info.raw)
+                }
+                if highestOutdated == nil ||
+                    info.major > highestOutdated!.major ||
+                    (info.major == highestOutdated!.major && info.minor > highestOutdated!.minor) {
+                    highestOutdated = (path: rawPath, raw: info.raw, major: info.major, minor: info.minor)
+                }
+            }
+        }
+
+        if let outdated = highestOutdated {
+            onUnsupportedFound?(outdated.path, outdated.raw)
+        }
         return nil
+    }
+
+    private func findNodeBinary() -> String? {
+        lastUnsupportedNodeFound = nil
+        return TedcubAppDelegate.resolveNodeBinary(onUnsupportedFound: { [weak self] path, ver in
+            self?.lastUnsupportedNodeFound = (path: path, version: ver)
+        })?.path
     }
 
     /// Canonical user data directory on macOS (strictly decoupled from the .app program bundle
@@ -1474,11 +1583,29 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         }
     }
 
-    private func showBootError(_ message: String) {
+    private func showBootError(_ message: String, title: String = "无法连接 Tedcub 本地核心", showNodeGuide: Bool = false) {
+        let escapedTitle = title
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
         let escaped = message
             .replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
+        let nodeGuideHtml = showNodeGuide ? """
+          <div class="steps">
+            <div>1. 前往 <a href="https://nodejs.org/">nodejs.org</a> 下载安装 <strong>Node.js 22 LTS</strong>（macOS 通用安装包），或在终端执行 <code>brew install node</code>。</div>
+            <div>2. 安装完成后点击下方按钮重新检测，无需重装 Tedcub。</div>
+          </div>
+          <div class="actions">
+            <a class="btn primary" href="https://nodejs.org/">下载 Node.js 22+</a>
+            <a class="btn" href="tedcub-retry://boot">重新检测</a>
+          </div>
+        """ : """
+          <div class="actions">
+            <a class="btn primary" href="tedcub-retry://boot">重试连接</a>
+          </div>
+        """
         let html = """
         <!doctype html>
         <html lang="zh-CN">
@@ -1486,12 +1613,30 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         <style>
           body { margin: 0; height: 100vh; display: flex; align-items: center; justify-content: center;
                  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
-                 background: #f8fafc; color: #0f172a; padding: 24px; }
-          .card { max-width: 460px; background: #fff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 24px; }
+                 background: transparent; color: #0f172a; padding: 24px; box-sizing: border-box; }
+          .card { max-width: 480px; background: rgba(255,255,255,0.92); border: 1px solid #e2e8f0;
+                  border-radius: 16px; padding: 24px; box-shadow: 0 10px 30px rgba(15,23,42,0.08); }
           h2 { margin: 0 0 8px; font-size: 16px; }
           p { margin: 0; font-size: 13px; color: #475569; line-height: 1.6; }
+          .steps { margin-top: 14px; padding: 12px; border-radius: 10px; background: #f8fafc;
+                   font-size: 12.5px; color: #334155; line-height: 1.7; }
+          .steps code { background: #e2e8f0; padding: 1px 6px; border-radius: 5px; font-size: 12px; }
+          .steps a { color: #0284c7; text-decoration: none; font-weight: 500; }
+          .actions { margin-top: 16px; display: flex; gap: 10px; }
+          .btn { display: inline-block; padding: 8px 14px; border-radius: 9px; font-size: 12.5px;
+                 font-weight: 500; text-decoration: none; border: 1px solid #cbd5e1; color: #0f172a; background: #fff; }
+          .btn.primary { background: #0f172a; color: #fff; border-color: #0f172a; }
+          @media (prefers-color-scheme: dark) {
+            body { color: #f1f5f9; }
+            .card { background: rgba(28,31,38,0.94); border-color: #334155; }
+            p { color: #94a3b8; }
+            .steps { background: #0f172a; color: #cbd5e1; }
+            .steps code { background: #1e293b; color: #e2e8f0; }
+            .btn { background: #1e293b; border-color: #475569; color: #f1f5f9; }
+            .btn.primary { background: #38bdf8; border-color: #38bdf8; color: #0f172a; }
+          }
         </style></head>
-        <body><div class="card"><h2>无法连接 Tedcub 本地核心</h2><p>\(escaped)</p></div></body>
+        <body><div class="card"><h2>\(escapedTitle)</h2><p>\(escaped)</p>\(nodeGuideHtml)</div></body>
         </html>
         """
         webView.loadHTMLString(html, baseURL: nil)
@@ -1534,12 +1679,19 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
         if let url = navigationAction.request.url,
-           let scheme = url.scheme?.lowercased(),
-           (scheme == "http" || scheme == "https"),
-           url.host != "127.0.0.1" && url.host != "localhost" {
-            NSWorkspace.shared.open(url)
-            decisionHandler(.cancel)
-            return
+           let scheme = url.scheme?.lowercased() {
+            if scheme == "tedcub-retry" {
+                decisionHandler(.cancel)
+                loadStartupSplash(subtitle: "正在重新检测本地运行时与核心服务…")
+                ensureCoreAndLoad()
+                return
+            }
+            if (scheme == "http" || scheme == "https"),
+               url.host != "127.0.0.1" && url.host != "localhost" {
+                NSWorkspace.shared.open(url)
+                decisionHandler(.cancel)
+                return
+            }
         }
         decisionHandler(.allow)
     }
@@ -2094,9 +2246,56 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             self?.webView.evaluateJavaScript(js, completionHandler: nil)
         }
     }
+    func runHeadlessSelfCheck() -> Never {
+        let arch: String
+        #if arch(arm64)
+        arch = "arm64"
+        #elseif arch(x86_64)
+        arch = "x86_64"
+        #else
+        arch = "unknown"
+        #endif
+        let osVer = ProcessInfo.processInfo.operatingSystemVersion
+        let osStr = "\(osVer.majorVersion).\(osVer.minorVersion).\(osVer.patchVersion)"
+        let protoRoot = findPrototypeRoot()
+        let isEmbedded = protoRoot.flatMap { root in
+            Bundle.main.resourcePath.map { root.hasPrefix($0) }
+        } ?? false
+        let serverDistExists = protoRoot.map {
+            FileManager.default.fileExists(atPath: ($0 as NSString).appendingPathComponent("packages/server/dist/server.mjs"))
+        } ?? false
+        var outdatedInfo: (path: String, version: String)? = nil
+        let nodeInfo = TedcubAppDelegate.resolveNodeBinary(onUnsupportedFound: { path, ver in
+            outdatedInfo = (path: path, version: ver)
+        })
+        let payload: [String: Any] = [
+            "ok": protoRoot != nil && serverDistExists && nodeInfo != nil,
+            "arch": arch,
+            "osVersion": osStr,
+            "minSystemVersion": Bundle.main.object(forInfoDictionaryKey: "LSMinimumSystemVersion") as? String ?? "",
+            "bundleVersion": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
+            "bundleBuild": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "",
+            "prototypeRoot": protoRoot ?? "",
+            "isEmbeddedRoot": isEmbedded,
+            "serverDistExists": serverDistExists,
+            "nodeBin": nodeInfo?.path ?? "",
+            "nodeVersion": nodeInfo?.version ?? "",
+            "nodeSupported": nodeInfo != nil,
+            "outdatedNode": outdatedInfo.map { "\($0.version) (\($0.path))" } ?? "",
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
+           let str = String(data: data, encoding: .utf8) {
+            print(str)
+        }
+        exit(0)
+    }
+}
+
+let delegate = TedcubAppDelegate()
+if CommandLine.arguments.contains("--self-check") {
+    delegate.runHeadlessSelfCheck()
 }
 
 let app = NSApplication.shared
-let delegate = TedcubAppDelegate()
 app.delegate = delegate
 app.run()

@@ -8,13 +8,14 @@
     <a href="https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-Windows-x64.zip"><img src="https://img.shields.io/badge/Windows%2010%2F11-%E4%B8%8B%E8%BD%BD%20ZIP-2563eb?logo=windows&logoColor=white" alt="下载 Windows x64 便携包" /></a>
     <a href="https://github.com/hooosberg/SOP.md"><img src="https://img.shields.io/badge/底层协议-SOP.md%20v0.3-10b981" alt="底层协议 SOP.md" /></a>
     <a href="./paper/SOP_Tedcub_Technical_Report_CN.md"><img src="https://img.shields.io/badge/联合技术报告-v3.1%20(EN%20%7C%20%E4%B8%AD%E6%96%87)-0f766e" alt="联合技术报告 v3.1" /></a>
+    <a href="https://doi.org/10.5281/zenodo.25184179"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25184179.svg" alt="Zenodo 报告 DOI" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-555555" alt="MIT 开源协议" /></a>
     <img src="https://img.shields.io/badge/双语界面-EN%20%7C%20%E4%B8%AD%E6%96%87-6366f1" alt="中英双语" />
   </p>
   <p>
     <a href="./README.md">English</a> ·
     <strong>简体中文</strong> ·
-    <a href="./paper/SOP_Tedcub_Technical_Report_CN.md">联合技术报告 (v3.1)</a>（<a href="https://hooosberg.com/sop/report/?utm_source=tedcub&utm_medium=readme">网页学术版</a> · <a href="./paper/SOP_Tedcub_Technical_Report_EN.md">English</a>） ·
+    <a href="./paper/SOP_Tedcub_Technical_Report_CN.md">联合技术报告 (v3.1)</a>（<a href="https://hooosberg.com/sop/report/?utm_source=tedcub&utm_medium=readme">网页学术版</a> · <a href="https://doi.org/10.5281/zenodo.25184179">Zenodo DOI</a> · <a href="./paper/SOP_Tedcub_Technical_Report_EN.md">English</a>） ·
     <a href="https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-macOS.dmg">下载 macOS (.dmg)</a> ·
     <a href="https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-Windows-x64.zip">下载 Windows (.zip)</a> ·
     <a href="https://github.com/hooosberg/SOP.md">SOP.md 底层协议仓</a> ·
@@ -50,7 +51,9 @@
 | **SOP.md 原生内核 & 沉浸阅读体验** | 原生内嵌 **[SOP.md](https://github.com/hooosberg/SOP.md)**（`sop-md`），搭配全宽对称正文、Markdown 内嵌图片与窄栏高清视频预览、内置零隐私 `app-screenshot-studio` 截屏技能及本机 SQLite 存档与回收站恢复。 |
 
 <details>
-<summary><strong>近期重要版本演进（v0.1.1 – v0.1.26）</strong></summary>
+<summary><strong>近期重要版本演进（v0.1.1 – v0.1.27）</strong></summary>
+
+- **v0.1.27 — macOS 13+ 双架构通用兼容（M 系列 + Intel）、25 MB 极简瘦身包、12 项发包硬门禁、像素头像内联渲染与全量依赖锁版**：重构 `shells/macos/build-app.sh` 为显式双目标 **Universal 通用二进制**（`arm64-apple-macos13.0` + `x86_64-apple-macos13.0` + `lipo`、`LSMinimumSystemVersion = 13.0`、弱链接 `NSGlassEffectView`），彻底根治高版本构建机 SDK 在 macOS 15 Sequoia 等正常 M 系列及 Intel Mac 上显示禁止符号（🚫）无法安装的致命问题（`BUG-20261214-03`）；剔除内嵌开发期单架构原生包，实现内嵌 Mach-O 归零并将 `Tedcub-macOS.dmg` 由 97 MB 瘦身至 **25 MB**；升级 `main.swift` Node.js >=22.5 跨架构探测引导与 `--self-check` 无头双架构自检，并固化 12 项全链路发布验尸脚本（`scripts/verify-macos-release.mjs`）自动挂载至 `build-dmg.sh`；将 `PersonaAvatar` 由 `<img>` data-URI 重构为带 `useId()` 蒙版隔离的 React 内联 `<svg>`，根治 macOS `WKWebView` 静止侧栏像素头像变空框（`BUG-20261214-02`）；升级切段接力棒全段红线扫描与英文断句保留（修复 10+ 轮长段首轮英文硬约束丢失）、校准 Token 优化页模拟被动压缩对照基线并精修关于页横排更新栏（`BUG-20261214-04`）；全工作区移除 `^` 浮动版本锁死精确依赖并同步输出 `package-lock.json` 与 Windows CI `npm ci` 防漂移（`REL-20261214-01`）。
 
 - **v0.1.26 — 独立「权限管理」治理面板、算力排队秒级唤醒、主管零阻塞交接与 `@` 浮层崩溃根治**：新增独立「设置 → 权限管理」三段式治理面板（`PermissionsSettingsPanel.tsx`，收口新建默认权限、主管每日 30 单软免审及批准后当日免审、默认调度模式、主管新建员工默认权限与在任主管一览），并通过 `/api/rooms/turn-events` 全局 SSE 持久同步异步审批卡（`BUG-20261213-16` / `FEAT-20261213-02`）；升级算力排队空闲即刻 FIFO 秒级唤醒（`waitForResource`）、侧栏与气泡「后台运行 / 算力排队」双态实时码表胶囊及用户 `@` 当轮立即可读授权（`FEAT-20261213-03`）；落地轻量「最后派单指针」与零阻塞 `action="handoff"` 动态改投在途及 `self_check` 终审回执（`supervisor-handoff-plugin.ts`）和员工极简主管标签（`FEAT-20261213-04`）；从根源消除 `@` 搭档浮层 `React Error #185` 死循环黑屏（`BUG-20261214-01`：稳定模块级空数组常量、原始值布局依赖、根节点 `AppErrorBoundary` 兜底与 `overflow: clip`），并将 `@` 浮层提示精简收口为顶部单行（`FEAT-20261214-01`）。
 
@@ -304,7 +307,7 @@ npm run package:windows:zip
 
 ## 相关生态、贡献者与开源协议
 
-- **联合技术报告（v3.1）**：[《当程序性长期记忆遇上有界上下文经济学：`SOP.md` 与 `Tedcub` 的双向协同设计》](./paper/SOP_Tedcub_Technical_Report_CN.md)（[English](./paper/SOP_Tedcub_Technical_Report_EN.md) · [网页学术版](https://hooosberg.com/sop/report/?utm_source=tedcub&utm_medium=readme) · [可复现基准脚本 (`paper/`)](./paper)）
+- **联合技术报告（v3.1）**：[《当程序性长期记忆遇上有界上下文经济学：`SOP.md` 与 `Tedcub` 的双向协同设计》](./paper/SOP_Tedcub_Technical_Report_CN.md)（[English](./paper/SOP_Tedcub_Technical_Report_EN.md) · [网页学术版](https://hooosberg.com/sop/report/?utm_source=tedcub&utm_medium=readme) · [Zenodo DOI: `10.5281/zenodo.25184179`](https://doi.org/10.5281/zenodo.25184179) · [可复现基准脚本 (`paper/`)](./paper)）
 - **底层协议与配套执行端**：[**SOP.md**](https://github.com/hooosberg/SOP.md)（工作流契约、`trails.log` 避坑路由与断点续跑规范） · [**AgentLimb**](https://agentlimb.com/?utm_source=tedcub&utm_medium=readme)（MIT 开源浏览器 MCP 插件） · [**Tedcub 中文官网**](https://tedcub.hooosberg.com/zh?utm_source=tedcub&utm_medium=readme) · [**AI 自动化实战课（¥549 合集）**](https://hooosberg.com/courses/?utm_source=tedcub&utm_medium=readme)
 - **同作者生态桌面工具**：
   <table>

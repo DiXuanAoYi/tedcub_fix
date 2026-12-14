@@ -8,13 +8,14 @@
     <a href="https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-Windows-x64.zip"><img src="https://img.shields.io/badge/Windows%2010%2F11-Download%20ZIP-2563eb?logo=windows&logoColor=white" alt="Download Windows x64 ZIP" /></a>
     <a href="https://github.com/hooosberg/SOP.md"><img src="https://img.shields.io/badge/Powered%20by-SOP.md%20v0.3-10b981" alt="Powered by SOP.md" /></a>
     <a href="./paper/SOP_Tedcub_Technical_Report_EN.md"><img src="https://img.shields.io/badge/Technical%20Report-v3.1%20(EN%20%7C%20%E4%B8%AD%E6%96%87)-0f766e" alt="Technical Report v3.1" /></a>
+    <a href="https://doi.org/10.5281/zenodo.25184179"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25184179.svg" alt="Zenodo Report DOI" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-555555" alt="License: MIT" /></a>
     <img src="https://img.shields.io/badge/Language-EN%20%7C%20%E4%B8%AD%E6%96%87-6366f1" alt="Bilingual EN / 中文" />
   </p>
   <p>
     <strong>English</strong> ·
     <a href="./README.zh-CN.md">简体中文</a> ·
-    <a href="./paper/SOP_Tedcub_Technical_Report_EN.md">Technical Report (v3.1)</a> (<a href="https://hooosberg.com/sop/report/?utm_source=tedcub&utm_medium=readme">Web Edition</a> · <a href="./paper/SOP_Tedcub_Technical_Report_CN.md">中文报告</a>) ·
+    <a href="./paper/SOP_Tedcub_Technical_Report_EN.md">Technical Report (v3.1)</a> (<a href="https://hooosberg.com/sop/report/?utm_source=tedcub&utm_medium=readme">Web Edition</a> · <a href="https://doi.org/10.5281/zenodo.25184179">Zenodo DOI</a> · <a href="./paper/SOP_Tedcub_Technical_Report_CN.md">中文报告</a>) ·
     <a href="https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-macOS.dmg">Download macOS (.dmg)</a> ·
     <a href="https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-Windows-x64.zip">Download Windows (.zip)</a> ·
     <a href="https://github.com/hooosberg/SOP.md">SOP.md Protocol Core</a> ·
@@ -49,7 +50,9 @@
 | **SOP.md Native Core & Clean Reading** | Natively embeds **[SOP.md](https://github.com/hooosberg/SOP.md)** (`sop-md`), full-width symmetric prose, inline local image & narrow-pane video previews, built-in zero-PII `app-screenshot-studio` skill, and local SQLite history with Trash recovery. |
 
 <details>
-<summary><strong>Recent Milestone Highlights (v0.1.1 – v0.1.26)</strong></summary>
+<summary><strong>Recent Milestone Highlights (v0.1.1 – v0.1.27)</strong></summary>
+
+- **v0.1.27 — Universal macOS 13+ Compatibility (Apple Silicon + Intel), 25 MB Slim DMG, 12-Gate Release Verifier, Inline Pixel Avatars & Exact Dependency Locking**: Rebuilt `shells/macos/build-app.sh` to explicitly compile a **Universal** binary (`-target arm64-apple-macos13.0` + `-target x86_64-apple-macos13.0` via `lipo`, `LSMinimumSystemVersion = 13.0`, weak-linked `NSGlassEffectView`) resolving the macOS 15 Sequoia / lower-SDK "prohibited icon (🚫)" launch block on Apple Silicon & Intel Macs (`BUG-20261214-03`); stripped dev-only arm64 native modules from the bundled runtime (reducing `Tedcub-macOS.dmg` from 97 MB to **25 MB** with zero single-arch embedded Mach-O), added Node.js >=22.5 version-aware discovery & `--self-check`, and wired a permanent 12-check release gate (`scripts/verify-macos-release.mjs`) into `build-dmg.sh`; switched `PersonaAvatar` from `<img>` data-URI SVGs to inline React `<svg>` with `useId()` mask isolation to fix blank idle avatars in macOS `WKWebView` (`BUG-20261214-02`); upgraded deterministic baton extraction (`summary.ts`) to scan full segments with English sentence boundaries so Turn-1 hard constraints survive 10+ turn English/Chinese segments, clarified simulated passive-compression baselines on the Token Optimization dashboard, and refined About settings layout (`BUG-20261214-04`); and locked all workspace `package.json` dependencies to exact versions with synced `package-lock.json` and `npm ci` in Windows Release CI (`REL-20261214-01`).
 
 - **v0.1.26 — Governance Panel, Sub-Second Traffic-Light Wakeup, Zero-Blocking Manager Handoff & `@` Mention Crash Fix**: Consolidated AI authorization into a standalone 3-section **Settings → Permissions** panel (`PermissionsSettingsPanel.tsx`, `harness-auth` `governance` config, soft 30/day manager dispatch allowance with one-tap daily override, and live manager roster + global SSE pending approval sync via `/api/rooms/turn-events`); upgraded host compute queueing with FIFO sub-second wakeup on slot/PID release (`waitForResource`), dual-state sidebar & bubble stopwatch capsules (Background Running vs Compute Queued), expanded film-script heavy detection, and immediate same-turn `@` read access; introduced lightweight pointer-based `supervisorRoomId` ownership with zero-blocking `action="handoff"` dynamic in-flight/scheduled receipt rerouting (`supervisor-handoff-plugin.ts`) and minimal employee manager badges; and eliminated the `@` popover `React Error #185` render-loop crash (`BUG-20261214-01`: stable module-level empty defaults, primitive layout dependencies, root `AppErrorBoundary`, and `overflow: clip`) while streamlining the `@` popup hint into a clean single top line.
 
@@ -303,7 +306,7 @@ npm run package:windows:zip
 
 ## Related Ecosystem, Contributors & License
 
-- **Joint Technical Report (v3.1)**: [*Procedural Long-Term Memory Meets Bounded Context Economics: Co-Designing `SOP.md` and `Tedcub`*](./paper/SOP_Tedcub_Technical_Report_EN.md) ([Web Edition](https://hooosberg.com/sop/report/?utm_source=tedcub&utm_medium=readme) · [中文版](./paper/SOP_Tedcub_Technical_Report_CN.md) · [Reproducible Benchmarks (`paper/`)](./paper))
+- **Joint Technical Report (v3.1)**: [*Procedural Long-Term Memory Meets Bounded Context Economics: Co-Designing `SOP.md` and `Tedcub`*](./paper/SOP_Tedcub_Technical_Report_EN.md) ([Web Edition](https://hooosberg.com/sop/report/?utm_source=tedcub&utm_medium=readme) · [Zenodo DOI: `10.5281/zenodo.25184179`](https://doi.org/10.5281/zenodo.25184179) · [中文版](./paper/SOP_Tedcub_Technical_Report_CN.md) · [Reproducible Benchmarks (`paper/`)](./paper))
 - **Core Protocol & Browser Hands**: [**SOP.md**](https://github.com/hooosberg/SOP.md) (workflow contract, `trails.log` pitfall routing & `run.yaml` checkpoints) · [**AgentLimb**](https://agentlimb.com/?utm_source=tedcub&utm_medium=readme) (MIT Chrome MCP bridge) · [**Tedcub Site**](https://tedcub.hooosberg.com/?utm_source=tedcub&utm_medium=readme)
 - **Companion Indie Tools by Hooosberg**:
   <table>

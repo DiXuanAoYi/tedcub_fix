@@ -2,7 +2,8 @@
 
 **Author**: Hooosberg (`hooosberg`)  
 **Date**: December 2026  
-**Open-Source Repositories**: [`github.com/hooosberg/SOP.md`](https://github.com/hooosberg/SOP.md) (`v0.3.12`, MIT, Zenodo DOI [`10.5281/zenodo.24857581`](https://doi.org/10.5281/zenodo.24857581)) · [`github.com/hooosberg/tedcub`](https://github.com/hooosberg/tedcub) (`v0.1.26`, MIT)  
+**Open-Source Repositories**: [`github.com/hooosberg/SOP.md`](https://github.com/hooosberg/SOP.md) (`v0.3.12`, MIT, Software DOI [`10.5281/zenodo.24857581`](https://doi.org/10.5281/zenodo.24857581)) · [`github.com/hooosberg/tedcub`](https://github.com/hooosberg/tedcub) (`v0.1.26`, MIT)  
+**Report DOI (Zenodo)**: [`10.5281/zenodo.25184179`](https://doi.org/10.5281/zenodo.25184179) (Concept DOI · resolves to v3.1 [`10.5281/zenodo.25184180`](https://doi.org/10.5281/zenodo.25184180))  
 **Status**: Release Candidate v3.1 (Fact-Checked & Logically Audited Symmetrical Protocol × Runtime Report — 2026-12-14)
 
 ---
@@ -304,3 +305,20 @@ npx tsx benchmarks/baton_retention_bench.mts
 ```
 
 *(Note on zero-PII export hygiene & patch state: Internal trace-replay suites `test:universal-opt`, `test:watermark`, `test:trails-guard`, and `test:summary` run inside the internal development workspace—verified passing 100% on 2026-12-14—and are excluded from the sanitized public `hooosberg/tedcub` export by `scripts/export-oss.mjs` because `test:universal-opt` replays host-local SQLite traces. Similarly, the empirical parameter `g = 2,139` tokens/step was measured from 5 host-local production sessions and is passed as an explicit input to `eoq_ucurve_verify.mjs`. The `summary.ts` bilingual truncation fix in Tier 5 is verified in the post-`v0.1.26` working tree and will ship in the next synced public OSS export so `hooosberg/tedcub` reproduces `20/20` directly.)*
+
+---
+
+## 9. Citation
+
+```bibtex
+@techreport{hooosberg2026soptedcub,
+  author      = {Hooosberg},
+  title       = {Procedural Long-Term Memory Meets Bounded Context Economics: Co-Designing SOP.md and Tedcub (v3.1)},
+  year        = {2026},
+  month       = dec,
+  institution = {Independent Systems Research},
+  publisher   = {Zenodo},
+  doi         = {10.5281/zenodo.25184179},
+  url         = {https://hooosberg.com/sop/report/}
+}
+```
