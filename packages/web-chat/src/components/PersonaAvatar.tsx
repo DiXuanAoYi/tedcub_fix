@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import React, { useId, useMemo } from "react";
 import { createAvatar } from "@dicebear/core";
 import * as pixelArt from "@dicebear/pixel-art";
 import { Shuffle } from "lucide-react";
@@ -40,24 +40,31 @@ const CALM_MOUTHS = [
 ] as NonNullable<pixelArt.Options["mouth"]>;
 
 const svgCache = new Map<string, string>();
-const MAX_CACHE = 300;
+const innerSvgCache = new Map<string, string>();
+const MAX_CACHE = 600;
 
-export function renderPixelAvatarDataUri(avatarUri: string): string | null {
-  const traits = parsePixelAvatar(avatarUri);
-  if (!traits) return null;
+function setBoundedCache(cache: Map<string, string>, key: string, value: string): void {
+  if (cache.size >= MAX_CACHE) {
+    const firstKey = cache.keys().next().value;
+    if (firstKey) cache.delete(firstKey);
+  }
+  cache.set(key, value);
+}
 
-  const cacheKey = avatarUri.trim();
-  const cached = svgCache.get(cacheKey);
-  if (cached) return cached;
-
+function buildPixelAvatarOptions(
+  traits: PixelAvatarTraits,
+  extra?: Record<string, unknown>,
+): Record<string, unknown> {
   const options: Record<string, unknown> = {
     seed: traits.seed,
     backgroundColor: traits.bg ? [traits.bg] : ["dbeafe"],
+    clip: false,
     accessoriesProbability: 18,
     glassesProbability:
       traits.glasses === true ? 100 : traits.glasses === false ? 0 : 28,
     hatProbability: traits.hat === true ? 100 : traits.hat === false ? 0 : 18,
     beardProbability: traits.beard === true ? 100 : traits.beard === false ? 0 : 12,
+    ...extra,
   };
 
   if (traits.hair === "short") {
@@ -72,13 +79,52 @@ export function renderPixelAvatarDataUri(avatarUri: string): string | null {
     options.mouth = CALM_MOUTHS;
   }
 
-  const dataUri = createAvatar(pixelArt, options).toDataUri();
-  if (svgCache.size >= MAX_CACHE) {
-    const firstKey = svgCache.keys().next().value;
-    if (firstKey) svgCache.delete(firstKey);
-  }
-  svgCache.set(cacheKey, dataUri);
+  return options;
+}
+
+export function renderPixelAvatarDataUri(avatarUri: string): string | null {
+  const traits = parsePixelAvatar(avatarUri);
+  if (!traits) return null;
+
+  const cacheKey = avatarUri.trim();
+  const cached = svgCache.get(cacheKey);
+  if (cached) return cached;
+
+  const dataUri = createAvatar(pixelArt, buildPixelAvatarOptions(traits, { size: 64 })).toDataUri();
+  setBoundedCache(svgCache, cacheKey, dataUri);
   return dataUri;
+}
+
+/**
+ * Renders pure inner SVG shapes (`<rect>` / `<path>` / optional `<mask>`) for inline `<svg>`.
+ * Inline SVG avoids WKWebView's `SVGImage` (`<img src="data:image/svg+xml">`) buffer eviction
+ * that leaves idle sidebar avatar boxes blank after occlusion/pane hiding.
+ */
+export function renderPixelAvatarInnerSvg(avatarUri: string): string | null {
+  const traits = parsePixelAvatar(avatarUri);
+  if (!traits) return null;
+
+  const cacheKey = avatarUri.trim();
+  const cached = innerSvgCache.get(cacheKey);
+  if (cached) return cached;
+
+  const rawSvg = createAvatar(pixelArt, buildPixelAvatarOptions(traits)).toString();
+  const inner = rawSvg
+    .replace(/<metadata[\s\S]*?<\/metadata>/g, "")
+    .replace(/^<svg[^>]*>/i, "")
+    .replace(/<\/svg>\s*$/i, "")
+    .trim();
+  if (!inner) return null;
+
+  setBoundedCache(innerSvgCache, cacheKey, inner);
+  return inner;
+}
+
+function scopeSvgIds(innerSvg: string, scopeId: string): string {
+  if (!innerSvg.includes('id="')) return innerSvg;
+  return innerSvg
+    .replace(/\bid="([^"]+)"/g, `id="${scopeId}-$1"`)
+    .replace(/url\(#([^)]+)\)/g, `url(#${scopeId}-$1)`);
 }
 
 /** Crisp 8-bit mystery question-mark pixel avatar for uninitialized draft personas. */
@@ -117,14 +163,17 @@ export function PersonaAvatar({
   /** Tiny mosaic tiles (group grid) skip the red 主管 ring. */
   hideManagerRing?: boolean;
 }) {
+  const rawUid = useId();
+  const idScope = useMemo(() => `px-${rawUid.replace(/[^a-zA-Z0-9_-]/g, "")}`, [rawUid]);
   const isManager = useIsManagerName(hideManagerRing ? undefined : name);
   // 主管 = red ring (inline box-shadow wins over any caller-supplied ring-* utility, drawn outside overflow-hidden).
   const managerStyle = isManager ? { boxShadow: `0 0 0 2px ${MANAGER_RING_COLOR}` } : undefined;
   const isMystery = unknown || !avatar || avatar.trim() === UNKNOWN_PERSONA_AVATAR;
-  const pixelDataUri = useMemo(() => {
+  const pixelInnerSvg = useMemo(() => {
     if (isMystery || !avatar || !isPixelAvatar(avatar)) return null;
-    return renderPixelAvatarDataUri(avatar);
-  }, [avatar, isMystery]);
+    const raw = renderPixelAvatarInnerSvg(avatar);
+    return raw ? scopeSvgIds(raw, idScope) : null;
+  }, [avatar, idScope, isMystery]);
 
   if (isMystery) {
     return (
@@ -138,19 +187,21 @@ export function PersonaAvatar({
     );
   }
 
-  if (pixelDataUri) {
+  if (pixelInnerSvg) {
     return (
       <div
         title={isManager ? "主管" : undefined}
         style={managerStyle}
         className={`relative flex shrink-0 items-center justify-center overflow-hidden bg-slate-100 ring-1 ring-slate-200/70 ${className}`}
       >
-        <img
-          src={pixelDataUri}
-          alt={name || "像素头像"}
-          draggable={false}
-          className="h-full w-full object-cover"
-          style={{ imageRendering: "pixelated" }}
+        <svg
+          viewBox="0 0 16 16"
+          fill="none"
+          shapeRendering="crispEdges"
+          className="h-full w-full select-none"
+          role="img"
+          aria-label={name || "像素头像"}
+          dangerouslySetInnerHTML={{ __html: pixelInnerSvg }}
         />
       </div>
     );

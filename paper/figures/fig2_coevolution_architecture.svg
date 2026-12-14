@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 526" width="960" height="526" role="img" aria-label="Symmetrical Co-Evolution Architecture: SOP.md and Tedcub">
+  <defs>
+    <style>
+      .title { font: 700 17px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #0f172a; }
+      .subtitle { font: 400 11.8px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #475569; }
+      .layer-hdr { font: 700 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #0f172a; }
+      .layer-tag { font: 600 10.5px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #475569; }
+      .box-t { font: 700 11.2px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #0f172a; }
+      .box-d { font: 400 10.2px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #475569; }
+      .flow-t { font: 700 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .flow-d { font: 400 10.1px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #334155; }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="960" height="526" fill="#ffffff" />
+
+  <text x="36" y="32" class="title">Figure 2. Symmetrical Co-Design: SOP.md (Long-Term Memory) × Tedcub (Reference Runtime)</text>
+  <text x="36" y="51" class="subtitle">Four procedural-memory pillars in Git-native plain text operationalized by four runtime pillars — mutually hardened in production.</text>
+
+  <!-- LAYER 1: SOP.md (4 Theory Pillars) -->
+  <rect x="36" y="68" width="888" height="150" rx="10" fill="#f0fdf4" stroke="#10b981" stroke-width="1.8" />
+  <text x="54" y="92" class="layer-hdr" fill="#065f46">Layer 1 · Procedural Long-Term Memory — SOP.md (v0.3.12 · MIT · Python CLI &amp; 7-Tool MCP)</text>
+  <text x="906" y="92" text-anchor="end" class="layer-tag" fill="#047857">Git-Native Plain Text</text>
+
+  <g transform="translate(54, 106)">
+    <rect x="0" y="0" width="201" height="96" rx="6" fill="#ffffff" stroke="#a7f3d0" stroke-width="1.2" />
+    <text x="11" y="20" class="box-t">1. Storage–Topology Decoupling</text>
+    <text x="11" y="38" class="box-d">• sop-workspace.yaml @mounts</text>
+    <text x="11" y="54" class="box-d">• 4-line extends: Thin Anchors</text>
+    <text x="11" y="70" class="box-d">• Intent-driven sparse activate</text>
+    <text x="11" y="86" class="box-d">• Zero blind recursive scans</text>
+
+    <rect x="217" y="0" width="201" height="96" rx="6" fill="#ffffff" stroke="#a7f3d0" stroke-width="1.2" />
+    <text x="228" y="20" class="box-t">2. Self-Evolving DAG &amp; Gates</text>
+    <text x="228" y="38" class="box-d">• *.sop.md static contracts</text>
+    <text x="228" y="54" class="box-d">• Many-to-many Field Notes ≤12</text>
+    <text x="228" y="70" class="box-d">• gate: human_signoff boundaries</text>
+    <text x="228" y="86" class="box-d">• Static DAG + sanitize CI checks</text>
+
+    <rect x="434" y="0" width="201" height="96" rx="6" fill="#ffffff" stroke="#a7f3d0" stroke-width="1.2" />
+    <text x="445" y="20" class="box-t">3. Stigmergic trails.log</text>
+    <text x="445" y="38" class="box-d">• Append-only + / − / x / ~ / !</text>
+    <text x="445" y="54" class="box-d">• sᵢ · 2^(−Δt / Hᵢ) half-life decay</text>
+    <text x="445" y="70" class="box-d">• Precedence: x &gt; ~ &gt; req</text>
+    <text x="445" y="86" class="box-d">• Chronological + clears old x</text>
+
+    <rect x="651" y="0" width="201" height="96" rx="6" fill="#ffffff" stroke="#a7f3d0" stroke-width="1.2" />
+    <text x="662" y="20" class="box-t">4. Resume &amp; Intent Guard</text>
+    <text x="662" y="38" class="box-d">• run.yaml cross-day state bus</text>
+    <text x="662" y="54" class="box-d">• Stale &gt;14d &amp; hot/cold archive</text>
+    <text x="662" y="70" class="box-d">• evaluate_tool_guard (0% FPR)</text>
+    <text x="662" y="86" class="box-d">• skip_target_only (&lt;20 µs)</text>
+  </g>
+
+  <!-- CO-EVOLUTION MIDDLE BRIDGE -->
+  <!-- Left Downward Arrow (x=66) -->
+  <line x1="66" y1="219" x2="66" y2="298" stroke="#047857" stroke-width="2.6" />
+  <polygon points="66,308 59,295 73,295" fill="#047857" />
+  <rect x="86" y="232" width="376" height="62" rx="6" fill="#ecfdf5" stroke="#6ee7b7" stroke-width="1.1" />
+  <text x="100" y="251" class="flow-t" fill="#065f46">Theory Enables Bounded Long-Horizon Execution</text>
+  <text x="100" y="267" class="flow-d">External memory shrinks Baton B (−30.4% EOQ cost floor), prevents</text>
+  <text x="100" y="282" class="flow-d">amnesia (ΔN ≈ 0), and drives live [x] skip-and-continue guards</text>
+
+  <!-- Right Upward Arrow (x=894) -->
+  <line x1="894" y1="308" x2="894" y2="229" stroke="#1d4ed8" stroke-width="2.6" />
+  <polygon points="894,219 887,232 901,232" fill="#1d4ed8" />
+  <rect x="498" y="232" width="376" height="62" rx="6" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.1" />
+  <text x="512" y="251" class="flow-t" fill="#1e3a8a">Runtime Traces &amp; Writeback Harden Protocol</text>
+  <text x="512" y="267" class="flow-d">Live trail/Field-Note writeback + 4 protocol fixes (v0.3.10–0.3.12):</text>
+  <text x="512" y="282" class="flow-d">stopword guard, run MCPs, intent [x] guard, 14d zombie-run hints</text>
+
+  <!-- LAYER 2: Tedcub (4 Runtime Pillars) -->
+  <rect x="36" y="310" width="888" height="186" rx="10" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.8" />
+  <text x="54" y="334" class="layer-hdr" fill="#1e3a8a">Layer 2 · Reference Desktop Runtime — Tedcub (v0.1.26 · MIT · SQLite + Black-Box CLIs / API)</text>
+  <text x="906" y="334" text-anchor="end" class="layer-tag" fill="#1d4ed8">agy · claude · codex · API</text>
+
+  <g transform="translate(54, 348)">
+    <rect x="0" y="0" width="201" height="96" rx="6" fill="#ffffff" stroke="#bfdbfe" stroke-width="1.2" />
+    <text x="11" y="20" class="box-t">A. Lossless Memory &amp; Baton</text>
+    <text x="11" y="38" class="box-d">• 100% verbatim SQLite vault</text>
+    <text x="11" y="54" class="box-d">• Cross-room hot-context focus</text>
+    <text x="11" y="70" class="box-d">• &lt;5 ms Baton (20/20 patched)</text>
+    <text x="11" y="86" class="box-d">• On-demand search (0 ambient)</text>
+
+    <rect x="217" y="0" width="201" height="96" rx="6" fill="#ffffff" stroke="#bfdbfe" stroke-width="1.2" />
+    <text x="228" y="20" class="box-t">B. Stigmergic Feedback Loop</text>
+    <text x="228" y="38" class="box-d">• Tail-injected live trails.log</text>
+    <text x="228" y="54" class="box-d">• Same-session [x] auto-skip</text>
+    <text x="228" y="70" class="box-d">• Runtime trail / backprop writes</text>
+    <text x="228" y="86" class="box-d">• Cross-room instant immunity</text>
+
+    <rect x="434" y="0" width="201" height="96" rx="6" fill="#ffffff" stroke="#bfdbfe" stroke-width="1.2" />
+    <text x="445" y="20" class="box-t">C. DAG Squads &amp; Governance</text>
+    <text x="445" y="38" class="box-d">• Isolated specialist sub-rooms</text>
+    <text x="445" y="54" class="box-d">• Parallel DAG waves (dependsOn)</text>
+    <text x="445" y="70" class="box-d">• 200-word receipts (cap output)</text>
+    <text x="445" y="86" class="box-d">• Default readonly + sudo/user</text>
+
+    <rect x="651" y="0" width="201" height="96" rx="6" fill="#ffffff" stroke="#bfdbfe" stroke-width="1.2" />
+    <text x="662" y="20" class="box-t">D. Black-Box EOQ Engine</text>
+    <text x="662" y="38" class="box-d">• Byte-frozen Pos-0 (88.4% hit)</text>
+    <text x="662" y="54" class="box-d">• CLI norm (98.0% → 3.9% misfire)</text>
+    <text x="662" y="70" class="box-d">• In-turn CLI rotate / API fold</text>
+    <text x="662" y="86" class="box-d">• Lazy tool tiers (−83.5% chat)</text>
+
+    <rect x="0" y="108" width="852" height="24" rx="5" fill="#dbeafe" />
+    <text x="426" y="124" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="10.8" font-weight="600" fill="#1e3a8a">
+      Operating Point: 60k Soft / 90k Hard EOQ Rollover (0% ≥200k Cliff · 2.17×–2.97× vs 260k) · Zero Destructive /compact
+    </text>
+  </g>
+</svg>

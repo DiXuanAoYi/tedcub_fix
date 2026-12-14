@@ -12,7 +12,7 @@ export type RolloverSoftTokenMode = "auto" | "manual";
 export interface ModelTokenProfile {
   /** Whether the provider/model matched a known family in our sweet-spot table. */
   matched: boolean;
-  /** Matched model family display label (e.g. "Gemini 2.5 / 3 / 4", "Claude", "DeepSeek", "Ollama Local"). */
+  /** Matched model family display label (e.g. "Gemini", "Claude", "OpenAI GPT / Codex", "DeepSeek", "Ollama Local"). */
   familyLabel: string;
   /** Recommended soft segment rollover limit (null when unknown -> never force-override). */
   recommendedSoftTokenLimit: TokenLimitPreset | null;
@@ -65,32 +65,25 @@ function isFreeSuffixModel(model: string): boolean {
 }
 
 /**
- * Fine-grained public API market-equivalent pricing table inspired by ccusage / tokscale / LiteLLM
- * (zero network dependency, declarative, per-generation accurate rates).
- * Note: Free-tier and local/open-weight models are intentionally mapped to their cloud API
- * market-equivalent rates so users can see the true market value of every token consumed.
+ * Fine-grained public API reference pricing table (zero network dependency, declarative, capability-tier rates).
+ * All figures are conservative Reference Market-Value Estimates for optional cost-savings display.
+ * Free-tier and local/open-weight models are intentionally mapped to their cloud API market-equivalent
+ * rates so users can see the true market value of every token consumed.
  */
 const FINE_GRAINED_PRICING: ModelPricingOverride[] = [
-  // Google Gemini 4 / 3 / 2.5 families
-  { match: /\bgemini-4-(?:carbon|argon)\b/i, inputUsdPer1M: 4.0, outputUsdPer1M: 20.0, cacheReadMultiplier: 0.05 },
-  { match: /\bgemini-4-neon\b/i, inputUsdPer1M: 3.0, outputUsdPer1M: 15.0, cacheReadMultiplier: 0.05 },
-  { match: /\bgemini-4-hydrogen\b/i, inputUsdPer1M: 1.5, outputUsdPer1M: 7.5, cacheReadMultiplier: 0.1 },
-  { match: /\bgemini-3.*flash\b/i, inputUsdPer1M: 0.3, outputUsdPer1M: 2.5, cacheReadMultiplier: 0.1 },
-  { match: /\bgemini-3\b/i, inputUsdPer1M: 2.0, outputUsdPer1M: 12.0, cacheReadMultiplier: 0.1 },
-  { match: /\bgemini-2\.5-flash\b/i, inputUsdPer1M: 0.3, outputUsdPer1M: 2.5, cacheReadMultiplier: 0.1 },
-  { match: /\bgemini-2\.5-pro\b/i, inputUsdPer1M: 1.25, outputUsdPer1M: 10.0, cacheReadMultiplier: 0.1 },
-  // Anthropic Claude 5.5 / 5 / 4 / 3.x families
-  { match: /\bclaude-opus-5(?:\.5|-5)?\b/i, inputUsdPer1M: 4.0, outputUsdPer1M: 20.0, cacheReadMultiplier: 0.05 },
-  { match: /\bclaude-opus-4\b/i, inputUsdPer1M: 5.0, outputUsdPer1M: 25.0, cacheReadMultiplier: 0.1 },
-  { match: /\bclaude-.*opus\b/i, inputUsdPer1M: 15.0, outputUsdPer1M: 75.0, cacheReadMultiplier: 0.1 },
-  { match: /\bclaude-sonnet-5(?:\.5|-5)?\b/i, inputUsdPer1M: 2.0, outputUsdPer1M: 10.0, cacheReadMultiplier: 0.05 },
-  { match: /\bclaude-sonnet-4\b/i, inputUsdPer1M: 3.0, outputUsdPer1M: 15.0, cacheReadMultiplier: 0.1 },
+  // Google Gemini families & capability tiers
+  { match: /\bgemini-.*flash\b/i, inputUsdPer1M: 0.3, outputUsdPer1M: 2.5, cacheReadMultiplier: 0.1 },
+  { match: /\bgemini-.*pro\b/i, inputUsdPer1M: 1.25, outputUsdPer1M: 10.0, cacheReadMultiplier: 0.1 },
+  { match: /\bgemini\b/i, inputUsdPer1M: 1.5, outputUsdPer1M: 10.0, cacheReadMultiplier: 0.1 },
+  // Anthropic Claude families (Opus / Sonnet / Haiku)
+  { match: /\bclaude-.*opus\b/i, inputUsdPer1M: 5.0, outputUsdPer1M: 25.0, cacheReadMultiplier: 0.1 },
+  { match: /\bclaude-.*sonnet\b/i, inputUsdPer1M: 3.0, outputUsdPer1M: 15.0, cacheReadMultiplier: 0.1 },
   { match: /\bclaude-.*haiku\b/i, inputUsdPer1M: 0.8, outputUsdPer1M: 4.0, cacheReadMultiplier: 0.1 },
-  // OpenAI GPT-6 / GPT-5 / Codex / GPT-4.x families
-  { match: /\bgpt-6.*astra\b/i, inputUsdPer1M: 8.0, outputUsdPer1M: 40.0, cacheReadMultiplier: 0.05 },
-  { match: /\bgpt-6\b/i, inputUsdPer1M: 2.0, outputUsdPer1M: 10.0, cacheReadMultiplier: 0.05 },
+  // OpenAI GPT / Codex families
   { match: /\b(?:gpt-5|codex)\b/i, inputUsdPer1M: 2.0, outputUsdPer1M: 10.0, cacheReadMultiplier: 0.1 },
-  { match: /\bgpt-4(?:\.1|o)\b/i, inputUsdPer1M: 2.5, outputUsdPer1M: 10.0, cacheReadMultiplier: 0.25 },
+  { match: /\bgpt-4(?:o)?\b/i, inputUsdPer1M: 2.5, outputUsdPer1M: 10.0, cacheReadMultiplier: 0.25 },
+  // Generic frontier / flagship tier fallback
+  { match: /\b(?:frontier|flagship)\b/i, inputUsdPer1M: 4.0, outputUsdPer1M: 20.0, cacheReadMultiplier: 0.05 },
   // DeepSeek official API baseline
   { match: /\bdeepseek\b/i, inputUsdPer1M: 0.28, outputUsdPer1M: 0.42, cacheReadMultiplier: 0.1 },
   // Ultra-scale open-weight models (405B / 550B / 671B / Ultra hosted API market rate)
@@ -153,12 +146,12 @@ const MODEL_PROFILE_RULES: ModelProfileRule[] = [
     reasonZh: "避开 200K 长上下文 2× 计费悬崖，60K 软切 / 90K 硬切兼顾缓存命中与速度",
     reasonEn: "Avoids the >200K 2x pricing cliff while maximizing cross-turn KV cache reuse",
   },
-  // 4. OpenAI GPT-4.1 / GPT-5 / GPT-6 / Codex / o-series
+  // 4. OpenAI GPT / Codex / o-series
   {
     id: "openai-gpt",
     familyLabel: "OpenAI GPT / Codex",
     providerMatch: /^codex-cli$/i,
-    modelMatch: /\b(?:gpt-4(?:\.1|o)?|gpt-5|gpt-6|codex|o1|o3|o4)\b/i,
+    modelMatch: /\b(?:gpt-[45](?:o)?|codex|o1|o3|o4)\b/i,
     recommendedSoftTokenLimit: 60000,
     contextTier: "large-200k+",
     referenceInputUsdPer1M: 2.0,
@@ -325,8 +318,8 @@ export interface TokenBenchmarkProfile {
 export const TOKEN_BENCHMARK_PROFILES: Record<TokenBenchmarkId, TokenBenchmarkProfile> = {
   conservative: {
     id: "conservative",
-    labelZh: "OpenCode / Claude 200K（167K 压缩）",
-    labelEn: "OpenCode / Claude 200K (167K compact)",
+    labelZh: "模拟被动压缩基线（167K，OpenCode 类）",
+    labelEn: "Simulated Passive Baseline (167K compact, OpenCode-style)",
     shortLabelZh: "vs OpenCode",
     shortLabelEn: "vs OpenCode",
     compactThresholdTokens: 167_000,
@@ -335,8 +328,8 @@ export const TOKEN_BENCHMARK_PROFILES: Record<TokenBenchmarkId, TokenBenchmarkPr
   },
   standard: {
     id: "standard",
-    labelZh: "Codex / Claude 标准（270K 压缩）",
-    labelEn: "Codex / Claude Standard (270K compact)",
+    labelZh: "模拟被动压缩基线（270K，Codex / Claude 类）",
+    labelEn: "Simulated Passive Baseline (270K compact, Codex / Claude-style)",
     shortLabelZh: "vs Codex/Claude",
     shortLabelEn: "vs Codex/Claude",
     compactThresholdTokens: 270_000,
@@ -345,8 +338,8 @@ export const TOKEN_BENCHMARK_PROFILES: Record<TokenBenchmarkId, TokenBenchmarkPr
   },
   large_window: {
     id: "large_window",
-    labelZh: "Gemini CLI 1M 大窗（700K 压缩）",
-    labelEn: "Gemini CLI 1M Window (700K compact)",
+    labelZh: "模拟被动压缩基线（700K，Gemini CLI 1M 大窗类）",
+    labelEn: "Simulated Passive Baseline (700K compact, Gemini CLI 1M-style)",
     shortLabelZh: "vs Gemini CLI",
     shortLabelEn: "vs Gemini CLI",
     compactThresholdTokens: 700_000,

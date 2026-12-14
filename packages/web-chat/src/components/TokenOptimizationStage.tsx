@@ -45,22 +45,22 @@ const BENCHMARK_OPTIONS: Array<{
     id: "conservative",
     shortZh: "vs OpenCode",
     shortEn: "vs OpenCode",
-    hintZh: "167K 压缩线（最保守）",
-    hintEn: "167K compact (Conservative)",
+    hintZh: "模拟被动压缩基线：167K 压缩线（保守）",
+    hintEn: "Simulated Passive Baseline: 167K compact (Conservative)",
   },
   {
     id: "standard",
     shortZh: "vs Codex/Claude",
     shortEn: "vs Codex/Claude",
-    hintZh: "270K 压缩线（行业标准）",
-    hintEn: "270K compact (Standard)",
+    hintZh: "模拟被动压缩基线：270K 压缩线（标准）",
+    hintEn: "Simulated Passive Baseline: 270K compact (Standard)",
   },
   {
     id: "large_window",
     shortZh: "vs Gemini CLI",
     shortEn: "vs Gemini CLI",
-    hintZh: "700K 大窗压缩 + 200K 2× 悬崖",
-    hintEn: "700K compact + 200K 2x cliff",
+    hintZh: "模拟被动压缩基线：700K 大窗压缩 + 200K 2× 悬崖",
+    hintEn: "Simulated Passive Baseline: 700K compact + 200K 2x cliff",
   },
 ];
 
@@ -1240,8 +1240,8 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
             {/* Single, Non-Repetitive Transparent Footnote */}
             <p className="pb-2 text-center text-[10.5px] text-slate-400">
               {isZh
-                ? `* 同等厂商缓存折扣下与 ${data?.summary.benchmark.labelZh ?? "官方客户端"} 实盘反事实对照（间隔 >24h 归零、已扣切段冷启），金额按公开 API 参考价估算`
-                : `* Counterfactual vs ${data?.summary.benchmark.labelEn ?? "official clients"} under equal provider cache discount (24h reset, net of rollover cold-start)`}
+                ? `* 同等厂商缓存折扣下与${data?.summary.benchmark.labelZh ?? "模拟被动压缩基线（167K / 270K / 700K）"}反事实对照（间隔 >24h 归零、已扣切段冷启），金额按公开 API 参考价估算`
+                : `* Counterfactual vs ${data?.summary.benchmark.labelEn ?? "Simulated Passive Baseline (167K / 270K / 700K)"} under equal provider cache discount (24h reset, net of rollover cold-start)`}
             </p>
           </div>
         ) : (

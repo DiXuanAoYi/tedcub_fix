@@ -251,68 +251,64 @@ export function AboutSettingsPanel({
     { label: t("about.link.github"), href: ABOUT_LINKS.github, icon: Code2 },
   ];
 
+  const metaParts = [
+    health?.sopCore?.version
+      ? `${t("about.sopCoreLabel")} v${health.sopCore.version}`
+      : null,
+    runtimeBadge,
+    "MIT",
+  ].filter(Boolean);
+
   return (
-    <div className="space-y-4 p-6">
-      {/* Centered App Identity Hero + Inline Update Action Right Under Version */}
-      <section className="flex flex-col items-center rounded-2xl border border-slate-200/80 bg-slate-50/60 px-6 py-6 text-center">
-        <div className="mb-3 overflow-hidden rounded-2xl shadow-md ring-1 ring-slate-900/10">
-          <TedcubLogo className="h-16 w-16" title="Tedcub" />
-        </div>
+    <div className="space-y-4 p-5 md:p-6">
+      {/* Minimalist App Identity Hero + Inline Update Control */}
+      <section className="rounded-2xl border border-slate-200/80 bg-slate-50/60 px-5 py-4">
+        <div className="flex flex-col items-center justify-between gap-4 text-center sm:flex-row sm:text-left">
+          <div className="flex min-w-0 flex-col items-center gap-3.5 sm:flex-row sm:items-center">
+            <div className="shrink-0 overflow-hidden rounded-xl shadow-sm ring-1 ring-slate-900/10">
+              <TedcubLogo className="h-12 w-12" title="Tedcub" />
+            </div>
 
-        <h3 className="text-[20px] font-bold tracking-tight text-slate-900">Tedcub</h3>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center justify-center gap-2 sm:justify-start">
+                <h3 className="text-[17px] font-bold tracking-tight text-slate-900">
+                  Tedcub
+                </h3>
+                <span className="rounded-full border border-slate-200/80 bg-white px-2 py-0.5 font-mono text-[11px] font-medium text-slate-600">
+                  {versionText}
+                </span>
+              </div>
+              <p className="mt-1 text-[12.5px] leading-snug text-slate-600">
+                {t("about.tagline")}
+              </p>
+              <p className="mt-1 font-mono text-[11px] text-slate-400">
+                {metaParts.join(" · ")}
+              </p>
+            </div>
+          </div>
 
-        <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5 text-[11.5px] text-slate-500">
-          <span className="rounded-full border border-slate-200/80 bg-white px-2.5 py-0.5 font-mono font-medium text-slate-700">
-            {t("about.versionPrefix")} {versionText}
-          </span>
-          {health?.sopCore?.version && (
-            <span className="rounded-full border border-slate-200/80 bg-white px-2.5 py-0.5 font-mono text-slate-600">
-              {t("about.sopCoreLabel")} v{health.sopCore.version}
-              {health.sopCore.commitSha ? ` (${health.sopCore.commitSha})` : ""}
-            </span>
-          )}
-          <span className="rounded-full border border-slate-200/80 bg-white px-2.5 py-0.5 text-slate-500">
-            {runtimeBadge}
-          </span>
-          <span className="rounded-full border border-emerald-200/80 bg-emerald-50 px-2.5 py-0.5 font-mono text-emerald-700">
-            MIT
-          </span>
-        </div>
-
-        {/* Inline Software Update Control Directly Below Version */}
-        <div className="mt-3.5 flex w-full max-w-md flex-col items-center">
-          {isTransferring ? (
-            <div className="w-full max-w-xs space-y-1.5">
-              <div className="flex items-center justify-center gap-1.5 text-[12px] font-medium text-slate-700">
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-600" />
+          <div className="shrink-0">
+            {isTransferring ? (
+              <div className="flex items-center gap-1.5 rounded-full border border-slate-200/80 bg-white px-3 py-1.5 text-[12px] font-medium text-slate-700">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-500" />
                 <span>{updateState?.message || (isEn ? "Updating…" : "正在更新…")}</span>
               </div>
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80">
-                <div
-                  className="h-full rounded-full bg-slate-900 transition-all duration-200"
-                  style={{
-                    width: `${Math.max(5, Math.round((updateState?.progress || 0) * 100))}%`,
-                  }}
-                />
-              </div>
-            </div>
-          ) : hasAvailableUpdate && updateState?.release ? (
-            <div className="w-full space-y-2.5">
-              <div className="flex flex-wrap items-center justify-center gap-2">
+            ) : hasAvailableUpdate && updateState?.release ? (
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => void handleInstallUpdate()}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-slate-900 px-4 py-1.5 text-[12px] font-medium text-white shadow-sm transition hover:bg-slate-800"
+                  className="inline-flex items-center gap-1.5 rounded-full bg-slate-900 px-3.5 py-1.5 text-[12px] font-medium text-white shadow-sm transition hover:bg-slate-800"
                 >
                   <Download className="h-3.5 w-3.5" />
                   <span>
                     {shellInfo?.isNativeDesktop
                       ? isEn
-                        ? `Update to v${updateState.release.version} & Relaunch`
-                        : `立即更新至 v${updateState.release.version} 并重启`
+                        ? `Update to v${updateState.release.version}`
+                        : `更新至 v${updateState.release.version}`
                       : isEn
                         ? `Download v${updateState.release.version}`
-                        : `前往下载 v${updateState.release.version}`}
+                        : `下载 v${updateState.release.version}`}
                   </span>
                 </button>
                 <button
@@ -324,26 +320,7 @@ export function AboutSettingsPanel({
                   <RefreshCw className="h-3.5 w-3.5" />
                 </button>
               </div>
-              <div className="rounded-xl border border-slate-200/80 bg-white px-3.5 py-2.5 text-left text-[11.5px] leading-relaxed text-slate-600">
-                <div className="flex items-center justify-between gap-2 font-medium text-slate-800">
-                  <span>
-                    {isEn ? "New version available:" : "发现新版本："}v{updateState.release.version} ({updateState.release.build})
-                  </span>
-                  {updateState.release.sizeBytes ? (
-                    <span className="font-mono text-[11px] text-slate-400">
-                      {(updateState.release.sizeBytes / 1_000_000).toFixed(1)} MB
-                    </span>
-                  ) : null}
-                </div>
-                {updateState.release.notes && (
-                  <p className="mt-1 whitespace-pre-line text-slate-600">
-                    {updateState.release.notes}
-                  </p>
-                )}
-              </div>
-            </div>
-          ) : (
-            <div className="flex flex-col items-center gap-1.5">
+            ) : (
               <button
                 type="button"
                 disabled={isUpdateBusy}
@@ -369,62 +346,98 @@ export function AboutSettingsPanel({
                   </>
                 )}
               </button>
-              {showManualError && updateState?.status === "error" && updateState.message && (
-                <p className="text-[11px] text-rose-600">{updateState.message}</p>
-              )}
-            </div>
-          )}
+            )}
+          </div>
         </div>
 
-        <p className="mt-3.5 max-w-lg text-[12.5px] leading-relaxed text-slate-600">
-          {t("about.tagline")}
-        </p>
+        {/* Expandable Update Progress / Release Notes / Error */}
+        {isTransferring && (
+          <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80">
+            <div
+              className="h-full rounded-full bg-slate-900 transition-all duration-200"
+              style={{
+                width: `${Math.max(5, Math.round((updateState?.progress || 0) * 100))}%`,
+              }}
+            />
+          </div>
+        )}
+
+        {!isTransferring && hasAvailableUpdate && updateState?.release && (
+          <div className="mt-3 rounded-xl border border-slate-200/80 bg-white px-3.5 py-2.5 text-left text-[11.5px] leading-relaxed text-slate-600">
+            <div className="flex items-center justify-between gap-2 font-medium text-slate-800">
+              <span>
+                {isEn ? "New version available:" : "发现新版本："}v{updateState.release.version} ({updateState.release.build})
+              </span>
+              {updateState.release.sizeBytes ? (
+                <span className="font-mono text-[11px] text-slate-400">
+                  {(updateState.release.sizeBytes / 1_000_000).toFixed(1)} MB
+                </span>
+              ) : null}
+            </div>
+            {updateState.release.notes && (
+              <p className="mt-1 whitespace-pre-line text-slate-600">
+                {updateState.release.notes}
+              </p>
+            )}
+          </div>
+        )}
+
+        {!isTransferring &&
+          !hasAvailableUpdate &&
+          showManualError &&
+          updateState?.status === "error" &&
+          updateState.message && (
+            <p className="mt-2.5 text-center text-[11px] text-rose-600 sm:text-left">
+              {updateState.message}
+            </p>
+          )}
       </section>
 
-      {/* Contributors */}
+      {/* Related Products (Above the Fold) */}
       <section className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white">
         <div className="flex items-center gap-1.5 border-b border-slate-100 px-4 py-2.5 text-[12px] font-semibold text-slate-900">
-          <Heart className="h-3.5 w-3.5 text-rose-500" />
-          <span>{t("about.section.contributors")}</span>
+          <Compass className="h-3.5 w-3.5 text-sky-600" />
+          <span>{t("about.section.companionApps")}</span>
         </div>
         <div className="px-4 py-3">
-          <div className="space-y-2">
-            {CONTRIBUTORS.map((contributor) => (
-              <a
-                key={contributor.handle}
-                href={contributor.url}
-                target="_blank"
-                rel="noreferrer"
-                className="flex items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5 transition hover:border-slate-300 hover:bg-slate-100/70"
-              >
-                <div className="flex min-w-0 items-center gap-3">
-                  <div className="relative flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-slate-200 text-[12px] font-semibold text-slate-600 ring-1 ring-slate-200/90">
-                    <span>{contributor.name.slice(0, 1).toUpperCase()}</span>
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            {COMPANION_APPS.map((app) => {
+              const name = isEn ? app.nameEn : app.nameZh;
+              const desc = isEn ? app.descEn : app.descZh;
+              const href = isEn ? app.urlEn : app.urlZh;
+              return (
+                <a
+                  key={app.id}
+                  href={href}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="group flex items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2.5 transition hover:border-slate-300 hover:bg-slate-100/70"
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
                     <img
-                      src={contributor.avatarUrl}
-                      alt={contributor.name}
+                      src={app.icon}
+                      alt={name}
                       loading="lazy"
-                      onError={(e) => {
-                        e.currentTarget.style.display = "none";
-                      }}
-                      className="absolute inset-0 h-full w-full object-cover"
+                      className="h-9 w-9 shrink-0 rounded-xl object-cover shadow-xs ring-1 ring-slate-900/10"
                     />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5 text-[12.5px]">
-                      <span className="font-semibold text-slate-900">{contributor.name}</span>
-                      <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px] text-slate-600 ring-1 ring-slate-200/80">
-                        @{contributor.handle}
-                      </span>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="truncate text-[12.5px] font-semibold text-slate-900">
+                          {name}
+                        </span>
+                        <span className="truncate font-mono text-[10.5px] text-slate-400">
+                          {app.hostLabel}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 line-clamp-2 text-[11.5px] leading-snug text-slate-500">
+                        {desc}
+                      </p>
                     </div>
-                    <p className="mt-0.5 text-[11.5px] leading-relaxed text-slate-500">
-                      {isEn ? contributor.roleEn : contributor.roleZh}
-                    </p>
                   </div>
-                </div>
-                <ExternalLink className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-              </a>
-            ))}
+                  <ExternalLink className="h-3.5 w-3.5 shrink-0 text-slate-400 transition group-hover:text-slate-600" />
+                </a>
+              );
+            })}
           </div>
         </div>
       </section>
@@ -497,51 +510,50 @@ export function AboutSettingsPanel({
         </div>
       </section>
 
-      {/* Companion Apps / Cross-Recommendation */}
+      {/* GitHub Contributors (Bottom) */}
       <section className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white">
         <div className="flex items-center gap-1.5 border-b border-slate-100 px-4 py-2.5 text-[12px] font-semibold text-slate-900">
-          <Compass className="h-3.5 w-3.5 text-sky-600" />
-          <span>{t("about.section.companionApps")}</span>
+          <Heart className="h-3.5 w-3.5 text-rose-500" />
+          <span>{t("about.section.contributors")}</span>
         </div>
         <div className="px-4 py-3">
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-            {COMPANION_APPS.map((app) => {
-              const name = isEn ? app.nameEn : app.nameZh;
-              const desc = isEn ? app.descEn : app.descZh;
-              const href = isEn ? app.urlEn : app.urlZh;
-              return (
-                <a
-                  key={app.id}
-                  href={href}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="group flex items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2.5 transition hover:border-slate-300 hover:bg-slate-100/70"
-                >
-                  <div className="flex min-w-0 items-center gap-2.5">
+          <div className="space-y-2">
+            {CONTRIBUTORS.map((contributor) => (
+              <a
+                key={contributor.handle}
+                href={contributor.url}
+                target="_blank"
+                rel="noreferrer"
+                className="flex items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5 transition hover:border-slate-300 hover:bg-slate-100/70"
+              >
+                <div className="flex min-w-0 items-center gap-3">
+                  <div className="relative flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-slate-200 text-[12px] font-semibold text-slate-600 ring-1 ring-slate-200/90">
+                    <span>{contributor.name.slice(0, 1).toUpperCase()}</span>
                     <img
-                      src={app.icon}
-                      alt={name}
+                      src={contributor.avatarUrl}
+                      alt={contributor.name}
                       loading="lazy"
-                      className="h-9 w-9 shrink-0 rounded-xl object-cover shadow-xs ring-1 ring-slate-900/10"
+                      onError={(e) => {
+                        e.currentTarget.style.display = "none";
+                      }}
+                      className="absolute inset-0 h-full w-full object-cover"
                     />
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="truncate text-[12.5px] font-semibold text-slate-900">
-                          {name}
-                        </span>
-                        <span className="truncate font-mono text-[10.5px] text-slate-400">
-                          {app.hostLabel}
-                        </span>
-                      </div>
-                      <p className="mt-0.5 line-clamp-2 text-[11.5px] leading-snug text-slate-500">
-                        {desc}
-                      </p>
-                    </div>
                   </div>
-                  <ExternalLink className="h-3.5 w-3.5 shrink-0 text-slate-400 transition group-hover:text-slate-600" />
-                </a>
-              );
-            })}
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[12.5px]">
+                      <span className="font-semibold text-slate-900">{contributor.name}</span>
+                      <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px] text-slate-600 ring-1 ring-slate-200/80">
+                        @{contributor.handle}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-[11.5px] leading-relaxed text-slate-500">
+                      {isEn ? contributor.roleEn : contributor.roleZh}
+                    </p>
+                  </div>
+                </div>
+                <ExternalLink className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+              </a>
+            ))}
           </div>
         </div>
       </section>

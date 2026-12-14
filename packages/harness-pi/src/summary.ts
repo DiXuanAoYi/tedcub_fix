@@ -962,28 +962,34 @@ export class ConversationSummaryService {
     // Extract confirmed browser profile IDs & active URLs whenever browser automation ran in this segment
     const browserAnchorLine = extractBrowserAnchorLine(segMessages);
 
-    // Extract verbatim hard user constraints / guardrails so multi-hop handoffs never lose rules
+    // Extract verbatim hard user constraints / guardrails across the full segment
+    // so multi-hop handoffs never lose early Turn-1 rules or bilingual English sentences.
     const HARD_CONSTRAINT_RE =
       /(?:不要|严禁|禁止|别让我|不用提|必须|一定要|务必|只用|不能|绝不|never|must\s+not|do\s+not|don't)/i;
     const userMsgs = segMessages.filter((m) => m.role === "user");
     const hardConstraints: string[] = [];
-    for (const um of userMsgs.slice(-6)) {
+    for (const um of userMsgs) {
       const sentences = (um.content || "")
-        .split(/[。\n！？!?]+/)
+        .split(/(?:[。\n！？!?]+|(?<=\S)\.(?:\s+|$))/)
         .map((s) => s.trim())
         .filter((s) => s.length >= 6 && HARD_CONSTRAINT_RE.test(s));
       for (const s of sentences.slice(0, 2)) {
-        const clipped = cleanSnippet(s, 72);
+        const maxLen = /[\u4e00-\u9fff]/.test(s) ? 80 : 120;
+        const clipped = cleanSnippet(s, maxLen);
         if (clipped && !hardConstraints.includes(clipped)) {
           hardConstraints.push(clipped);
         }
       }
     }
+    const retainedConstraints =
+      hardConstraints.length <= 4
+        ? hardConstraints
+        : [...hardConstraints.slice(0, 2), ...hardConstraints.slice(-2)];
 
     const hardAnchors: string[] = [];
     if (cleanDecision) hardAnchors.push(`拍板：${cleanDecision}`);
-    if (hardConstraints.length > 0) {
-      hardAnchors.push(`用户红线约束：${hardConstraints.slice(-3).join("；")}`);
+    if (retainedConstraints.length > 0) {
+      hardAnchors.push(`用户红线约束：${retainedConstraints.join("；")}`);
     }
     if (activeProjectRoot) hardAnchors.push(`活跃项目根目录：${activeProjectRoot}`);
     if (corePaths.length > 0) hardAnchors.push(`本段核心路径锚点：${corePaths.join(" ; ")}`);

@@ -7,12 +7,14 @@
     <a href="https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-macOS.dmg"><img src="https://img.shields.io/badge/macOS-Download%20DMG-0ea5e9?logo=apple&logoColor=white" alt="Download macOS DMG" /></a>
     <a href="https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-Windows-x64.zip"><img src="https://img.shields.io/badge/Windows%2010%2F11-Download%20ZIP-2563eb?logo=windows&logoColor=white" alt="Download Windows x64 ZIP" /></a>
     <a href="https://github.com/hooosberg/SOP.md"><img src="https://img.shields.io/badge/Powered%20by-SOP.md%20v0.3-10b981" alt="Powered by SOP.md" /></a>
+    <a href="./paper/SOP_Tedcub_Technical_Report_EN.md"><img src="https://img.shields.io/badge/Technical%20Report-v3.1%20(EN%20%7C%20%E4%B8%AD%E6%96%87)-0f766e" alt="Technical Report v3.1" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-555555" alt="License: MIT" /></a>
     <img src="https://img.shields.io/badge/Language-EN%20%7C%20%E4%B8%AD%E6%96%87-6366f1" alt="Bilingual EN / 中文" />
   </p>
   <p>
     <strong>English</strong> ·
     <a href="./README.zh-CN.md">简体中文</a> ·
+    <a href="./paper/SOP_Tedcub_Technical_Report_EN.md">Technical Report (v3.1)</a> (<a href="https://hooosberg.com/sop/report/?utm_source=tedcub&utm_medium=readme">Web Edition</a> · <a href="./paper/SOP_Tedcub_Technical_Report_CN.md">中文报告</a>) ·
     <a href="https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-macOS.dmg">Download macOS (.dmg)</a> ·
     <a href="https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-Windows-x64.zip">Download Windows (.zip)</a> ·
     <a href="https://github.com/hooosberg/SOP.md">SOP.md Protocol Core</a> ·
@@ -42,7 +44,7 @@
 | **Multi-Agent Group Pipelines & Task Mindmap** | Spin up pixel-avatar AI teammates in a group chat, track real-time execution states on the **Task Mindmap**, run independent steps in **DAG parallel waves** (`dependsOn`), pause or steer mid-flight, and resume cleanly without restarting from scratch. |
 | **Token Optimization & API Market-Value Usage** | Dedicated **Token Optimization** view in the primary rail with **model-aware rollover sweet spots** (auto-matching Claude / Codex / Gemini / local models), live savings gauge vs official clients, daily billable curves, and **Usage & Value** breakdown converting even free/local models into official API equivalent market value. |
 | **LAN Mobile Companion & AC Sleep Guard** | Opt-in **LAN Mobile Access** (default off) lets iPhone/mobile Safari join via **QR scan + 6-digit passcode** as a full-screen PWA on the same Wi-Fi or Tailscale — paired with **DarkWake-safe Mac Auto-Sleep** (`ac-only` / `always` / `off`) and adaptive **System / EN / 中文** language switching. |
-| **Token-Saving Memory & Zero-Waste Cross-Chat** | **60k/90k U-curve rollover** + byte-frozen system prefix (**87%–88.4% KV cache hit rate**, **-86% uncached input**) + **0ms handoff batons** + **3-tier lazy tool schemas** (**-71% chat overhead**). A high-confidence topic guard prevents casual chat bloat while **on-demand cross-chat recall** and **`@partner` / `@group`** pull in neighboring progress instantly. |
+| **Token-Saving Memory & Zero-Waste Cross-Chat** | **60k/90k EOQ U-curve rollover** + byte-frozen system prefix (**87%–88.4% cross-turn KV-cache recovery**, **-86% uncached input**) + **`<5 ms` deterministic handoff batons** (20/20 bilingual hard-anchor recall) + **3-tier lazy tool schemas** (**-83.5% chat schema overhead**). A high-confidence topic guard prevents casual chat bloat while **on-demand cross-chat recall** and **`@partner` / `@group`** pull in neighboring progress instantly. |
 | **Per-Room Security, Scheduler & Sleep Guard** | Tightened fresh-install baseline (**Read-Only** by default) with a 3-tier permission switcher right next to the composer; SQLite-persistent **dual-mode scheduler** (0-token `notify` vs auto-`execute` + CC0 chimes); per-room top-right **Prevent Sleep** toggle (`caffeinate -i` on macOS / `SetThreadExecutionState` on Windows, with auto-reset); plus on-demand plugins like **iOS Simulator** (macOS only, zero idle process on tab close). |
 | **SOP.md Native Core & Clean Reading** | Natively embeds **[SOP.md](https://github.com/hooosberg/SOP.md)** (`sop-md`), full-width symmetric prose, inline local image & narrow-pane video previews, built-in zero-PII `app-screenshot-studio` skill, and local SQLite history with Trash recovery. |
 
@@ -83,7 +85,7 @@
 - **v0.1.9 — Built-in Free Model Aggregator & 1-Click Auto-Bootstrap**: Integrated **9Router** as primary local free aggregator alongside **ZenGate**, pure-CLI lazy start/stop for **Ollama** (zero idle power, retired model filtering, in-composer `ollama pull`), and single-button **Auto-Bootstrap** onboarding.
 - **v0.1.7 – v0.1.8 — Dual-Mode Scheduler, Sound System & Workbench Polish**: Added persistent **0-token Notify vs Execute** scheduler (`once`/`interval`/`cron`), CC0 meditation chimes, full CJK Markdown bolding, drag-and-drop local path forwarding, inline compact thumbnails, and custom narrow-pane video controls.
 - **v0.1.5 – v0.1.6 — Auto-Restart Core Fingerprint & Built-in Screenshot Skill**: Added `/api/health` stale-core detection with idle auto-restart, zero-PII `app-screenshot-studio` skill, and scoped deletion safety rules.
-- **v0.1.1 – v0.1.4 — Black-Box Token Engine, DAG Waves & On-Demand Cross-Chat**: Delivered 60k/90k U-curve rollover, byte-frozen KV cache prefixes (87%–88.4% hit rate), 3-tier lazy tool schemas (-71% chat tokens), DAG parallel squad waves, `@group` mentions, and full-width symmetric reading.
+- **v0.1.1 – v0.1.4 — Black-Box Token Engine, DAG Waves & On-Demand Cross-Chat**: Delivered 60k/90k U-curve rollover, byte-frozen KV cache prefixes (87%–88.4% hit rate), 3-tier lazy tool schemas (-71% initial 17-tool tier; now -83.5% on 20-tool), DAG parallel squad waves, `@group` mentions, and full-width symmetric reading.
 
 </details>
 
@@ -168,8 +170,8 @@ flowchart LR
 
 ## Engineering Deep Dive: Zero-Compression Chat & KV Cache Optimization
 
-> **No Manual `/compact` · No Lossy Context Compression · Continuous Chat**
-> Most AI clients either force users to manually run `/compact` or destructively summarize old turns mid-conversation. **Tedcub uses neither.** The user always sees one unbroken, lossless conversation saved verbatim in local SQLite — while under the hood, Tedcub cuts token throughput by **48%–57%** and lifts KV Cache hit rate from **0% to 88.4%** using four deterministic mechanisms.
+> **No Manual `/compact` · Lossless SQLite Transcripts · Bounded EOQ Rollover**
+> Most AI clients either force users to manually run `/compact` or destructively summarize old turns mid-conversation. **Tedcub uses neither.** The user always sees one unbroken conversation saved verbatim in local SQLite — while under the hood, Tedcub cuts 550-tool-call throughput by **48%–57%** (0% ≥200k cliff hits) and recovers **87.0%–88.4%** cross-turn KV-cache hit rate inside segments using four deterministic mechanisms.
 
 ### Front-Stage vs. Back-Stage: How Seamless Segmentation Works
 
@@ -201,7 +203,7 @@ Tedcub Turn 2 (Frozen Head)  ██                     2,941 tok  (87.0% KV hit
 Tedcub Turn 3 (Frozen Head)  █                      2,679 tok  (88.4% KV hit · 2.77s E2E, -67%)
 ```
 
-**Step 2 · Dual-Track Watermark Normalizer (`98.5%` → `3.0%` False Rollovers)**
+**Step 2 · Dual-Track Watermark Normalizer (`98.0%` → `3.9%` False Rollovers)**
 Black-box CLIs (`agy`, `claude`, `codex`, `opencode`) report `inputTokens` summed across every internal tool call in a turn, creating fake overflows. Direct APIs report `per-step` occupancy; CLIs declare `turn-cumulative` and normalize by `toolCount + 1`:
 
 ```text
@@ -209,9 +211,9 @@ Single-Turn Watermark (39 Tool Calls):
 Raw CLI Cumulative Report    ████████████████████  171.0k tok  (False overflow -> splits!)
 Tedcub ÷ (39 + 1) Normalized ███████                61.5k tok  (True active window)
 
-66-Turn Historical Replay (False Turn-1 Rollovers):
-Before                       ████████████████████  98.5% (65/66 turns)
-Tedcub (+ 120k safety cap)   █                      3.0% (2/66 turns · ~1.092M cold tokens saved)
+51-Turn Historical Replay (v0.1.26 False Turn-1 Rollovers):
+Before                       ████████████████████  98.0% (50/51 turns)
+Tedcub (+ 120k safety cap)   █                      3.9% (2/51 raw · 64.7% warm reuse, ~858k cold tok saved)
 ```
 
 **Step 3 · The U-Shaped Cost Curve (`60k Soft / 90k Hard` Sweet Spot)**
@@ -226,32 +228,32 @@ Based on **3,241 real execution steps** across five multi-step workflows (mean g
 3. **Sweet spot (`50k–90k`, default `60k soft / 90k hard`)**: Keeps `>=200k` cliff hits at **0%** and cuts 550-tool-call throughput nearly in half:
 
 ```text
-550-Tool-Call Total Throughput:
-Unsegmented High (60% >=200k 2x)  ████████████████████  57.63M tokens
-Unsegmented Low  (32% >=200k 2x)  ████████████████      46.77M tokens
-Tedcub 60k/90k   (0%  >=200k 2x)  ████████              24.54M tokens  (-48% to -57%)
+550-Tool-Call Total Throughput (Production Telemetry):
+Unsegmented High (60% >=200k 2x)        ████████████████████  57.63M tokens
+Unsegmented Low  (32% >=200k 2x)        ████████████████      46.77M tokens
+Tedcub Segmented (~40k pre-fix, 0% 2x)  ████████              24.54M tokens  (-48% to -57%)
 ```
 
-**Step 4 · `<5ms` Deterministic Baton & 3-Tier Lazy Tool Profiles (`-71.1%`)**
-At rollover, Tedcub extracts modified paths, decisions, and `trails.log` `[x]` constraints deterministically in `1–3ms` (replacing `2.4–5.3s` blocking LLM summaries, with optional async polish in the background), while self-managed channels load only the tool schema tier needed:
+**Step 4 · `<5 ms` Deterministic Baton & 3-Tier Lazy Tool Profiles (`-83.5%`)**
+At rollover, Tedcub extracts modified paths, decisions, and verbatim bilingual user constraints deterministically in `0.35–2 ms` (replacing `2.4–5.3 s` blocking LLM summaries, with optional async polish in the background), while self-managed channels load only the tool schema tier needed:
 
 ```text
 Post-Turn Rollover Handoff Latency:
 Sync LLM Summary (Blocking)       ████████████████████  2,436–5,280 ms (Freezes chat box)
-Tedcub Deterministic Baton        ▏                         1–3 ms (>99.8% faster, non-blocking)
+Tedcub Deterministic Baton        ▏                     0.35–2 ms (>99.9% faster, non-blocking)
 
-3-Tier Lazy Tool Schema Footprint:
-chat (3 tools)                    █████                 -71.1% schema overhead
-work (11 tools)                   █████████████         Regular coding & file edits
-full (17 tools)                   ████████████████████  Full SOP orchestration
+3-Tier Lazy Tool Schema Footprint (v0.1.26):
+chat (3 tools)                    ███                   -83.5% schema overhead
+work (13 tools)                   █████████████         Regular coding & file edits
+full (20 tools)                   ████████████████████  Full SOP orchestration
 ```
 
-| Benchmark (Anonymized Aggregate) | Baseline (Before / Unsegmented) | Tedcub Optimized | Measured Delta |
+| Benchmark (Anonymized Aggregate) | Baseline (Before / Unsegmented) | Tedcub Verified (`v0.1.26`) | Measured Delta |
 | :--- | :--- | :--- | :--- |
-| **550-Tool-Call Throughput** | `46.77M–57.63M` tokens (`32%–60%` >=200k) | `24.54M` tokens (`0%` >=200k) | **-48% to -57%** throughput |
-| **66-Turn Historical Replay** | `98.5%` (65/66) false Turn-1 rollover | `3.0%` (2/66) rollover, `63.6%` reuse | **~1.092M** cold tokens saved |
-| **Live ACP Turn 2 / Turn 3 KV Hit** | `0.0%` (`31,416` uncached input) | **`87.0%` / `88.4%`** (`2,941` / `2,679` uncached) | **-86.4% to -87.6%** uncached input |
-| **Live Steady-State Latency & Handoff** | `8.30s` cold E2E / `2,436–5,280ms` post-turn | **`2.77s`** warm E2E / **`1–3ms`** handoff | **-67%** latency, **>99.8%** faster handoff |
+| **550-Tool-Call Throughput** *(observational)* | `46.77M–57.63M` tokens (`32%–60%` >=200k) | `24.54M` tokens (`0%` >=200k, pre-fix ~40k avg) | **-48% to -57%** throughput |
+| **51-Turn Historical Replay** | `98.0%` (50/51) false Turn-1 rollover | `3.9%` (2/51) raw / `64.7%` warm reuse | **~858k** cold tokens saved |
+| **Live ACP Prefix-Cache Recovery** (`N=3`) | `0.0%` pre-fix bug (`31,416` uncached) | **`87.0%` / `88.4%`** (`2,941` / `2,679` uncached) | **-86.4% to -87.6%** uncached input |
+| **Steady-State Latency & Baton Recall** | `8.30s` cold E2E / `2,436–5,280ms` sync | **`2.77s`** warm E2E / **`0.35–2ms`** (20/20 recall) | **-67%** latency, **>99.9%** faster handoff |
 
 ### Clean Core Trunk
 
@@ -301,6 +303,7 @@ npm run package:windows:zip
 
 ## Related Ecosystem, Contributors & License
 
+- **Joint Technical Report (v3.1)**: [*Procedural Long-Term Memory Meets Bounded Context Economics: Co-Designing `SOP.md` and `Tedcub`*](./paper/SOP_Tedcub_Technical_Report_EN.md) ([Web Edition](https://hooosberg.com/sop/report/?utm_source=tedcub&utm_medium=readme) · [中文版](./paper/SOP_Tedcub_Technical_Report_CN.md) · [Reproducible Benchmarks (`paper/`)](./paper))
 - **Core Protocol & Browser Hands**: [**SOP.md**](https://github.com/hooosberg/SOP.md) (workflow contract, `trails.log` pitfall routing & `run.yaml` checkpoints) · [**AgentLimb**](https://agentlimb.com/?utm_source=tedcub&utm_medium=readme) (MIT Chrome MCP bridge) · [**Tedcub Site**](https://tedcub.hooosberg.com/?utm_source=tedcub&utm_medium=readme)
 - **Companion Indie Tools by Hooosberg**:
   <table>

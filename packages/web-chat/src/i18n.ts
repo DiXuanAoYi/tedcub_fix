@@ -145,15 +145,14 @@ const ZH_CN = {
   "general.sound.previewBtn": "试听",
   "general.sound.selectedTag": "已选",
 
-  // About Settings Panel (WitNote-inspired)
-  "about.tagline":
-    "本地优先的 SOP 协同聊天工作台：边聊边沉淀可复用搭档、外置记忆与可控执行。",
+  // About Settings Panel
+  "about.tagline": "本地优先的 AI 搭档与 SOP 协同工作台",
   "about.versionPrefix": "版本",
-  "about.sopCoreLabel": "SOP 内核",
+  "about.sopCoreLabel": "SOP",
   "about.platformLabel": "运行环境",
-  "about.section.contributors": "致谢贡献者",
+  "about.section.contributors": "GitHub 贡献者",
   "about.section.links": "链接与许可",
-  "about.section.companionApps": "友情推荐 · 同系列桌面工具",
+  "about.section.companionApps": "相关产品",
   "about.link.website": "官方网站",
   "about.link.privacy": "隐私政策",
   "about.link.terms": "服务条款",
@@ -378,15 +377,14 @@ const EN: Record<I18nKey, string> = {
   "general.sound.previewBtn": "Preview",
   "general.sound.selectedTag": "Active",
 
-  // About Settings Panel (WitNote-inspired)
-  "about.tagline":
-    "A local-first SOP chat workbench: grow reusable AI partners, externalized memory, and controllable workflows as you talk.",
+  // About Settings Panel
+  "about.tagline": "Local-first AI partners & SOP workbench.",
   "about.versionPrefix": "Version",
-  "about.sopCoreLabel": "SOP Core",
+  "about.sopCoreLabel": "SOP",
   "about.platformLabel": "Runtime",
-  "about.section.contributors": "Contributors",
+  "about.section.contributors": "GitHub Contributors",
   "about.section.links": "Links & Licenses",
-  "about.section.companionApps": "Companion Tools by Hooosberg",
+  "about.section.companionApps": "Related Products",
   "about.link.website": "Official Website",
   "about.link.privacy": "Privacy Policy",
   "about.link.terms": "Terms of Service",

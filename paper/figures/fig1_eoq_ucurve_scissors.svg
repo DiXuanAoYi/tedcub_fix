@@ -1,0 +1,138 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540" role="img" aria-label="EOQ U-Curve Cost vs KV-Cache Hit Rate Scissors">
+  <defs>
+    <style>
+      .title { font: 700 17.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #0f172a; }
+      .subtitle { font: 400 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #475569; }
+      .axis-title { font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1e293b; }
+      .tick { font: 500 11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #475569; }
+      .tick-sub { font: 400 10px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #64748b; }
+      .callout-b { font: 700 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #0f172a; }
+      .callout { font: 500 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #334155; }
+      .eq { font: 600 11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #1e3a8a; }
+      .legend { font: 600 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1e293b; }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="960" height="540" fill="#ffffff" />
+
+  <!-- Title & Subtitle -->
+  <text x="78" y="30" class="title">Figure 1. The KV-Cache vs. Cost Scissors (EOQ Context-Rollover Law, N = 500 Steps)</text>
+  <text x="78" y="49" class="subtitle">Empirical production parameters: P = P₀ + B = 22k tok, g = 2,139 tok/step (3,241 steps), α = 0.10 (90% cache discount), β = 1.00.</text>
+
+  <!-- Legend Strip -->
+  <g transform="translate(78, 68)">
+    <line x1="0" y1="0" x2="22" y2="0" stroke="#1e3a8a" stroke-width="3.2" />
+    <text x="28" y="4" class="legend">Flat Cost / Step (No 200k Cliff)</text>
+
+    <line x1="252" y1="0" x2="274" y2="0" stroke="#dc2626" stroke-width="2.8" stroke-dasharray="5 3" />
+    <text x="280" y="4" class="legend">2× ≥200k Cliff Cost / Step</text>
+
+    <line x1="472" y1="0" x2="494" y2="0" stroke="#0d9488" stroke-width="2.5" stroke-dasharray="7 4" />
+    <text x="500" y="4" class="legend" fill="#0f766e">KV-Cache Hit Rate % (Right Axis)</text>
+  </g>
+
+  <!-- EOQ Sweet Spot Band (50k - 90k), label cleanly placed in open bottom area -->
+  <rect x="321.9" y="88" width="196.8" height="368" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1" />
+  <text x="420.3" y="442.0" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="11" font-weight="700" fill="#047857">EOQ Sweet Spot (50k–90k)</text>
+
+  <!-- >=200k Cliff Band -->
+  <rect x="786.1" y="88" width="87.9" height="368" fill="#fef2f2" />
+  <line x1="786.1" y1="88" x2="786.1" y2="456" stroke="#ef4444" stroke-width="1.2" stroke-dasharray="4 4" />
+  <text x="792.1" y="442.0" font-family="-apple-system, sans-serif" font-size="10.5" font-weight="700" fill="#b91c1c">≥200k 2× Cliff</text>
+
+  <!-- Horizontal Gridlines (Left Y: Cost) -->
+  <line x1="78" y1="456.0" x2="874" y2="456.0" stroke="#e2e8f0" stroke-width="1" />
+  <text x="68" y="460.0" text-anchor="end" class="tick">0k</text>
+  <line x1="78" y1="385.2" x2="874" y2="385.2" stroke="#e2e8f0" stroke-width="1" />
+  <text x="68" y="389.2" text-anchor="end" class="tick">5k</text>
+  <line x1="78" y1="314.5" x2="874" y2="314.5" stroke="#e2e8f0" stroke-width="1" />
+  <text x="68" y="318.5" text-anchor="end" class="tick">10k</text>
+  <line x1="78" y1="243.7" x2="874" y2="243.7" stroke="#e2e8f0" stroke-width="1" />
+  <text x="68" y="247.7" text-anchor="end" class="tick">15k</text>
+  <line x1="78" y1="172.9" x2="874" y2="172.9" stroke="#e2e8f0" stroke-width="1" />
+  <text x="68" y="176.9" text-anchor="end" class="tick">20k</text>
+  <line x1="78" y1="102.2" x2="874" y2="102.2" stroke="#e2e8f0" stroke-width="1" />
+  <text x="68" y="106.2" text-anchor="end" class="tick">25k</text>
+
+  <!-- Right Y Ticks (KV-Cache Hit %) -->
+  <line x1="874" y1="456.0" x2="879" y2="456.0" stroke="#0f766e" stroke-width="1.2" />
+  <text x="884" y="460.0" text-anchor="start" class="tick" fill="#0f766e">0%</text>
+  <line x1="874" y1="364.0" x2="879" y2="364.0" stroke="#0f766e" stroke-width="1.2" />
+  <text x="884" y="368.0" text-anchor="start" class="tick" fill="#0f766e">25%</text>
+  <line x1="874" y1="272.0" x2="879" y2="272.0" stroke="#0f766e" stroke-width="1.2" />
+  <text x="884" y="276.0" text-anchor="start" class="tick" fill="#0f766e">50%</text>
+  <line x1="874" y1="180.0" x2="879" y2="180.0" stroke="#0f766e" stroke-width="1.2" />
+  <text x="884" y="184.0" text-anchor="start" class="tick" fill="#0f766e">75%</text>
+  <line x1="874" y1="88.0" x2="879" y2="88.0" stroke="#0f766e" stroke-width="1.2" />
+  <text x="884" y="92.0" text-anchor="start" class="tick" fill="#0f766e">100%</text>
+
+  <!-- Axes Frame -->
+  <line x1="78" y1="88" x2="78" y2="456" stroke="#334155" stroke-width="1.5" />
+  <line x1="874" y1="88" x2="874" y2="456" stroke="#0f766e" stroke-width="1.5" />
+  <line x1="78" y1="456" x2="874" y2="456" stroke="#334155" stroke-width="1.5" />
+
+  <!-- X Ticks -->
+  <line x1="78.0" y1="456" x2="78.0" y2="462" stroke="#334155" stroke-width="1.2" />
+  <text x="78.0" y="477" text-anchor="middle" class="tick">24k</text>
+  <text x="78.0" y="490" text-anchor="middle" class="tick-sub">(K=1)</text>
+  <line x1="172.4" y1="456" x2="172.4" y2="462" stroke="#334155" stroke-width="1.2" />
+  <text x="172.4" y="477" text-anchor="middle" class="tick">32k</text>
+  <line x1="329.2" y1="456" x2="329.2" y2="462" stroke="#334155" stroke-width="1.2" />
+  <text x="329.2" y="477" text-anchor="middle" class="tick">51.1k</text>
+  <text x="329.2" y="490" text-anchor="middle" class="tick-sub">(EOQ L*)</text>
+  <line x1="382.9" y1="456" x2="382.9" y2="462" stroke="#334155" stroke-width="1.2" />
+  <text x="382.9" y="477" text-anchor="middle" class="tick">60k</text>
+  <text x="382.9" y="490" text-anchor="middle" class="tick-sub">(Default)</text>
+  <line x1="518.7" y1="456" x2="518.7" y2="462" stroke="#334155" stroke-width="1.2" />
+  <text x="518.7" y="477" text-anchor="middle" class="tick">90k</text>
+  <text x="518.7" y="490" text-anchor="middle" class="tick-sub">(Hard)</text>
+  <line x1="666.7" y1="456" x2="666.7" y2="462" stroke="#334155" stroke-width="1.2" />
+  <text x="666.7" y="477" text-anchor="middle" class="tick">140k</text>
+  <line x1="786.1" y1="456" x2="786.1" y2="462" stroke="#334155" stroke-width="1.2" />
+  <text x="786.1" y="477" text-anchor="middle" class="tick">200k</text>
+  <text x="786.1" y="490" text-anchor="middle" class="tick-sub">(2× Cliff)</text>
+  <line x1="874.0" y1="456" x2="874.0" y2="462" stroke="#334155" stroke-width="1.2" />
+  <text x="874.0" y="477" text-anchor="middle" class="tick">260k</text>
+  <text x="874.0" y="490" text-anchor="middle" class="tick-sub">(/compact)</text>
+
+  <!-- Axis Titles -->
+  <text x="476" y="522" text-anchor="middle" class="axis-title">Rollover Threshold Limit L (tokens, log scale)</text>
+  <text x="22" y="272" text-anchor="middle" transform="rotate(-90 22 272)" class="axis-title" fill="#1e3a8a">Mean Effective Input Cost / Step (k eq-tok)</text>
+  <text x="940" y="272" text-anchor="middle" transform="rotate(90 940 272)" class="axis-title" fill="#0f766e">KV-Cache Hit Rate (%)</text>
+
+  <!-- Curves -->
+  <path d="M78.0,456.0 L109.3,220.9 L139.4,190.8 L172.4,172.7 L211.9,152.0 L247.1,139.9 L286.6,132.1 L329.2,124.1 L353.8,120.6 L382.9,117.4 L434.6,112.1 L479.3,108.4 L518.7,106.4 L570.3,103.5 L615.1,101.5 L666.7,99.3 L711.4,98.1 L750.9,97.0 L786.1,95.9 L810.4,95.6 L840.1,94.7 L874.0,94.4" fill="none" stroke="#0d9488" stroke-width="2.5" stroke-dasharray="7 4" />
+  <path d="M750.9,283.2 L786.1,263.4 L810.4,235.4 L840.1,184.6 L874.0,150.8" fill="none" stroke="#dc2626" stroke-width="2.8" stroke-dasharray="5 3" />
+  <path d="M78.0,114.3 L109.3,298.0 L139.4,320.0 L172.4,332.5 L211.9,345.2 L247.1,351.1 L286.6,353.8 L329.2,354.9 L353.8,354.1 L382.9,353.3 L434.6,349.3 L479.3,343.9 L518.7,339.4 L570.3,330.5 L615.1,321.0 L666.7,306.9 L711.4,295.9 L750.9,283.2 L786.1,266.6 L810.4,261.3 L840.1,241.9 L874.0,233.2" fill="none" stroke="#1e3a8a" stroke-width="3.2" />
+
+  <!-- Highlight Markers -->
+  <circle cx="78.0" cy="114.3" r="5" fill="#1e3a8a" stroke="#ffffff" stroke-width="1.5" />
+  <circle cx="78.0" cy="456.0" r="4.5" fill="#0d9488" stroke="#ffffff" stroke-width="1.5" />
+  <circle cx="329.2" cy="354.9" r="5.5" fill="#047857" stroke="#ffffff" stroke-width="1.5" />
+  <circle cx="382.9" cy="353.3" r="6" fill="#1e3a8a" stroke="#ffffff" stroke-width="2" />
+  <circle cx="382.9" cy="117.4" r="5" fill="#0d9488" stroke="#ffffff" stroke-width="1.5" />
+  <circle cx="874.0" cy="233.2" r="5.5" fill="#1e3a8a" stroke="#ffffff" stroke-width="1.5" />
+  <circle cx="874.0" cy="150.8" r="5.5" fill="#dc2626" stroke="#ffffff" stroke-width="1.5" />
+  <circle cx="874.0" cy="94.4" r="5" fill="#0d9488" stroke="#ffffff" stroke-width="1.5" />
+
+  <!-- Callout 1: Left wall (cleanly tucked inside top-left whitespace) -->
+  <rect x="94.0" y="96.0" width="174" height="40" rx="5" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1" />
+  <text x="103.0" y="113.0" class="callout-b">Every-Step Reset (K = 1)</text>
+  <text x="103.0" y="128.0" class="callout">0.0% hit · 24.14k/step</text>
+
+  <!-- Callout 2: EOQ Formula Box (centered cleanly in mid-plot whitespace) -->
+  <rect x="278" y="204.0" width="286" height="58" rx="6" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.2" />
+  <text x="290" y="223.0" class="callout-b" fill="#1e3a8a">Closed-Form EOQ Rollover Law</text>
+  <text x="290" y="239.0" class="eq">L* = (P₀+B) + √[ 2(β−α)g(P₀+B) / α ]</text>
+  <text x="290" y="254.0" class="callout">60k: 92.0% hit · 7.25k/step (+1.5% of L*)</text>
+  <line x1="382.9" y1="262.0" x2="382.9" y2="345.3" stroke="#1e3a8a" stroke-width="1.2" stroke-dasharray="3 2" />
+
+  <!-- Callout 3: 260k Scissors Paradox (shifted left into clean open whitespace, zero curve overlap) -->
+  <rect x="536" y="126.0" width="232" height="62" rx="6" fill="#fff7ed" stroke="#fdba74" stroke-width="1.2" />
+  <text x="547" y="144.0" class="callout-b" fill="#9a3412">260k Passive /compact Paradox</text>
+  <text x="547" y="160.0" class="callout">KV-Cache Hit: 98.3% (looks great!)</text>
+  <text x="547" y="176.0" class="callout" fill="#b91c1c">Cost: 2.17× flat · 2.97× w/ cliff</text>
+  <line x1="768" y1="154.0" x2="868.0" y2="150.8" stroke="#dc2626" stroke-width="1.3" stroke-dasharray="3 2" />
+  <line x1="768" y1="174.0" x2="869.0" y2="229.2" stroke="#1e3a8a" stroke-width="1.2" stroke-dasharray="3 2" />
+</svg>
