@@ -448,6 +448,14 @@ export interface HealthInfo {
     build: string;
     displayVersion: string;
   };
+  runtime?: {
+    pid?: number;
+    startedAtMs?: number;
+    prototypeRoot?: string;
+    isDevMode?: boolean;
+    backendStale?: boolean;
+    activeTurnCount?: number;
+  };
   kernelConfig: ContextStrategyConfig;
   tokenOptimization?: ActiveTokenOptimizationState;
   llm: {
@@ -827,6 +835,8 @@ export interface BrowserControlStatus {
   extensionReady: boolean;
   version: string | null;
   connected: boolean;
+  bridgeRunning?: boolean;
+  liveConnected?: boolean;
   pairedClients: number;
   ready: boolean;
   reason?: string;
@@ -1169,6 +1179,16 @@ export interface ArtifactMeta {
 
 export const api = {
   health: () => jsonFetch<HealthInfo>("/api/health"),
+  devReloadCore: () =>
+    jsonFetch<{
+      ok: boolean;
+      restarting?: boolean;
+      busy?: boolean;
+      activeTurnCount?: number;
+      error?: string;
+    }>("/api/dev/reload-core", {
+      method: "POST",
+    }),
   getHub: () => jsonFetch<{ hub: SopHubSnapshot; sopCore: UpstreamCoreStatus }>("/api/hub"),
   syncSopCore: (source: "local" | "upstream") =>
     jsonFetch<{ ok: boolean; status: UpstreamCoreStatus; message: string }>("/api/sop/sync", {

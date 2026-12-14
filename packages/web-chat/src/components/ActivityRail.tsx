@@ -1,5 +1,5 @@
 import React from "react";
-import { AlarmClock, Gauge, MessageCircle, Settings, Users } from "lucide-react";
+import { AlarmClock, Gauge, MessageCircle, RefreshCw, Settings, Users } from "lucide-react";
 import type { HealthInfo } from "../api";
 import { useAppPreferences } from "../preferences";
 import type { ScheduleIndicatorState } from "../plugins/scheduler";
@@ -20,8 +20,10 @@ interface ActivityRailProps {
   scheduleIndicator?: ScheduleIndicatorState | null;
   health: HealthInfo | null;
   appUpdateState?: AppUpdateState | null;
+  devReloading?: boolean;
   onSelectRail: (rail: RailSectionId) => void;
   onOpenScheduler?: () => void;
+  onDevReload?: () => void;
   onOpenSettings: () => void;
 }
 
@@ -42,14 +44,25 @@ export const ActivityRail = React.memo(function ActivityRail({
   scheduleIndicator = null,
   health,
   appUpdateState = null,
+  devReloading = false,
   onSelectRail,
   onOpenScheduler,
+  onDevReload,
   onOpenSettings,
 }: ActivityRailProps) {
   const { t, language } = useAppPreferences();
   const isFramelessMac = isMacOsFramelessShell();
 
   const isLive = Boolean(health?.llm.mode && health.llm.mode !== "demo");
+  const isDevMode = Boolean(health?.runtime?.isDevMode);
+  const isBackendStale = Boolean(isDevMode && health?.runtime?.backendStale);
+  const devReloadTooltip = isBackendStale
+    ? language === "en"
+      ? "Backend updated — click to restart core & refresh UI (⌘R)"
+      : "检测到后端更新：点击自动平滑重启核心并刷新（⌘R）"
+    : language === "en"
+      ? "Dev Reload: check backend & refresh UI (⌘R)"
+      : "开发版刷新：热检后端并重载界面（⌘R）";
   const showSettingsWarningDot = Boolean(health && !isLive);
   const hasAppUpdate =
     appUpdateState?.status === "available" ||
@@ -182,8 +195,26 @@ export const ActivityRail = React.memo(function ActivityRail({
         </button>
       </div>
 
-      {/* Bottom: Settings Gear (top-right rose dot when app update available; bottom-right amber dot when model offline) */}
+      {/* Bottom: Dev Reload (dev source mode only) + Settings Gear */}
       <div className="flex flex-col items-center gap-2">
+        {isDevMode && onDevReload && (
+          <button
+            type="button"
+            disabled={devReloading}
+            onClick={onDevReload}
+            title={devReloadTooltip}
+            aria-label={devReloadTooltip}
+            className="tedcub-rail-btn relative flex h-9 w-9 items-center justify-center rounded-[10px] transition outline-none focus:outline-none disabled:opacity-60"
+          >
+            <RefreshCw className={`h-[18px] w-[18px] ${devReloading ? "animate-spin" : ""}`} />
+            {isBackendStale && (
+              <span
+                className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-sky-500 ring-2 ring-white/80"
+                aria-hidden="true"
+              />
+            )}
+          </button>
+        )}
         <button
           type="button"
           onClick={onOpenSettings}

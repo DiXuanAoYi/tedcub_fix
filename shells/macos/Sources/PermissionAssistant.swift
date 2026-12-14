@@ -126,12 +126,42 @@ enum MacOsAppInstaller {
 
 // MARK: - Native Draggable App Icon Tile (NSDraggingSource)
 
+private final class DynamicSurfaceView: NSView {
+    private let colorProvider: () -> NSColor
+    private let cornerRadius: CGFloat
+
+    init(cornerRadius: CGFloat = 12, colorProvider: @escaping () -> NSColor) {
+        self.cornerRadius = cornerRadius
+        self.colorProvider = colorProvider
+        super.init(frame: .zero)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        super.updateLayer()
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.cornerRadius = cornerRadius
+            layer?.backgroundColor = colorProvider().cgColor
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+}
+
 final class DraggableAppTileView: NSView, NSDraggingSource {
     private let iconView = NSImageView()
     private let nameField = NSTextField(labelWithString: "")
     private let hintField = NSTextField(labelWithString: "")
     private var mouseDownPoint: NSPoint?
     private var isDraggingNow = false
+    private var isPressed = false
     private var targetURL: URL
     var onDragCompleted: (() -> Void)?
 
@@ -139,10 +169,6 @@ final class DraggableAppTileView: NSView, NSDraggingSource {
         self.targetURL = targetURL
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 12
-        layer?.borderWidth = 1.25
-        layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.45).cgColor
-        layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
 
         refreshBundle(targetURL, hint: hint)
 
@@ -150,6 +176,7 @@ final class DraggableAppTileView: NSView, NSDraggingSource {
         iconView.unregisterDraggedTypes()
 
         nameField.font = .systemFont(ofSize: 12, weight: .semibold)
+        nameField.textColor = .labelColor
         nameField.alignment = .center
         nameField.lineBreakMode = .byTruncatingMiddle
 
@@ -188,6 +215,27 @@ final class DraggableAppTileView: NSView, NSDraggingSource {
         }
     }
 
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        super.updateLayer()
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.cornerRadius = 12
+            layer?.borderWidth = 1.25
+            layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.45).cgColor
+            layer?.backgroundColor = (
+                isPressed
+                    ? NSColor.controlAccentColor.withAlphaComponent(0.10)
+                    : NSColor.controlBackgroundColor
+            ).cgColor
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
     // Allows dragging in ONE single motion even while macOS System Settings is the foreground app!
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -198,11 +246,13 @@ final class DraggableAppTileView: NSView, NSDraggingSource {
     override func mouseDown(with event: NSEvent) {
         mouseDownPoint = convert(event.locationInWindow, from: nil)
         isDraggingNow = false
-        layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.08).cgColor
+        isPressed = true
+        needsDisplay = true
     }
 
     override func mouseUp(with event: NSEvent) {
-        layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+        isPressed = false
+        needsDisplay = true
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -227,7 +277,8 @@ final class DraggableAppTileView: NSView, NSDraggingSource {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             self.isDraggingNow = false
-            self.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+            self.isPressed = false
+            self.needsDisplay = true
             self.onDragCompleted?()
         }
     }
@@ -264,6 +315,7 @@ final class PermissionDragPanelController: NSObject, NSWindowDelegate {
             buildPanel()
         }
 
+        panel?.appearance = anchorWindow?.appearance ?? NSApp.appearance
         paneSegment.selectedSegment = (pane == .filesAndFolders) ? 1 : 0
         updateCopyAndStatus()
         positionBesideSystemSettings(anchorWindow: anchorWindow)
@@ -320,10 +372,9 @@ final class PermissionDragPanelController: NSObject, NSWindowDelegate {
         paneSegment.translatesAutoresizingMaskIntoConstraints = false
 
         // Hero drag container (LeanTake DragToGrantStrip style)
-        let heroBox = NSView()
-        heroBox.wantsLayer = true
-        heroBox.layer?.cornerRadius = 12
-        heroBox.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.045).cgColor
+        let heroBox = DynamicSurfaceView(cornerRadius: 12) {
+            NSColor.labelColor.withAlphaComponent(0.045)
+        }
         heroBox.translatesAutoresizingMaskIntoConstraints = false
 
         dragTile = DraggableAppTileView(targetURL: MacOsAppInstaller.preferredBundleURL, hint: "按住拖进列表 →")

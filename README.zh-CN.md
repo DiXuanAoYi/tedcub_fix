@@ -51,7 +51,9 @@
 | **SOP.md 原生内核 & 沉浸阅读体验** | 原生内嵌 **[SOP.md](https://github.com/hooosberg/SOP.md)**（`sop-md`），搭配全宽对称正文、Markdown 内嵌图片与窄栏高清视频预览、内置零隐私 `app-screenshot-studio` 截屏技能及本机 SQLite 存档与回收站恢复。 |
 
 <details>
-<summary><strong>近期重要版本演进（v0.1.1 – v0.1.28）</strong></summary>
+<summary><strong>近期重要版本演进（v0.1.1 – v0.1.29）</strong></summary>
+
+- **v0.1.29 — Chrome 扩展断连精准识别、三方式安装与全态常驻 GitHub 恢复入口、拖拽授权弹窗深浅自适应及开发态热检重载**：修复 `core-capabilities.ts` 在扩展被卸载或停用后受历史 `~/.agentlimb/paired-clients.json` 误判仍显示已连接的问题（暴露 `bridgeRunning` / `liveConnected`，`BUG-20261215-05`）；升级 **设置 → 能力与扩展**（`PluginsDialog.tsx`），未安装/断连时清晰提供「Chrome 应用商店 + GitHub/本地扩展文件夹 + AI 引导」三种方式，已连接或关闭开关时自动收起向导，并在浏览器操控、电脑桌面控制（`cua-driver`）与 iOS 模拟器卡片全态常驻轻量 **Chrome 应用商店 / GitHub** 恢复入口（`BUG-20261215-04`、`BUG-20261215-05`）；修复 `PermissionAssistant.swift`「拖拽授权助手」弹窗卡片在深浅色模式下的动态语义底色适配（`BUG-20261215-03`）；新增开发态 `Cmd + R` 过期后端热检与左轨开发刷新入口（`isDevMode` / `backendStale` + `POST /api/dev/reload-core`，`DEV-20261215-01`）。
 
 - **v0.1.28 — 开箱即用核心操控能力内置、7 菜单极简设置信息架构、macOS 算力红绿灯校准与 iOS 模拟器零空转分级回收**：内核原生整合 **电脑桌面操控（`cua-driver` Universal）** 与 **Chrome 浏览器操控（`AgentLimb`，支持真实配对文件与多端口 `/health` 探测，`BUG-20261215-01`）** 并拉齐外接 CLI 与直连模型 API 双通道，在 `main.swift` 补齐辅助功能与屏幕录制原生权限检测；将设置面板从 9 项收敛重构为 7 项极简结构（`SettingsWindow.tsx`、`SystemDashboardPanel.tsx`、`PluginsDialog.tsx`），统一本机与 AI 权限入口并去重折叠重叠外部 MCP；校准 macOS `load1m` 红绿灯阈值（`2.5×` / `4.5×`）、新增单人保底放行与 `xcodebuild`/`ffprobe` 只读豁免并根治 ACP 权限排队自锁竞态（`BUG-20261215-02`）；升级 iOS 模拟器插件 30s 截图缓存快路径、侧边栏折叠 30s/90s 分级停服归零、`/api/frame` `204` 防复活护栏，并联动上游发布 [antigravity-ios-simulator v1.1.0](https://github.com/hooosberg/antigravity-ios-simulator/releases/tag/v1.1.0)（无头被动模式与 `sim-gate` 无缝热移交）。
 

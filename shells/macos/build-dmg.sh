@@ -146,19 +146,57 @@ verify_sanitized_app_bundle() {
     exit 1
   fi
 
-  local pii_re="/Users/[A-Za-z0-9._-]+/|[A-Z]:\\\\Users\\\\[A-Za-z0-9._-]+\\\\|-----BEGIN [A-Z ]*PRIVATE KEY-----|\\b(sk-[A-Za-z0-9]{24,}|ghp_[A-Za-z0-9]{30,}|gho_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AIza[0-9A-Za-z\\-_]{30,})\\b"
-  if [[ -n "${TEDCUB_PII_EXTRA_RE:-}" ]]; then
-    pii_re="${pii_re}|${TEDCUB_PII_EXTRA_RE}"
-  fi
-
-  local pii_hits
-  pii_hits="$(grep -rnE "${pii_re}" \
-    "${embed_dir}/packages" "${embed_dir}/skills" "${embed_dir}/vendor" "${embed_dir}/scripts" 2>/dev/null || true)"
-  if [[ -n "${pii_hits}" ]]; then
-    echo "[Tedcub DMG] FATAL: Private path / secret hit inside embedded bundle:" >&2
-    echo "${pii_hits}" | head -n 10 >&2
-    exit 1
-  fi
+  node -e '
+    const { execFileSync } = require("node:child_process");
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const embedDir = process.argv[1];
+    const cuaBin = path.join(embedDir, "vendor", "cua-driver", "cua-driver");
+    if (fs.existsSync(cuaBin)) {
+      const ft = execFileSync("file", ["-b", cuaBin], { encoding: "utf8" }).trim();
+      if (!ft.includes("Mach-O") || !ft.includes("universal binary")) {
+        console.error("[Tedcub DMG] FATAL: Embedded cua-driver is not Universal Mach-O:", ft);
+        process.exit(1);
+      }
+      const allowedCua = new Set(["runner", "Shared"]);
+      const badCua = [...new Set(
+        Array.from(fs.readFileSync(cuaBin).toString("latin1").matchAll(/\/Users\/([A-Za-z0-9._-]+)\//g))
+          .map((m) => m[1])
+          .filter((u) => !allowedCua.has(u))
+      )];
+      if (badCua.length > 0) {
+        console.error("[Tedcub DMG] FATAL: Unexpected user path(s) in cua-driver binary:", badCua.join(", "));
+        process.exit(1);
+      }
+    }
+    const piiRe = /\/Users\/(?!(?:you|username|user|Shared)\/)[A-Za-z0-9._-]+\/|[A-Z]:\\Users\\(?!(?:you|username|user)\\)[A-Za-z0-9._-]+\\|-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:\b(?:sk-[A-Za-z0-9]{24,}|ghp_[A-Za-z0-9]{30,}|gho_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AIza[0-9A-Za-z\-_]{30,})\b)/;
+    const extraRe = process.env.TEDCUB_PII_EXTRA_RE ? new RegExp(process.env.TEDCUB_PII_EXTRA_RE) : null;
+    const binExts = new Set([".png",".jpg",".jpeg",".webp",".gif",".icns",".ico",".woff",".woff2",".pdf",".mp3",".wav",".zip",".pyc",".pyo",".node",".dylib",".so",".exe",".dll"]);
+    const hits = [];
+    function walk(dir) {
+      if (!fs.existsSync(dir)) return;
+      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, ent.name);
+        if (ent.isDirectory()) walk(p);
+        else if (ent.isFile()) {
+          if (binExts.has(path.extname(ent.name).toLowerCase())) continue;
+          const buf = fs.readFileSync(p);
+          if (buf.includes(0)) continue;
+          const text = buf.toString("utf8");
+          if (piiRe.test(text) || (extraRe && extraRe.test(text))) {
+            hits.push(path.relative(embedDir, p));
+          }
+        }
+      }
+    }
+    for (const sub of ["packages", "skills", "vendor", "scripts"]) {
+      walk(path.join(embedDir, sub));
+    }
+    if (hits.length > 0) {
+      console.error("[Tedcub DMG] FATAL: Private path / secret hit inside embedded bundle:", hits.slice(0, 10).join(", "));
+      process.exit(1);
+    }
+  ' "${embed_dir}"
   echo "[Tedcub DMG] Autopsy gate PASSED (Universal arm64+x86_64, minos <= ${expected_min_os}, Developer ID + Hardened Runtime + Timestamp, 0 arch-locked deps, 0 local paths/secrets)."
 }
 

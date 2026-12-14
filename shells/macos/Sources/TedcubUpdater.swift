@@ -480,6 +480,7 @@ final class TedcubUpdater {
     var onStateChanged: (([String: Any]) -> Void)?
     var activeDataDirProvider: (() -> String?)?
     var activeServerPidProvider: (() -> Int32?)?
+    var activeVersionMetaProvider: (() -> (version: String, build: Int)?)?
 
     private let lock = NSLock()
     private var status: String = "idle"
@@ -491,10 +492,16 @@ final class TedcubUpdater {
     private var periodicTimer: Timer?
 
     private var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.1"
+        if let live = activeVersionMetaProvider?(), !live.version.isEmpty {
+            return live.version
+        }
+        return Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.1"
     }
 
     private var currentBuild: Int {
+        if let live = activeVersionMetaProvider?(), live.build > 0 {
+            return live.build
+        }
         let raw = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
         return Int(raw.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 1
     }

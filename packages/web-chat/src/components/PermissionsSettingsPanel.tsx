@@ -344,7 +344,7 @@ export function PermissionsSettingsPanel({
             <p className="mt-0.5 text-[11.5px] text-slate-500">
               {isZh
                 ? "管理主管每日免审派单额度、新晋主管调度方式及当前主管列表。"
-                : "Configure daily auto-dispatch quotas and manage promoted managers."}
+                : "Configure daily auto-dispatch limits, defaults for new managers and hires, and active managers."}
             </p>
           </div>
           {showManagerGovernance ? (

@@ -54,6 +54,7 @@ import {
 } from "./components/SettingsWindow";
 import { Sidebar } from "./components/Sidebar";
 import { shellBridge, type AppUpdateState } from "./shell-bridge";
+import { triggerDevReload } from "./utils/dev-reload";
 import { SummaryBatonDialog } from "./components/SummaryBatonDialog";
 import type { LiveTaskPlanState } from "./components/TaskPlanTray";
 import {
@@ -487,6 +488,7 @@ export default function App() {
     initialWorkspace?.settings.subTabs ?? DEFAULT_SETTINGS_SUB_TABS,
   );
   const [appUpdateState, setAppUpdateState] = useState<AppUpdateState | null>(null);
+  const [devReloading, setDevReloading] = useState(false);
   const [showSearch, setShowSearch] = useState<boolean>(
     Boolean(initialWorkspace?.stage.kind === "room" && initialWorkspace.overlays.historySearch),
   );
@@ -2193,10 +2195,18 @@ export default function App() {
       const detail = (ev as CustomEvent<AppUpdateState>).detail;
       if (detail) setAppUpdateState(detail);
     };
+    const onWindowFocus = () => {
+      void api
+        .health()
+        .then((h) => setHealth(h))
+        .catch(() => {});
+    };
     window.addEventListener("tedcub:update-state", onUpdateState);
+    window.addEventListener("tedcub:window-focus", onWindowFocus);
     return () => {
       active = false;
       window.removeEventListener("tedcub:update-state", onUpdateState);
+      window.removeEventListener("tedcub:window-focus", onWindowFocus);
     };
   }, []);
 
@@ -6824,6 +6834,23 @@ export default function App() {
     latestUiActionsRef.current.openSettingsWindow("general");
   }, []);
 
+  const handleDevReloadStable = useCallback(() => {
+    if (devReloading) return;
+    setDevReloading(true);
+    void triggerDevReload()
+      .then((res) => {
+        if (!res.ok && res.error) {
+          toast.warning(res.error);
+        }
+      })
+      .catch((err) => {
+        toast.error((err as Error).message);
+      })
+      .finally(() => {
+        setDevReloading(false);
+      });
+  }, [devReloading]);
+
   const handleStartDraftStable = useCallback(() => {
     latestUiActionsRef.current.handleStartDraft();
   }, []);
@@ -7030,8 +7057,10 @@ export default function App() {
             scheduleIndicator={scheduleIndicator}
             health={health}
             appUpdateState={appUpdateState}
+            devReloading={devReloading}
             onSelectRail={handleSelectRailStable}
             onOpenScheduler={handleToggleSchedulerFromRailStable}
+            onDevReload={handleDevReloadStable}
             onOpenSettings={handleOpenGeneralSettingsStable}
           />
         </div>

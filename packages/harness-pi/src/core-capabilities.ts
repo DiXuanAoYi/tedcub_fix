@@ -40,6 +40,8 @@ export interface BrowserControlStatus {
   extensionReady: boolean;
   version: string | null;
   connected: boolean;
+  bridgeRunning?: boolean;
+  liveConnected?: boolean;
   pairedClients: number;
   ready: boolean;
   reason?: string;
@@ -650,7 +652,7 @@ export class CoreCapabilitiesManager {
     return pairedIds.size;
   }
 
-  async getStatus(probe = false): Promise<CoreCapabilitiesStatusSnapshot> {
+  async getStatus(probe = false, probePorts?: number[]): Promise<CoreCapabilitiesStatusSnapshot> {
     const extDesktop = detectExternalMcpConfigured("cua-driver", this.homeDir);
     const extBrowser = detectExternalMcpConfigured("agentlimb", this.homeDir);
     const cua = this.resolveBundledCuaDriver();
@@ -660,12 +662,18 @@ export class CoreCapabilitiesManager {
     const extensionReady = fs.existsSync(path.join(extensionDir, "manifest.json")) || Boolean(limb.extensionSourceDir);
 
     let liveConnected = false;
+    let bridgeRunning = false;
     if (probe && this.config.browserControlEnabled) {
-      const live = await probeAgentLimbLiveBridge();
+      const live = await probeAgentLimbLiveBridge(probePorts);
+      bridgeRunning = live.bridgeRunning;
       liveConnected = live.liveConnected;
     }
     const pairedClients = this.countAgentLimbPairedClients();
-    const browserConnected = this.config.browserControlEnabled && (liveConnected || pairedClients > 0);
+    // When a live bridge is actively listening during probe and reports 0 connected/authorized browsers,
+    // do not let stale paired-clients.json mask a removed/disabled browser extension.
+    const browserConnected =
+      this.config.browserControlEnabled &&
+      (liveConnected || ((!probe || !bridgeRunning) && pairedClients > 0));
 
     const desktopOwner: DesktopControlStatus["owner"] = extDesktop
       ? "external"
@@ -707,6 +715,8 @@ export class CoreCapabilitiesManager {
         extensionReady,
         version: limb.version,
         connected: browserConnected,
+        bridgeRunning,
+        liveConnected,
         pairedClients,
         ready: this.config.browserControlEnabled && browserOwner !== "none",
         reason:

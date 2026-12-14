@@ -69,8 +69,8 @@ function readAppVersionMeta(): {
   build: string;
   displayVersion: string;
 } {
-  let version = "0.1.28";
-  let build = "036";
+  let version = "0.1.29";
+  let build = "037";
   try {
     const raw = JSON.parse(fs.readFileSync(path.join(prototypeRoot, "package.json"), "utf8")) as {
       version?: string;
@@ -135,6 +135,24 @@ const serverStartedAtMs = Date.now();
 const serverBootCodeMtimeMs = computeBackendCodeMtimeMs(prototypeRoot);
 
 const appVersionMeta = readAppVersionMeta();
+const isDevPrototype =
+  !prototypeRoot.includes(".app/Contents/") &&
+  fs.existsSync(path.join(prototypeRoot, "packages", "server", "src", "index.ts"));
+let cachedBackendStaleProbe: { checkedAtMs: number; stale: boolean } | null = null;
+function isBackendCodeStale(): boolean {
+  if (!isDevPrototype) return false;
+  const now = Date.now();
+  if (cachedBackendStaleProbe && now - cachedBackendStaleProbe.checkedAtMs < 1500) {
+    return cachedBackendStaleProbe.stale;
+  }
+  const latestMeta = readAppVersionMeta();
+  const versionChanged =
+    latestMeta.version !== appVersionMeta.version || latestMeta.build !== appVersionMeta.build;
+  const codeChanged = computeBackendCodeMtimeMs(prototypeRoot) > serverBootCodeMtimeMs + 1500;
+  const stale = versionChanged || codeChanged;
+  cachedBackendStaleProbe = { checkedAtMs: now, stale };
+  return stale;
+}
 // Zero-path-leak handle for agents: `node "$TEDCUB_DETACH_SCRIPT" --log <file> -- <cmd>` launches long jobs
 // in their own session so they survive the agy daemon's process-group cleanup (macOS has no `setsid`).
 if (!process.env.TEDCUB_DETACH_SCRIPT) {
@@ -778,6 +796,8 @@ app.get("/api/health", async (c) => {
       prototypeRoot,
       dataDir: defaultDataDir,
       codeMtimeMs: serverBootCodeMtimeMs,
+      isDevMode: isDevPrototype,
+      backendStale: isBackendCodeStale(),
       activeTurnCount: activeTurnHub.listRunningRoomIds().length,
       sleepGuard: sleepGuard.getSnapshot(),
       trafficLight: resourceGate.getSnapshot(),
@@ -3426,6 +3446,51 @@ const runtimeHost = coreShellSupervised
     }
   : null;
 engine.setRuntimeHost(runtimeHost);
+
+// Dev-mode loopback endpoint: lets the web UI trigger a safe, prebuilt core hot-restart when idle.
+app.post("/api/dev/reload-core", async (c) => {
+  if (!isLoopbackRemoteAddress(getRemoteAddressFromContext(c))) {
+    return c.json({ ok: false, error: "Only desktop localhost can trigger dev core reload" }, 403);
+  }
+  if (!isDevPrototype) {
+    return c.json({ ok: false, error: "Dev core reload is only available in local source mode" }, 403);
+  }
+  if (!coreShellSupervised) {
+    return c.json(
+      { ok: false, error: "当前核心未由桌面壳托管启动，无法自动热重启，请手动重启本地服务" },
+      400,
+    );
+  }
+  const activeCount = activeTurnHub.listRunningRoomIds().length + engine.getActiveTurnCount();
+  if (activeCount > 0) {
+    return c.json(
+      {
+        ok: false,
+        busy: true,
+        activeTurnCount: activeCount,
+        error: "当前仍有对话正在执行，暂不中断核心；等待空闲后再试",
+      },
+      409,
+    );
+  }
+  if (coreRestartTimer) {
+    return c.json({ ok: true, restarting: true });
+  }
+  const build = await runServerPrebuild();
+  if (!build.ok) {
+    return c.json(
+      {
+        ok: false,
+        error: `后端预构建失败，已保持旧核心运行：\n${build.output.slice(-1200)}`,
+      },
+      500,
+    );
+  }
+  setTimeout(() => {
+    handleGracefulShutdown("dev_reload", CORE_RESTART_EXIT_CODE);
+  }, 120);
+  return c.json({ ok: true, restarting: true });
+});
 
 // Streamable HTTP MCP endpoint for local `agy acp` / external agents (Bearer-token gated, localhost only)
 app.post("/api/mcp", async (c) => {

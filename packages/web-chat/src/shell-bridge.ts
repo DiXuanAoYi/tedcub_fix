@@ -19,6 +19,9 @@ export interface OsShellInfo {
   framelessTitlebar?: boolean;
   appVersion: string;
   appBuild?: string;
+  shellVersion?: string;
+  shellBuild?: string;
+  isDevMode?: boolean;
   bundleId?: string;
   appPath?: string;
   isInApplications?: boolean;
@@ -105,6 +108,7 @@ export interface DesktopShellBridge {
   getUpdateState?(): Promise<AppUpdateState | null>;
   checkForUpdates?(): Promise<AppUpdateState | null>;
   installUpdate?(): Promise<AppUpdateState | null>;
+  reloadApp?(): Promise<boolean>;
   playNotificationSound?(payload: NativeSoundPlayPayload): Promise<boolean>;
 }
 
@@ -320,6 +324,21 @@ export const shellBridge: DesktopShellBridge = {
       }
     }
     return null;
+  },
+
+  async reloadApp(): Promise<boolean> {
+    if (window.TedcubNativeShell?.reloadApp) {
+      try {
+        return Boolean(await window.TedcubNativeShell.reloadApp());
+      } catch {
+        // Fall through
+      }
+    }
+    if (typeof window !== "undefined") {
+      window.location.reload();
+      return true;
+    }
+    return false;
   },
 
   async playNotificationSound(payload: NativeSoundPlayPayload): Promise<boolean> {

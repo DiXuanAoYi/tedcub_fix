@@ -234,8 +234,8 @@ export function MacOsPermissionsSection({ active = true }: { active?: boolean })
           await shellBridge.openPermissionAssistant("files_and_folders");
           setInlineNotice(
             isZh
-              ? "若此前拒绝过系统弹窗，请在刚打开的「文件和文件夹」设置中勾选 Tedcub。"
-              : "If previously denied, enable Tedcub under Privacy & Security → Files and Folders.",
+              ? "若此前拒绝过系统弹窗，请在刚打开的「文件和文件夹」设置中勾选或拖入 Tedcub。"
+              : "If previously denied, enable or drag Tedcub into Privacy & Security → Files and Folders.",
           );
         }
         return;

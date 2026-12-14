@@ -249,6 +249,14 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             }
             return self.findListeningPid(port: self.defaultPort)
         }
+        TedcubUpdater.shared.activeVersionMetaProvider = { [weak self] in
+            guard let self, let root = self.findPrototypeRoot() else { return nil }
+            let isEmbedded = Bundle.main.resourcePath.map { root.hasPrefix($0) } ?? false
+            guard !isEmbedded else { return nil }
+            let meta = self.readExpectedVersionMeta(expectedRoot: root)
+            let buildInt = Int(meta.build.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 1
+            return (version: meta.version, build: buildInt)
+        }
         TedcubUpdater.shared.scheduleStartupCheckIfDue()
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -737,20 +745,41 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     }
 
     @objc private func reloadWebView() {
+        if isEnsuringCore { return }
         if webView.url == nil || webView.url?.scheme == "about" {
             loadStartupSplash(subtitle: "正在连接本地核心服务…")
             ensureCoreAndLoad()
             return
         }
-        checkHealth { [weak self] alive in
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                if alive {
-                    self.webView.reload()
-                } else {
+        fetchCoreHealth { [weak self] health in
+            guard let self = self else { return }
+            guard let health = health else {
+                DispatchQueue.main.async {
                     self.loadStartupSplash(subtitle: "正在重新连接本地核心服务…")
                     self.ensureCoreAndLoad()
                 }
+                return
+            }
+            if let expectedRoot = self.findPrototypeRoot(),
+               self.findNodeBinary() != nil,
+               let staleReason = self.staleCoreReason(for: health, expectedRoot: expectedRoot) {
+                self.resolveActiveTurnCount(health: health) { activeCount in
+                    if activeCount == 0 {
+                        NSLog("[Tedcub] Reload detected stale core (%@); restarting core cleanly.", staleReason)
+                        DispatchQueue.main.async {
+                            self.ensureCoreAndLoad()
+                        }
+                    } else {
+                        NSLog("[Tedcub] Reload detected stale core (%@) with %d active turn(s); reloading UI only.", staleReason, activeCount)
+                        DispatchQueue.main.async {
+                            self.webView.reloadFromOrigin()
+                        }
+                    }
+                }
+                return
+            }
+            DispatchQueue.main.async {
+                self.webView.reloadFromOrigin()
             }
         }
     }
@@ -802,6 +831,7 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             getUpdateState: () => invoke('getUpdateState'),
             checkForUpdates: () => invoke('checkForUpdates'),
             installUpdate: () => invoke('installUpdate'),
+            reloadApp: () => invoke('reloadApp'),
             playNotificationSound: (payload) => invoke('playNotificationSound', payload || {}),
           };
         })();
@@ -1711,18 +1741,40 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         case "getShellInfo":
             let bundlePath = Bundle.main.bundlePath
             let existsInApps = FileManager.default.fileExists(atPath: MacOsAppInstaller.applicationsAppURL.path)
+            let shellVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.1"
+            let shellBuild = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "001"
+            let protoRoot = findPrototypeRoot()
+            let isEmbeddedProto = protoRoot.flatMap { root in
+                Bundle.main.resourcePath.map { root.hasPrefix($0) }
+            } ?? false
+            let isDevMode = protoRoot != nil && !isEmbeddedProto
+            let effectiveMeta: (version: String, build: String) = {
+                if let root = protoRoot, isDevMode {
+                    return readExpectedVersionMeta(expectedRoot: root)
+                }
+                return (shellVersion, shellBuild)
+            }()
             let info: [String: Any] = [
                 "platform": "macos",
                 "isNativeDesktop": true,
                 "framelessTitlebar": true,
-                "appVersion": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.1",
-                "appBuild": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "001",
+                "appVersion": effectiveMeta.version,
+                "appBuild": effectiveMeta.build,
+                "shellVersion": shellVersion,
+                "shellBuild": shellBuild,
+                "isDevMode": isDevMode,
                 "bundleId": Bundle.main.bundleIdentifier ?? "com.hooosberg.tedcub",
                 "appPath": bundlePath,
                 "isInApplications": bundlePath.hasPrefix("/Applications/"),
                 "installedInApplications": existsInApps,
             ]
             resolveBridge(id: id, ok: true, payload: info)
+
+        case "reloadApp":
+            DispatchQueue.main.async { [weak self] in
+                self?.reloadWebView()
+                self?.resolveBridge(id: id, ok: true, payload: true)
+            }
 
         case "startWindowDrag":
             DispatchQueue.main.async { [weak self] in

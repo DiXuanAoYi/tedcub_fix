@@ -18,10 +18,11 @@ import {
 import { api, type HealthInfo } from "../api";
 import { useAppPreferences } from "../preferences";
 import { shellBridge, type AppUpdateState, type OsShellInfo } from "../shell-bridge";
+import { triggerDevReload } from "../utils/dev-reload";
 import { TedcubLogo } from "./TedcubLogo";
 
-const APP_FALLBACK_VERSION = "0.1.28";
-const APP_FALLBACK_BUILD = "036";
+const APP_FALLBACK_VERSION = "0.1.29";
+const APP_FALLBACK_BUILD = "037";
 
 const CONTRIBUTORS = [
   {
@@ -95,6 +96,8 @@ export function AboutSettingsPanel({
   const isEn = language === "en";
   const [shellInfo, setShellInfo] = useState<OsShellInfo | null>(null);
   const [showNotices, setShowNotices] = useState(false);
+  const [devReloading, setDevReloading] = useState(false);
+  const [devReloadError, setDevReloadError] = useState<string | null>(null);
   const [localUpdateState, setLocalUpdateState] = useState<AppUpdateState | null>(
     externalUpdateState ?? null,
   );
@@ -144,13 +147,37 @@ export function AboutSettingsPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Always prefer live core version reported by /api/health so dev mode never displays an older .app wrapper version.
   const resolvedVersion =
-    shellInfo?.appVersion && shellInfo.appVersion !== "web"
-      ? shellInfo.appVersion
-      : health?.app?.version || APP_FALLBACK_VERSION;
+    health?.app?.version ||
+    (shellInfo?.appVersion && shellInfo.appVersion !== "web" ? shellInfo.appVersion : "") ||
+    APP_FALLBACK_VERSION;
   const resolvedBuild =
-    shellInfo?.appBuild || health?.app?.build || APP_FALLBACK_BUILD;
+    health?.app?.build || shellInfo?.appBuild || APP_FALLBACK_BUILD;
   const versionText = `v${resolvedVersion} (${resolvedBuild})`;
+  const isDevMode = Boolean(shellInfo?.isDevMode || health?.runtime?.isDevMode);
+  const shellMismatchLabel =
+    isDevMode && shellInfo?.shellVersion && shellInfo.shellVersion !== resolvedVersion
+      ? isEn
+        ? `Shell v${shellInfo.shellVersion}`
+        : `桌面壳 v${shellInfo.shellVersion}`
+      : null;
+
+  const handleDevReload = async () => {
+    if (devReloading) return;
+    setDevReloading(true);
+    setDevReloadError(null);
+    try {
+      const res = await triggerDevReload();
+      if (!res.ok && res.error) {
+        setDevReloadError(res.error);
+      }
+    } catch (err) {
+      setDevReloadError((err as Error).message);
+    } finally {
+      setDevReloading(false);
+    }
+  };
 
   const runtimeBadge = shellInfo?.isNativeDesktop
     ? shellInfo.platform === "windows"
@@ -277,6 +304,14 @@ export function AboutSettingsPanel({
                 <span className="rounded-full border border-slate-200/80 bg-white px-2 py-0.5 font-mono text-[11px] font-medium text-slate-600">
                   {versionText}
                 </span>
+                {isDevMode && (
+                  <span
+                    title={shellMismatchLabel || (isEn ? "Connected to local source tree" : "开发联调版：直连本地源码")}
+                    className="rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 font-mono text-[10.5px] font-medium text-sky-700"
+                  >
+                    {shellMismatchLabel ? `Dev · ${shellMismatchLabel}` : "Dev"}
+                  </span>
+                )}
               </div>
               <p className="mt-1 text-[12.5px] leading-snug text-slate-600">
                 {t("about.tagline")}
@@ -287,7 +322,35 @@ export function AboutSettingsPanel({
             </div>
           </div>
 
-          <div className="shrink-0">
+          <div className="flex shrink-0 flex-wrap items-center justify-center gap-2">
+            {isDevMode && (
+              <button
+                type="button"
+                disabled={devReloading}
+                onClick={() => void handleDevReload()}
+                title={
+                  isEn
+                    ? "Check backend changes, restart core when idle, and reload UI (Cmd+R)"
+                    : "热检后端更新（空闲时自动平滑重启）并重载界面（⌘R）"
+                }
+                className="inline-flex items-center gap-1.5 rounded-full border border-sky-200 bg-sky-50 px-3 py-1.5 text-[12px] font-medium text-sky-700 transition hover:bg-sky-100 disabled:opacity-60"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${devReloading ? "animate-spin" : ""}`} />
+                <span>
+                  {devReloading
+                    ? isEn
+                      ? "Reloading…"
+                      : "重载中…"
+                    : health?.runtime?.backendStale
+                      ? isEn
+                        ? "Reload Core & UI"
+                        : "刷新生效"
+                      : isEn
+                        ? "Dev Reload"
+                        : "点刷新"}
+                </span>
+              </button>
+            )}
             {isTransferring ? (
               <div className="flex items-center gap-1.5 rounded-full border border-slate-200/80 bg-white px-3 py-1.5 text-[12px] font-medium text-slate-700">
                 <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-500" />
@@ -349,6 +412,12 @@ export function AboutSettingsPanel({
             )}
           </div>
         </div>
+
+        {devReloadError && (
+          <p className="mt-2.5 text-center text-[11px] text-amber-700 sm:text-left">
+            {devReloadError}
+          </p>
+        )}
 
         {/* Expandable Update Progress / Release Notes / Error */}
         {isTransferring && (
@@ -440,6 +509,12 @@ export function AboutSettingsPanel({
             })}
           </div>
         </div>
+
+        {devReloadError && (
+          <p className="mt-2.5 text-center text-[11px] text-amber-700 sm:text-left">
+            {devReloadError}
+          </p>
+        )}
       </section>
 
       {/* Links & Third-Party Notices */}
@@ -556,6 +631,12 @@ export function AboutSettingsPanel({
             ))}
           </div>
         </div>
+
+        {devReloadError && (
+          <p className="mt-2.5 text-center text-[11px] text-amber-700 sm:text-left">
+            {devReloadError}
+          </p>
+        )}
       </section>
 
       {/* Copyright */}

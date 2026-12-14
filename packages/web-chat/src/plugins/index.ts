@@ -32,9 +32,9 @@ export const BUILTIN_UI_PLUGINS: UiPluginDescriptor[] = [
     layer: "ui-layer",
     category: "preview",
     description:
-      "Decoupled multi-agent squad plugin: drafts delegation plans, spawns group workspaces, and visualizes task flow and member memory in the right sidebar.",
+      "Drafts multi-partner delegation plans, spawns group workspaces, and visualizes live task flow and member memory in the right sidebar.",
     descriptionZh:
-      "零底层耦合的浅层分线协作插件（可随时关闭卸载）：支持主控角色一键拟定分线班子派单卡、自动拉群注入共享简报，并在右侧栏以单向像素拓扑图透视总主线、分线派单/回执与各角色记忆。",
+      "支持主控角色拟定分线派单方案、自动拉群协同，并在右侧栏实时查看任务进度与成员记忆。",
     defaultEnabled: true,
   },
   {
@@ -45,9 +45,9 @@ export const BUILTIN_UI_PLUGINS: UiPluginDescriptor[] = [
     layer: "ui-layer",
     category: "preview",
     description:
-      "Persistent local timer & cron plugin (once, interval, 5-field cron): created autonomously by AI via `tedcub_schedule`, with a minimal right-pane viewer for notifications, executions, and deletion.",
+      "Persistent local timers, intervals, and recurring schedules created by AI, with a quick viewer and manager in the right sidebar.",
     descriptionZh:
-      "跨重启持久化的轻量定时插件（单次定时、间隔循环、Cron）：由 AI 通过 `tedcub_schedule` 自动创建，右侧栏提供定时通知/定时执行的极简查看与删除。",
+      "支持单次定时、间隔提醒与周期任务（重启后不丢失），可在右侧栏随时查看、管理或删除定时任务。",
     defaultEnabled: true,
   },
   {
@@ -71,9 +71,9 @@ export const BUILTIN_UI_PLUGINS: UiPluginDescriptor[] = [
     layer: "ui-layer",
     category: "composer",
     description:
-      "Type @ in the composer to reference any partner and inject a lightweight summary of their past context.",
+      "Type @ in the composer to reference any partner and inject a lightweight summary of their context.",
     descriptionZh:
-      "在输入框键入 @ 唤起最近捏好的搭档列表，选中后在当前对话轻量接入该搭档的历史摘要上下文。",
+      "在输入框键入 @ 选择已有搭档，将对方的背景摘要轻量接入当前对话。",
     defaultEnabled: true,
   },
 ];
