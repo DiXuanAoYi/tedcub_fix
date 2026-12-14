@@ -20,8 +20,8 @@ import { useAppPreferences } from "../preferences";
 import { shellBridge, type AppUpdateState, type OsShellInfo } from "../shell-bridge";
 import { TedcubLogo } from "./TedcubLogo";
 
-const APP_FALLBACK_VERSION = "0.1.27";
-const APP_FALLBACK_BUILD = "035";
+const APP_FALLBACK_VERSION = "0.1.28";
+const APP_FALLBACK_BUILD = "036";
 
 const CONTRIBUTORS = [
   {

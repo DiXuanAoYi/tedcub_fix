@@ -46,7 +46,12 @@ import {
   type SuggestedArtifactItem,
 } from "./components/RightPaneHost";
 import { RoomAuthModal } from "./components/RoomAuthModal";
-import { SettingsWindow, type SettingsTabId } from "./components/SettingsWindow";
+import {
+  normalizeSettingsTab,
+  SettingsWindow,
+  type LegacySettingsTabId,
+  type SettingsTabId,
+} from "./components/SettingsWindow";
 import { Sidebar } from "./components/Sidebar";
 import { shellBridge, type AppUpdateState } from "./shell-bridge";
 import { SummaryBatonDialog } from "./components/SummaryBatonDialog";
@@ -58,7 +63,10 @@ import {
   type UiPluginId,
   type UiPluginStateMap,
 } from "./plugins";
-import { extractArtifactsFromMessage } from "./plugins/artifact-extractor";
+import {
+  extractArtifactsFromMessage,
+  extractRoomMediaSequence,
+} from "./plugins/artifact-extractor";
 import {
   CHAT_INFO_PLUGIN_ID,
   CHAT_INFO_TAB_ID,
@@ -348,6 +356,7 @@ export default function App() {
   const [draftMode, setDraftMode] = useState<boolean>(
     initialWorkspace?.stage.kind === "draft",
   );
+  const [pendingAiGuidePrompt, setPendingAiGuidePrompt] = useState<string | null>(null);
   const [activeRail, setActiveRail] = useState<RailSectionId>(
     initialWorkspace?.rail ?? "chats",
   );
@@ -357,6 +366,7 @@ export default function App() {
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState<boolean>(false);
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [messagesRoomId, setMessagesRoomId] = useState<string>("");
   const [oldestPrevSegId, setOldestPrevSegId] = useState<string | null>(null);
   const [hasMoreOlderMessages, setHasMoreOlderMessages] = useState<boolean>(false);
   const [olderCursor, setOlderCursor] = useState<{ beforeTs: number; beforeId: string | null } | null>(
@@ -923,6 +933,26 @@ export default function App() {
     setRightPaneOpen(true);
   }, []);
 
+  const handleReplaceArtifactTab = useCallback(
+    (tabId: string, filePath: string, label?: string) => {
+      const clean = filePath.trim();
+      if (!clean) return;
+      const nextTab = createArtifactTab(clean, label);
+      setRightPaneTabs((prev) => {
+        const alreadyOpen = prev.some((t) => t.id === nextTab.id);
+        if (alreadyOpen) return prev;
+        const idx = prev.findIndex((t) => t.id === tabId);
+        if (idx === -1) return [...prev, nextTab];
+        const next = prev.slice();
+        next[idx] = nextTab;
+        return next;
+      });
+      setActiveRightTabId(nextTab.id);
+      setRightPaneRecent((prev) => recordRightPaneRecent(prev, nextTab));
+    },
+    [],
+  );
+
   const handleCloseRightTab = useCallback(
     (tabId: string) => {
       const idx = rightPaneTabs.findIndex((t) => t.id === tabId);
@@ -1197,10 +1227,8 @@ export default function App() {
 
   const handleLoadSettingsTabData = useCallback(
     (tab: SettingsTabId) => {
-      if (tab === "sop" || tab === "trails") {
+      if (tab === "dashboard") {
         void refreshSopStatus();
-      }
-      if (tab === "diag" || tab === "sop") {
         api
           .listTraces()
           .then((r) => setTraces(r.traces))
@@ -1211,7 +1239,11 @@ export default function App() {
   );
 
   const openSettingsWindow = useCallback(
-    (tab: SettingsTabId = "general") => {
+    (requestedTab: LegacySettingsTabId = "general") => {
+      const { tab, dashboardSubTab } = normalizeSettingsTab(requestedTab);
+      if (dashboardSubTab) {
+        setSettingsSubTabs((prev) => ({ ...prev, dashboard: dashboardSubTab }));
+      }
       setSettingsTab(tab);
       setShowSettingsWindow(true);
       handleLoadSettingsTabData(tab);
@@ -1435,6 +1467,7 @@ export default function App() {
         const pendingNotices = !segmentId ? pendingRoomNoticesRef.current[roomId] || [] : [];
         const baseList =
           pendingNotices.length > 0 ? [...seg.messages, ...pendingNotices] : seg.messages;
+        setMessagesRoomId(roomId);
         setMessages((prev) => {
           // Preserve any in-flight optimistic user bubble if server segment doesn't contain it yet
           let nextList = baseList;
@@ -2127,10 +2160,10 @@ export default function App() {
   // Listen for native menu shortcut (Cmd+, / Ctrl+,) event to open unified Settings Window
   useEffect(() => {
     const onOpenSettings = (ev: Event) => {
-      const requestedTab = (ev as CustomEvent<{ tab?: SettingsTabId }>).detail?.tab;
+      const requestedTab = (ev as CustomEvent<{ tab?: LegacySettingsTabId }>).detail?.tab;
       openSettingsWindow(requestedTab || "general");
     };
-    const onOpenAuth = () => openSettingsWindow("diag");
+    const onOpenAuth = () => openSettingsWindow("permissions");
     const onKeyDown = (ev: KeyboardEvent) => {
       if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key === ",") {
         ev.preventDefault();
@@ -2385,6 +2418,7 @@ export default function App() {
 
     if (skipNextLoadRoomIdRef.current === activeRoomId) {
       skipNextLoadRoomIdRef.current = null;
+      setMessagesRoomId(activeRoomId);
       return;
     }
 
@@ -3054,6 +3088,7 @@ export default function App() {
     setDraftMode(true);
     setDraftAuthPreset(null);
     setActiveRoomId("");
+    setMessagesRoomId("");
     setMessages([]);
     setDraftNotices([]);
     setOldestPrevSegId(null);
@@ -3125,9 +3160,11 @@ export default function App() {
       optMsg && !hasOptAlready ? [...baseCachedMsgs, optMsg] : baseCachedMsgs;
 
     if (cachedSeg) {
+      setMessagesRoomId(roomId);
       setMessages(hydratedCachedMsgs);
       syncSegmentPaginationState(roomId, cachedSeg);
     } else {
+      setMessagesRoomId(roomId);
       setMessages(optMsg ? [optMsg] : []);
       setViewingSegmentRoomId(null);
       setOldestPrevSegId(null);
@@ -3575,6 +3612,7 @@ export default function App() {
     overrideText?: string,
     overrideAttachments?: ChatAttachment[],
     overrideRoom?: VirtualRoom,
+    options?: { forceNewDraft?: boolean },
   ) => {
     const text = (overrideText ?? inputText).trim();
     const outgoingAttachments =
@@ -3587,13 +3625,15 @@ export default function App() {
           : undefined;
     if (!text && !outgoingAttachments) return;
 
-    const targetRoomForTurn =
-      overrideRoom ??
-      selectedRoom ??
-      (activeTurnRoomIdRef.current
-        ? rooms.find((r) => r.id === activeTurnRoomIdRef.current) ?? null
-        : null);
-    const isDraftTurn = overrideRoom ? false : !targetRoomForTurn;
+    const forceNewDraft = Boolean(options?.forceNewDraft);
+    const targetRoomForTurn = forceNewDraft
+      ? null
+      : overrideRoom ??
+        selectedRoom ??
+        (activeTurnRoomIdRef.current
+          ? rooms.find((r) => r.id === activeTurnRoomIdRef.current) ?? null
+          : null);
+    const isDraftTurn = forceNewDraft ? true : overrideRoom ? false : !targetRoomForTurn;
     const sourceDraftKey = getComposerDraftKey(targetRoomForTurn?.id, isDraftTurn);
     const isGroup = Boolean(
       targetRoomForTurn &&
@@ -4708,6 +4748,13 @@ export default function App() {
       appendSystemNotice(`${promote ? "升职" : "降职"}失败：${(err as Error).message}`);
     }
   }, [health?.auth?.governance?.defaultManagerMode]);
+
+  useEffect(() => {
+    if (!pendingAiGuidePrompt || !draftMode || activeRoomId) return;
+    const prompt = pendingAiGuidePrompt;
+    setPendingAiGuidePrompt(null);
+    void handleSend(prompt, [], undefined, { forceNewDraft: true });
+  }, [pendingAiGuidePrompt, draftMode, activeRoomId]);
 
   useEffect(() => {
     registerManagerToggle((room) => {
@@ -6091,6 +6138,14 @@ export default function App() {
     return list;
   }, [messages, selectedRoom, rooms]);
 
+  const roomMediaItems = useMemo(
+    () =>
+      !draftMode && activeRoomId && messagesRoomId === activeRoomId
+        ? extractRoomMediaSequence(messages)
+        : [],
+    [messages, draftMode, activeRoomId, messagesRoomId],
+  );
+
   const rightPaneQuickPanels = useMemo<RightPaneQuickPanelItem[]>(() => {
     const items: RightPaneQuickPanelItem[] = [];
     const isEn = language === "en";
@@ -7193,7 +7248,7 @@ export default function App() {
                     onOpenModelSettings={() => openSettingsWindow("model")}
                     draftAuthPreset={draftAuthPreset}
                     onSelectAuthPreset={handleQuickSelectAuthPreset}
-                    onOpenAuthSettings={() => openSettingsWindow("general")}
+                    onOpenAuthSettings={() => openSettingsWindow("permissions")}
                     onToggleMobileSidebar={() => setMobileSidebarOpen(true)}
                     mobileAlertTone={mobileAlertTone}
                     notices={draftNotices}
@@ -7358,6 +7413,7 @@ export default function App() {
                     activeTabId={activeRightTabId}
                     recentItems={rightPaneRecent}
                     roomSuggestions={roomArtifactSuggestions}
+                    roomMediaItems={roomMediaItems}
                     quickPanels={rightPaneQuickPanels}
                     expanded={isRightExpanded}
                     hibernateHeavyContent={rightPaneBodyHibernated && !isPreviewOpen}
@@ -7367,6 +7423,7 @@ export default function App() {
                     onSelectTab={handleSelectRightTabStable}
                     onCloseTab={handleCloseRightTab}
                     onOpenArtifact={handleOpenArtifact}
+                    onReplaceArtifactTab={handleReplaceArtifactTab}
                     onOpenPluginTab={handleOpenRightPluginTabStable}
                     renderPluginTab={(tab) => {
                       if (tab.pluginId === CHAT_INFO_PLUGIN_ID) {
@@ -7526,6 +7583,18 @@ export default function App() {
         onTogglePlugin={handleToggleUiPlugin}
         onIosSimulatorStatusChange={handleIosSimulatorStatusChange}
         onOpenIosSimulatorTab={handleOpenIosSimulator}
+        onStartAiGuide={(prompt) => {
+          setShowSettingsWindow(false);
+          if (sending || reviewRunning) {
+            detachForegroundTurnToBackground();
+          }
+          setActiveRail("chats");
+          setDraftMode(true);
+          setActiveRoomId("");
+          setDraftNotices([]);
+          setDraftTextForKey("draft", "");
+          setPendingAiGuidePrompt(prompt);
+        }}
         onSaveLlmAndContext={async (payload) => {
           const { context, ...llmPayload } = payload;
           const res = await api.updateLlmConfig(llmPayload);

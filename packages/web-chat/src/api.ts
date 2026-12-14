@@ -802,6 +802,51 @@ export interface PluginOpenPaneEvent {
   ts: number;
 }
 
+export interface DesktopControlStatus {
+  id: "desktop-control";
+  enabled: boolean;
+  bundled: boolean;
+  externalConfigured: boolean;
+  owner: "tedcub" | "external" | "none";
+  binaryPath: string | null;
+  version: string | null;
+  platformSupported: boolean;
+  ready: boolean;
+  reason?: string;
+}
+
+export interface BrowserControlStatus {
+  id: "browser-control";
+  enabled: boolean;
+  bundled: boolean;
+  externalConfigured: boolean;
+  owner: "tedcub" | "external" | "none";
+  hostScriptPath: string | null;
+  extensionSourceDir: string | null;
+  extensionDir: string;
+  extensionReady: boolean;
+  version: string | null;
+  connected: boolean;
+  pairedClients: number;
+  ready: boolean;
+  reason?: string;
+}
+
+export interface CoreCapabilitiesStatusSnapshot {
+  checkedAt: string;
+  desktop: DesktopControlStatus;
+  browser: BrowserControlStatus;
+}
+
+export interface PrepareExtensionResult {
+  ok: boolean;
+  extensionDir: string;
+  version: string | null;
+  synced: boolean;
+  message: string;
+  status: CoreCapabilitiesStatusSnapshot;
+}
+
 export interface IosSimulatorPluginStatus {
   id: "ios-simulator";
   platformSupported: boolean;
@@ -2418,6 +2463,26 @@ export const api = {
       },
       signal,
     ),
+
+  getCoreCapabilitiesStatus: (probe = false) =>
+    jsonFetch<{ ok: boolean; status: CoreCapabilitiesStatusSnapshot }>(
+      `/api/capabilities/status${probe ? "?probe=1" : ""}`,
+    ),
+
+  toggleCoreCapability: (id: "desktop-control" | "browser-control", enabled: boolean) =>
+    jsonFetch<{ ok: boolean; status: CoreCapabilitiesStatusSnapshot; error?: string }>(
+      "/api/capabilities/toggle",
+      {
+        method: "POST",
+        body: JSON.stringify({ id, enabled }),
+      },
+    ),
+
+  prepareAgentLimbExtension: (reveal = false) =>
+    jsonFetch<PrepareExtensionResult>("/api/capabilities/agentlimb/prepare-extension", {
+      method: "POST",
+      body: JSON.stringify({ reveal }),
+    }),
 
   getIosSimulatorStatus: (probe = false) =>
     jsonFetch<{ ok: boolean; status: IosSimulatorPluginStatus }>(

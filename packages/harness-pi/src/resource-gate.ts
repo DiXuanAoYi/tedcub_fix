@@ -180,7 +180,19 @@ function hasExitSentinelInLog(logPath: string | undefined): boolean {
 const SHELL_READ_PREFIX_RE = /^(?:git|ls|cat|head|tail|wc|echo|printf|pwd|which|env|ps|curl|node\s+-v)\b/i;
 
 const HEAVY_EXEC_RE =
-  /(?:^|[\\/\s"'`])(ffmpeg|ffprobe|hyperframes|remotion|xcodebuild|swift\s+build|cargo\s+build|docker\s+build|cmake\s+--build|playwright)\b|build-dmg\.sh|build-app\.(?:sh|ps1)|render_part|render_(?:master|video|scene|demo|muse)|compose_demo_video|tts_timeline|build_s\d+|assemble_master|prepare_segmented_audio/i;
+  /(?:^|[\\/\s"'`])(ffmpeg|hyperframes|remotion|xcodebuild|swift\s+build|cargo\s+build|docker\s+build|cmake\s+--build|playwright)\b|build-dmg\.sh|build-app\.(?:sh|ps1)|render_part|render_(?:master|video|scene|demo|muse)|compose_demo_video|tts_timeline|build_s\d+|assemble_master|prepare_segmented_audio/i;
+
+const XCODEBUILD_READONLY_FLAG_RE =
+  /\s-(?:list|version|showsdks|showBuildSettings|showdestinations|help|usage)\b/i;
+
+const XCODEBUILD_HEAVY_ACTION_RE =
+  /(?:^|\s)(?:build|test|archive|analyze|clean|install|build-for-testing|test-without-building|-exportArchive|-create-xcframework)\b/i;
+
+function isReadOnlyXcodebuildSegment(segment: string): boolean {
+  if (!/(?:^|[\\/\s"'`])xcodebuild\b/i.test(segment)) return false;
+  if (XCODEBUILD_HEAVY_ACTION_RE.test(segment)) return false;
+  return XCODEBUILD_READONLY_FLAG_RE.test(segment);
+}
 
 const RECURSIVE_GREP_RE =
   /(?:^|[\\/\s"'`])(?:grep|egrep|fgrep)\b[^\n]*?(?:\s-[a-zA-Z]*[rR]|\s--recursive\b)/i;
@@ -233,6 +245,9 @@ export function classifyResourceIntent(
       }
       // `node ".../detach.mjs" -- <actual-heavy-command>` MUST inspect the full segment
       const checkTarget = /detach\.mjs/i.test(seg) ? seg : unquoted;
+      if (isReadOnlyXcodebuildSegment(checkTarget)) {
+        continue;
+      }
       const heavyMatch =
         checkTarget.match(HEAVY_EXEC_RE) ||
         seg.match(
@@ -400,13 +415,13 @@ export class ResourceTrafficLightGate {
     }
 
     const isPosixLoadAvailable = host.platform !== "win32" && host.load1m > 0;
-    const loadElevated = isPosixLoadAvailable && host.load1m >= host.cpuCores * 0.75;
-    const loadCritical = isPosixLoadAvailable && host.load1m >= host.cpuCores * 1.25;
-    const memCritical =
-      host.platform !== "darwin" &&
-      host.totalMemGB >= 4 &&
-      host.freeMemGB > 0 &&
-      host.freeMemGB / host.totalMemGB < 0.08;
+    // macOS (Darwin) loadavg counts uninterruptible Mach/I/O/CoreSimulator threads, not just CPU%,
+    // so routine desktop/simulator workloads easily sit at 1.2x–3.0x cores without CPU starvation.
+    const loadElevatedMultiplier = host.platform === "darwin" ? 2.5 : 0.75;
+    const loadCriticalMultiplier = host.platform === "darwin" ? 4.5 : 1.25;
+    const loadElevated = isPosixLoadAvailable && host.load1m >= host.cpuCores * loadElevatedMultiplier;
+    const loadCritical = isPosixLoadAvailable && host.load1m >= host.cpuCores * loadCriticalMultiplier;
+    const memCritical = this.isMemCritical(host);
 
     let light: TrafficLightState = "green";
     const reasons: string[] = [];
@@ -467,8 +482,24 @@ export class ResourceTrafficLightGate {
     return this.canGrant(kind, snap);
   }
 
+  private isMemCritical(host: HostResourceProfile): boolean {
+    return (
+      host.platform !== "darwin" &&
+      host.totalMemGB >= 4 &&
+      host.freeMemGB > 0 &&
+      host.freeMemGB / host.totalMemGB < 0.08
+    );
+  }
+
   private canGrant(kind: "heavy" | "scan", snap: TrafficLightSnapshot): boolean {
-    if (snap.light === "red") return false;
+    if (this.isMemCritical(snap.host)) return false;
+    if (snap.light === "red") {
+      // Single-worker guaranteed admission: high load1m alone must NEVER starve a lone worker
+      // when zero Tedcub heavy/scan slots are occupied (prevents macOS load1m tail-wave deadlocks).
+      const hasActiveWork = snap.heavyUsed > 0 || snap.scanUsed > 0;
+      if (hasActiveWork) return false;
+      return kind === "heavy" ? snap.heavyLimit > 0 : snap.scanLimit > 0;
+    }
     if (kind === "heavy") return snap.heavyUsed < snap.heavyLimit;
     return snap.scanUsed < snap.scanLimit;
   }

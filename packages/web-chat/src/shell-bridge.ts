@@ -2,6 +2,7 @@ export type OsPrivacyPane =
   | "full_disk_access"
   | "files_and_folders"
   | "accessibility"
+  | "screen_recording"
   | "automation";
 
 export interface OsPermissionCheckItem {

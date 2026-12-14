@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
-  ArrowRight,
   Check,
+  ChevronDown,
+  ChevronRight,
   Crown,
   Shield,
   ShieldAlert,
@@ -17,6 +18,7 @@ import type {
 } from "@chat-sop/harness-auth";
 import { api, type HealthInfo, type VirtualRoom } from "../api";
 import { useAppPreferences } from "../preferences";
+import { MacOsPermissionsSection } from "./MacOsPermissionsSection";
 import { PersonaAvatar } from "./PersonaAvatar";
 
 interface ManagerGovernanceItem {
@@ -84,15 +86,15 @@ const EMPLOYEE_PRESET_OPTIONS: Array<{
 ];
 
 export function PermissionsSettingsPanel({
+  active = true,
   health = null,
   onPolicyUpdated,
   onRoomUpdated,
-  onOpenDiagnostics,
 }: {
+  active?: boolean;
   health?: HealthInfo | null;
   onPolicyUpdated?: () => void;
   onRoomUpdated?: (room: VirtualRoom) => void;
-  onOpenDiagnostics?: () => void;
 }) {
   const { language } = useAppPreferences();
   const isZh = language === "zh-CN";
@@ -112,6 +114,7 @@ export function PermissionsSettingsPanel({
   const [managers, setManagers] = useState<ManagerGovernanceItem[]>([]);
   const [loadingManagers, setLoadingManagers] = useState(true);
   const [updatingRoomId, setUpdatingRoomId] = useState<string | null>(null);
+  const [showManagerGovernance, setShowManagerGovernance] = useState(false);
 
   const flashSaved = useCallback((msg: string) => {
     setSavedTip(msg);
@@ -132,6 +135,9 @@ export function PermissionsSettingsPanel({
       setBudgetDraft(String(nextGov.dispatchDailyBudget));
       if (Array.isArray(res.managers)) {
         setManagers(res.managers);
+        if (res.managers.length > 0) {
+          setShowManagerGovernance(true);
+        }
       }
     } catch {
       // Keep health fallback
@@ -174,6 +180,9 @@ export function PermissionsSettingsPanel({
       setBudgetDraft(String(nextGov.dispatchDailyBudget));
       if (Array.isArray(res.managers)) {
         setManagers(res.managers);
+        if (res.managers.length > 0) {
+          setShowManagerGovernance(true);
+        }
       }
       onPolicyUpdated?.();
       flashSaved(tip || (isZh ? "已保存" : "Saved"));
@@ -241,6 +250,11 @@ export function PermissionsSettingsPanel({
         </div>
       )}
 
+      {/* 0. Native macOS System Permissions (auto-hidden on Windows/Linux) */}
+      <MacOsPermissionsSection active={active} />
+
+      <div className="border-t border-slate-100" />
+
       {/* 1. Default New Chat Permission */}
       <section className="space-y-3">
         <div>
@@ -306,19 +320,42 @@ export function PermissionsSettingsPanel({
 
       <div className="border-t border-slate-100" />
 
-      {/* 2. Manager Governance & Daily Dispatch Budget */}
+      {/* 2. Manager Governance & Active Managers (collapsed by default when no managers assigned) */}
       <section className="space-y-4">
-        <div>
-          <h3 className="flex items-center gap-1.5 text-[13.5px] font-semibold text-slate-900">
-            <Crown className="h-4 w-4 text-rose-500" />
-            {isZh ? "主管治理与每日派单额度" : "Manager Governance & Dispatch Budget"}
-          </h3>
-          <p className="mt-1 text-[12px] leading-relaxed text-slate-500">
-            {isZh
-              ? "统一管理主管每日免审派单上限、新晋主管的默认调度方式，以及主管新建员工的初始权限。"
-              : "Control daily auto-dispatch quotas, default rank behavior for newly promoted managers, and permissions for manager-created employees."}
-          </p>
-        </div>
+        <button
+          type="button"
+          onClick={() => setShowManagerGovernance((v) => !v)}
+          className="flex w-full items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/50 px-3.5 py-2.5 text-left transition hover:bg-slate-50"
+        >
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 text-[13px] font-semibold text-slate-900">
+              <Crown className="h-4 w-4 text-rose-500" />
+              <span>{isZh ? "多搭档主管调度治理" : "Manager Dispatch Governance"}</span>
+              <span className="rounded-full bg-slate-200/70 px-2 py-0.5 text-[10.5px] font-medium text-slate-600">
+                {managers.length > 0
+                  ? isZh
+                    ? `${managers.length} 位主管`
+                    : `${managers.length} active`
+                  : isZh
+                    ? "未启用"
+                    : "None"}
+              </span>
+            </div>
+            <p className="mt-0.5 text-[11.5px] text-slate-500">
+              {isZh
+                ? "管理主管每日免审派单额度、新晋主管调度方式及当前主管列表。"
+                : "Configure daily auto-dispatch quotas and manage promoted managers."}
+            </p>
+          </div>
+          {showManagerGovernance ? (
+            <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
+          ) : (
+            <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
+          )}
+        </button>
+
+        {showManagerGovernance && (
+          <div className="space-y-4">
 
         {/* 2.1 Daily Dispatch Budget */}
         <div className="rounded-xl border border-slate-200/90 bg-slate-50/40 p-4 space-y-3">
@@ -462,12 +499,11 @@ export function PermissionsSettingsPanel({
             </p>
           </div>
         </div>
-      </section>
 
-      <div className="border-t border-slate-100" />
+        <div className="border-t border-slate-100" />
 
-      {/* 3. Active Managers Overview */}
-      <section className="space-y-3">
+        {/* 3. Active Managers Overview */}
+        <div className="space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div>
             <h3 className="flex items-center gap-1.5 text-[13.5px] font-semibold text-slate-900">
@@ -583,26 +619,10 @@ export function PermissionsSettingsPanel({
             })}
           </div>
         )}
-      </section>
-
-      {/* Subtle cross-link to macOS System Permissions */}
-      {onOpenDiagnostics && (
-        <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/70 bg-slate-50/50 px-3.5 py-2.5 text-[11.5px] text-slate-500">
-          <span>
-            {isZh
-              ? "本机系统级授权（文件夹、完全磁盘访问等）继续在「运行诊断与权限体检」中管理。"
-              : "OS-level permissions (Folders, Full Disk Access) remain in Diagnostics & System."}
-          </span>
-          <button
-            type="button"
-            onClick={onOpenDiagnostics}
-            className="inline-flex shrink-0 items-center gap-1 font-medium text-slate-700 hover:text-slate-900"
-          >
-            {isZh ? "前往查看" : "Open"}
-            <ArrowRight className="h-3.5 w-3.5" />
-          </button>
         </div>
-      )}
+          </div>
+        )}
+      </section>
     </div>
   );
 }

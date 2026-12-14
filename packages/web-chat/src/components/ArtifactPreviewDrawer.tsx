@@ -1,8 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   AppWindow,
   Check,
+  ChevronLeft,
+  ChevronRight,
   ExternalLink,
   FileQuestion,
   FolderOpen,
@@ -17,6 +19,12 @@ import {
   X,
 } from "lucide-react";
 import { api, type ArtifactMeta } from "../api";
+import {
+  classifyPreviewableMediaKind,
+  normalizeMediaMatchKey,
+  sliceRoomMediaWindow,
+  type RoomMediaItem,
+} from "../plugins/artifact-extractor";
 import { useAppPreferences } from "../preferences";
 import { shellBridge } from "../shell-bridge";
 import { getFileExt, isImageFilePath } from "../utils/file-link";
@@ -1114,10 +1122,14 @@ export function ArtifactTabContent({
   targetPath,
   expanded = false,
   onOpenArtifact,
+  roomMediaItems,
+  onNavigateMedia,
 }: {
   targetPath: string;
   expanded?: boolean;
   onOpenArtifact?: (path: string, label?: string) => void;
+  roomMediaItems?: RoomMediaItem[];
+  onNavigateMedia?: (path: string, label?: string) => void;
 }) {
   const { language } = useAppPreferences();
   const isEn = language === "en";
@@ -1128,6 +1140,22 @@ export function ArtifactTabContent({
   const [copiedPath, setCopiedPath] = useState(false);
   const [openingFolder, setOpeningFolder] = useState(false);
   const [revealError, setRevealError] = useState<string | null>(null);
+  const [invalidMediaKeys, setInvalidMediaKeys] = useState<Set<string>>(() => new Set());
+
+  useEffect(() => {
+    setInvalidMediaKeys(new Set());
+  }, [roomMediaItems]);
+
+  const markMediaInvalid = useCallback((rawPath: string) => {
+    const key = normalizeMediaMatchKey(rawPath);
+    if (!key) return;
+    setInvalidMediaKeys((prev) => {
+      if (prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  }, []);
 
   const trimmedTarget = targetPath.trim();
   const isDataImageTarget = /^data:image\//i.test(trimmedTarget);
@@ -1272,6 +1300,140 @@ export function ArtifactTabContent({
     setFailed(true);
   }, []);
 
+  const validRoomMediaItems = useMemo(() => {
+    if (!roomMediaItems || roomMediaItems.length === 0) return [];
+    if (invalidMediaKeys.size === 0) return roomMediaItems;
+    return roomMediaItems.filter((item) => !invalidMediaKeys.has(normalizeMediaMatchKey(item.path)));
+  }, [roomMediaItems, invalidMediaKeys]);
+
+  const mediaWindow = useMemo(() => {
+    if (validRoomMediaItems.length < 2 || !onNavigateMedia) {
+      return { items: [] as RoomMediaItem[], currentIndex: -1 };
+    }
+    const byTarget = sliceRoomMediaWindow(validRoomMediaItems, targetPath, 16);
+    if (byTarget.currentIndex >= 0) return byTarget;
+    if (displayPath && displayPath !== targetPath) {
+      return sliceRoomMediaWindow(validRoomMediaItems, displayPath, 16);
+    }
+    return byTarget;
+  }, [validRoomMediaItems, onNavigateMedia, targetPath, displayPath]);
+
+  const isMediaPreview = Boolean(
+    (artifact &&
+      (artifact.previewKind === "image" ||
+        artifact.previewKind === "svg" ||
+        artifact.previewKind === "video")) ||
+      classifyPreviewableMediaKind(targetPath) !== null,
+  );
+  const canNavigateMedia = Boolean(
+    onNavigateMedia &&
+      isMediaPreview &&
+      mediaWindow.items.length > 1 &&
+      mediaWindow.currentIndex >= 0,
+  );
+  const prevMedia =
+    canNavigateMedia && mediaWindow.currentIndex > 0
+      ? mediaWindow.items[mediaWindow.currentIndex - 1]
+      : null;
+  const nextMedia =
+    canNavigateMedia && mediaWindow.currentIndex < mediaWindow.items.length - 1
+      ? mediaWindow.items[mediaWindow.currentIndex + 1]
+      : null;
+
+  const handleStepMedia = useCallback(
+    (item: RoomMediaItem | null) => {
+      if (!item || !onNavigateMedia) return;
+      onNavigateMedia(item.path, item.label);
+    },
+    [onNavigateMedia],
+  );
+
+  // Keyboard navigation (ArrowLeft / ArrowRight) for image previews when not typing in an input
+  useEffect(() => {
+    if (!canNavigateMedia || artifact?.previewKind === "video") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (
+        activeEl &&
+        (activeEl.tagName === "INPUT" ||
+          activeEl.tagName === "TEXTAREA" ||
+          activeEl.tagName === "SELECT" ||
+          activeEl.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === "ArrowLeft" && prevMedia) {
+        e.preventDefault();
+        handleStepMedia(prevMedia);
+      } else if (e.key === "ArrowRight" && nextMedia) {
+        e.preventDefault();
+        handleStepMedia(nextMedia);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [canNavigateMedia, artifact?.previewKind, prevMedia, nextMedia, handleStepMedia]);
+
+  // Silently verify adjacent prev/next items exist and are real image/video media (auto-prunes dead links);
+  // only warm up the single next image for instant flip (never preload video streams).
+  useEffect(() => {
+    if (!canNavigateMedia) return;
+    const candidates = [prevMedia, nextMedia].filter(
+      (item): item is RoomMediaItem => Boolean(item),
+    );
+    if (candidates.length === 0) return;
+    let cancelled = false;
+    const canWarmImage =
+      artifact?.previewKind === "image" || artifact?.previewKind === "svg";
+
+    for (const item of candidates) {
+      const p = item.path.trim();
+      if (/^(data:image\/|https?:\/\/)/i.test(p)) {
+        if (item === nextMedia && item.kind === "image" && canWarmImage) {
+          const img = new Image();
+          img.src = p;
+        }
+        continue;
+      }
+      void api
+        .getArtifactMeta(p)
+        .then((res) => {
+          if (cancelled) return;
+          const a = res.artifact;
+          const isValid = Boolean(
+            a &&
+              !a.isDirectory &&
+              !a.isPackage &&
+              (a.previewKind === "image" || a.previewKind === "svg" || a.previewKind === "video"),
+          );
+          if (!isValid) {
+            markMediaInvalid(p);
+            return;
+          }
+          if (
+            item === nextMedia &&
+            canWarmImage &&
+            (a.previewKind === "image" || a.previewKind === "svg") &&
+            a.rawUrl
+          ) {
+            const img = new Image();
+            img.src = a.rawUrl;
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            markMediaInvalid(p);
+          }
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [canNavigateMedia, prevMedia, nextMedia, artifact?.previewKind, markMediaInvalid]);
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-white">
       {/* Ultra-Minimal Top Toolbar: Left = Click Path to Copy, Right = Open Folder */}
@@ -1293,33 +1455,79 @@ export function ArtifactTabContent({
           )}
         </button>
 
-        {isRemoteHttpImageTarget ? (
-          <a
-            href={displayPath}
-            target="_blank"
-            rel="noopener noreferrer"
-            title={isEn ? "Open image in browser" : "在浏览器中打开原图"}
-            aria-label={isEn ? "Open image in browser" : "在浏览器中打开原图"}
-            className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-200/70 hover:text-slate-900"
-          >
-            <ExternalLink className="h-3.5 w-3.5" />
-          </a>
-        ) : !isDataImageTarget ? (
-          <button
-            type="button"
-            disabled={openingFolder}
-            onClick={() => void handleOpenFolder()}
-            title={isEn ? "Show in Finder" : "打开所在文件夹"}
-            aria-label={isEn ? "Show in Finder" : "打开所在文件夹"}
-            className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-200/70 hover:text-slate-900 disabled:cursor-wait disabled:opacity-60"
-          >
-            {openingFolder ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <FolderOpen className="h-3.5 w-3.5" />
-            )}
-          </button>
-        ) : null}
+        <div className="flex shrink-0 items-center gap-1">
+          {canNavigateMedia && (
+            <div className="mr-0.5 flex items-center gap-0.5 rounded-md border border-slate-200/80 bg-white/80 px-1 py-0.5">
+              <button
+                type="button"
+                disabled={!prevMedia}
+                onClick={() => handleStepMedia(prevMedia)}
+                title={
+                  prevMedia
+                    ? isEn
+                      ? `Previous: ${prevMedia.label}`
+                      : `上一个：${prevMedia.label}`
+                    : isEn
+                      ? "First item"
+                      : "已是第一个"
+                }
+                aria-label={isEn ? "Previous media" : "上一个素材"}
+                className="flex h-5 w-5 cursor-pointer items-center justify-center rounded text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+              <span className="select-none px-1 font-mono text-[10.5px] font-medium tabular-nums text-slate-500">
+                {mediaWindow.currentIndex + 1}/{mediaWindow.items.length}
+              </span>
+              <button
+                type="button"
+                disabled={!nextMedia}
+                onClick={() => handleStepMedia(nextMedia)}
+                title={
+                  nextMedia
+                    ? isEn
+                      ? `Next: ${nextMedia.label}`
+                      : `下一个：${nextMedia.label}`
+                    : isEn
+                      ? "Last item"
+                      : "已是最后一个"
+                }
+                aria-label={isEn ? "Next media" : "下一个素材"}
+                className="flex h-5 w-5 cursor-pointer items-center justify-center rounded text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
+          {isRemoteHttpImageTarget ? (
+            <a
+              href={displayPath}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={isEn ? "Open image in browser" : "在浏览器中打开原图"}
+              aria-label={isEn ? "Open image in browser" : "在浏览器中打开原图"}
+              className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-200/70 hover:text-slate-900"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+          ) : !isDataImageTarget ? (
+            <button
+              type="button"
+              disabled={openingFolder}
+              onClick={() => void handleOpenFolder()}
+              title={isEn ? "Show in Finder" : "打开所在文件夹"}
+              aria-label={isEn ? "Show in Finder" : "打开所在文件夹"}
+              className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-200/70 hover:text-slate-900 disabled:cursor-wait disabled:opacity-60"
+            >
+              {openingFolder ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <FolderOpen className="h-3.5 w-3.5" />
+              )}
+            </button>
+          ) : null}
+        </div>
       </div>
       {revealError && !failed && (
         <div className="shrink-0 border-b border-rose-100 bg-rose-50/80 px-3 py-1.5 text-[11px] text-rose-600">
@@ -1328,16 +1536,17 @@ export function ArtifactTabContent({
       )}
 
       {/* Main Read-Only Preview Surface */}
-      <div
-        className={`min-h-0 flex-1 bg-[#fafbfc] ${
-          !loading &&
-          !failed &&
-          artifact &&
-          ["image", "svg", "pdf", "spreadsheet", "html"].includes(artifact.previewKind)
-            ? "flex flex-col overflow-hidden"
-            : "overflow-y-auto overflow-x-hidden"
-        }`}
-      >
+      <div className="group/media relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div
+          className={`min-h-0 flex-1 bg-[#fafbfc] ${
+            !loading &&
+            !failed &&
+            artifact &&
+            ["image", "svg", "pdf", "spreadsheet", "html"].includes(artifact.previewKind)
+              ? "flex flex-col overflow-hidden"
+              : "overflow-y-auto overflow-x-hidden"
+          }`}
+        >
         {loading ? (
           <div className="flex h-full items-center justify-center text-xs text-slate-400">
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -1451,6 +1660,31 @@ export function ArtifactTabContent({
             revealError={revealError}
             onOpenFolder={() => void handleOpenFolder()}
           />
+        )}
+        </div>
+
+        {/* Floating Side Prev / Next Media Arrows */}
+        {canNavigateMedia && prevMedia && (
+          <button
+            type="button"
+            onClick={() => handleStepMedia(prevMedia)}
+            title={isEn ? `Previous: ${prevMedia.label}` : `上一个：${prevMedia.label}`}
+            aria-label={isEn ? "Previous media" : "上一个素材"}
+            className="absolute left-3 top-1/2 z-20 flex h-9 w-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-slate-200/80 bg-white/85 text-slate-700 opacity-50 shadow-sm backdrop-blur-sm transition hover:bg-white hover:text-slate-950 hover:opacity-100 active:scale-95 group-hover/media:opacity-90"
+          >
+            <ChevronLeft className="h-5 w-5" />
+          </button>
+        )}
+        {canNavigateMedia && nextMedia && (
+          <button
+            type="button"
+            onClick={() => handleStepMedia(nextMedia)}
+            title={isEn ? `Next: ${nextMedia.label}` : `下一个：${nextMedia.label}`}
+            aria-label={isEn ? "Next media" : "下一个素材"}
+            className="absolute right-3 top-1/2 z-20 flex h-9 w-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-slate-200/80 bg-white/85 text-slate-700 opacity-50 shadow-sm backdrop-blur-sm transition hover:bg-white hover:text-slate-950 hover:opacity-100 active:scale-95 group-hover/media:opacity-90"
+          >
+            <ChevronRight className="h-5 w-5" />
+          </button>
         )}
       </div>
     </div>

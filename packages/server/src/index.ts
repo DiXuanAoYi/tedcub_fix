@@ -27,6 +27,7 @@ import {
 } from "@chat-sop/harness-auth";
 import {
   ChatSopEngine,
+  CoreCapabilitiesManager,
   countDispatchesToday,
   detectInstalledExternalClis,
   disposeIdleAgyAcpDaemons,
@@ -38,6 +39,7 @@ import {
   processGuard,
   resourceGate,
   stopAllManagedServicesSync,
+  type CoreCapabilityId,
   type EngineMode,
 } from "@chat-sop/harness-pi";
 import { isExternalCliMode, type ProviderModuleConfig } from "@chat-sop/provider-plugins";
@@ -67,8 +69,8 @@ function readAppVersionMeta(): {
   build: string;
   displayVersion: string;
 } {
-  let version = "0.1.27";
-  let build = "035";
+  let version = "0.1.28";
+  let build = "036";
   try {
     const raw = JSON.parse(fs.readFileSync(path.join(prototypeRoot, "package.json"), "utf8")) as {
       version?: string;
@@ -371,6 +373,8 @@ kernel.onScheduledTasksChanged(() => {
 });
 const iosSimulatorPlugin = new IosSimulatorPluginManager({ dataDir: defaultDataDir });
 engine.setIosSimulatorPlugin(iosSimulatorPlugin);
+const coreCapabilities = new CoreCapabilitiesManager({ dataDir: defaultDataDir });
+engine.setCoreCapabilities(coreCapabilities);
 const mcpAuthToken = crypto.randomBytes(20).toString("hex");
 app.use(
   "/api/*",
@@ -426,6 +430,7 @@ app.use("/api/*", async (c, next) => {
     reqPath !== "/api/runtime/trim-idle" &&
     reqPath !== "/api/runtime/system-wake" &&
     reqPath !== "/api/plugins/ios-simulator/tab-closed" &&
+    reqPath !== "/api/plugins/ios-simulator/sleep" &&
     reqPath !== "/api/mcp";
   const isRemoteRoomRead =
     !isLoopback &&
@@ -1446,6 +1451,7 @@ function classifyPreviewKind(
 
 app.get("/api/pi/capabilities", async (c) => {
   const iosStatus = await iosSimulatorPlugin.getStatus().catch(() => null);
+  const coreCapabilitiesStatus = await coreCapabilities.getStatus(false).catch(() => null);
   const providerPlugins = engine.listProviderPlugins().map((p) => ({
     id: p.id,
     name: p.name,
@@ -1467,6 +1473,7 @@ app.get("/api/pi/capabilities", async (c) => {
     sopHubDir: kernel.getConfig().sopHubDir || undefined,
     localMcpUrl: engine.getLocalMcpEndpoint()?.url,
     iosSimulatorEnabled: Boolean(iosStatus?.installed && iosStatus?.enabled),
+    coreCapabilitiesStatus,
     contextPlugins: engine.listContextPlugins(),
     providerPlugins,
   });
@@ -3438,6 +3445,7 @@ app.post("/api/mcp", async (c) => {
     defaultRoomId,
     defaultPersonaId,
     iosSimulatorPlugin,
+    coreCapabilities,
     workspaceHost,
     runtimeHost,
   });
@@ -3445,6 +3453,42 @@ app.post("/api/mcp", async (c) => {
     return c.body(null, 202);
   }
   return c.json(res.body, res.status as 200);
+});
+
+// ==================== Built-in Core Capabilities (Desktop & Chrome Control) ====================
+
+app.get("/api/capabilities/status", async (c) => {
+  const probe = c.req.query("probe") === "1";
+  const status = await coreCapabilities.getStatus(probe);
+  return c.json({ ok: true, status });
+});
+
+app.post("/api/capabilities/toggle", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as {
+    id?: string;
+    enabled?: boolean;
+  };
+  const id = body.id;
+  if ((id !== "desktop-control" && id !== "browser-control") || typeof body.enabled !== "boolean") {
+    return c.json({ ok: false, error: "Invalid capability id or enabled flag" }, 400);
+  }
+  coreCapabilities.setEnabled(id as CoreCapabilityId, body.enabled);
+  const status = await coreCapabilities.getStatus(true);
+  return c.json({ ok: true, status });
+});
+
+app.post("/api/capabilities/agentlimb/prepare-extension", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { reveal?: boolean };
+  const result = coreCapabilities.prepareAgentLimbExtension();
+  if (result.ok && body.reveal) {
+    if (process.platform === "darwin") {
+      execFile("open", ["-R", result.extensionDir], () => {});
+    } else if (process.platform === "win32") {
+      execFile("explorer.exe", [result.extensionDir], () => {});
+    }
+  }
+  const status = await coreCapabilities.getStatus(true);
+  return c.json({ ...result, status });
 });
 
 // ==================== External On-Demand Plugin: iOS Simulator ====================
@@ -3502,6 +3546,7 @@ app.post("/api/plugins/ios-simulator/uninstall", async (c) => {
 app.post("/api/plugins/ios-simulator/start", async (c) => {
   try {
     const info = await iosSimulatorPlugin.ensureRunning();
+    iosSimulatorPlugin.markViewerVisible(true);
     const status = await iosSimulatorPlugin.getStatus();
     return c.json({ ok: true, ...info, status });
   } catch (err) {
@@ -3527,10 +3572,27 @@ app.get("/api/plugins/ios-simulator/proxy", (c) => {
 
 app.all("/api/plugins/ios-simulator/proxy/*", async (c) => {
   try {
-    const { port: simPort } = await iosSimulatorPlugin.ensureRunning();
     const prefix = "/api/plugins/ios-simulator/proxy";
     const reqUrl = new URL(c.req.url);
     const subPath = reqUrl.pathname.slice(prefix.length) || "/";
+    // Guard: while viewer is hidden, never serve frames or resurrect a reaped sidecar from stray polls.
+    if (!iosSimulatorPlugin.isViewerVisible()) {
+      if (subPath === "/api/frame") {
+        return c.body(null, 204);
+      }
+      if (!iosSimulatorPlugin.isRunning()) {
+        if (subPath === "/api/status" || subPath === "/api/health") {
+          return c.json({ ok: true, sleeping: true, booted: false, devices: [] });
+        }
+        if (subPath !== "/" && !subPath.startsWith("/assets/")) {
+          return c.json({ ok: false, sleeping: true, error: "Simulator viewer is hidden" }, 503);
+        }
+      }
+      if (subPath === "/api/status" && !reqUrl.searchParams.has("passive")) {
+        reqUrl.searchParams.set("passive", "1");
+      }
+    }
+    const { port: simPort } = await iosSimulatorPlugin.ensureRunning();
     const upstreamUrl = `http://127.0.0.1:${simPort}${subPath}${reqUrl.search}`;
     const method = c.req.method.toUpperCase();
     const hasBody = method !== "GET" && method !== "HEAD";
@@ -4433,6 +4495,7 @@ function handleGracefulShutdown(signal: string, exitCode = 0): void {
   lanListenerManager.dispose();
   sleepGuard.dispose();
   iosSimulatorPlugin.disposeSync();
+  coreCapabilities.dispose();
   const stoppedServices = stopAllManagedServicesSync();
   if (stoppedServices.length > 0) {
     console.log(`[ServiceLifecycle] shutdown (${signal}) stopped managed services=[${stoppedServices.join(",")}]`);

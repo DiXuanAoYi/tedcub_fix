@@ -1,3 +1,4 @@
+import ApplicationServices
 import Cocoa
 import WebKit
 
@@ -1886,6 +1887,7 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
                 "full_disk_access": "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
                 "files_and_folders": "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders",
                 "accessibility": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+                "screen_recording": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
                 "automation": "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation",
             ]
             let target = urlMap[pane] ?? urlMap["full_disk_access"]!
@@ -2048,19 +2050,14 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         }
 
         let hasFda = hasFullDiskAccess()
+        let hasAccessibility = AXIsProcessTrusted()
+        let hasScreenRecording = CGPreflightScreenCaptureAccess()
 
         let docsOk = probeDir("Documents")
         let desktopOk = probeDir("Desktop")
         let downloadsOk = probeDir("Downloads")
 
         return [
-            [
-                "id": "full_disk_access",
-                "label": "完全磁盘访问权限 (Full Disk Access)",
-                "status": hasFda ? "granted" : "denied",
-                "detail": hasFda ? "已授予，可无障碍访问已授权目录与本地文件" : "尚未授予；如需访问受保护目录或跨目录检索，建议在系统设置中勾选 Tedcub",
-                "privacyPane": "full_disk_access",
-            ],
             [
                 "id": "documents",
                 "label": "文稿目录 (~/Documents)",
@@ -2081,6 +2078,27 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
                 "status": downloadsOk ? "granted" : "denied",
                 "detail": downloadsOk ? "可读取下载目录" : "受 macOS 隐私保护，需在「文件和文件夹」中授权",
                 "privacyPane": "files_and_folders",
+            ],
+            [
+                "id": "full_disk_access",
+                "label": "完全磁盘访问权限 (Full Disk Access)",
+                "status": hasFda ? "granted" : "denied",
+                "detail": hasFda ? "已授予，可无障碍访问已授权目录与本地文件" : "如需跨目录检索或访问受保护路径，建议在系统设置中勾选 Tedcub",
+                "privacyPane": "full_disk_access",
+            ],
+            [
+                "id": "accessibility",
+                "label": "辅助功能 (Accessibility)",
+                "status": hasAccessibility ? "granted" : "denied",
+                "detail": hasAccessibility ? "已授予，AI 可执行窗口读取与鼠键控制" : "开启 AI 操控本机桌面应用时需要此权限",
+                "privacyPane": "accessibility",
+            ],
+            [
+                "id": "screen_recording",
+                "label": "屏幕录制 (Screen Recording)",
+                "status": hasScreenRecording ? "granted" : "denied",
+                "detail": hasScreenRecording ? "已授予，AI 可查看屏幕画面并定位界面元素" : "开启 AI 识别屏幕与桌面截图时需要此权限（首次开启需重开应用）",
+                "privacyPane": "screen_recording",
             ],
         ]
     }

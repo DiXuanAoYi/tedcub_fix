@@ -295,17 +295,43 @@ function checkEmbeddedNodeModulesAndSanitization(embedDir) {
     fail("Embedded Zero-PII files", `Forbidden runtime/secret files found: ${badFiles.slice(0, 10).join(", ")}`);
   }
 
+  // Check vendored Mach-O binaries (e.g. cua-driver) are also Universal (arm64 + x86_64)
+  const cuaDriverBin = path.join(embedDir, "vendor", "cua-driver", "cua-driver");
+  if (fs.existsSync(cuaDriverBin)) {
+    const cuaFt = runCmd("file", ["-b", cuaDriverBin]).stdout.trim();
+    if (!cuaFt.includes("Mach-O") || !cuaFt.includes("universal binary")) {
+      fail("Embedded cua-driver arch purity", `Expected Universal Mach-O binary, got: ${cuaFt}`);
+    }
+    const cuaBuf = fs.readFileSync(cuaDriverBin).toString("latin1");
+    const allowedCuaUsers = new Set(["runner", "Shared"]);
+    const badCuaPaths = [
+      ...new Set(
+        Array.from(cuaBuf.matchAll(/\/Users\/([A-Za-z0-9._-]+)\//g))
+          .map((m) => m[1])
+          .filter((u) => !allowedCuaUsers.has(u)),
+      ),
+    ];
+    if (badCuaPaths.length > 0) {
+      fail("Embedded cua-driver Zero-PII", `Unexpected local user path(s) in binary: ${badCuaPaths.join(", ")}`);
+    }
+  }
+
   // Check zero local user paths or secrets inside embedded code/skills/vendor/scripts
   const piiRe =
-    /\/Users\/[A-Za-z0-9._-]+\/|[A-Z]:\\Users\\[A-Za-z0-9._-]+\\|-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:\b(?:sk-[A-Za-z0-9]{24,}|ghp_[A-Za-z0-9]{30,}|gho_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AIza[0-9A-Za-z\-_]{30,})\b)/;
+    /\/Users\/(?!(?:you|username|user|Shared)\/)[A-Za-z0-9._-]+\/|[A-Z]:\\Users\\(?!(?:you|username|user)\\)[A-Za-z0-9._-]+\\|-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:\b(?:sk-[A-Za-z0-9]{24,}|ghp_[A-Za-z0-9]{30,}|gho_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AIza[0-9A-Za-z\-_]{30,})\b)/;
   const piiHits = [];
-  const binaryExts = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".icns", ".ico", ".woff", ".woff2", ".pdf", ".mp3", ".wav"]);
+  const binaryExts = new Set([
+    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".icns", ".ico", ".woff", ".woff2",
+    ".pdf", ".mp3", ".wav", ".zip", ".pyc", ".pyo", ".node", ".dylib", ".so", ".exe", ".dll",
+  ]);
   for (const sub of ["packages", "skills", "vendor", "scripts"]) {
     const subDir = path.join(embedDir, sub);
     if (!fs.existsSync(subDir)) continue;
     walkFiles(subDir, (fullPath, name) => {
       if (binaryExts.has(path.extname(name).toLowerCase())) return;
-      const content = fs.readFileSync(fullPath, "utf8");
+      const rawBuf = fs.readFileSync(fullPath);
+      if (rawBuf.includes(0)) return; // Skip compiled executables / binary blobs (Mach-O, archives, etc.)
+      const content = rawBuf.toString("utf8");
       if (piiRe.test(content)) {
         piiHits.push(path.relative(embedDir, fullPath));
       }

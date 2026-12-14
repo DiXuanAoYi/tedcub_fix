@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ToolCapability } from "@chat-sop/harness-auth";
 import { IOS_SIMULATOR_MCP_TOOLS, TEDCUB_MCP_TOOLS } from "./mcp-bridge.js";
+import { CORE_CAPABILITY_MCP_TOOLS, type CoreCapabilitiesStatusSnapshot } from "./core-capabilities.js";
 import { HOST_TOOLS } from "./host-tools.js";
 import { TEDCUB_WORKSPACE_TOOL } from "./workspace-tool.js";
 
@@ -363,6 +364,7 @@ export function getPiCapabilitiesSnapshot(opts?: {
   sopHubDir?: string;
   localMcpUrl?: string;
   iosSimulatorEnabled?: boolean;
+  coreCapabilitiesStatus?: CoreCapabilitiesStatusSnapshot | null;
   contextPlugins?: PiContextPluginDescriptor[];
   providerPlugins?: PiProviderPluginDescriptor[];
 }): PiCapabilitiesSnapshot {
@@ -394,10 +396,21 @@ export function getPiCapabilitiesSnapshot(opts?: {
     (a, b) => sourceOrder[a.source] - sourceOrder[b.source] || a.name.localeCompare(b.name),
   );
 
-  // MCP servers: Tedcub's own runtime bridge first, then passive local MCP configs
-  const tedcubMcpTools = opts?.iosSimulatorEnabled
-    ? [...TEDCUB_MCP_TOOLS, ...IOS_SIMULATOR_MCP_TOOLS]
-    : TEDCUB_MCP_TOOLS;
+  // MCP servers: Tedcub's own runtime bridge first, then built-in core capabilities, then passive local MCP configs
+  const coreStatus = opts?.coreCapabilitiesStatus ?? null;
+  const extraCoreTools = [
+    ...(coreStatus?.browser.enabled
+      ? CORE_CAPABILITY_MCP_TOOLS.filter((t) => t.name === "tedcub_browser_control")
+      : []),
+    ...(coreStatus?.desktop.enabled
+      ? CORE_CAPABILITY_MCP_TOOLS.filter((t) => t.name === "tedcub_desktop_control")
+      : []),
+  ];
+  const tedcubMcpTools = [
+    ...TEDCUB_MCP_TOOLS,
+    ...(opts?.iosSimulatorEnabled ? IOS_SIMULATOR_MCP_TOOLS : []),
+    ...extraCoreTools,
+  ];
   const mcpServers: PiMcpServerDescriptor[] = [
     {
       name: "tedcub-memory",
@@ -408,13 +421,39 @@ export function getPiCapabilitiesSnapshot(opts?: {
       runtimeInjected: true,
       configPath: "Tedcub Runtime (mcp-bridge)",
       description: opts?.iosSimulatorEnabled
-        ? "Tedcub 自研本地记忆、SOP 中枢、定时调度与 iOS 模拟器 HTTP MCP 桥（动态注入会话）"
-        : "Tedcub 自研本地记忆、SOP 中枢与定时调度 HTTP MCP 桥（动态注入会话）",
+        ? "Tedcub 自研本地记忆、SOP 中枢、定时调度、核心操控与 iOS 模拟器 HTTP MCP 桥（动态注入会话）"
+        : "Tedcub 自研本地记忆、SOP 中枢、定时调度与核心操控 HTTP MCP 桥（动态注入会话）",
       toolCount: tedcubMcpTools.length,
       toolNames: tedcubMcpTools.map((t) => t.name),
     },
   ];
   const seenMcp = new Set<string>(["tedcub-memory"]);
+  if (coreStatus?.browser.owner === "tedcub" && coreStatus.browser.hostScriptPath) {
+    mcpServers.push({
+      name: "agentlimb",
+      transport: "stdio",
+      commandOrUrl: `node ${path.basename(coreStatus.browser.hostScriptPath)}`,
+      source: "tedcub",
+      disabled: !coreStatus.browser.enabled,
+      runtimeInjected: coreStatus.browser.enabled,
+      configPath: "Tedcub Bundled (vendor/agentlimb)",
+      description: "Tedcub 内置 Chrome 浏览器控制（AgentLimb），零外部配置开箱即用",
+    });
+    seenMcp.add("agentlimb");
+  }
+  if (coreStatus?.desktop.owner === "tedcub" && coreStatus.desktop.binaryPath) {
+    mcpServers.push({
+      name: "cua-driver",
+      transport: "stdio",
+      commandOrUrl: path.basename(coreStatus.desktop.binaryPath),
+      source: "tedcub",
+      disabled: !coreStatus.desktop.enabled,
+      runtimeInjected: coreStatus.desktop.enabled,
+      configPath: "Tedcub Bundled (vendor/cua-driver)",
+      description: "Tedcub 内置电脑桌面操控驱动（cua-driver），支持窗口读取与鼠键自动化",
+    });
+    seenMcp.add("cua-driver");
+  }
   scanMcpConfigFile(path.join(home, ".pi", "agent", "mcp.json"), "pi", home, seenMcp, mcpServers);
   scanMcpConfigFile(
     path.join(home, ".pi", "agent", "settings.json"),

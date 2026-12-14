@@ -64,6 +64,7 @@ import {
   type ResourceTrafficLightGate,
 } from "./resource-gate.js";
 import type { IosSimulatorPluginManager } from "./ios-simulator-plugin.js";
+import type { CoreCapabilitiesManager } from "./core-capabilities.js";
 import { resolveBuiltinSkillsDir } from "./capabilities.js";
 import { createDemoStreamFn } from "./demo-stream.js";
 import {
@@ -529,6 +530,7 @@ export class ChatSopEngine {
   private summaryService = new ConversationSummaryService();
   private localMcpEndpoint: { url: string; authToken?: string } | null = null;
   private iosSimulatorPlugin: IosSimulatorPluginManager | null = null;
+  private coreCapabilities: CoreCapabilitiesManager | null = null;
   public readonly channelHealth: ChannelHealthMonitor;
   private readonly retryBackoffMs: number;
   public readonly authManager: HarnessAuthManager;
@@ -2477,28 +2479,36 @@ export class ChatSopEngine {
     this.iosSimulatorPlugin = plugin;
   }
 
+  setCoreCapabilities(manager: CoreCapabilitiesManager | null): void {
+    this.coreCapabilities = manager;
+  }
+
   private buildAcpMcpServers(roomId: string, personaId?: string): AcpMcpServerConfig[] {
-    if (!this.localMcpEndpoint?.url) return [];
-    const headers: Array<{ name: string; value: string }> = [
-      { name: "X-Tedcub-Room-Id", value: roomId },
-    ];
-    if (personaId) {
-      headers.push({ name: "X-Tedcub-Persona-Id", value: personaId });
-    }
-    if (this.localMcpEndpoint.authToken) {
-      headers.push({
-        name: "Authorization",
-        value: `Bearer ${this.localMcpEndpoint.authToken}`,
-      });
-    }
-    return [
-      {
+    const servers: AcpMcpServerConfig[] = [];
+    if (this.localMcpEndpoint?.url) {
+      const headers: Array<{ name: string; value: string }> = [
+        { name: "X-Tedcub-Room-Id", value: roomId },
+      ];
+      if (personaId) {
+        headers.push({ name: "X-Tedcub-Persona-Id", value: personaId });
+      }
+      if (this.localMcpEndpoint.authToken) {
+        headers.push({
+          name: "Authorization",
+          value: `Bearer ${this.localMcpEndpoint.authToken}`,
+        });
+      }
+      servers.push({
         type: "http",
         name: "tedcub-memory",
         url: this.localMcpEndpoint.url,
         headers,
-      },
-    ];
+      });
+    }
+    if (this.coreCapabilities) {
+      servers.push(...this.coreCapabilities.getAcpMcpServers());
+    }
+    return servers;
   }
 
   listProviderPlugins(): Array<ProviderPluginDescriptor & { active: boolean }> {
@@ -4105,6 +4115,8 @@ export class ChatSopEngine {
       }
 
       const activeCliLeases = new Map<string, () => void>();
+      const pendingPermissionAcquireCallIds = new Set<string>();
+      const deniedPermissionCallIds = new Set<string>();
       const releaseAllCliLeases = () => {
         for (const release of activeCliLeases.values()) {
           try {
@@ -4114,6 +4126,8 @@ export class ChatSopEngine {
           }
         }
         activeCliLeases.clear();
+        pendingPermissionAcquireCallIds.clear();
+        deniedPermissionCallIds.clear();
       };
 
       const cliCallbacks = {
@@ -4157,12 +4171,18 @@ export class ChatSopEngine {
           }
           const isRunningStatus = ev.status === "in_progress" || ev.status === "pending";
           if (!isRunningStatus) {
+            pendingPermissionAcquireCallIds.delete(ev.callId);
+            deniedPermissionCallIds.delete(ev.callId);
             const rel = activeCliLeases.get(ev.callId);
             if (rel) {
               activeCliLeases.delete(ev.callId);
               rel();
             }
-          } else if (!activeCliLeases.has(ev.callId)) {
+          } else if (
+            !activeCliLeases.has(ev.callId) &&
+            !pendingPermissionAcquireCallIds.has(ev.callId) &&
+            !deniedPermissionCallIds.has(ev.callId)
+          ) {
             const intent = classifyResourceIntent(ev.toolName, ev.command, ev.rawInput);
             if (intent.kind !== "light") {
               const obs = this.resourceGate.observeExternal({
@@ -4253,42 +4273,54 @@ export class ChatSopEngine {
           if (authResult.allowed) {
             const intent = classifyResourceIntent(req.toolName, req.command, req.rawInput);
             if (intent.kind !== "light") {
-              // Release any observational lease recorded on initial `tool_call` for this same callId
-              // so acquiring the authoritative queued slot never self-blocks.
+              // Mark this callId as actively negotiating an authoritative slot BEFORE releasing
+              // any observational lease, so mid-wait `tool_call_update(in_progress)` notifications
+              // from ACP can never re-insert an observational lease and self-deadlock.
               if (req.callId) {
+                pendingPermissionAcquireCallIds.add(req.callId);
                 const preObs = activeCliLeases.get(req.callId);
                 if (preObs) {
                   activeCliLeases.delete(req.callId);
                   preObs();
                 }
               }
-              const acq = await this.resourceGate.acquire({
-                kind: intent.kind,
-                roomId,
-                ownerName: context.persona.name,
-                label: intent.label,
-                signal: turnSignal,
-                onQueued: (snap) => {
-                  const holder = snap.holders[0];
-                  const waitNote = holder
-                    ? `${holder.ownerName || holder.roomId}: ${holder.label}`
-                    : snap.reason;
-                  onEvent?.({
-                    type: "status",
-                    text: isZhUi
-                      ? `🚦 宿主机算力排队中（等待 ${waitNote}）…`
-                      : `🚦 Host compute queued (waiting for ${waitNote})…`,
-                  });
-                  emitStep({
-                    id: `resource_queue_${Date.now()}`,
-                    kind: "sop",
-                    title: isZhUi ? "算力红绿灯 · 自动排队" : "Host Traffic Light · Queued",
-                    detail: waitNote,
-                    state: "done",
-                  });
-                },
-              });
+              let acq: Awaited<ReturnType<typeof this.resourceGate.acquire>>;
+              try {
+                acq = await this.resourceGate.acquire({
+                  kind: intent.kind,
+                  roomId,
+                  ownerName: context.persona.name,
+                  label: intent.label,
+                  signal: turnSignal,
+                  onQueued: (snap) => {
+                    const holder = snap.holders[0];
+                    const waitNote = holder
+                      ? `${holder.ownerName || holder.roomId}: ${holder.label}`
+                      : snap.reason;
+                    onEvent?.({
+                      type: "status",
+                      text: isZhUi
+                        ? `🚦 宿主机算力排队中（等待 ${waitNote}）…`
+                        : `🚦 Host compute queued (waiting for ${waitNote})…`,
+                    });
+                    emitStep({
+                      id: `resource_queue_${Date.now()}`,
+                      kind: "sop",
+                      title: isZhUi ? "算力红绿灯 · 自动排队" : "Host Traffic Light · Queued",
+                      detail: waitNote,
+                      state: "done",
+                    });
+                  },
+                });
+              } finally {
+                if (req.callId) {
+                  pendingPermissionAcquireCallIds.delete(req.callId);
+                }
+              }
               if (!acq.granted) {
+                if (req.callId) {
+                  deniedPermissionCallIds.add(req.callId);
+                }
                 return {
                   allowed: false,
                   decision: "deny_policy" as const,
@@ -4801,6 +4833,7 @@ export class ChatSopEngine {
             profile: resolvedToolProfile,
             enableScheduler: schedulerEnabled,
             iosSimulatorPlugin: this.iosSimulatorPlugin || undefined,
+            coreCapabilities: this.coreCapabilities || undefined,
             workspaceHost: this.workspaceHost || undefined,
             runtimeHost: this.runtimeHost || undefined,
           }),

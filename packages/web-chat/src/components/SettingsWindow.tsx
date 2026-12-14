@@ -7,9 +7,7 @@ import {
   Puzzle,
   ShieldCheck,
   SlidersHorizontal,
-  Sparkles,
   Trash2,
-  Waypoints,
   X,
 } from "lucide-react";
 import type {
@@ -33,18 +31,29 @@ import { GeneralSettingsPanel } from "./GeneralSettingsPanel";
 import { LlmSettingsDialog } from "./LlmSettingsDialog";
 import { PermissionsSettingsPanel } from "./PermissionsSettingsPanel";
 import { PluginsDialog } from "./PluginsDialog";
-import { SopInspectorDrawer } from "./SopInspectorDrawer";
+import { SystemDashboardPanel, type DashboardSubTab } from "./SystemDashboardPanel";
 
 export type SettingsTabId =
   | "general"
-  | "permissions"
   | "model"
-  | "plugins"
+  | "capabilities"
+  | "permissions"
   | "archive"
-  | "sop"
-  | "trails"
-  | "diag"
+  | "dashboard"
   | "about";
+
+export type LegacySettingsTabId = SettingsTabId | "plugins" | "sop" | "trails" | "diag" | "auth";
+
+export function normalizeSettingsTab(tab: LegacySettingsTabId): {
+  tab: SettingsTabId;
+  dashboardSubTab?: DashboardSubTab;
+} {
+  if (tab === "plugins") return { tab: "capabilities" };
+  if (tab === "auth") return { tab: "permissions" };
+  if (tab === "diag") return { tab: "dashboard", dashboardSubTab: "overview" };
+  if (tab === "sop" || tab === "trails") return { tab: "dashboard", dashboardSubTab: "memory" };
+  return { tab };
+}
 
 interface SettingsNavItem {
   id: SettingsTabId;
@@ -63,13 +72,6 @@ const SETTINGS_NAV_ITEMS: SettingsNavItem[] = [
     group: "general",
   },
   {
-    id: "permissions",
-    labelKey: "settings.nav.permissions.label",
-    subtitleKey: "settings.nav.permissions.subtitle",
-    icon: ShieldCheck,
-    group: "general",
-  },
-  {
     id: "model",
     labelKey: "settings.nav.model.label",
     subtitleKey: "settings.nav.model.subtitle",
@@ -77,35 +79,28 @@ const SETTINGS_NAV_ITEMS: SettingsNavItem[] = [
     group: "general",
   },
   {
+    id: "capabilities",
+    labelKey: "settings.nav.plugins.label",
+    subtitleKey: "settings.nav.plugins.subtitle",
+    icon: Puzzle,
+    group: "general",
+  },
+  {
+    id: "permissions",
+    labelKey: "settings.nav.permissions.label",
+    subtitleKey: "settings.nav.permissions.subtitle",
+    icon: ShieldCheck,
+    group: "general",
+  },
+  {
     id: "archive",
     labelKey: "settings.nav.archive.label",
     subtitleKey: "settings.nav.archive.subtitle",
     icon: Trash2,
-    group: "general",
-  },
-  {
-    id: "plugins",
-    labelKey: "settings.nav.plugins.label",
-    subtitleKey: "settings.nav.plugins.subtitle",
-    icon: Puzzle,
     group: "system",
   },
   {
-    id: "sop",
-    labelKey: "settings.nav.sop.label",
-    subtitleKey: "settings.nav.sop.subtitle",
-    icon: Sparkles,
-    group: "system",
-  },
-  {
-    id: "trails",
-    labelKey: "settings.nav.trails.label",
-    subtitleKey: "settings.nav.trails.subtitle",
-    icon: Waypoints,
-    group: "system",
-  },
-  {
-    id: "diag",
+    id: "dashboard",
     labelKey: "settings.nav.diag.label",
     subtitleKey: "settings.nav.diag.subtitle",
     icon: Activity,
@@ -136,6 +131,7 @@ export function SettingsWindow({
   onTogglePlugin,
   onIosSimulatorStatusChange,
   onOpenIosSimulatorTab,
+  onStartAiGuide,
   onSaveLlmAndContext,
   onAuthPolicyUpdated,
   onRoomUpdated,
@@ -145,7 +141,6 @@ export function SettingsWindow({
   onRefreshAll,
   onForceRollover,
   onClearTraces,
-  onTrailAdded,
   onSynced,
   onLoadTabData,
   appUpdateState,
@@ -169,6 +164,7 @@ export function SettingsWindow({
   onTogglePlugin: (id: UiPluginId) => void;
   onIosSimulatorStatusChange?: (status: IosSimulatorPluginStatus) => void;
   onOpenIosSimulatorTab?: () => void;
+  onStartAiGuide?: (prompt: string, title?: string) => void;
   onSaveLlmAndContext: (payload: {
     mode: LlmProviderMode;
     baseUrl?: string;
@@ -194,7 +190,7 @@ export function SettingsWindow({
   onRefreshAll: () => Promise<void>;
   onForceRollover: () => Promise<void>;
   onClearTraces: () => Promise<void>;
-  onTrailAdded: (trails: TrailEntry[]) => void;
+  onTrailAdded?: (trails: TrailEntry[]) => void;
   onSynced: (msg: string, ok: boolean) => void;
   onLoadTabData?: (tab: SettingsTabId) => void;
   appUpdateState?: AppUpdateState | null;
@@ -202,13 +198,12 @@ export function SettingsWindow({
 }) {
   const { t, language } = useAppPreferences();
   const isZh = language === "zh-CN";
-  const [internalSopSubTab, setInternalSopSubTab] = React.useState<"hub" | "sop">(
-    subTabs?.sop ?? "hub",
-  );
-  const sopSubTab = subTabs?.sop ?? internalSopSubTab;
-  const setSopSubTab = (next: "hub" | "sop") => {
-    setInternalSopSubTab(next);
-    onSubTabChange?.("sop", next);
+  const [internalDashboardSubTab, setInternalDashboardSubTab] =
+    React.useState<DashboardSubTab>(subTabs?.dashboard ?? "overview");
+  const dashboardSubTab = subTabs?.dashboard ?? internalDashboardSubTab;
+  const setDashboardSubTab = (next: DashboardSubTab) => {
+    setInternalDashboardSubTab(next);
+    onSubTabChange?.("dashboard", next);
   };
 
   useEffect(() => {
@@ -230,13 +225,6 @@ export function SettingsWindow({
     appUpdateState?.status === "installing";
 
   const renderBadge = (id: SettingsTabId) => {
-    if (id === "sop" && hub?.connected) {
-      return (
-        <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700">
-          {hub.nodes.length}
-        </span>
-      );
-    }
     if (id === "about" && hasAppUpdate) {
       return (
         <span
@@ -262,7 +250,7 @@ export function SettingsWindow({
           onOpenAutoFocus={(e) => e.preventDefault()}
           className="tedcub-dialog-content tedcub-safe-top tedcub-safe-bottom fixed left-1/2 top-1/2 z-50 flex h-[100dvh] w-screen max-w-none -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-none border-0 border-slate-200/90 bg-white shadow-2xl outline-none md:h-[82vh] md:max-h-[720px] md:w-[94vw] md:max-w-[920px] md:rounded-2xl md:border"
         >
-          {/* Left Navigation Sidebar (padding lives inside overflow scroll viewport so borders/shadows never clip) */}
+          {/* Left Navigation Sidebar */}
           <nav className="hidden w-[216px] shrink-0 flex-col border-r border-slate-200/80 bg-[#f5f7fa] py-3 md:flex">
             <div className="mb-3 px-5 pt-0.5">
               <Dialog.Title className="text-[14px] font-semibold tracking-tight text-slate-900">
@@ -272,98 +260,98 @@ export function SettingsWindow({
 
             <div className="flex-1 overflow-y-auto px-3 py-0.5">
               <div className="min-h-[calc(100%+1px)] space-y-4">
-              <div className="space-y-0.5">
-                <div className="px-2 pb-1 text-[10px] font-medium uppercase tracking-wider text-slate-400">
-                  {t("settings.group.general")}
+                <div className="space-y-0.5">
+                  <div className="px-2 pb-1 text-[10px] font-medium uppercase tracking-wider text-slate-400">
+                    {t("settings.group.general")}
+                  </div>
+                  {generalItems.map((item) => {
+                    const Icon = item.icon;
+                    const active = activeTab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => onTabChange(item.id)}
+                        className={`flex w-full items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-left text-[12.5px] transition outline-none focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-400/50 ${
+                          active
+                            ? "border-slate-200/90 bg-white font-medium text-slate-900 shadow-[0_1px_2px_rgba(15,23,42,0.05)]"
+                            : "border-transparent text-slate-600 hover:bg-slate-200/55 hover:text-slate-900"
+                        }`}
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <Icon
+                            className={`h-4 w-4 shrink-0 ${
+                              active ? "text-slate-900" : "text-slate-400"
+                            }`}
+                          />
+                          <span className="truncate">{t(item.labelKey)}</span>
+                        </span>
+                        {renderBadge(item.id)}
+                      </button>
+                    );
+                  })}
                 </div>
-                {generalItems.map((item) => {
-                  const Icon = item.icon;
-                  const active = activeTab === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => onTabChange(item.id)}
-                      className={`flex w-full items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-left text-[12.5px] transition outline-none focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-400/50 ${
-                        active
-                          ? "border-slate-200/90 bg-white font-medium text-slate-900 shadow-[0_1px_2px_rgba(15,23,42,0.05)]"
-                          : "border-transparent text-slate-600 hover:bg-slate-200/55 hover:text-slate-900"
-                      }`}
-                    >
-                      <span className="flex min-w-0 items-center gap-2">
-                        <Icon
-                          className={`h-4 w-4 shrink-0 ${
-                            active ? "text-slate-900" : "text-slate-400"
-                          }`}
-                        />
-                        <span className="truncate">{t(item.labelKey)}</span>
-                      </span>
-                      {renderBadge(item.id)}
-                    </button>
-                  );
-                })}
-              </div>
 
-              <div className="space-y-0.5">
-                <div className="px-2 pb-1 text-[10px] font-medium uppercase tracking-wider text-slate-400">
-                  {t("settings.group.system")}
+                <div className="space-y-0.5">
+                  <div className="px-2 pb-1 text-[10px] font-medium uppercase tracking-wider text-slate-400">
+                    {t("settings.group.system")}
+                  </div>
+                  {systemItems.map((item) => {
+                    const Icon = item.icon;
+                    const active = activeTab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => onTabChange(item.id)}
+                        className={`flex w-full items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-left text-[12.5px] transition outline-none focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-400/50 ${
+                          active
+                            ? "border-slate-200/90 bg-white font-medium text-slate-900 shadow-[0_1px_2px_rgba(15,23,42,0.05)]"
+                            : "border-transparent text-slate-600 hover:bg-slate-200/55 hover:text-slate-900"
+                        }`}
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <Icon
+                            className={`h-4 w-4 shrink-0 ${
+                              active ? "text-slate-900" : "text-slate-400"
+                            }`}
+                          />
+                          <span className="truncate">{t(item.labelKey)}</span>
+                        </span>
+                        {renderBadge(item.id)}
+                      </button>
+                    );
+                  })}
                 </div>
-                {systemItems.map((item) => {
-                  const Icon = item.icon;
-                  const active = activeTab === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => onTabChange(item.id)}
-                      className={`flex w-full items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-left text-[12.5px] transition outline-none focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-400/50 ${
-                        active
-                          ? "border-slate-200/90 bg-white font-medium text-slate-900 shadow-[0_1px_2px_rgba(15,23,42,0.05)]"
-                          : "border-transparent text-slate-600 hover:bg-slate-200/55 hover:text-slate-900"
-                      }`}
-                    >
-                      <span className="flex min-w-0 items-center gap-2">
-                        <Icon
-                          className={`h-4 w-4 shrink-0 ${
-                            active ? "text-slate-900" : "text-slate-400"
-                          }`}
-                        />
-                        <span className="truncate">{t(item.labelKey)}</span>
-                      </span>
-                      {renderBadge(item.id)}
-                    </button>
-                  );
-                })}
-              </div>
 
-              <div className="space-y-0.5 border-t border-slate-200/70 pt-3">
-                {infoItems.map((item) => {
-                  const Icon = item.icon;
-                  const active = activeTab === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => onTabChange(item.id)}
-                      className={`flex w-full items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-left text-[12.5px] transition outline-none focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-400/50 ${
-                        active
-                          ? "border-slate-200/90 bg-white font-medium text-slate-900 shadow-[0_1px_2px_rgba(15,23,42,0.05)]"
-                          : "border-transparent text-slate-600 hover:bg-slate-200/55 hover:text-slate-900"
-                      }`}
-                    >
-                      <span className="flex min-w-0 items-center gap-2">
-                        <Icon
-                          className={`h-4 w-4 shrink-0 ${
-                            active ? "text-slate-900" : "text-slate-400"
-                          }`}
-                        />
-                        <span className="truncate">{t(item.labelKey)}</span>
-                      </span>
-                      {renderBadge(item.id)}
-                    </button>
-                  );
-                })}
-              </div>
+                <div className="space-y-0.5 border-t border-slate-200/70 pt-3">
+                  {infoItems.map((item) => {
+                    const Icon = item.icon;
+                    const active = activeTab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => onTabChange(item.id)}
+                        className={`flex w-full items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-left text-[12.5px] transition outline-none focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-400/50 ${
+                          active
+                            ? "border-slate-200/90 bg-white font-medium text-slate-900 shadow-[0_1px_2px_rgba(15,23,42,0.05)]"
+                            : "border-transparent text-slate-600 hover:bg-slate-200/55 hover:text-slate-900"
+                        }`}
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <Icon
+                            className={`h-4 w-4 shrink-0 ${
+                              active ? "text-slate-900" : "text-slate-400"
+                            }`}
+                          />
+                          <span className="truncate">{t(item.labelKey)}</span>
+                        </span>
+                        {renderBadge(item.id)}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
           </nav>
@@ -386,7 +374,7 @@ export function SettingsWindow({
               </Dialog.Close>
             </div>
 
-            {/* Mobile Horizontal Tab Strip (replaces desktop left sidebar on < 768px) */}
+            {/* Mobile Horizontal Tab Strip */}
             <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-slate-200/70 bg-[#f5f7fa] px-3 py-2 md:hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               {SETTINGS_NAV_ITEMS.map((item) => {
                 const Icon = item.icon;
@@ -413,15 +401,6 @@ export function SettingsWindow({
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
               {activeTab === "general" && <GeneralSettingsPanel />}
 
-              {activeTab === "permissions" && (
-                <PermissionsSettingsPanel
-                  health={health}
-                  onPolicyUpdated={onAuthPolicyUpdated}
-                  onRoomUpdated={onRoomUpdated}
-                  onOpenDiagnostics={() => onTabChange("diag")}
-                />
-              )}
-
               {activeTab === "model" && (
                 <LlmSettingsDialog
                   open={open}
@@ -433,7 +412,7 @@ export function SettingsWindow({
                 />
               )}
 
-              {activeTab === "plugins" && (
+              {activeTab === "capabilities" && (
                 <PluginsDialog
                   open={open}
                   onOpenChange={onOpenChange}
@@ -441,9 +420,24 @@ export function SettingsWindow({
                   onTogglePlugin={onTogglePlugin}
                   onIosSimulatorStatusChange={onIosSimulatorStatusChange}
                   onOpenIosSimulatorTab={onOpenIosSimulatorTab}
-                  activeTab={subTabs?.plugins}
-                  onTabChange={(next) => onSubTabChange?.("plugins", next)}
+                  onOpenKernelDashboard={() => {
+                    setDashboardSubTab("kernel");
+                    onTabChange("dashboard");
+                  }}
+                  onOpenPermissionsTab={() => {
+                    onTabChange("permissions");
+                  }}
+                  onStartAiGuide={onStartAiGuide}
                   embedded
+                />
+              )}
+
+              {activeTab === "permissions" && (
+                <PermissionsSettingsPanel
+                  active={open && activeTab === "permissions"}
+                  health={health}
+                  onPolicyUpdated={onAuthPolicyUpdated}
+                  onRoomUpdated={onRoomUpdated}
                 />
               )}
 
@@ -458,59 +452,22 @@ export function SettingsWindow({
                 />
               )}
 
-              {(activeTab === "sop" || activeTab === "trails" || activeTab === "diag") && (
-                <>
-                  {activeTab === "sop" && (
-                    <div className="flex shrink-0 items-center gap-1.5 border-b border-slate-100 bg-slate-50/60 px-6 py-2">
-                      <button
-                        type="button"
-                        onClick={() => setSopSubTab("hub")}
-                        className={`rounded-lg px-2.5 py-1 text-[11.5px] font-medium transition ${
-                          sopSubTab === "hub"
-                            ? "bg-slate-900 text-white"
-                            : "text-slate-600 hover:bg-slate-200/70"
-                        }`}
-                      >
-                        {isZh ? "SOP 中枢与内核" : "SOP Hub & Core"} ({hub?.nodes.length ?? 0})
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setSopSubTab("sop")}
-                        className={`rounded-lg px-2.5 py-1 text-[11.5px] font-medium transition ${
-                          sopSubTab === "sop"
-                            ? "bg-slate-900 text-white"
-                            : "text-slate-600 hover:bg-slate-200/70"
-                        }`}
-                      >
-                        {isZh ? "当前对话状态与切段" : "Session State & Rollover"}
-                      </button>
-                    </div>
-                  )}
-                  <SopInspectorDrawer
-                    open={open}
-                    tab={activeTab === "sop" ? sopSubTab : activeTab}
-                    onTabChange={(next) => {
-                      if (next === "trails") onTabChange("trails");
-                      else if (next === "diag") onTabChange("diag");
-                      else {
-                        setSopSubTab(next);
-                        onTabChange("sop");
-                      }
-                    }}
-                    onClose={() => onOpenChange(false)}
-                    room={room}
-                    health={health}
-                    hub={hub}
-                    trails={trails}
-                    traces={traces}
-                    onRefreshAll={onRefreshAll}
-                    onForceRollover={onForceRollover}
-                    onClearTraces={onClearTraces}
-                    onTrailAdded={onTrailAdded}
-                    onSynced={onSynced}
-                    embedded
-                  />
-                </>
+              {activeTab === "dashboard" && (
+                <SystemDashboardPanel
+                  open={open}
+                  activeSubTab={dashboardSubTab}
+                  onSubTabChange={setDashboardSubTab}
+                  room={room}
+                  health={health}
+                  hub={hub}
+                  trails={trails}
+                  traces={traces}
+                  pluginStates={pluginStates}
+                  onRefreshAll={onRefreshAll}
+                  onForceRollover={onForceRollover}
+                  onClearTraces={onClearTraces}
+                  onSynced={onSynced}
+                />
               )}
 
               {activeTab === "about" && (

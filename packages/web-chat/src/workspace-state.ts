@@ -22,13 +22,11 @@ const MAX_PERSISTED_RIGHT_TABS = 20;
 
 const VALID_SETTINGS_TABS: ReadonlySet<SettingsTabId> = new Set<SettingsTabId>([
   "general",
-  "permissions",
   "model",
-  "plugins",
+  "capabilities",
+  "permissions",
   "archive",
-  "sop",
-  "trails",
-  "diag",
+  "dashboard",
   "about",
 ]);
 
@@ -50,6 +48,7 @@ export type PersistedStage =
     };
 
 export interface SettingsSubTabState {
+  dashboard: "overview" | "memory" | "kernel";
   sop: "hub" | "sop";
   plugins: "ui" | "pi";
   archive: "trash" | "dataset";
@@ -80,13 +79,16 @@ export interface PersistedWorkspaceState {
 }
 
 export const DEFAULT_SETTINGS_SUB_TABS: SettingsSubTabState = {
+  dashboard: "overview",
   sop: "hub",
   plugins: "ui",
   archive: "trash",
 };
 
 function sanitizeSettingsTab(value: unknown): SettingsTabId {
-  if (value === "auth") return "diag";
+  if (value === "auth") return "permissions";
+  if (value === "plugins") return "capabilities";
+  if (value === "diag" || value === "sop" || value === "trails") return "dashboard";
   if (typeof value === "string" && VALID_SETTINGS_TABS.has(value as SettingsTabId)) {
     return value as SettingsTabId;
   }
@@ -95,7 +97,10 @@ function sanitizeSettingsTab(value: unknown): SettingsTabId {
 
 function sanitizeSubTabs(raw: unknown): SettingsSubTabState {
   const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const dashboard =
+    obj.dashboard === "memory" || obj.dashboard === "kernel" ? obj.dashboard : "overview";
   return {
+    dashboard,
     sop: obj.sop === "sop" ? "sop" : "hub",
     plugins: obj.plugins === "pi" ? "pi" : "ui",
     archive: obj.archive === "dataset" ? "dataset" : "trash",

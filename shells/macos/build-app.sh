@@ -98,6 +98,14 @@ if [[ "${TEDCUB_EMBED_SERVER:-0}" == "1" || "${TEDCUB_STRIP_LOCAL_PATH:-0}" == "
     rsync -a --exclude '__pycache__' --exclude '*.pyc' --exclude '.DS_Store' \
       "${PROTOTYPE_DIR}/vendor/sop-md/" "${EMBED_DIR}/vendor/sop-md/"
   fi
+  if [[ -d "${PROTOTYPE_DIR}/vendor/agentlimb" ]]; then
+    rsync -a --exclude '.DS_Store' \
+      "${PROTOTYPE_DIR}/vendor/agentlimb/" "${EMBED_DIR}/vendor/agentlimb/"
+  fi
+  if [[ -d "${PROTOTYPE_DIR}/vendor/cua-driver" ]]; then
+    rsync -a --exclude '.DS_Store' \
+      "${PROTOTYPE_DIR}/vendor/cua-driver/" "${EMBED_DIR}/vendor/cua-driver/"
+  fi
   if [[ -d "${PROTOTYPE_DIR}/skills" ]]; then
     rsync -a --exclude '.cache' --exclude '__pycache__' --exclude '*.pyc' --exclude '.DS_Store' \
       "${PROTOTYPE_DIR}/skills/" "${EMBED_DIR}/skills/"
@@ -225,6 +233,14 @@ if command -v codesign >/dev/null 2>&1; then
           codesign --force --timestamp --options runtime --sign "${SIGN_ID}" "${bin_file}"
         fi
       done < <(find "${EMBED_DIR}/node_modules" -type f \( -name "*.node" -o -name "*.dylib" -o -name "*.so" -o -perm +111 \) -print0)
+    fi
+    if [[ -d "${EMBED_DIR}/vendor/cua-driver" ]]; then
+      echo "[Tedcub macOS] Signing embedded cua-driver Mach-O binaries with Developer ID + Hardened Runtime..."
+      while IFS= read -r -d '' bin_file; do
+        if file -b "${bin_file}" | grep -q "Mach-O"; then
+          codesign --force --timestamp --options runtime --sign "${SIGN_ID}" "${bin_file}"
+        fi
+      done < <(find "${EMBED_DIR}/vendor/cua-driver" -type f -perm +111 -print0)
     fi
     echo "[Tedcub macOS] Signing Tedcub.app with Developer ID Application (Hardened Runtime + timestamp)..."
     codesign --force --deep --timestamp --options runtime --identifier "${BUNDLE_ID}" --sign "${SIGN_ID}" "${APP_BUNDLE}"

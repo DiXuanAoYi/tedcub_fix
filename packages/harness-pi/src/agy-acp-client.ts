@@ -1252,13 +1252,22 @@ export async function runAgyAcpTurn(
       };
     }
 
-    // 1. Open or resume ACP session (append Tedcub local HTTP MCP server when provided)
-    const mcpServersPayload = (opts.mcpServers || []).map((srv) => ({
-      type: "http",
-      name: srv.name,
-      url: srv.url,
-      headers: srv.headers || [],
-    }));
+    // 1. Open or resume ACP session (append Tedcub local HTTP / bundled stdio MCP servers when provided)
+    const mcpServersPayload = (opts.mcpServers || []).map((srv) =>
+      srv.type === "stdio"
+        ? {
+            name: srv.name,
+            command: srv.command,
+            args: srv.args || [],
+            env: srv.env || [],
+          }
+        : {
+            type: "http",
+            name: srv.name,
+            url: srv.url,
+            headers: srv.headers || [],
+          },
+    );
     if (resumed && opts.existingSessionId) {
       try {
         const res = await daemon.call(

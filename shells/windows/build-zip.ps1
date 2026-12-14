@@ -11,8 +11,8 @@ $StageDir = Join-Path $RootDir "dist\windows-portable"
 
 $PkgJson = Get-Content (Join-Path $RootDir "package.json") -Raw | ConvertFrom-Json
 $ServerPkg = Get-Content (Join-Path $RootDir "packages\server\package.json") -Raw | ConvertFrom-Json
-$AppVersion = if ($PkgJson.version) { [string]$PkgJson.version } else { "0.1.27" }
-$AppBuild = if ($PkgJson.tedcubBuild) { [string]$PkgJson.tedcubBuild } else { "035" }
+$AppVersion = if ($PkgJson.version) { [string]$PkgJson.version } else { "0.1.28" }
+$AppBuild = if ($PkgJson.tedcubBuild) { [string]$PkgJson.tedcubBuild } else { "036" }
 
 Write-Host "[tedcub-win-zip] Packaging Tedcub v$AppVersion ($AppBuild) portable Windows x64 archive..."
 
@@ -95,6 +95,16 @@ Copy-Item (Join-Path $RootDir "packages\web-chat\dist") (Join-Path $AppDir "pack
 if (Test-Path (Join-Path $RootDir "vendor\sop-md")) {
   New-Item -ItemType Directory -Force -Path (Join-Path $AppDir "vendor") | Out-Null
   Copy-Item (Join-Path $RootDir "vendor\sop-md") (Join-Path $AppDir "vendor\sop-md") -Recurse -Force
+}
+
+if (Test-Path (Join-Path $RootDir "vendor\agentlimb")) {
+  New-Item -ItemType Directory -Force -Path (Join-Path $AppDir "vendor") | Out-Null
+  Copy-Item (Join-Path $RootDir "vendor\agentlimb") (Join-Path $AppDir "vendor\agentlimb") -Recurse -Force
+}
+
+if (Test-Path (Join-Path $RootDir "vendor\cua-driver")) {
+  New-Item -ItemType Directory -Force -Path (Join-Path $AppDir "vendor") | Out-Null
+  Copy-Item (Join-Path $RootDir "vendor\cua-driver") (Join-Path $AppDir "vendor\cua-driver") -Recurse -Force
 }
 
 if (Test-Path (Join-Path $RootDir "skills")) {

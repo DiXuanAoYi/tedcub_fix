@@ -8,6 +8,37 @@ export interface ExtractedArtifact {
   source: "attachment" | "markdown-link" | "text-path" | "tool-step";
 }
 
+export interface RoomMediaItem {
+  path: string;
+  label: string;
+  kind: "image" | "video";
+  segmentId?: string;
+}
+
+const IMAGE_MEDIA_EXTS = new Set([
+  ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".avif",
+]);
+
+const VIDEO_MEDIA_EXTS = new Set([
+  ".mp4", ".mov", ".webm", ".m4v", ".mkv", ".avi", ".ogv",
+]);
+
+export function classifyPreviewableMediaKind(pathOrUrl: string): "image" | "video" | null {
+  const clean = pathOrUrl.trim();
+  if (!clean) return null;
+  if (/^data:image\//i.test(clean)) return "image";
+  const ext = getExt(clean);
+  if (IMAGE_MEDIA_EXTS.has(ext)) return "image";
+  if (VIDEO_MEDIA_EXTS.has(ext)) return "video";
+  return null;
+}
+
+export function normalizeMediaMatchKey(raw: string): string {
+  const trimmed = raw.trim();
+  if (/^data:image\//i.test(trimmed)) return trimmed;
+  return normalizeArtifactPath(trimmed).replace(/\\/g, "/").toLowerCase();
+}
+
 const KNOWN_FILE_EXTS = new Set([
   ".md", ".markdown", ".mdx", ".html", ".htm",
   ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico", ".avif",
@@ -56,7 +87,7 @@ export function isLikelyLocalFilePath(raw: string): boolean {
     decoded.startsWith("/tmp/") ||
     decoded.startsWith("/private/tmp/") ||
     decoded.startsWith("/var/") ||
-    /^[a-zA-Z]:[\\/]/.test(decoded)
+    /^[a-zA-Z]:(?:\\|\/(?!\/))/.test(decoded)
   ) {
     const ext = getExt(decoded);
     return Boolean(ext && KNOWN_FILE_EXTS.has(ext));
@@ -83,11 +114,14 @@ export function normalizeArtifactPath(raw: string): string {
 
 function isInternalNoisyArtifactPath(norm: string, source: ExtractedArtifact["source"]): boolean {
   const lower = norm.replace(/\\/g, "/").toLowerCase();
+  if (lower.includes("/.system_generated/") || lower.includes("/node_modules/")) {
+    return true;
+  }
+  const isExplicitMediaLink =
+    source === "markdown-link" && classifyPreviewableMediaKind(norm) !== null;
   if (
-    lower.includes("/.gemini/antigravity/brain/") ||
-    lower.includes("/.system_generated/") ||
-    lower.includes("/.tedcub/") ||
-    lower.includes("/node_modules/")
+    !isExplicitMediaLink &&
+    (lower.includes("/.gemini/antigravity/brain/") || lower.includes("/.tedcub/"))
   ) {
     return true;
   }
@@ -108,7 +142,11 @@ function isInternalNoisyArtifactPath(norm: string, source: ExtractedArtifact["so
   return false;
 }
 
-export function extractArtifactsFromMessage(msg: ChatMessage): ExtractedArtifact[] {
+export function extractArtifactsFromMessage(
+  msg: ChatMessage,
+  options?: { includeToolSteps?: boolean },
+): ExtractedArtifact[] {
+  const includeToolSteps = options?.includeToolSteps ?? true;
   const found: ExtractedArtifact[] = [];
   const seen = new Set<string>();
 
@@ -140,18 +178,45 @@ export function extractArtifactsFromMessage(msg: ChatMessage): ExtractedArtifact
 
   const text = msg.content || "";
 
-  // 2. Markdown file:// links: [label](file:///path/to/file.md)
-  const fileLinkRe = /\[([^\]]+)\]\((file:\/\/[^)\s]+)\)/g;
+  // 2. Markdown image & file:// links: ![alt](path) and [label](file:///path/to/file.md)
+  const mdImageRe = /!\[([^\]]*)\]\(([^)\s]+)\)/g;
   let m: RegExpExecArray | null;
+  while ((m = mdImageRe.exec(text)) !== null) {
+    const rawTarget = m[2].trim();
+    if (/^https?:\/\//i.test(rawTarget)) {
+      if (classifyPreviewableMediaKind(rawTarget) === "image") {
+        const key = rawTarget.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          found.push({
+            path: rawTarget,
+            label: m[1].trim() || getBaseName(rawTarget),
+            ext: getExt(rawTarget),
+            source: "markdown-link",
+          });
+        }
+      }
+      continue;
+    }
+    const norm = normalizeArtifactPath(rawTarget);
+    if (norm && (isLikelyLocalFilePath(norm) || classifyPreviewableMediaKind(norm) !== null)) {
+      push(norm, "markdown-link", m[1].trim() || getBaseName(norm));
+    }
+  }
+
+  const fileLinkRe = /\[([^\]]+)\]\((file:\/\/[^)\s]+)\)/g;
   while ((m = fileLinkRe.exec(text)) !== null) {
     const norm = normalizeArtifactPath(m[2]);
     if (norm) push(norm, "markdown-link", m[1] || getBaseName(norm));
   }
 
   // 3. Inline backtick paths or plain absolute paths (/Users/..., C:\..., ~/...)
-  const pathRe = /(?:`([^`\n]+)`|((?:~\/|\/Users\/|\/tmp\/|\/private\/tmp\/|\/var\/|[A-Za-z]:[\\/])[^\s`"'()<>，。；：、！？\]】]+))/g;
+  const pathRe = /(?:`([^`\n]+)`|((?:~\/|\/Users\/|\/tmp\/|\/private\/tmp\/|\/var\/|[A-Za-z]:(?:\\|\/(?!\/)))[^\s`"'()<>，。；：、！？\]】]+))/g;
   while ((m = pathRe.exec(text)) !== null) {
     const candidate = (m[1] || m[2] || "").trim();
+    if (!m[1] && /^[A-Za-z]:/.test(candidate) && m.index > 0 && /[A-Za-z0-9_:]/.test(text[m.index - 1])) {
+      continue;
+    }
     const norm = normalizeArtifactPath(candidate);
     if (isLikelyLocalFilePath(norm)) {
       push(norm, "text-path");
@@ -160,12 +225,15 @@ export function extractArtifactsFromMessage(msg: ChatMessage): ExtractedArtifact
 
   // 4. Tool step details (e.g. write_file / edit_file / read_file output paths)
   // Skip ephemeral OS scratch paths so transient CLI test files don't pollute artifact chips.
-  if (msg.meta?.steps) {
+  if (includeToolSteps && msg.meta?.steps) {
     for (const step of msg.meta.steps) {
       if (step.kind !== "tool") continue;
       const hay = `${step.detail || ""} ${step.outputPreview || ""}`;
-      const stepPathRe = /((?:~\/|\/Users\/|\/tmp\/|\/private\/tmp\/|[A-Za-z]:[\\/])[^\s`"'()<>，。；：、！？\]】]+)/g;
+      const stepPathRe = /((?:~\/|\/Users\/|\/tmp\/|\/private\/tmp\/|[A-Za-z]:(?:\\|\/(?!\/)))[^\s`"'()<>，。；：、！？\]】]+)/g;
       while ((m = stepPathRe.exec(hay)) !== null) {
+        if (/^[A-Za-z]:/.test(m[1]) && m.index > 0 && /[A-Za-z0-9_:]/.test(hay[m.index - 1])) {
+          continue;
+        }
         const norm = normalizeArtifactPath(m[1]);
         const lowerNorm = norm.replace(/\\/g, "/").toLowerCase();
         if (
@@ -184,4 +252,75 @@ export function extractArtifactsFromMessage(msg: ChatMessage): ExtractedArtifact
   }
 
   return found;
+}
+
+const SKIP_MEDIA_MESSAGE_KINDS = new Set([
+  "rollover_notice",
+  "group_origin_context",
+  "client_notice",
+]);
+
+/**
+ * Extract ordered, deduplicated image & video items from currently loaded room messages.
+ * Strictly ignores `tool-step` background logs and system notices so only real chat media appears.
+ */
+export function extractRoomMediaSequence(messages: ChatMessage[]): RoomMediaItem[] {
+  const items: RoomMediaItem[] = [];
+  const seen = new Set<string>();
+
+  for (const msg of messages) {
+    if (msg.meta?.kind && SKIP_MEDIA_MESSAGE_KINDS.has(msg.meta.kind)) continue;
+    const arts = extractArtifactsFromMessage(msg, { includeToolSteps: false });
+    for (const art of arts) {
+      const kind = classifyPreviewableMediaKind(art.path);
+      if (!kind) continue;
+      const key = normalizeMediaMatchKey(art.path);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      items.push({
+        path: art.path,
+        label: art.label,
+        kind,
+        segmentId: msg.segmentId,
+      });
+    }
+  }
+
+  return items;
+}
+
+/**
+ * Bound the navigable media list to the active segment and a sliding window centered on `currentPath`
+ * (default max 16 items) so switching stays strictly within the current chat topic and never runs wild.
+ */
+export function sliceRoomMediaWindow(
+  items: RoomMediaItem[],
+  currentPath: string,
+  maxWindow = 16,
+): { items: RoomMediaItem[]; currentIndex: number } {
+  if (items.length === 0) return { items: [], currentIndex: -1 };
+  const targetKey = normalizeMediaMatchKey(currentPath);
+  const rawMatch = items.find((item) => normalizeMediaMatchKey(item.path) === targetKey);
+  if (!rawMatch) return { items: [], currentIndex: -1 };
+  const scopedItems = rawMatch.segmentId
+    ? items.filter((item) => item.segmentId === rawMatch.segmentId)
+    : items;
+  const fullIndex = scopedItems.findIndex(
+    (item) => normalizeMediaMatchKey(item.path) === targetKey,
+  );
+  if (fullIndex === -1) return { items: [], currentIndex: -1 };
+  if (scopedItems.length <= maxWindow) {
+    return { items: scopedItems, currentIndex: fullIndex };
+  }
+  const half = Math.floor(maxWindow / 2);
+  let start = Math.max(0, fullIndex - half);
+  let end = start + maxWindow;
+  if (end > scopedItems.length) {
+    end = scopedItems.length;
+    start = Math.max(0, end - maxWindow);
+  }
+  return {
+    items: scopedItems.slice(start, end),
+    currentIndex: fullIndex - start,
+  };
 }

@@ -179,6 +179,7 @@ export function LlmSettingsDialog({
   const isZh = language === "zh-CN";
 
   const [showAutoBootstrap, setShowAutoBootstrap] = useState(false);
+  const [showAdvancedContext, setShowAdvancedContext] = useState(false);
 
   // Module interactive state
   const [expandedModuleId, setExpandedModuleId] = useState<LlmProviderMode | null>(null);
@@ -1188,42 +1189,40 @@ export function LlmSettingsDialog({
                   <button
                     type="button"
                     disabled={evaluatingChannels}
-                    onClick={() => void handleEvaluateChannels()}
+                    onClick={() => {
+                      const next = !showAutoBootstrap;
+                      setShowAutoBootstrap(next);
+                      if (next) {
+                        void handleEvaluateChannels();
+                      }
+                    }}
                     title={
                       lastEvaluatedAt
                         ? isZh
-                          ? `上次测评：${new Date(lastEvaluatedAt).toLocaleTimeString()}`
+                          ? `上次体检：${new Date(lastEvaluatedAt).toLocaleTimeString()}`
                           : `Last checked: ${new Date(lastEvaluatedAt).toLocaleTimeString()}`
                         : undefined
                     }
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[10.5px] font-medium text-slate-700 transition hover:bg-slate-100 disabled:opacity-50"
-                  >
-                    {evaluatingChannels ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : (
-                      <RefreshCw className="h-3 w-3" />
-                    )}
-                    <span>
-                      {isZh
-                        ? evaluatingChannels
-                          ? "测评中…"
-                          : "测评通畅度"
-                        : evaluatingChannels
-                          ? "Testing…"
-                          : "Test Fluency"}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowAutoBootstrap((prev) => !prev)}
-                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[10.5px] font-medium transition ${
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[10.5px] font-medium transition disabled:opacity-50 ${
                       showAutoBootstrap
                         ? "border-slate-900 bg-slate-900 text-white"
                         : "border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
                     }`}
                   >
-                    <Terminal className="h-3 w-3" />
-                    <span>{isZh ? (showAutoBootstrap ? "收起体检" : "一键自动体检") : (showAutoBootstrap ? "Hide Setup" : "One-Click Auto Setup")}</span>
+                    {evaluatingChannels ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Terminal className="h-3 w-3" />
+                    )}
+                    <span>
+                      {isZh
+                        ? showAutoBootstrap
+                          ? "收起体检"
+                          : "环境体检"
+                        : showAutoBootstrap
+                          ? "Hide Check"
+                          : "Check & Setup"}
+                    </span>
                   </button>
                   {isPinned && (
                     <button
@@ -1273,9 +1272,31 @@ export function LlmSettingsDialog({
             ))}
           </div>
 
-          {/* Context & Workspace Strategy Form */}
-          <form onSubmit={handleSaveContext} className="space-y-3">
-            <div className="space-y-2.5 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3">
+          {/* Collapsible Advanced: Context & Workspace Strategy Form */}
+          <div className="rounded-xl border border-slate-200/80 bg-slate-50/60">
+            <button
+              type="button"
+              onClick={() => setShowAdvancedContext((v) => !v)}
+              className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition hover:bg-slate-100/60"
+            >
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <span className="font-medium text-slate-800">
+                  {isZh ? "高级：上下文分段与工作目录" : "Advanced: Context & Directories"}
+                </span>
+                <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[10.5px] text-slate-500 ring-1 ring-slate-200/70">
+                  {Math.round(softTokenLimit / 1000)}K
+                </span>
+              </div>
+              {showAdvancedContext ? (
+                <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
+              ) : (
+                <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
+              )}
+            </button>
+
+            {showAdvancedContext && (
+          <form onSubmit={handleSaveContext} className="space-y-3 border-t border-slate-200/70 p-3">
+            <div className="space-y-2.5">
               <div className="font-medium text-slate-700">
                 {isZh ? "上下文分段" : "Segmented Context"}
               </div>
@@ -1459,6 +1480,8 @@ export function LlmSettingsDialog({
               </button>
             </div>
           </form>
+            )}
+          </div>
     </div>
   );
 

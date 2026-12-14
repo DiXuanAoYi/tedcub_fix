@@ -2,10 +2,8 @@ import React from "react";
 import {
   Check,
   Globe,
-  Minus,
   Monitor,
   Moon,
-  Plus,
   RotateCcw,
   Sun,
   Type,
@@ -34,7 +32,6 @@ export function GeneralSettingsPanel() {
     setTheme,
     setLanguage,
     setFontScale,
-    stepFontScale,
     resetFontScale,
     t,
   } = useAppPreferences();
@@ -97,12 +94,6 @@ export function GeneralSettingsPanel() {
           <h3 className="text-[13.5px] font-semibold text-slate-900">
             {t("general.appearance.title")}
           </h3>
-          <span className="shrink-0 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-medium text-slate-600">
-            {t("general.appearance.activeLabel")}:{" "}
-            {resolvedTheme === "dark"
-              ? t("general.appearance.dark")
-              : t("general.appearance.light")}
-          </span>
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -268,49 +259,25 @@ export function GeneralSettingsPanel() {
 
         <div className="space-y-3 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
           <div className="flex items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => stepFontScale(-1)}
-              disabled={fontScale <= MIN_FONT_SCALE + 0.001}
-              title={t("general.fontSize.decrease")}
-              aria-label={t("general.fontSize.decrease")}
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200/90 bg-white text-slate-600 transition hover:border-slate-300 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              <Minus className="h-3.5 w-3.5" />
-            </button>
-
-            <div className="flex min-w-0 flex-1 items-center gap-2.5">
-              <span className="shrink-0 select-none text-[11px] font-semibold text-slate-400">
-                A
-              </span>
-              <input
-                type="range"
-                min={minFontPercent}
-                max={maxFontPercent}
-                step={5}
-                value={fontPercent}
-                aria-label={t("general.fontSize.title")}
-                onChange={(e) => setFontScale(Number(e.target.value) / 100)}
-                className="tedcub-sound-slider w-full"
-                style={{
-                  background: `linear-gradient(to right, ${sliderFillColor} 0%, ${sliderFillColor} ${sliderFillPercent}%, ${sliderTrackColor} ${sliderFillPercent}%, ${sliderTrackColor} 100%)`,
-                }}
-              />
-              <span className="shrink-0 select-none text-[15px] font-semibold text-slate-700">
-                A
-              </span>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => stepFontScale(1)}
-              disabled={fontScale >= MAX_FONT_SCALE - 0.001}
-              title={t("general.fontSize.increase")}
-              aria-label={t("general.fontSize.increase")}
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200/90 bg-white text-slate-600 transition hover:border-slate-300 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              <Plus className="h-3.5 w-3.5" />
-            </button>
+            <span className="shrink-0 select-none text-[11px] font-semibold text-slate-400">
+              A
+            </span>
+            <input
+              type="range"
+              min={minFontPercent}
+              max={maxFontPercent}
+              step={5}
+              value={fontPercent}
+              aria-label={t("general.fontSize.title")}
+              onChange={(e) => setFontScale(Number(e.target.value) / 100)}
+              className="tedcub-sound-slider w-full"
+              style={{
+                background: `linear-gradient(to right, ${sliderFillColor} 0%, ${sliderFillColor} ${sliderFillPercent}%, ${sliderTrackColor} ${sliderFillPercent}%, ${sliderTrackColor} 100%)`,
+              }}
+            />
+            <span className="shrink-0 select-none text-[15px] font-semibold text-slate-700">
+              A
+            </span>
           </div>
 
           <div className="grid grid-cols-5 gap-1.5">
@@ -360,10 +327,6 @@ export function GeneralSettingsPanel() {
             <Globe className="h-4 w-4 text-slate-500" />
             {t("general.language.title")}
           </h3>
-          <span className="shrink-0 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-medium text-slate-600">
-            {t("general.appearance.activeLabel")}:{" "}
-            {language === "zh-CN" ? t("general.language.zh") : t("general.language.en")}
-          </span>
         </div>
 
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">

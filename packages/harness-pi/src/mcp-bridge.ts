@@ -19,6 +19,10 @@ import type {
   IosSimScreenshotToolParams,
   IosSimulatorPluginManager,
 } from "./ios-simulator-plugin.js";
+import {
+  CORE_CAPABILITY_MCP_TOOLS,
+  type CoreCapabilitiesManager,
+} from "./core-capabilities.js";
 
 export interface McpJsonRpcRequest {
   jsonrpc?: string;
@@ -935,6 +939,7 @@ export interface TedcubToolSurfaceContext {
   defaultRoomId?: string;
   defaultPersonaId?: string;
   iosSimulatorPlugin?: IosSimulatorPluginManager | null;
+  coreCapabilities?: CoreCapabilitiesManager | null;
   /** Host callbacks for tedcub_workspace (manager-only tool; hidden from every other room). */
   workspaceHost?: WorkspaceHost | null;
   /** Host runtime callbacks shared with every channel via the host tool registry. */
@@ -951,9 +956,20 @@ export function listTedcubToolSurface(
   context?: TedcubToolSurfaceContext,
 ): McpToolDefinition[] {
   const simEnabled = Boolean(context?.iosSimulatorPlugin?.isEnabled());
+  const coreCaps = context?.coreCapabilities ?? null;
   const isManagerCaller =
     Boolean(context?.workspaceHost) && tierOf(kernel, context?.defaultRoomId) === "sudo";
-  const base = simEnabled ? [...TEDCUB_MCP_TOOLS, ...IOS_SIMULATOR_MCP_TOOLS] : [...TEDCUB_MCP_TOOLS];
+  const base: McpToolDefinition[] = simEnabled
+    ? [...TEDCUB_MCP_TOOLS, ...IOS_SIMULATOR_MCP_TOOLS]
+    : [...TEDCUB_MCP_TOOLS];
+  if (coreCaps?.isBrowserEnabled()) {
+    const def = CORE_CAPABILITY_MCP_TOOLS.find((t) => t.name === "tedcub_browser_control");
+    if (def) base.push(def);
+  }
+  if (coreCaps?.isDesktopEnabled()) {
+    const def = CORE_CAPABILITY_MCP_TOOLS.find((t) => t.name === "tedcub_desktop_control");
+    if (def) base.push(def);
+  }
   // Zero extra tokens for everyone who is not a manager: the tool simply does not exist for them.
   const withManager = isManagerCaller ? [...base, TEDCUB_WORKSPACE_TOOL] : base;
   const hostTools: McpToolDefinition[] = listHostTools({
@@ -1050,6 +1066,28 @@ export async function handleTedcubMcpRequestAsync(
       }
     }
     if (
+      toolName === "tedcub_browser_control" ||
+      toolName === "tedcub_desktop_control"
+    ) {
+      const coreCaps = context?.coreCapabilities ?? null;
+      if (!coreCaps) {
+        return jsonRpcResult(
+          req.id,
+          toolErr("核心操控托管未初始化，请稍后重试。"),
+        );
+      }
+      const args = (params.arguments && typeof params.arguments === "object"
+        ? params.arguments
+        : {}) as { tool?: string; args?: Record<string, unknown> };
+      const targetTool = String(args.tool || "list_tools").trim();
+      const targetArgs = (args.args && typeof args.args === "object" ? args.args : {}) as Record<string, unknown>;
+      const res =
+        toolName === "tedcub_browser_control"
+          ? await coreCaps.callBrowserTool(targetTool, targetArgs)
+          : await coreCaps.callDesktopTool(targetTool, targetArgs);
+      return jsonRpcResult(req.id, res.ok ? toolOk(res.text) : toolErr(res.text));
+    }
+    if (
       toolName === "tedcub_ios_sim_device" ||
       toolName === "tedcub_ios_sim_control" ||
       toolName === "tedcub_ios_sim_screenshot"
@@ -1057,7 +1095,7 @@ export async function handleTedcubMcpRequestAsync(
       if (!simPlugin || !simEnabled) {
         return jsonRpcResult(
           req.id,
-          toolErr("iOS 模拟器插件当前未安装或未启用，请先在「设置 → 插件与架构透视」中安装并开启。"),
+          toolErr("iOS 模拟器插件当前未安装或未启用，请先在「设置 → 能力与扩展」中安装并开启。"),
         );
       }
       const args = (params.arguments && typeof params.arguments === "object"

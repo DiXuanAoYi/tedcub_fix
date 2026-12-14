@@ -9,6 +9,7 @@ enum MacOsPrivacyPane: String {
     case fullDiskAccess = "full_disk_access"
     case filesAndFolders = "files_and_folders"
     case accessibility = "accessibility"
+    case screenRecording = "screen_recording"
     case automation = "automation"
 
     var settingsURLString: String {
@@ -19,6 +20,8 @@ enum MacOsPrivacyPane: String {
             return "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"
         case .accessibility:
             return "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        case .screenRecording:
+            return "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
         case .automation:
             return "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"
         }
@@ -32,6 +35,8 @@ enum MacOsPrivacyPane: String {
             return "文件和文件夹"
         case .accessibility:
             return "辅助功能"
+        case .screenRecording:
+            return "屏幕录制"
         case .automation:
             return "自动化"
         }

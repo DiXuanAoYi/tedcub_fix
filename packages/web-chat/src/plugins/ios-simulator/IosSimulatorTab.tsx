@@ -46,26 +46,29 @@ export function IosSimulatorTab({
     [onStatusChange],
   );
 
+  const isVisibleRef = useRef(isVisible);
+  isVisibleRef.current = isVisible;
+  const wasVisibleRef = useRef(false);
+
   const ensureReady = useCallback(async () => {
     setLoading(true);
     setErrorMsg(null);
     try {
       const res = await api.getIosSimulatorStatus(true);
       syncStatus(res.status);
-      if (res.status.installed && res.status.enabled) {
-        if (!res.status.running) {
-          setStarting(true);
-          try {
-            const started = await api.startIosSimulatorPlugin();
-            if (started.status) syncStatus(started.status);
-            if (!started.ok) {
-              setErrorMsg(started.error || (isEn ? "Failed to start simulator service" : "启动模拟器服务失败"));
-            } else {
-              setFrameSrcKey((k) => k + 1);
-            }
-          } finally {
-            setStarting(false);
+      if (res.status.installed && res.status.enabled && isVisibleRef.current) {
+        const wasRunning = res.status.running;
+        if (!wasRunning) setStarting(true);
+        try {
+          const started = await api.startIosSimulatorPlugin();
+          if (started.status) syncStatus(started.status);
+          if (!started.ok) {
+            setErrorMsg(started.error || (isEn ? "Failed to start simulator service" : "启动模拟器服务失败"));
+          } else if (!wasRunning) {
+            setFrameSrcKey((k) => k + 1);
           }
+        } finally {
+          if (!wasRunning) setStarting(false);
         }
       }
     } catch (err) {
@@ -79,7 +82,8 @@ export function IosSimulatorTab({
     void ensureReady();
   }, [ensureReady]);
 
-  // Immediately sleep/wake IOSurface capture helpers when pane collapses or switches tab
+  // Immediately sleep/wake IOSurface capture helpers when pane collapses or switches tab,
+  // and cleanly wake/restart the sidecar if the hidden idle reaper stopped it while collapsed.
   useEffect(() => {
     const win = iframeRef.current?.contentWindow;
     if (win) {
@@ -89,10 +93,47 @@ export function IosSimulatorTab({
         // ignore cross-frame race
       }
     }
-    if (!isVisible && status?.running) {
-      void api.sleepIosSimulatorPlugin().catch(() => {});
+    if (!isVisible) {
+      wasVisibleRef.current = false;
+      if (status?.running) {
+        void api.sleepIosSimulatorPlugin().catch(() => {});
+      }
+      return;
     }
-  }, [isVisible, status?.running]);
+
+    const becameVisible = !wasVisibleRef.current;
+    wasVisibleRef.current = true;
+    if (becameVisible && status?.installed && status?.enabled) {
+      let cancelled = false;
+      void (async () => {
+        try {
+          const latest = await api.getIosSimulatorStatus(false);
+          if (cancelled) return;
+          const wasRunning = latest.status.running;
+          const started = await api.startIosSimulatorPlugin();
+          if (cancelled) return;
+          if (started.status) syncStatus(started.status);
+          if (started.ok && !wasRunning) {
+            setFrameSrcKey((k) => k + 1);
+          } else if (started.ok) {
+            try {
+              iframeRef.current?.contentWindow?.postMessage(
+                { type: "tedcub-sim-visibility", hidden: false },
+                "*",
+              );
+            } catch {
+              // ignore cross-frame race
+            }
+          }
+        } catch {
+          // ignore transient wake error; user can retry
+        }
+      })();
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [isVisible, status?.installed, status?.enabled, status?.running, syncStatus]);
 
   // Safety net: sleep helpers if tab unmounts while server is still running
   useEffect(() => {

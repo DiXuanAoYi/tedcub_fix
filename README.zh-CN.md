@@ -51,7 +51,9 @@
 | **SOP.md 原生内核 & 沉浸阅读体验** | 原生内嵌 **[SOP.md](https://github.com/hooosberg/SOP.md)**（`sop-md`），搭配全宽对称正文、Markdown 内嵌图片与窄栏高清视频预览、内置零隐私 `app-screenshot-studio` 截屏技能及本机 SQLite 存档与回收站恢复。 |
 
 <details>
-<summary><strong>近期重要版本演进（v0.1.1 – v0.1.27）</strong></summary>
+<summary><strong>近期重要版本演进（v0.1.1 – v0.1.28）</strong></summary>
+
+- **v0.1.28 — 开箱即用核心操控能力内置、7 菜单极简设置信息架构、macOS 算力红绿灯校准与 iOS 模拟器零空转分级回收**：内核原生整合 **电脑桌面操控（`cua-driver` Universal）** 与 **Chrome 浏览器操控（`AgentLimb`，支持真实配对文件与多端口 `/health` 探测，`BUG-20261215-01`）** 并拉齐外接 CLI 与直连模型 API 双通道，在 `main.swift` 补齐辅助功能与屏幕录制原生权限检测；将设置面板从 9 项收敛重构为 7 项极简结构（`SettingsWindow.tsx`、`SystemDashboardPanel.tsx`、`PluginsDialog.tsx`），统一本机与 AI 权限入口并去重折叠重叠外部 MCP；校准 macOS `load1m` 红绿灯阈值（`2.5×` / `4.5×`）、新增单人保底放行与 `xcodebuild`/`ffprobe` 只读豁免并根治 ACP 权限排队自锁竞态（`BUG-20261215-02`）；升级 iOS 模拟器插件 30s 截图缓存快路径、侧边栏折叠 30s/90s 分级停服归零、`/api/frame` `204` 防复活护栏，并联动上游发布 [antigravity-ios-simulator v1.1.0](https://github.com/hooosberg/antigravity-ios-simulator/releases/tag/v1.1.0)（无头被动模式与 `sim-gate` 无缝热移交）。
 
 - **v0.1.27 — macOS 13+ 双架构通用兼容（M 系列 + Intel）、25 MB 极简瘦身包、12 项发包硬门禁、像素头像内联渲染与全量依赖锁版**：重构 `shells/macos/build-app.sh` 为显式双目标 **Universal 通用二进制**（`arm64-apple-macos13.0` + `x86_64-apple-macos13.0` + `lipo`、`LSMinimumSystemVersion = 13.0`、弱链接 `NSGlassEffectView`），彻底根治高版本构建机 SDK 在 macOS 15 Sequoia 等正常 M 系列及 Intel Mac 上显示禁止符号（🚫）无法安装的致命问题（`BUG-20261214-03`）；剔除内嵌开发期单架构原生包，实现内嵌 Mach-O 归零并将 `Tedcub-macOS.dmg` 由 97 MB 瘦身至 **25 MB**；升级 `main.swift` Node.js >=22.5 跨架构探测引导与 `--self-check` 无头双架构自检，并固化 12 项全链路发布验尸脚本（`scripts/verify-macos-release.mjs`）自动挂载至 `build-dmg.sh`；将 `PersonaAvatar` 由 `<img>` data-URI 重构为带 `useId()` 蒙版隔离的 React 内联 `<svg>`，根治 macOS `WKWebView` 静止侧栏像素头像变空框（`BUG-20261214-02`）；升级切段接力棒全段红线扫描与英文断句保留（修复 10+ 轮长段首轮英文硬约束丢失）、校准 Token 优化页模拟被动压缩对照基线并精修关于页横排更新栏（`BUG-20261214-04`）；全工作区移除 `^` 浮动版本锁死精确依赖并同步输出 `package-lock.json` 与 Windows CI `npm ci` 防漂移（`REL-20261214-01`）。
 

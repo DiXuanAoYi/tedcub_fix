@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import type { RightPaneRecentItem, RightPaneTab } from "../plugins/right-pane-tabs";
+import type { RoomMediaItem } from "../plugins/artifact-extractor";
 import { useAppPreferences } from "../preferences";
 import { handleFramelessTopbarMouseDown } from "../shell-bridge";
 import { FileFormatIcon } from "../utils/file-link";
@@ -95,6 +96,7 @@ export const RightPaneHost = React.memo(function RightPaneHost({
   activeTabId,
   recentItems,
   roomSuggestions,
+  roomMediaItems = [],
   quickPanels = [],
   width,
   expanded = false,
@@ -105,6 +107,7 @@ export const RightPaneHost = React.memo(function RightPaneHost({
   onSelectTab,
   onCloseTab,
   onOpenArtifact,
+  onReplaceArtifactTab,
   onOpenPluginTab,
   renderPluginTab,
   onRemoveRecent,
@@ -115,6 +118,7 @@ export const RightPaneHost = React.memo(function RightPaneHost({
   activeTabId: string | null;
   recentItems: RightPaneRecentItem[];
   roomSuggestions: SuggestedArtifactItem[];
+  roomMediaItems?: RoomMediaItem[];
   quickPanels?: RightPaneQuickPanelItem[];
   width?: number;
   expanded?: boolean;
@@ -128,6 +132,7 @@ export const RightPaneHost = React.memo(function RightPaneHost({
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   onOpenArtifact: (path: string, label?: string) => void;
+  onReplaceArtifactTab?: (tabId: string, nextPath: string, nextLabel?: string) => void;
   onOpenPluginTab?: (pluginId: string) => void;
   renderPluginTab?: (tab: RightPaneTab) => React.ReactNode;
   onRemoveRecent?: (id: string) => void;
@@ -546,10 +551,16 @@ export const RightPaneHost = React.memo(function RightPaneHost({
             <div className="min-h-0 flex-1 bg-white" aria-hidden="true" />
           ) : (
             <ArtifactTabContent
-              key={activeTab.id}
+              key="artifact-preview-host"
               targetPath={activeTab.targetPath}
               expanded={expanded}
               onOpenArtifact={onOpenArtifact}
+              roomMediaItems={roomMediaItems}
+              onNavigateMedia={
+                onReplaceArtifactTab
+                  ? (nextPath, nextLabel) => onReplaceArtifactTab(activeTab.id, nextPath, nextLabel)
+                  : undefined
+              }
             />
           )
         ) : renderPluginTab ? (

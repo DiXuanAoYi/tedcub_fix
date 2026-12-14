@@ -34,12 +34,25 @@ export interface AcpMcpServerHeader {
   value: string;
 }
 
-export interface AcpMcpServerConfig {
-  type: "http";
+export interface AcpMcpServerEnvVar {
   name: string;
-  url: string;
-  headers?: AcpMcpServerHeader[];
+  value: string;
 }
+
+export type AcpMcpServerConfig =
+  | {
+      type: "http";
+      name: string;
+      url: string;
+      headers?: AcpMcpServerHeader[];
+    }
+  | {
+      type: "stdio";
+      name: string;
+      command: string;
+      args?: string[];
+      env?: AcpMcpServerEnvVar[];
+    };
 
 export interface RawAgyToolCallEvent {
   callId: string;

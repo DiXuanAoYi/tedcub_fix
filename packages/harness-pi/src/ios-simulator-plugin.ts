@@ -325,6 +325,16 @@ export class IosSimulatorPluginManager {
   private installError: string | null = null;
 
   private cachedXcodeAvailable: { value: boolean; checkedAt: number } | null = null;
+  private cachedBootedTarget: {
+    udid: string;
+    deviceName: string;
+    activeDisplayId: number | null;
+    activeScreen: string;
+    cachedAt: number;
+  } | null = null;
+  private viewerVisible = false;
+  private viewerHiddenAt = 0;
+  private lastToolActivityAt = 0;
   private idleReaperTimer: ReturnType<typeof setTimeout> | null = null;
   private openPaneListeners = new Set<(payload: { pluginId: string; reason?: string }) => void>();
 
@@ -690,10 +700,15 @@ export class IosSimulatorPluginManager {
       throw new Error("iOS Simulator plugin is disabled. Enable it in Settings -> Plugins.");
     }
 
-    this.clearIdleReaper();
+    if (this.viewerVisible) {
+      this.clearIdleReaper();
+    }
 
     if (this.port && this.child && this.child.exitCode === null && !this.child.killed) {
       if (await this.isAliveHttp(this.port)) {
+        if (!this.viewerVisible && !this.idleReaperTimer) {
+          this.scheduleHiddenIdleReaper(30_000);
+        }
         return { port: this.port, pid: this.child.pid || 0 };
       }
       await this.stopServer();
@@ -793,6 +808,10 @@ export class IosSimulatorPluginManager {
         }
       });
 
+      if (!this.viewerVisible && !this.idleReaperTimer) {
+        this.scheduleHiddenIdleReaper(30_000);
+      }
+
       return { port: boundPort, pid: proc.pid || 0 };
     })().finally(() => {
       this.startPromise = null;
@@ -801,7 +820,99 @@ export class IosSimulatorPluginManager {
     return this.startPromise;
   }
 
+  isViewerVisible(): boolean {
+    return this.viewerVisible;
+  }
+
+  markViewerVisible(visible: boolean): void {
+    this.viewerVisible = visible;
+    if (visible) {
+      this.viewerHiddenAt = 0;
+      this.clearIdleReaper();
+      const port = this.getActivePort();
+      if (port) {
+        void fetch(`http://127.0.0.1:${port}/api/wake`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+          signal: AbortSignal.timeout(2000),
+        }).catch(() => {});
+      }
+    } else if (!this.viewerHiddenAt) {
+      this.viewerHiddenAt = Date.now();
+    }
+  }
+
+  private scheduleHiddenIdleReaper(delayMs = 30_000): void {
+    this.clearIdleReaper();
+    if (this.viewerVisible || !this.isRunning()) return;
+    this.idleReaperTimer = setTimeout(() => {
+      this.idleReaperTimer = null;
+      void this.runHiddenIdleReapCheck();
+    }, delayMs);
+    this.idleReaperTimer.unref?.();
+  }
+
+  private async runHiddenIdleReapCheck(): Promise<void> {
+    if (this.viewerVisible || !this.isRunning()) return;
+    const port = this.getActivePort();
+    if (!port) return;
+
+    let booted = false;
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/api/health`, {
+        signal: AbortSignal.timeout(2500),
+      });
+      if (res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { booted?: boolean };
+        booted = Boolean(body.booted);
+      }
+    } catch {
+      await this.stopServer();
+      return;
+    }
+
+    if (this.viewerVisible || !this.isRunning()) return;
+
+    const now = Date.now();
+    const lastActive = Math.max(this.viewerHiddenAt || 0, this.lastToolActivityAt || 0);
+    const idleMs = lastActive > 0 ? Math.max(0, now - lastActive) : 90_000;
+
+    // If no simulator VM is booted at all, stop the sidecar Node process immediately (0 background processes).
+    if (!booted) {
+      if (now - this.lastToolActivityAt >= 25_000) {
+        await this.stopServer();
+        return;
+      }
+      this.scheduleHiddenIdleReaper(30_000);
+      return;
+    }
+
+    // If a VM is still booted while the right sidebar stays hidden and no AI tool used it for >= 90s,
+    // gracefully shut down the VM (respecting external sim-gate CLI leases) and stop the sidecar server.
+    if (this.state.autoShutdownOnTabClose && idleMs >= 90_000) {
+      await this.shutdownVmAndStopServer({ respectExternalLease: true });
+      return;
+    }
+
+    this.scheduleHiddenIdleReaper(30_000);
+  }
+
+  private touchSidecarUsage(): void {
+    this.lastToolActivityAt = Date.now();
+    const port = this.getActivePort();
+    if (!port) return;
+    void fetch(`http://127.0.0.1:${port}/api/usage/touch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+      signal: AbortSignal.timeout(2000),
+    }).catch(() => {});
+  }
+
   async sleepViewer(): Promise<{ ok: boolean }> {
+    this.viewerVisible = false;
+    this.viewerHiddenAt = Date.now();
     const port = this.getActivePort();
     if (!port) return { ok: true };
     try {
@@ -814,11 +925,13 @@ export class IosSimulatorPluginManager {
     } catch {
       // ignore if already exiting
     }
+    this.scheduleHiddenIdleReaper(30_000);
     return { ok: true };
   }
 
   async stopServer(): Promise<void> {
     this.clearIdleReaper();
+    this.cachedBootedTarget = null;
     const port = this.port;
     const pid = this.child?.pid || getManagedServicePid("ios-simulator");
     this.child = null;
@@ -922,6 +1035,9 @@ export class IosSimulatorPluginManager {
     skippedExternalLease: boolean;
     serverStopped: boolean;
   }> {
+    this.viewerVisible = false;
+    this.viewerHiddenAt = Date.now();
+    this.cachedBootedTarget = null;
     if (!this.isRunning()) {
       return { ok: true, vmShutdown: false, skippedExternalLease: false, serverStopped: true };
     }
@@ -989,13 +1105,22 @@ export class IosSimulatorPluginManager {
   }
 
   private async resolveTargetUdid(udid?: string, deviceName?: string): Promise<{ udid: string; name: string }> {
-    const status = await this.callPluginApi<{
+    let status = await this.callPluginApi<{
       booted?: boolean;
       udid?: string;
       deviceName?: string;
       devices?: Array<{ udid: string; name: string; runtime: string; booted: boolean }>;
-    }>("/api/status?force=1", "GET");
-    const devices = Array.isArray(status.devices) ? status.devices : [];
+    }>("/api/status?passive=1", "GET");
+    let devices = Array.isArray(status.devices) ? status.devices : [];
+    if (devices.length === 0) {
+      status = await this.callPluginApi<{
+        booted?: boolean;
+        udid?: string;
+        deviceName?: string;
+        devices?: Array<{ udid: string; name: string; runtime: string; booted: boolean }>;
+      }>("/api/status?force=1&passive=1", "GET");
+      devices = Array.isArray(status.devices) ? status.devices : [];
+    }
 
     if (udid && udid.trim()) {
       const found = devices.find((d) => d.udid.toUpperCase() === udid.trim().toUpperCase());
@@ -1021,9 +1146,11 @@ export class IosSimulatorPluginManager {
   }
 
   async executeDeviceTool(params: IosSimDeviceToolParams): Promise<IosSimToolResult> {
+    this.lastToolActivityAt = Date.now();
     const action = params.action || "status";
     if (action === "open_pane") {
       await this.ensureRunning();
+      this.markViewerVisible(true);
       this.requestOpenPane("tool_open_pane");
       return {
         ok: true,
@@ -1040,11 +1167,26 @@ export class IosSimulatorPluginManager {
         runtime?: string;
         orientation?: string;
         isFoldable?: boolean;
+        activeDisplayId?: number | null;
         activeScreen?: string;
         hingeAngle?: number | null;
         gate?: { busy?: boolean; activeLease?: { owner?: string } | null; queueLength?: number };
         devices?: Array<{ udid: string; name: string; runtime: string; booted: boolean }>;
-      }>("/api/status?force=1", "GET");
+      }>("/api/status?force=1&passive=1", "GET");
+      if (status.booted && status.udid) {
+        this.cachedBootedTarget = {
+          udid: status.udid,
+          deviceName: status.deviceName || status.udid,
+          activeDisplayId: status.activeDisplayId ?? null,
+          activeScreen: status.activeScreen || "main",
+          cachedAt: Date.now(),
+        };
+      } else {
+        this.cachedBootedTarget = null;
+      }
+      if (!this.viewerVisible) {
+        this.scheduleHiddenIdleReaper(30_000);
+      }
       const devices = Array.isArray(status.devices) ? status.devices : [];
       const summary = {
         booted: Boolean(status.booted),
@@ -1078,12 +1220,24 @@ export class IosSimulatorPluginManager {
         udid: target.udid,
         force: Boolean(params.force),
         owner: "Tedcub AI",
+        purpose: "tedcub-ai-tool",
+        headless: params.openPane === false,
       });
       if (!res.ok) {
         return { ok: false, text: res.error || "启动模拟器失败", data: res as Record<string, unknown> };
       }
+      this.cachedBootedTarget = {
+        udid: target.udid,
+        deviceName: target.name,
+        activeDisplayId: null,
+        activeScreen: "main",
+        cachedAt: Date.now(),
+      };
       if (params.openPane !== false) {
+        this.markViewerVisible(true);
         this.requestOpenPane("tool_boot");
+      } else if (!this.viewerVisible) {
+        this.scheduleHiddenIdleReaper(30_000);
       }
       return {
         ok: true,
@@ -1098,10 +1252,19 @@ export class IosSimulatorPluginManager {
         udid: target.udid,
         force: Boolean(params.force),
         owner: "Tedcub AI",
+        purpose: "tedcub-ai-tool",
+        headless: params.openPane === false,
       });
       if (!bootRes.ok) {
         return { ok: false, text: bootRes.error || "启动模拟器失败" };
       }
+      this.cachedBootedTarget = {
+        udid: target.udid,
+        deviceName: target.name,
+        activeDisplayId: null,
+        activeScreen: "main",
+        cachedAt: Date.now(),
+      };
       if (params.appPath && params.appPath.trim()) {
         await execFileAsync("xcrun", ["simctl", "install", target.udid, params.appPath.trim()], {
           timeout: 60_000,
@@ -1117,7 +1280,10 @@ export class IosSimulatorPluginManager {
         launchOutput = stdout.trim();
       }
       if (params.openPane !== false) {
+        this.markViewerVisible(true);
         this.requestOpenPane("tool_install_launch");
+      } else if (!this.viewerVisible) {
+        this.scheduleHiddenIdleReaper(30_000);
       }
       return {
         ok: true,
@@ -1127,11 +1293,15 @@ export class IosSimulatorPluginManager {
     }
 
     if (action === "shutdown") {
+      this.cachedBootedTarget = null;
       const res = await this.callPluginApi<{ ok?: boolean; shutdownCount?: number }>(
         "/api/device/shutdown",
         "POST",
         {},
       );
+      if (!this.viewerVisible) {
+        this.scheduleHiddenIdleReaper(15_000);
+      }
       return {
         ok: Boolean(res.ok),
         text: `已关闭模拟器（共关闭 ${res.shutdownCount ?? 0} 台），内存已释放。`,
@@ -1140,11 +1310,15 @@ export class IosSimulatorPluginManager {
     }
 
     if (action === "shutdown_all") {
+      this.cachedBootedTarget = null;
       const res = await this.callPluginApi<{ ok?: boolean; shutdownCount?: number }>(
         "/api/gate/shutdown-all",
         "POST",
         {},
       );
+      if (!this.viewerVisible) {
+        this.scheduleHiddenIdleReaper(15_000);
+      }
       return {
         ok: Boolean(res.ok),
         text: `已关闭所有模拟器并清空队列锁（共关闭 ${res.shutdownCount ?? 0} 台）。`,
@@ -1156,6 +1330,8 @@ export class IosSimulatorPluginManager {
   }
 
   async executeControlTool(params: IosSimControlToolParams): Promise<IosSimToolResult> {
+    this.lastToolActivityAt = Date.now();
+    this.touchSidecarUsage();
     const action = params.action;
     if (action === "tap") {
       const x = Number(params.x);
@@ -1271,16 +1447,7 @@ export class IosSimulatorPluginManager {
   }
 
   async executeScreenshotTool(params: IosSimScreenshotToolParams = {}): Promise<IosSimToolResult> {
-    const status = await this.callPluginApi<{
-      booted?: boolean;
-      udid?: string;
-      deviceName?: string;
-      activeDisplayId?: number | null;
-      activeScreen?: string;
-    }>("/api/status?force=1", "GET");
-    if (!status.booted || !status.udid) {
-      return { ok: false, text: "当前没有运行中的 iOS 模拟器，请先调用 tedcub_ios_sim_device(action=\"boot\") 启动。" };
-    }
+    this.lastToolActivityAt = Date.now();
 
     let outPath = params.outputPath?.trim();
     if (!outPath) {
@@ -1291,25 +1458,94 @@ export class IosSimulatorPluginManager {
       fs.mkdirSync(path.dirname(outPath), { recursive: true });
     }
 
-    const args = ["simctl", "io", status.udid, "screenshot"];
-    if (status.activeDisplayId !== null && status.activeDisplayId !== undefined) {
-      args.push(`--display=${status.activeDisplayId}`);
+    const captureWithTarget = async (target: {
+      udid: string;
+      deviceName: string;
+      activeDisplayId: number | null;
+      activeScreen: string;
+    }) => {
+      const args = ["simctl", "io", target.udid, "screenshot"];
+      if (target.activeDisplayId !== null && target.activeDisplayId !== undefined) {
+        args.push(`--display=${target.activeDisplayId}`);
+      }
+      args.push(outPath!);
+      await execFileAsync("xcrun", args, { timeout: 15_000 });
+    };
+
+    // Fast path: reuse cached booted UDID & displayId within 30s to avoid spawning `simctl list` on every shot
+    let resolvedTarget: {
+      udid: string;
+      deviceName: string;
+      activeDisplayId: number | null;
+      activeScreen: string;
+    } | null = null;
+
+    if (
+      this.isRunning() &&
+      this.cachedBootedTarget &&
+      Date.now() - this.cachedBootedTarget.cachedAt < 30_000
+    ) {
+      try {
+        await captureWithTarget(this.cachedBootedTarget);
+        this.cachedBootedTarget.cachedAt = Date.now();
+        resolvedTarget = this.cachedBootedTarget;
+      } catch {
+        // Cached simulator may have been shut down or switched; fall through to refresh
+        this.cachedBootedTarget = null;
+      }
     }
-    args.push(outPath);
-    await execFileAsync("xcrun", args, { timeout: 15_000 });
+
+    if (!resolvedTarget) {
+      let status = await this.callPluginApi<{
+        booted?: boolean;
+        udid?: string;
+        deviceName?: string;
+        activeDisplayId?: number | null;
+        activeScreen?: string;
+      }>("/api/status?passive=1", "GET");
+      if (!status.booted || !status.udid) {
+        status = await this.callPluginApi<{
+          booted?: boolean;
+          udid?: string;
+          deviceName?: string;
+          activeDisplayId?: number | null;
+          activeScreen?: string;
+        }>("/api/status?force=1&passive=1", "GET");
+      }
+      if (!status.booted || !status.udid) {
+        this.cachedBootedTarget = null;
+        return {
+          ok: false,
+          text: '当前没有运行中的 iOS 模拟器，请先调用 tedcub_ios_sim_device(action="boot") 启动。',
+        };
+      }
+      resolvedTarget = {
+        udid: status.udid,
+        deviceName: status.deviceName || status.udid,
+        activeDisplayId: status.activeDisplayId ?? null,
+        activeScreen: status.activeScreen || "main",
+      };
+      this.cachedBootedTarget = { ...resolvedTarget, cachedAt: Date.now() };
+      await captureWithTarget(resolvedTarget);
+    }
+
+    this.touchSidecarUsage();
 
     if (params.openPane) {
+      this.markViewerVisible(true);
       this.requestOpenPane("tool_screenshot");
+    } else if (!this.viewerVisible) {
+      this.scheduleHiddenIdleReaper(30_000);
     }
 
     return {
       ok: true,
-      text: `已保存 iOS 模拟器截图：${outPath}（设备：${status.deviceName || status.udid}${status.activeScreen ? ` · ${status.activeScreen}` : ""}）`,
+      text: `已保存 iOS 模拟器截图：${outPath}（设备：${resolvedTarget.deviceName || resolvedTarget.udid}${resolvedTarget.activeScreen ? ` · ${resolvedTarget.activeScreen}` : ""}）`,
       data: {
         path: outPath,
-        udid: status.udid,
-        deviceName: status.deviceName || "",
-        activeScreen: status.activeScreen || "main",
+        udid: resolvedTarget.udid,
+        deviceName: resolvedTarget.deviceName || "",
+        activeScreen: resolvedTarget.activeScreen || "main",
       },
     };
   }
