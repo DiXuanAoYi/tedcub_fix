@@ -96,12 +96,12 @@ export const ActivityRail = React.memo(function ActivityRail({
   const schedulesTooltip =
     unreadExpiredCount > 0
       ? language === "en"
-        ? `${t("rail.schedules")} (${unreadExpiredCount} expired unread)`
-        : `${t("rail.schedules")}（${unreadExpiredCount} 条过期未查看）`
+        ? `${t("rail.schedules")} (${unreadExpiredCount} need attention)`
+        : `${t("rail.schedules")}（${unreadExpiredCount} 条异常或逾期待处理）`
       : todayScheduleCount > 0
         ? language === "en"
-          ? `${t("rail.schedules")} (${todayScheduleCount} today)`
-          : `${t("rail.schedules")}（今日 ${todayScheduleCount} 条通知）`
+          ? `${t("rail.schedules")} (${todayScheduleCount} due today)`
+          : `${t("rail.schedules")}（今日 ${todayScheduleCount} 项待触发）`
         : t("rail.schedules");
 
   const navBtnCls = (active: boolean) =>

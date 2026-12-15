@@ -279,8 +279,20 @@ export function buildWorkingContext(params: {
   }
   void windowTurns;
 
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const isExpiredCooldown = (t: TrailEntry): boolean => {
+    if (t.bucket === "faded") return true;
+    if (t.bucket === "cooling" || t.bucket === "check_req") return false;
+    if (t.sign !== "~") return false;
+    if (t.bucket === "active") return true;
+    if (t.until && /^\d{4}-\d{2}-\d{2}$/.test(t.until) && t.until < todayIso) {
+      return !(t.req && t.req.length > 0);
+    }
+    return false;
+  };
+
   const hardInhibited = trails
-    .filter((t) => t.sign === "x")
+    .filter((t) => t.sign === "x" && t.bucket !== "faded")
     .map((t) => t.target);
 
   const stepsSummary =
@@ -298,13 +310,23 @@ export function buildWorkingContext(params: {
         ? "  - (无物理文件夹绑定，按需登记逻辑资产)"
         : "  - (No physical folder bound; register logical assets on demand)";
 
-  const hardInhibitEntries = trails.filter((t) => t.sign === "x");
-  const coolingEntries = trails.filter((t) => t.bucket === "cooling" || t.sign === "~");
+  const hardInhibitEntries = trails.filter((t) => t.sign === "x" && t.bucket !== "faded");
+  const coolingEntries = trails.filter(
+    (t) =>
+      t.bucket === "cooling" ||
+      t.bucket === "check_req" ||
+      (!t.bucket && t.sign === "~" && !isExpiredCooldown(t)),
+  );
+  const coolingTargetSet = new Set(coolingEntries.map((t) => t.target.toLowerCase()));
+  const hardInhibitTargetSet = new Set(hardInhibitEntries.map((t) => t.target.toLowerCase()));
   const otherRecentEntries = trails
     .filter(
       (t) =>
+        t.bucket !== "faded" &&
+        !isExpiredCooldown(t) &&
+        !hardInhibitTargetSet.has(t.target.toLowerCase()) &&
+        !coolingTargetSet.has(t.target.toLowerCase()) &&
         t.sign !== "x" &&
-        t.bucket !== "cooling" &&
         t.sign !== "~",
     )
     .slice(0, 12);

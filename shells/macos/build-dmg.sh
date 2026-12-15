@@ -10,6 +10,28 @@ RW_DMG_PATH="${OUT_DIR}/Tedcub-macOS-rw.dmg"
 STAGE_DIR="$(mktemp -d)"
 MOUNT_POINT="/Volumes/Tedcub"
 VOL_NAME="Tedcub"
+NOTARIZE_ONLY="${TEDCUB_NOTARIZE_ONLY:-0}"
+
+for arg in "$@"; do
+  case "${arg}" in
+    --notarize-only)
+      NOTARIZE_ONLY="1"
+      ;;
+    --help|-h)
+      cat <<'USAGE'
+Usage: build-dmg.sh [--notarize-only]
+  --notarize-only   Skip steps 1-5 and resume notarization + stapling + 12-gate verify
+                    on an existing signed dist/macos/Tedcub-macOS.dmg.
+Env flags:
+  TEDCUB_NOTARY_PROFILE   Keychain profile name (default auto-detects 'tedcub-notary')
+  TEDCUB_NOTARY_KEY_PATH / TEDCUB_NOTARY_KEY_ID / TEDCUB_NOTARY_ISSUER
+  TEDCUB_SKIP_NOTARIZE=1  Skip Apple notarization (local testing only; never distribute)
+  TEDCUB_NOTARIZE_ONLY=1  Same as --notarize-only
+USAGE
+      exit 0
+      ;;
+  esac
+done
 
 cleanup() {
   if [[ -d "${MOUNT_POINT}" ]]; then
@@ -19,6 +41,40 @@ cleanup() {
 }
 trap cleanup EXIT
 
+NOTARY_AUTH=()
+resolve_notary_auth() {
+  if [[ "${TEDCUB_SKIP_NOTARIZE:-0}" == "1" ]]; then
+    return 0
+  fi
+  echo "[Tedcub DMG] 0/6 Preflight: checking Apple notarization credentials (fail-fast)..."
+  if [[ -n "${TEDCUB_NOTARY_PROFILE:-}" ]]; then
+    NOTARY_AUTH=(--keychain-profile "${TEDCUB_NOTARY_PROFILE}")
+  elif [[ -n "${TEDCUB_NOTARY_KEY_PATH:-}" && -n "${TEDCUB_NOTARY_KEY_ID:-}" && -n "${TEDCUB_NOTARY_ISSUER:-}" ]]; then
+    if [[ ! -f "${TEDCUB_NOTARY_KEY_PATH}" ]]; then
+      echo "[Tedcub DMG] FATAL: TEDCUB_NOTARY_KEY_PATH does not exist: ${TEDCUB_NOTARY_KEY_PATH}" >&2
+      exit 1
+    fi
+    NOTARY_AUTH=(--key "${TEDCUB_NOTARY_KEY_PATH}" --key-id "${TEDCUB_NOTARY_KEY_ID}" --issuer "${TEDCUB_NOTARY_ISSUER}")
+  elif xcrun notarytool history --keychain-profile "tedcub-notary" >/dev/null 2>&1; then
+    NOTARY_AUTH=(--keychain-profile "tedcub-notary")
+  else
+    echo "[Tedcub DMG] FATAL: Missing Apple notarization credentials (caught at step 0/6 before building)." >&2
+    echo "One-time setup (recommended):" >&2
+    echo "  xcrun notarytool store-credentials \"tedcub-notary\" --key <AuthKey.p8> --key-id <KEY_ID> --issuer <ISSUER_UUID>" >&2
+    echo "Or pass TEDCUB_NOTARY_PROFILE / (TEDCUB_NOTARY_KEY_PATH + TEDCUB_NOTARY_KEY_ID + TEDCUB_NOTARY_ISSUER)." >&2
+    exit 1
+  fi
+}
+
+resolve_notary_auth
+
+if [[ "${NOTARIZE_ONLY}" == "1" ]]; then
+  if [[ ! -f "${DMG_PATH}" ]]; then
+    echo "[Tedcub DMG] FATAL: --notarize-only requested, but DMG does not exist: ${DMG_PATH}" >&2
+    exit 1
+  fi
+  echo "[Tedcub DMG] 1-5/6 Skipping build/pack (--notarize-only); resuming from existing signed DMG: ${DMG_PATH}"
+else
 if [[ "${TEDCUB_SKIP_SOP_CHECK:-0}" != "1" ]]; then
   echo "[Tedcub DMG] 0/6 Verifying vendor/sop-md parity with upstream SOP.md core..."
   node "${PROTOTYPE_DIR}/scripts/sync-sop-core.mjs" --check
@@ -297,23 +353,12 @@ if [[ -z "${DMG_SIGN_ID}" ]]; then
   exit 1
 fi
 codesign --force --timestamp --sign "${DMG_SIGN_ID}" "${DMG_PATH}"
+fi
 
 if [[ "${TEDCUB_SKIP_NOTARIZE:-0}" == "1" ]]; then
   echo "[Tedcub DMG] WARNING: TEDCUB_SKIP_NOTARIZE=1 set — skipping Apple notarization & staple (do NOT distribute publicly)." >&2
 else
   echo "[Tedcub DMG] 6/6 Submitting DMG to Apple Notary Service & stapling ticket..."
-  NOTARY_AUTH=()
-  if [[ -n "${TEDCUB_NOTARY_PROFILE:-}" ]]; then
-    NOTARY_AUTH=(--keychain-profile "${TEDCUB_NOTARY_PROFILE}")
-  elif [[ -n "${TEDCUB_NOTARY_KEY_PATH:-}" && -n "${TEDCUB_NOTARY_KEY_ID:-}" && -n "${TEDCUB_NOTARY_ISSUER:-}" ]]; then
-    NOTARY_AUTH=(--key "${TEDCUB_NOTARY_KEY_PATH}" --key-id "${TEDCUB_NOTARY_KEY_ID}" --issuer "${TEDCUB_NOTARY_ISSUER}")
-  elif xcrun notarytool history --keychain-profile "tedcub-notary" >/dev/null 2>&1; then
-    NOTARY_AUTH=(--keychain-profile "tedcub-notary")
-  else
-    echo "[Tedcub DMG] FATAL: Missing Apple notarization credentials." >&2
-    echo "Provide TEDCUB_NOTARY_PROFILE (or keychain profile 'tedcub-notary'), OR TEDCUB_NOTARY_KEY_PATH + TEDCUB_NOTARY_KEY_ID + TEDCUB_NOTARY_ISSUER." >&2
-    exit 1
-  fi
 
   NOTARY_OUT="$(xcrun notarytool submit "${DMG_PATH}" "${NOTARY_AUTH[@]}" --wait 2>&1)" || {
     echo "${NOTARY_OUT}" >&2

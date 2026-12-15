@@ -1009,7 +1009,8 @@ html[data-theme="dark"] .text-amber-800,
 html[data-theme="dark"] .text-amber-700,
 html[data-theme="dark"] .text-amber-600,
 html[data-theme="dark"] .hover\:text-amber-800:hover,
-html[data-theme="dark"] .hover\:text-amber-700:hover {
+html[data-theme="dark"] .hover\:text-amber-700:hover,
+html[data-theme="dark"] .hover\:text-amber-600:hover {
   color: #fcd34d;
 }
 html[data-theme="dark"] .border-amber-200,
@@ -1110,7 +1111,8 @@ html[data-theme="dark"] .text-emerald-900,
 html[data-theme="dark"] .text-emerald-800,
 html[data-theme="dark"] .text-emerald-800\/80,
 html[data-theme="dark"] .text-emerald-700,
-html[data-theme="dark"] .text-emerald-600 {
+html[data-theme="dark"] .text-emerald-600,
+html[data-theme="dark"] .hover\:text-emerald-600:hover {
   color: #6ee7b7;
 }
 html[data-theme="dark"] .tedcub-scroll-btn-unread {
@@ -1243,6 +1245,7 @@ html[data-theme="dark"] .text-rose-900,
 html[data-theme="dark"] .text-rose-800,
 html[data-theme="dark"] .text-rose-700,
 html[data-theme="dark"] .text-rose-600,
+html[data-theme="dark"] .hover\:text-rose-700:hover,
 html[data-theme="dark"] .hover\:text-rose-600:hover {
   color: #fda4af;
 }

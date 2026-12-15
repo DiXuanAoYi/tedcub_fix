@@ -130,7 +130,47 @@ const INTERNAL_SUBDIR_NAMES = new Set([
   "data",
   "engine",
   "uploads",
+  "sfx",
+  "bgm",
+  "audio",
+  "video",
+  "images",
+  "fonts",
+  "icons",
+  "media",
+  "voice",
+  "voices",
 ]);
+const NON_PROJECT_PSEUDO_ROUTE_RE = /^\/(?:api|v[12]|oauth|graphql)(?:\/|$)/i;
+
+export function hasMalformedPathSyntax(filePath: string): boolean {
+  const s = (filePath || "").trim();
+  if (!s) return true;
+  if (/[*?<>|;`${}()[\]"'\r\n]|%0?\d+[dsx]/.test(s)) return true;
+  // Trailing backslash on POSIX paths (e.g. shell-escaped space truncated at whitespace: ".../Library/Application\")
+  if (s.startsWith("/") && s.endsWith("\\")) return true;
+  return false;
+}
+
+function isMultiProjectContainerMount(dir: string): boolean {
+  if (isProjectRootDir(dir)) return false;
+  // Monorepo/site wrapper folders with their own .gitignore are real projects, not shelf containers
+  if (fs.existsSync(path.join(dir, ".gitignore"))) return false;
+  try {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    let childProjectCount = 0;
+    for (const ent of entries) {
+      if (!ent.isDirectory() || ent.name.startsWith(".")) continue;
+      if (isProjectRootDir(path.join(dir, ent.name))) {
+        childProjectCount += 1;
+        if (childProjectCount >= 2) return true;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
 const PLACEHOLDER_DECISION_RE = /^初始化协作群，采用 SOP 外置状态/;
 const PLACEHOLDER_OR_FILLER_TOPIC_RE =
   /^(?:待首轮实质话题自动定型|初始化协作群.*|与「.+」持续协作|我觉得可以|可以|好的|好|行|收到|没问题|明白了|知道了|嗯+|继续|直接开始(?:开发|执行|吧)?|直接开工|开始吧|开工吧|全量审核通过|审核通过|通过|同意|赞成|确认|已确认|没意见|按这个来|就这样|ok|okay|yes|yep|sure|done|go|go ahead|lgtm|approved|thanks|thank you|谢谢|你看到了么什么|你好|嗨|hi|hello)[。！!？?.,，、\s]*$/i;
@@ -552,6 +592,7 @@ export function isTopicAlignedWithProject(
 }
 
 export function isScratchScriptPath(filePath: string): boolean {
+  if (hasMalformedPathSyntax(filePath)) return false;
   const normalized = filePath.replace(/\\/g, "/");
   const ext = path.extname(normalized).toLowerCase();
   if (!SCRIPT_EXTENSIONS.has(ext)) return false;
@@ -564,14 +605,30 @@ export function isScratchScriptPath(filePath: string): boolean {
 }
 
 export function isNoisePath(filePath: string, allowedMountRoots: string[] = []): boolean {
+  // Reject malformed / pseudo paths BEFORE normalizing backslashes (catches POSIX trailing `\` shell escapes)
+  if (hasMalformedPathSyntax(filePath)) return true;
   const normalized = filePath.replace(/\\/g, "/").trim();
   if (!normalized || !path.isAbsolute(normalized)) return true;
-  // Reject malformed / pseudo paths extracted from HTML/SVG/glob snippets (e.g. "/><rect", "/Applications/*Muse*")
-  if (/[<>*`"\r\n]/.test(normalized)) return true;
+  const trimmedNoTrail = normalized.length > 1 ? normalized.replace(/\/+$/, "") : normalized;
+  const homeNorm = path.resolve(os.homedir()).replace(/\\/g, "/").replace(/\/+$/, "");
+  if (
+    trimmedNoTrail === "/" ||
+    trimmedNoTrail === "/Users" ||
+    trimmedNoTrail === "/home" ||
+    trimmedNoTrail === homeNorm ||
+    NON_PROJECT_PSEUDO_ROUTE_RE.test(trimmedNoTrail)
+  ) {
+    return true;
+  }
   if (
     normalized.includes("/.gemini/antigravity/brain/") ||
     normalized.includes("/scratch/") ||
-    normalized.includes("/.tedcub/")
+    trimmedNoTrail === `${homeNorm}/.tedcub` ||
+    normalized.includes("/.tedcub/") ||
+    trimmedNoTrail === `${homeNorm}/.gemini` ||
+    normalized.includes("/.gemini/") ||
+    trimmedNoTrail === `${homeNorm}/.antigravity` ||
+    normalized.includes("/.antigravity/")
   ) {
     return true;
   }
@@ -588,6 +645,10 @@ export function isNoisePath(filePath: string, allowedMountRoots: string[] = []):
       normalized.startsWith("/var/folders/") ||
       normalized.startsWith("/tmp/") ||
       normalized.startsWith("/private/tmp/") ||
+      normalized.startsWith("/dev/") ||
+      normalized.startsWith("/etc/") ||
+      normalized.startsWith("/proc/") ||
+      normalized.startsWith("/sys/") ||
       normalized === "/opt/homebrew" ||
       normalized.startsWith("/opt/homebrew/") ||
       normalized === "/Applications" ||
@@ -597,11 +658,13 @@ export function isNoisePath(filePath: string, allowedMountRoots: string[] = []):
       normalized.startsWith("/usr/") ||
       normalized.startsWith("/bin/") ||
       normalized.startsWith("/sbin/") ||
-      normalized.includes("/.local/bin") ||
-      normalized.includes("/.local/share") ||
+      normalized.includes("/.local/") ||
+      normalized.includes("/.config/") ||
       normalized.includes("/.cargo/") ||
       normalized.includes("/.npm/") ||
       normalized.includes("/.cache/") ||
+      normalized.startsWith(`${homeNorm}/Library/`) ||
+      trimmedNoTrail === `${homeNorm}/Library` ||
       normalized.includes("/Library/Caches/") ||
       normalized.includes("/Library/Application Support/") ||
       lowNorm.includes("/appdata/local/temp/") ||
@@ -648,6 +711,7 @@ export function inferProjectRoot(
 
   for (const mountRoot of sortedMounts) {
     if (startDir === mountRoot) {
+      if (isMultiProjectContainerMount(mountRoot)) return null;
       return mountRoot;
     }
     if (startDir.startsWith(mountRoot + path.sep)) {
@@ -658,9 +722,9 @@ export function inferProjectRoot(
       }
       const rel = path.relative(mountRoot, startDir);
       const parts = rel.split(path.sep).filter(Boolean);
-      if (parts.length === 0) return mountRoot;
+      if (parts.length === 0) return isMultiProjectContainerMount(mountRoot) ? null : mountRoot;
       if (INTERNAL_SUBDIR_NAMES.has(parts[0].toLowerCase())) {
-        return mountRoot;
+        return isMultiProjectContainerMount(mountRoot) ? null : mountRoot;
       }
       // If first segment is a generic container folder like `projects/`, take 2 levels
       if (parts.length >= 2 && CONTAINER_DIR_NAMES.has(parts[0].toLowerCase())) {
@@ -697,7 +761,15 @@ export function inferProjectRoot(
     cursor = path.dirname(cursor);
   }
 
-  return gitRoot || manifestRoot || startDir;
+  const resolvedRoot = gitRoot || manifestRoot || startDir;
+  if (
+    resolvedRoot === home ||
+    resolvedRoot === path.dirname(resolvedRoot) ||
+    isNoisePath(resolvedRoot, mountAbsPaths)
+  ) {
+    return null;
+  }
+  return resolvedRoot;
 }
 
 function makeProjectId(rootPath: string): string {
@@ -737,10 +809,42 @@ export class HotContextStore {
       }
       const raw = fs.readFileSync(this.filePath, "utf8");
       const parsed = parseHotContextYaml(raw);
+      // Self-heal on load: strip malformed/system-noise projects, keyFiles, and duplicate scripts
+      parsed.projects = parsed.projects.filter((p) => {
+        if (!p.root || hasMalformedPathSyntax(p.root)) return false;
+        const norm = p.root.replace(/\\/g, "/").replace(/\/+$/, "");
+        const homeNorm = path.resolve(os.homedir()).replace(/\\/g, "/").replace(/\/+$/, "");
+        if (norm === "/" || norm === "/Users" || norm === "/home" || norm === homeNorm) return false;
+        if (
+          norm.startsWith("/System/") ||
+          norm.startsWith("/Library/") ||
+          norm.startsWith("/Applications") ||
+          norm.startsWith("/opt/homebrew") ||
+          norm.startsWith("/usr/") ||
+          norm.startsWith("/dev/") ||
+          norm.startsWith(`${homeNorm}/Library`) ||
+          norm.includes("/.tedcub") ||
+          norm.includes("/.gemini")
+        ) {
+          return false;
+        }
+        if (!p.pinned && isMultiProjectContainerMount(p.root)) return false;
+        return true;
+      });
       for (const p of parsed.projects) {
         p.hits = Math.min(MAX_TRACKED_HITS, Math.max(1, p.hits || 1));
-        p.keyFiles = p.keyFiles.filter((f) => !isEphemeralKeyFile(f)).slice(0, MAX_KEY_FILES_PER_PROJECT);
+        p.keyFiles = p.keyFiles
+          .filter((f) => !hasMalformedPathSyntax(f) && !isEphemeralKeyFile(f))
+          .slice(0, MAX_KEY_FILES_PER_PROJECT);
       }
+      const seenScriptPaths = new Set<string>();
+      parsed.scripts = parsed.scripts.filter((s) => {
+        if (!s.path || hasMalformedPathSyntax(s.path)) return false;
+        const key = process.platform === "win32" ? s.path.toLowerCase() : s.path;
+        if (seenScriptPaths.has(key)) return false;
+        seenScriptPaths.add(key);
+        return true;
+      });
       for (const s of parsed.scripts) {
         s.hits = Math.min(MAX_TRACKED_HITS, Math.max(1, s.hits || 1));
       }
@@ -891,7 +995,9 @@ export class HotContextStore {
       }
 
       // 2. Track active project root (skip temp/scratch/uploads/media noise)
-      const root = inferProjectRoot(resolved, params.mountAbsPaths || []);
+      const root = isEphemeralMediaFile(resolved)
+        ? null
+        : inferProjectRoot(resolved, params.mountAbsPaths || []);
       if (root) {
         const existing = data.projects.find((p) => p.root === root);
         const isFileCandidate =

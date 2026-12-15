@@ -69,12 +69,6 @@ export function classifyBottleneck(trace: {
   if (preTurnMs > 800) {
     return { status: "slow", hint: `L2 SOP 内核激活偏慢 (${preTurnMs}ms)${errSuffix}` };
   }
-  if (maxSingleToolMs > 30_000 || (toolCount > 0 && avgToolMs > 15_000 && toolTotalMs > 30_000)) {
-    return {
-      status: "slow",
-      hint: `单步工具耗时偏长（最高 ${(maxSingleToolMs / 1000).toFixed(1)}s，${toolCount} 步累计 ${(toolTotalMs / 1000).toFixed(1)}s）${errSuffix}`,
-    };
-  }
   if (ttftMs !== null && ttftMs > 15_000) {
     return {
       status: "slow",
@@ -87,10 +81,17 @@ export function classifyBottleneck(trace: {
       hint: `纯对话生成偏慢 (${(llmTotalMs / 1000).toFixed(1)}s)，本地 SOP 内核耗时仅 ${preTurnMs}ms${errSuffix}`,
     };
   }
-  if (toolCount > 0 && totalMs > 180_000 && toolCount < 5) {
+  const nonToolMs = Math.max(0, totalMs - toolTotalMs);
+  if (toolCount > 0 && toolCount < 5 && nonToolMs > 60_000) {
     return {
       status: "slow",
-      hint: `长回合吞吐偏慢 (${toolCount} 步耗时 ${(totalMs / 1000).toFixed(1)}s)，本地 SOP 内核仅 ${preTurnMs}ms${errSuffix}`,
+      hint: `长回合模型思考/等待偏慢 (${toolCount} 步工具外耗时 ${(nonToolMs / 1000).toFixed(1)}s)，本地 SOP 内核仅 ${preTurnMs}ms${errSuffix}`,
+    };
+  }
+  if (maxSingleToolMs > 30_000 || (toolCount > 0 && avgToolMs > 15_000 && toolTotalMs > 30_000)) {
+    return {
+      status: "ok",
+      hint: `含长耗时工具（最高 ${(maxSingleToolMs / 1000).toFixed(1)}s，${toolCount} 步工具累计 ${(toolTotalMs / 1000).toFixed(1)}s；SOP 内核 ${preTurnMs}ms · 首包 ${ttftMs ?? "-"}ms）${errSuffix}`,
     };
   }
   return {

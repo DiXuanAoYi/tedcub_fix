@@ -53,9 +53,9 @@ export function getTaskPrimaryTimestamp(task: ScheduledTask): number {
 
 /**
  * Orders schedules cleanly for the right-pane viewer:
- * 0. Today's pending / overdue schedules (soonest first)
- * 1. Completed & error notifications/executions (newest first — stays put when viewed until manually deleted)
- * 2. Future active/paused schedules from tomorrow onward (soonest first)
+ * 0. Error tasks + Today's pending / overdue active schedules (errors/overdue first, then soonest)
+ * 1. Future active/paused schedules from tomorrow onward (soonest first)
+ * 2. Completed notifications/executions (newest first — clean history section)
  */
 export function sortScheduledTasks(
   tasks: ScheduledTask[],
@@ -63,9 +63,10 @@ export function sortScheduledTasks(
 ): ScheduledTask[] {
   const todayEndMs = endOfLocalDay(nowMs);
   const tierOf = (t: ScheduledTask): number => {
-    if (t.status === "completed" || t.status === "error") return 1;
+    if (t.status === "completed") return 2;
+    if (t.status === "error" || (t.status === "active" && t.lastRunStatus === "error")) return 0;
     const ts = getTaskPrimaryTimestamp(t);
-    return ts > 0 && ts <= todayEndMs ? 0 : 2;
+    return t.status === "active" && ts > 0 && ts <= todayEndMs ? 0 : 1;
   };
   return [...tasks].sort((a, b) => {
     const taTier = tierOf(a);
@@ -73,7 +74,7 @@ export function sortScheduledTasks(
     if (taTier !== tbTier) return taTier - tbTier;
     const ta = getTaskPrimaryTimestamp(a);
     const tb = getTaskPrimaryTimestamp(b);
-    return taTier === 1 ? tb - ta : ta - tb;
+    return taTier === 2 ? tb - ta : ta - tb;
   });
 }
 
@@ -119,29 +120,40 @@ export function formatElapsedDayBadge(
   nowMs: number,
   isEn: boolean,
 ): { label: string; tone: "today" | "expired" } | null {
-  let refIso: string | null | undefined;
-  if (task.status === "completed") {
-    refIso = task.lastRunAt || task.runAt || task.updatedAt;
-  } else if (task.status === "error") {
-    refIso = task.runAt || task.nextRunAt || task.lastRunAt || task.updatedAt;
-  } else if (task.status === "paused") {
-    const candidate = task.nextRunAt || task.runAt;
-    const candidateMs = candidate ? Date.parse(candidate) : NaN;
-    if (!Number.isFinite(candidateMs) || candidateMs >= nowMs) return null;
-    refIso = candidate;
-  } else {
+  // Completed or intentionally paused tasks are never "expired"
+  if (task.status === "completed" || task.status === "paused") {
     return null;
   }
 
-  const diff = computeElapsedCalendarDays(refIso, nowMs);
-  if (diff === null || diff < 0) return null;
-  if (diff === 0) {
-    return { label: isEn ? "Today" : "当天", tone: "today" };
+  if (task.status === "error" || (task.status === "active" && task.lastRunStatus === "error")) {
+    const refIso = task.lastRunAt || task.runAt || task.nextRunAt || task.updatedAt;
+    const diff = computeElapsedCalendarDays(refIso, nowMs);
+    if (diff === null || diff < 0) return null;
+    if (diff === 0) {
+      return { label: isEn ? "Failed today" : "今日异常", tone: "today" };
+    }
+    return {
+      label: isEn ? `Failed ${diff}d ago` : `${diff} 天前异常`,
+      tone: "expired",
+    };
   }
-  return {
-    label: isEn ? `Expired ${diff}d` : `已过期 ${diff} 天`,
-    tone: "expired",
-  };
+
+  if (task.status === "active") {
+    const candidate = task.nextRunAt || task.runAt;
+    const candidateMs = candidate ? Date.parse(candidate) : NaN;
+    if (!Number.isFinite(candidateMs) || candidateMs >= nowMs - 60_000) return null;
+    const diff = computeElapsedCalendarDays(candidate, nowMs);
+    if (diff === null || diff < 0) return null;
+    if (diff === 0) {
+      return { label: isEn ? "Due" : "已到点", tone: "today" };
+    }
+    return {
+      label: isEn ? `Overdue ${diff}d` : `已超期 ${diff} 天`,
+      tone: "expired",
+    };
+  }
+
+  return null;
 }
 
 export function getTaskStatusBadge(
@@ -162,7 +174,7 @@ export function getTaskStatusBadge(
       variant: "completed",
     };
   }
-  if (task.status === "error") {
+  if (task.status === "error" || (task.status === "active" && task.lastRunStatus === "error")) {
     return {
       label:
         task.mode === "notify"
@@ -209,8 +221,11 @@ export interface ScheduleIndicatorState {
   todayPendingCount: number;
   todayCount: number;
   activeCount: number;
+  completedCount: number;
+  errorCount: number;
   unreadExpiredByMode: { notify: number; execute: number };
   unreadTodayByMode: { notify: number; execute: number };
+  todayPendingByMode: { notify: number; execute: number };
 }
 
 export function isScheduledTaskViewed(task: ScheduledTask): boolean {
@@ -226,48 +241,29 @@ export function isScheduledTaskViewed(task: ScheduledTask): boolean {
   return true;
 }
 
-function getTriggeredOrOverdueRefIso(
-  task: ScheduledTask,
-  nowMs: number,
-): string | null {
-  if (task.status === "completed") {
-    return task.lastRunAt || task.runAt || task.updatedAt;
-  }
-  if (task.status === "error") {
-    return task.runAt || task.nextRunAt || task.lastRunAt || task.updatedAt;
-  }
-  if (task.status === "paused") {
-    const candidate = task.nextRunAt || task.runAt;
-    const candidateMs = candidate ? Date.parse(candidate) : NaN;
-    if (!Number.isFinite(candidateMs) || candidateMs >= nowMs) return null;
-    return candidate || null;
-  }
-  if (task.status === "active") {
-    const nextMs = task.nextRunAt ? Date.parse(task.nextRunAt) : NaN;
-    if (Number.isFinite(nextMs) && nextMs <= nowMs) {
-      return task.nextRunAt;
-    }
-    if (task.runCount > 0 && task.lastRunAt) {
-      return task.lastRunAt;
-    }
-  }
-  return null;
-}
-
 export function getTaskUnreadTone(
   task: ScheduledTask,
   nowMs = Date.now(),
 ): "expired" | "today" | null {
-  const refIso = getTriggeredOrOverdueRefIso(task, nowMs);
-  if (!refIso) return null;
-  if (isScheduledTaskViewed(task)) return null;
-
-  const diff = computeElapsedCalendarDays(refIso, nowMs);
-  if (diff === null || diff < 0) return null;
-  if (diff >= 1 || task.status === "error") {
-    return "expired";
+  // Completed or intentionally paused tasks never carry an alarm unread dot
+  if (task.status === "completed" || task.status === "paused") {
+    return null;
   }
-  return "today";
+
+  // Failed tasks (fatal error or active recurring task whose last run errored) need attention until viewed
+  if (task.status === "error" || (task.status === "active" && task.lastRunStatus === "error")) {
+    return isScheduledTaskViewed(task) ? null : "expired";
+  }
+
+  // Overdue active non-programmatic tasks from a previous calendar day need attention until viewed or executed
+  if (task.status === "active" && !isProgrammaticWaitTask(task) && task.nextRunAt) {
+    const diff = computeElapsedCalendarDays(task.nextRunAt, nowMs);
+    if (diff !== null && diff >= 1) {
+      return isScheduledTaskViewed(task) ? null : "expired";
+    }
+  }
+
+  return null;
 }
 
 export function computeScheduleIndicator(
@@ -276,19 +272,29 @@ export function computeScheduleIndicator(
 ): ScheduleIndicatorState {
   const visible = filterVisibleScheduledTasks(tasks);
   let activeCount = 0;
+  let completedCount = 0;
+  let errorCount = 0;
   let todayPendingCount = 0;
   let unreadTodayCount = 0;
   let unreadExpiredCount = 0;
   const unreadExpiredByMode = { notify: 0, execute: 0 };
   const unreadTodayByMode = { notify: 0, execute: 0 };
+  const todayPendingByMode = { notify: 0, execute: 0 };
 
   for (const task of visible) {
     const modeKey = task.mode === "notify" ? "notify" : "execute";
-    if (task.status === "active") {
+    if (task.status === "completed") {
+      completedCount += 1;
+    }
+    if (task.status === "error" || (task.status === "active" && task.lastRunStatus === "error")) {
+      errorCount += 1;
+    }
+    if (task.status === "active" && !isProgrammaticWaitTask(task)) {
       activeCount += 1;
       const nextDiff = computeElapsedCalendarDays(task.nextRunAt, nowMs);
-      if (nextDiff === 0) {
+      if (nextDiff === 0 && task.lastRunStatus !== "error") {
         todayPendingCount += 1;
+        todayPendingByMode[modeKey] += 1;
       }
     }
 
@@ -317,8 +323,11 @@ export function computeScheduleIndicator(
     todayPendingCount,
     todayCount,
     activeCount,
+    completedCount,
+    errorCount,
     unreadExpiredByMode,
     unreadTodayByMode,
+    todayPendingByMode,
   };
 }
 

@@ -158,6 +158,10 @@ export class SopHubAdapter {
       if (!trailsPaths.includes(localTrails)) trailsPaths.push(localTrails);
       const localRuns = path.resolve(wsDir, parsed.runsDir || "runs");
       if (!runsDirs.includes(localRuns)) runsDirs.push(localRuns);
+      for (const extraRel of parsed.extraRunsDirs) {
+        const extraAbs = path.resolve(wsDir, extraRel);
+        if (!runsDirs.includes(extraAbs)) runsDirs.push(extraAbs);
+      }
 
       return {
         workspaceVersion: parsed.workspaceVersion || "0.3",
@@ -494,10 +498,19 @@ export class SopHubAdapter {
       if (!entry.isDirectory() || entry.name === "archive") continue;
       const runFile = path.join(runsDir, entry.name, "run.yaml");
       if (!fs.existsSync(runFile)) continue;
-      const snippet = fs.readFileSync(runFile, "utf8").slice(0, 400).trim();
+      const raw = fs.readFileSync(runFile, "utf8");
+      const statusMatch = raw.match(/^\s*status:\s*["']?([a-zA-Z0-9_-]+)["']?/m);
+      const status = (statusMatch?.[1] || "").toLowerCase();
+      if (status === "completed" || status === "abandoned" || status === "cancelled" || status === "done") {
+        continue;
+      }
+      const snippet = raw.slice(0, 400).trim();
+      const relPath = this.hubDir
+        ? path.relative(this.hubDir, runFile) || `runs/${entry.name}/run.yaml`
+        : `runs/${entry.name}/run.yaml`;
       results.push({
         name: entry.name,
-        relPath: `runs/${entry.name}/run.yaml`,
+        relPath,
         snippet,
       });
     }
@@ -510,6 +523,7 @@ export function parseSimpleWorkspaceYaml(yaml: string): {
   name: string;
   trailsFile: string;
   runsDir: string;
+  extraRunsDirs: string[];
   extendsList: string[];
   mounts: Record<string, string>;
   registry: Record<string, string>;
@@ -520,6 +534,7 @@ export function parseSimpleWorkspaceYaml(yaml: string): {
     name: "",
     trailsFile: "trails.log",
     runsDir: "runs",
+    extraRunsDirs: [] as string[],
     extendsList: [] as string[],
     mounts: {} as Record<string, string>,
     registry: {} as Record<string, string>,
@@ -545,6 +560,19 @@ export function parseSimpleWorkspaceYaml(yaml: string): {
         if (key === "name") result.name = val;
         if (key === "trails_file") result.trailsFile = val;
         if (key === "runs_dir") result.runsDir = val;
+        if (key === "extra_runs_dirs") {
+          if (rawVal.startsWith("[") && rawVal.endsWith("]")) {
+            const inner = rawVal.slice(1, -1).trim();
+            if (inner) {
+              for (const part of inner.split(",")) {
+                const cleaned = part.trim().replace(/^["']|["']$/g, "").trim();
+                if (cleaned) result.extraRunsDirs.push(cleaned);
+              }
+            }
+          } else if (val) {
+            result.extraRunsDirs.push(val);
+          }
+        }
         if (key === "extends") {
           if (rawVal.startsWith("[") && rawVal.endsWith("]")) {
             const inner = rawVal.slice(1, -1).trim();
@@ -583,6 +611,12 @@ export function parseSimpleWorkspaceYaml(yaml: string): {
       if (m?.[1]) {
         const cleaned = stripInlineYamlComment(m[1]).replace(/^["']|["']$/g, "").trim();
         if (cleaned) result.extendsList.push(cleaned);
+      }
+    } else if (section === "extra_runs_dirs") {
+      const m = trimmed.match(/^-\s+(.+)$/);
+      if (m?.[1]) {
+        const cleaned = stripInlineYamlComment(m[1]).replace(/^["']|["']$/g, "").trim();
+        if (cleaned) result.extraRunsDirs.push(cleaned);
       }
     } else if (section === "mounts" || section === "registry") {
       // Align with SOP.md v0.3.6+ colon-key splitting (supports `sop://...` and quoted keys with `:`)

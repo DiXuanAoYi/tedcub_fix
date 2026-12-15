@@ -361,12 +361,26 @@ def cmd_validate_graph(ws_file_str: str, as_json: bool = False) -> int:
         if node not in visited:
             dfs_cycle(node, set())
 
-    # Validate hot run.yaml files under runs_dir (skipping runs/archive/)
+    # Validate hot run.yaml files across all declared runs_dirs (skipping runs/archive/)
     runs_checked = 0
-    if runs_dir.is_dir():
-        for rf in sorted(runs_dir.rglob("run.yaml")):
-            if RUNS_ARCHIVE_DIRNAME in rf.relative_to(runs_dir).parts:
+    seen_run_files: Set[Path] = set()
+    candidate_runs_dirs: List[Path] = list(ctx.get("runs_dirs", [runs_dir]))  # type: ignore[arg-type]
+    if runs_dir not in candidate_runs_dirs:
+        candidate_runs_dirs.append(runs_dir)
+    for rdir in candidate_runs_dirs:
+        if not rdir.is_dir():
+            continue
+        for rf in sorted(rdir.rglob("run.yaml")):
+            if not rf.is_file():
                 continue
+            try:
+                rf_resolved = rf.resolve()
+                rel_parts = rf.relative_to(rdir).parts
+            except (OSError, ValueError):
+                continue
+            if rf_resolved in seen_run_files or RUNS_ARCHIVE_DIRNAME in rel_parts:
+                continue
+            seen_run_files.add(rf_resolved)
             runs_checked += 1
             errors.extend(_validate_run_file(rf))
 

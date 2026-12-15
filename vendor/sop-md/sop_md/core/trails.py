@@ -196,6 +196,7 @@ def evaluate_trails(
     for target, info in state.items():
         score = round(float(info["score"]), 3)  # type: ignore[arg-type]
         cd: Optional[dt.date] = info["cooldown_until"]  # type: ignore[assignment]
+        cd_date: Optional[dt.date] = info["cooldown_date"]  # type: ignore[assignment]
         cd_key = info["cooldown_key"]
         cd_reqs: List[str] = info["cooldown_reqs"]  # type: ignore[assignment]
         inh_d: Optional[dt.date] = info["hard_inhibit_date"]  # type: ignore[assignment]
@@ -211,6 +212,7 @@ def evaluate_trails(
         last_activity = max(activity_dates) if activity_dates else None
         req_suffix = f" (req: {', '.join(cd_reqs)})" if cd_reqs else ""
         cd_active = cd is not None and today <= cd and (last_pos_key is None or (cd_key is not None and cd_key > last_pos_key))  # type: ignore[operator]
+        cd_expired = cd is not None and today > cd and (last_pos_key is None or (cd_key is not None and cd_key > last_pos_key))  # type: ignore[operator]
         req_active = bool(cd_reqs) and (last_pos_key is None or (cd_key is not None and cd_key > last_pos_key))  # type: ignore[operator]
 
         # Precedence: Hard inhibit (x) > Active cooldown (~) > Unverified precondition gate (req:) > Active friction (-) > Regrown/Faded > Active/Neutral
@@ -228,9 +230,20 @@ def evaluate_trails(
             age = (today - last_activity).days
             regrown.append((target, score, f"faded trail (inactive {age}d)", latest))
         elif last_activity is None:
-            active.append((target, score, "neutral (! incident log — check note)", latest))
+            # Distinguish genuine `!` incident logs from expired/unbounded `~` cooldown notes
+            if inc_key is not None:
+                active.append((target, score, "neutral (! incident log — check note)", latest))
+            elif cd_expired:
+                regrown.append((target, score, f"expired cooldown (ended {cd})", latest))
+            elif cd_date is not None and (today - cd_date).days >= 14:
+                age = (today - cd_date).days
+                regrown.append((target, score, f"faded cooldown note (inactive {age}d)", latest))
+            else:
+                active.append((target, score, "neutral (cooldown note — no expiry)", latest))
         elif inc_key is not None and (last_pos_key is None or inc_key > last_pos_key):  # type: ignore[operator]
             active.append((target, score, "active (latest: ! incident — check note)", latest))
+        elif cd_expired:
+            active.append((target, score, f"active trail (cooldown ended {cd})", latest))
         else:
             active.append((target, score, "active trail", latest))
 

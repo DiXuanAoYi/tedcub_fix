@@ -160,7 +160,7 @@ test("isProgrammaticWaitTask enforces self_check or AI once+execute within 5h bo
   );
 });
 
-test("formatElapsedDayBadge distinguishes 当天 and 已过期 N 天 across local calendar days", () => {
+test("formatElapsedDayBadge never marks completed or paused tasks as expired, and flags errors/overdue active tasks", () => {
   const now = new Date(2026, 11, 12, 16, 0, 0).getTime(); // 2026-12-12 16:00 local
   const todayIso = new Date(2026, 11, 12, 9, 30, 0).toISOString();
   const yesterdayIso = new Date(2026, 11, 11, 22, 0, 0).toISOString();
@@ -171,31 +171,34 @@ test("formatElapsedDayBadge distinguishes 当天 and 已过期 N 天 across loca
   assert.equal(computeElapsedCalendarDays(threeDaysAgoIso, now), 3);
 
   const todayDone = makeTask({ status: "completed", lastRunAt: todayIso });
-  assert.deepEqual(formatElapsedDayBadge(todayDone, now, false), {
-    label: "当天",
-    tone: "today",
-  });
+  assert.equal(formatElapsedDayBadge(todayDone, now, false), null);
 
   const yesterdayDone = makeTask({ status: "completed", lastRunAt: yesterdayIso });
-  assert.deepEqual(formatElapsedDayBadge(yesterdayDone, now, false), {
-    label: "已过期 1 天",
+  assert.equal(formatElapsedDayBadge(yesterdayDone, now, false), null);
+
+  const pausedOld = makeTask({ status: "paused", nextRunAt: yesterdayIso });
+  assert.equal(formatElapsedDayBadge(pausedOld, now, false), null);
+
+  const overdueActive = makeTask({ status: "active", nextRunAt: yesterdayIso });
+  assert.deepEqual(formatElapsedDayBadge(overdueActive, now, false), {
+    label: "已超期 1 天",
     tone: "expired",
   });
 
-  const threeDaysError = makeTask({ status: "error", runAt: threeDaysAgoIso });
+  const threeDaysError = makeTask({ status: "error", lastRunAt: threeDaysAgoIso });
   assert.deepEqual(formatElapsedDayBadge(threeDaysError, now, false), {
-    label: "已过期 3 天",
+    label: "3 天前异常",
     tone: "expired",
   });
   assert.deepEqual(formatElapsedDayBadge(threeDaysError, now, true), {
-    label: "Expired 3d",
+    label: "Failed 3d ago",
     tone: "expired",
   });
 
   assert.ok(formatDateTimeFull(yesterdayIso, false, now).startsWith("昨天 "));
 });
 
-test("getTaskStatusBadge and sortScheduledTasks handle notified, executed, failed, and ordering", () => {
+test("getTaskStatusBadge and sortScheduledTasks place errors & today first, upcoming next, completed history last", () => {
   const now = new Date(2026, 11, 12, 16, 0, 0).getTime();
   const t1ActiveSoon = makeTask({
     id: "active_soon",
@@ -242,11 +245,11 @@ test("getTaskStatusBadge and sortScheduledTasks handle notified, executed, faile
   const sorted = sortScheduledTasks([tFuture, t2DoneOlder, t4Failed, t1ActiveSoon, t3DoneToday], now);
   assert.deepEqual(
     sorted.map((t) => t.id),
-    ["active_soon", "done_today", "failed", "done_old", "future_far"],
+    ["failed", "active_soon", "future_far", "done_today", "done_old"],
   );
 });
 
-test("computeScheduleIndicator enforces future=none, today=amber, expired-unviewed=red, viewed=clear", () => {
+test("computeScheduleIndicator clears dots for completed/paused/self-check tasks, keeps amber for today-pending, and red for unread errors/overdue", () => {
   const now = new Date(2026, 11, 12, 16, 0, 0).getTime(); // 2026-12-12 16:00
   const futureTask = makeTask({
     id: "future",
@@ -258,43 +261,73 @@ test("computeScheduleIndicator enforces future=none, today=amber, expired-unview
     status: "active",
     nextRunAt: new Date(2026, 11, 12, 20, 0, 0).toISOString(),
   });
-  const todayTriggeredUnread = makeTask({
+  const todayCompleted = makeTask({
     id: "today_done",
     status: "completed",
     lastRunAt: new Date(2026, 11, 12, 10, 0, 0).toISOString(),
   });
-  const expired2dUnread = makeTask({
-    id: "expired_2d",
+  const pastCompletedUnviewed = makeTask({
+    id: "past_done",
     status: "completed",
     lastRunAt: new Date(2026, 11, 10, 10, 0, 0).toISOString(),
+    viewedAt: null,
+  });
+  const pausedOverdue = makeTask({
+    id: "paused_old",
+    status: "paused",
+    nextRunAt: new Date(2026, 11, 10, 10, 0, 0).toISOString(),
+  });
+  const cronRanTodayNextTomorrow = makeTask({
+    id: "cron_done_today",
+    kind: "cron",
+    cronExpr: "0 9 * * *",
+    status: "active",
+    runCount: 1,
+    lastRunAt: new Date(2026, 11, 12, 9, 0, 0).toISOString(),
+    nextRunAt: new Date(2026, 11, 13, 9, 0, 0).toISOString(),
+  });
+  const selfCheckWaitToday = makeTask({
+    id: "self_check_today",
+    mode: "execute",
+    purpose: "self_check",
+    status: "active",
+    nextRunAt: new Date(2026, 11, 12, 16, 3, 0).toISOString(),
+  });
+  const failedUnread = makeTask({
+    id: "failed_unread",
+    status: "error",
+    lastRunAt: new Date(2026, 11, 11, 10, 0, 0).toISOString(),
   });
 
-  // 1. Future tasks only -> NO dot!
-  assert.equal(computeScheduleIndicator([futureTask], now).dotTone, null);
+  // 1. Future + completed (today or days ago) + paused + cron already done today + self_check -> NO dot!
+  assert.equal(
+    computeScheduleIndicator(
+      [futureTask, todayCompleted, pastCompletedUnviewed, pausedOverdue, cronRanTodayNextTomorrow, selfCheckWaitToday],
+      now,
+    ).dotTone,
+    null,
+  );
+  assert.equal(getTaskUnreadTone(pastCompletedUnviewed, now), null);
+  assert.equal(getTaskUnreadTone(todayCompleted, now), null);
 
-  // 2. Today pending -> amber dot
-  assert.equal(computeScheduleIndicator([futureTask, todayPending], now).dotTone, "today");
+  // 2. Today pending -> amber dot; once completed -> NO dot
+  const withPending = computeScheduleIndicator([futureTask, pastCompletedUnviewed, todayPending], now);
+  assert.equal(withPending.dotTone, "today");
+  assert.equal(withPending.todayPendingCount, 1);
 
-  // 3. Today triggered unread -> amber dot; once viewed -> NO dot
-  assert.equal(getTaskUnreadTone(todayTriggeredUnread, now), "today");
-  assert.equal(computeScheduleIndicator([futureTask, todayTriggeredUnread], now).dotTone, "today");
-  const todayViewed = { ...todayTriggeredUnread, viewedAt: new Date(now).toISOString() };
-  assert.equal(getTaskUnreadTone(todayViewed, now), null);
-  assert.equal(computeScheduleIndicator([futureTask, todayViewed], now).dotTone, null);
-
-  // 4. Expired 2d unread -> red dot (overrides today's amber); once viewed -> falls back to today or null
-  assert.equal(getTaskUnreadTone(expired2dUnread, now), "expired");
-  const mixed = computeScheduleIndicator([futureTask, todayTriggeredUnread, expired2dUnread], now);
+  // 3. Failed unread -> red dot (overrides today's amber); once viewed -> falls back to today or null
+  assert.equal(getTaskUnreadTone(failedUnread, now), "expired");
+  const mixed = computeScheduleIndicator([futureTask, todayPending, failedUnread], now);
   assert.equal(mixed.dotTone, "expired_unread");
   assert.equal(mixed.unreadExpiredCount, 1);
 
-  const expiredViewed = { ...expired2dUnread, viewedAt: new Date(now).toISOString() };
+  const failedViewed = { ...failedUnread, viewedAt: new Date(now).toISOString() };
   assert.equal(
-    computeScheduleIndicator([futureTask, todayTriggeredUnread, expiredViewed], now).dotTone,
+    computeScheduleIndicator([futureTask, todayPending, failedViewed], now).dotTone,
     "today",
   );
   assert.equal(
-    computeScheduleIndicator([futureTask, todayViewed, expiredViewed], now).dotTone,
+    computeScheduleIndicator([futureTask, pastCompletedUnviewed, failedViewed], now).dotTone,
     null,
   );
 });

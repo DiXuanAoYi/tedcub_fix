@@ -112,7 +112,44 @@ import type {
 const MAX_ROOM_ASSETS_LRU = 12;
 
 export function isNoisyAssetPath(rawPath: string): boolean {
-  const norm = rawPath.replace(/\\/g, "/");
+  const norm = (rawPath || "").replace(/\\/g, "/").trim();
+  if (!norm) return true;
+  if (/[*?<>|;`${}()[\]"'\r\n]|%0?\d+[dsx]|\\$/.test(rawPath.trim())) return true;
+  const trimmedNoTrail = norm.length > 1 ? norm.replace(/\/+$/, "") : norm;
+  const homeNorm = path.resolve(os.homedir()).replace(/\\/g, "/").replace(/\/+$/, "");
+  if (
+    trimmedNoTrail === "/" ||
+    trimmedNoTrail === "/Users" ||
+    trimmedNoTrail === "/home" ||
+    trimmedNoTrail === homeNorm ||
+    /^\/(?:api|v[12]|oauth|graphql|dev|etc|proc|sys)(?:\/|$)/i.test(trimmedNoTrail) ||
+    trimmedNoTrail === "/System" ||
+    norm.startsWith("/System/") ||
+    trimmedNoTrail === "/Library" ||
+    norm.startsWith("/Library/") ||
+    trimmedNoTrail === `${homeNorm}/Library` ||
+    norm.startsWith(`${homeNorm}/Library/`) ||
+    trimmedNoTrail === "/opt/homebrew" ||
+    norm.startsWith("/opt/homebrew/") ||
+    trimmedNoTrail === "/Applications" ||
+    norm.startsWith("/Applications/") ||
+    norm.startsWith("/usr/") ||
+    norm.startsWith("/bin/") ||
+    norm.startsWith("/sbin/") ||
+    norm.startsWith("/private/tmp/") ||
+    trimmedNoTrail === `${homeNorm}/.tedcub` ||
+    trimmedNoTrail === `${homeNorm}/.gemini` ||
+    trimmedNoTrail === `${homeNorm}/.antigravity` ||
+    norm.includes("/.gemini/") ||
+    norm.includes("/.antigravity/") ||
+    norm.includes("/.config/") ||
+    norm.includes("/.local/") ||
+    norm.includes("/.cache/") ||
+    norm.includes("/.npm/") ||
+    norm.includes("/.cargo/")
+  ) {
+    return true;
+  }
   return (
     norm.includes("/.gemini/antigravity/brain/") ||
     norm.includes("/scratch/") ||
@@ -2698,8 +2735,15 @@ export class SopKernel {
         roomWorkspacePaths: room.authState?.allowedDirectories ?? [],
       });
     }
-    const existing = room.assets.find((a) => a.location === input.location);
-    if (existing) return existing;
+    const existingIdx = room.assets.findIndex((a) => a.location === input.location);
+    if (existingIdx >= 0) {
+      const [existing] = room.assets.splice(existingIdx, 1);
+      existing.addedAt = new Date().toISOString();
+      room.assets.push(existing);
+      room.updatedAt = existing.addedAt;
+      this.storage.saveRoom(room);
+      return existing;
+    }
     const asset: LogicalAsset = {
       id: makeId("asset"),
       label: input.label,
@@ -2707,10 +2751,50 @@ export class SopKernel {
       kind: input.kind,
       addedAt: new Date().toISOString(),
     };
+    if ((input.kind === "file" || input.kind === "folder") && isNoisyAssetPath(input.location)) {
+      return asset;
+    }
     room.assets.push(asset);
+    while (room.assets.length > MAX_ROOM_ASSETS_LRU) {
+      const evictIdx = room.assets.findIndex((a) => a.kind !== "folder");
+      room.assets.splice(evictIdx >= 0 ? evictIdx : 0, 1);
+    }
     room.updatedAt = asset.addedAt;
     this.storage.saveRoom(room);
     return asset;
+  }
+
+  /**
+   * Prunes noisy/malformed asset paths and enforces the LRU cap across all rooms in SQLite.
+   * Safe and idempotent: never touches messages, segments, or run state.
+   */
+  pruneRoomAssets(): { roomsCleaned: number; removedAssets: number } {
+    let roomsCleaned = 0;
+    let removedAssets = 0;
+    for (const room of this.listRooms()) {
+      const before = room.assets.length;
+      if (before === 0) continue;
+      const seen = new Set<string>();
+      const cleaned: LogicalAsset[] = [];
+      for (const a of room.assets) {
+        if (!a?.location) continue;
+        if ((a.kind === "file" || a.kind === "folder") && isNoisyAssetPath(a.location)) continue;
+        if (seen.has(a.location)) continue;
+        seen.add(a.location);
+        cleaned.push(a);
+      }
+      while (cleaned.length > MAX_ROOM_ASSETS_LRU) {
+        const evictIdx = cleaned.findIndex((a) => a.kind !== "folder");
+        cleaned.splice(evictIdx >= 0 ? evictIdx : 0, 1);
+      }
+      if (cleaned.length !== before) {
+        room.assets = cleaned;
+        this.storage.saveRoom(room);
+        roomsCleaned += 1;
+        removedAssets += before - cleaned.length;
+      }
+    }
+    return { roomsCleaned, removedAssets };
   }
 
   getSegmentMessages(roomId: string, segmentId?: string): PagedRoomMessagesResult {
@@ -3754,12 +3838,8 @@ export class SopKernel {
           topic,
           roomWorkspacePaths: room?.authState?.allowedDirectories ?? [],
         });
-        // Skip noisy internal/temp paths for room.assets, but keep real project files & scripts
-        if (
-          p.includes("/.gemini/antigravity/brain/") ||
-          p.includes("/.tedcub/") ||
-          p.includes("/node_modules/")
-        ) {
+        // Skip noisy/malformed internal/temp paths for room.assets, but keep real project files & scripts
+        if (isNoisyAssetPath(p)) {
           continue;
         }
         const label = path.basename(p) || p;

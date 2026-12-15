@@ -241,6 +241,19 @@ def load_workspace(ws_file: Path, _seen: Optional[Set[Path]] = None, _stack: Opt
     runs_dir = (ws_dir / str(ws.get("runs_dir", "runs"))).resolve()
     if runs_dir not in runs_dirs:
         runs_dirs.append(runs_dir)
+
+    raw_extra_runs = ws.get("extra_runs_dirs")
+    if isinstance(raw_extra_runs, list):
+        extra_runs_list = [str(x).strip() for x in raw_extra_runs if str(x).strip()]
+    elif isinstance(raw_extra_runs, str) and raw_extra_runs.strip():
+        extra_runs_list = [raw_extra_runs.strip()]
+    else:
+        extra_runs_list = []
+    for er in extra_runs_list:
+        er_path = (ws_dir / er).resolve()
+        if er_path not in runs_dirs:
+            runs_dirs.append(er_path)
+
     declared_local_trails = "trails_file" in ws
     local_trails = (ws_dir / str(ws.get("trails_file", "trails.log"))).resolve()
     inherited_existing_trails = [tf for tf in trails_files if tf.is_file()]

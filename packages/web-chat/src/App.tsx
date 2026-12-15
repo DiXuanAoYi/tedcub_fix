@@ -6312,8 +6312,8 @@ export default function App() {
         badge:
           unreadExp > 0
             ? isEn
-              ? `${unreadExp} unread`
-              : `${unreadExp} 过期未读`
+              ? `${unreadExp} attention`
+              : `${unreadExp} 待处理`
             : todayTotal > 0
               ? isEn
                 ? `${todayTotal} today`

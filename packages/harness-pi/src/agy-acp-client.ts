@@ -76,17 +76,28 @@ export function extractRawPathsFromToolInput(
 ): string[] {
   const out = new Set<string>();
   const baseCwd = cwd && path.isAbsolute(cwd) ? cwd : undefined;
+  const homeDirResolved = path.resolve(os.homedir());
+  const MALFORMED_PATH_RE = /[*?<>|;`${}()[\]"'\r\n]|%0?\d+[dsx]|\\$/;
+  const NON_PROJECT_PSEUDO_PATH_RE =
+    /^\/(?:dev|etc|proc|sys|api|v[12]|oauth|graphql)(?:\/|$)|^\/(?:Users|home)\/?$/i;
+
   const resolveCandidate = (raw: string, requireExistingIfRelative = false): string | null => {
     const trimmed = raw.trim().replace(/[,;:]+$/, "");
-    if (!trimmed) return null;
+    if (!trimmed || MALFORMED_PATH_RE.test(trimmed)) return null;
     if (trimmed.startsWith("~/")) {
-      return path.join(os.homedir(), trimmed.slice(2));
+      const expanded = path.resolve(path.join(homeDirResolved, trimmed.slice(2)));
+      return expanded === homeDirResolved ? null : expanded;
     }
     if (path.isAbsolute(trimmed)) {
-      if (trimmed.length <= 3 || trimmed.startsWith("/dev/") || trimmed.startsWith("/usr/bin")) {
+      if (
+        trimmed.length <= 3 ||
+        trimmed.startsWith("/usr/bin") ||
+        NON_PROJECT_PSEUDO_PATH_RE.test(trimmed)
+      ) {
         return null;
       }
-      return path.resolve(trimmed);
+      const resolved = path.resolve(trimmed);
+      return resolved === homeDirResolved ? null : resolved;
     }
     if (baseCwd && (/\.(?:py|sh|mjs|cjs|ts|js|rb|md|yaml|yml|json)$/i.test(trimmed) || trimmed.includes("/"))) {
       const candidate = path.resolve(baseCwd, trimmed);
