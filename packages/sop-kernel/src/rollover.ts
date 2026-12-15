@@ -458,13 +458,12 @@ export function buildWorkingContext(params: {
       ]
     : [];
 
-  // Static Prefix (byte-frozen within an active segment to guarantee Prefix KV Cache hits
-  // across ALL Model APIs and external CLIs) vs Dynamic Turn Suffix (mutable per-turn runtime state).
+  // Static Prefix (byte-frozen within an active segment; ordered strictly static -> segment-level -> per-turn
+  // so cross-segment reusable blocks stay at the very front to maximize Prefix KV Cache reuse across ALL providers).
   const systemPrompt = fastPath
     ? (isZh
         ? [
             identityHeader,
-            ...carryoverBatonSection,
             "",
             "=== 单文件微问答快车道（轻量模式） ===",
             ...(fastPathTarget ? [`目标文件：${fastPathTarget}（直接读取/处理该文件并简洁作答，无需全盘扫描或调用多余工具）`] : []),
@@ -472,10 +471,10 @@ export function buildWorkingContext(params: {
               ? [`硬抑制目标 [x]（严禁自动触碰）：${Array.from(new Set(hardInhibited)).join("、")}`]
               : []),
             "沟通原则：直接、准确、简洁作答（默认使用与用户一致的简体中文）。",
+            ...carryoverBatonSection,
           ]
         : [
             identityHeader,
-            ...carryoverBatonSection,
             "",
             "=== Single-File Fast-Path (Lightweight Mode) ===",
             ...(fastPathTarget
@@ -485,6 +484,7 @@ export function buildWorkingContext(params: {
               ? [`Hard-inhibited [x] targets (NEVER touch automatically): ${Array.from(new Set(hardInhibited)).join(", ")}`]
               : []),
             "Communication rule: Answer directly, accurately, and concisely in English.",
+            ...carryoverBatonSection,
           ]
       ).join("\n")
     : (
@@ -492,12 +492,9 @@ export function buildWorkingContext(params: {
       ? [
           identityHeader,
           ...sharedGroupSection,
-          ...carryoverBatonSection,
           "",
-          "=== Tedcub 原生运行时骨架（段内冻结前缀 · 保护 KV Cache） ===",
+          "=== Tedcub 原生运行时骨架（跨段静态前缀 · 保护 KV Cache） ===",
           `对话形态：${isGroup ? `多角色群聊「${room.name}」` : `1 对 1 专属对话「${persona.name}」`}（不绑定物理文件夹${fallbackWorkDir ? `；未指定路径时的保底总目录：${fallbackWorkDir}` : ""}）`,
-          `当前活跃段：${room.activeSegmentId}（历史完整无损保留，可用 tedcub_search_chat_history 跨段翻查）`,
-          ...hotContextSection,
           ...hubSection,
           "",
           "沟通原则：像靠谱搭档一样直接、自然、简洁回复（默认使用与用户一致的语言，当前为简体中文）；如果本轮动态状态或 SOP 内核已激活匹配节点或 Field Notes，务必严格遵循其中的红线与实盘经验；如需翻查更早历史原话，可调用 tedcub_search_chat_history。",
@@ -510,16 +507,18 @@ export function buildWorkingContext(params: {
           "步骤进度条规则：仅当本轮任务包含 ≥ 3 个清晰步骤（如多文件改动、复杂调研、流程编排或编写验证代码）时，在开工时调用 update_plan（或内置 update_steps）列出 3–8 个简短步骤并把当前步标为 in_progress，每完成一步实时更新一次状态，全部完成后将所有步骤标为 done 再作答；普通闲聊或 1–2 步简单问答禁止调用。",
           "交互确认规则：当任务存在关键分叉需要用户从 2–4 个方案中选择、需要「是/否」执行前确认、或在计划阶段需要分步收集多个确认项时，优先调用 ask_question / ask_user_question 结构化提问（前端会自动承载选项、自定义填写与多步确认），不要把多步问卷只写成纯文本；日常闲聊无需调用。",
           "上下文接力纪律：后端已全权托管上下文边界与无损接力，严禁在回复末尾附加任何关于上下文长度、token 占比、压缩上下文、清理历史或重开新会话的提示或免责声明。",
+          "",
+          "=== 当前段冻结锚点（段内不可变 · 切段更新） ===",
+          `当前活跃段：${room.activeSegmentId}（历史完整无损保留，可用 tedcub_search_chat_history 跨段翻查）`,
+          ...hotContextSection,
+          ...carryoverBatonSection,
         ]
       : [
           identityHeader,
           ...sharedGroupSection,
-          ...carryoverBatonSection,
           "",
-          "=== Tedcub Native Runtime Skeleton (Segment-Frozen Prefix · KV Cache Safe) ===",
+          "=== Tedcub Native Runtime Skeleton (Cross-Segment Static Prefix · KV Cache Safe) ===",
           `Mode: ${isGroup ? `Group chat "${room.name}"` : `1-on-1 direct chat "${persona.name}"`} (not bound to a physical folder${fallbackWorkDir ? `; default convergence folder when no path is specified: ${fallbackWorkDir}` : ""})`,
-          `Active segment: ${room.activeSegmentId} (full history preserved losslessly, searchable via tedcub_search_chat_history)`,
-          ...hotContextSection,
           ...hubSection,
           "",
           "Communication rule: Reply directly, naturally, and concisely in English (always match the user's language — even if reference SOP files or notes are written in Chinese, translate/synthesize your answer into English unless the user explicitly writes in Chinese). Strictly follow any activated SOP rules or Field Notes in the dynamic turn state. Use tedcub_search_chat_history if you need earlier verbatim history.",
@@ -532,6 +531,11 @@ export function buildWorkingContext(params: {
           "Task plan rule: Only when a task involves >= 3 distinct steps (multi-file edits, complex research, multi-stage workflows, or verification code), call update_plan (or update_steps) at the start with 3-8 concise steps, update progress as each completes, and mark all done before replying. Do NOT call it for casual chat or simple 1-2 step answers.",
           "Interactive confirmation rule: When a task has key design forks (2-4 options), requires a Yes/No confirmation before execution, or needs multi-step plan clarifications, prefer calling ask_question / ask_user_question so the UI renders an interactive choice/custom/multi-step drawer instead of plain-text lists; skip for casual chat.",
           "Context continuity rule: Context boundaries are handled transparently by the backend; NEVER append reminders or disclaimers advising the user to compress context, clear history, or start a fresh session.",
+          "",
+          "=== Active Segment Frozen Anchor (Immutable In-Segment · Updated On Rollover) ===",
+          `Active segment: ${room.activeSegmentId} (full history preserved losslessly, searchable via tedcub_search_chat_history)`,
+          ...hotContextSection,
+          ...carryoverBatonSection,
         ]
   ).join("\n");
 

@@ -459,11 +459,24 @@ export interface VirtualRoom {
   updatedAt: string;
 }
 
+export interface ModelTokenOverride {
+  /** Soft token rollover limit bound specifically to this provider::model combination. */
+  softTokenLimit: number;
+  /** ISO timestamp when this model-specific limit was last calibrated or manually pinned. */
+  updatedAt: string;
+  /** Whether this binding came from live calibration ("calibrated") or manual click ("manual"). */
+  source: "calibrated" | "manual";
+  /** Optional concise note (e.g. "1h TTL + heavy MCP calibrated"). */
+  note?: string;
+}
+
 export interface ContextStrategyConfig {
   /** Soft token ceiling per active segment before silent rollover (default 60000). */
   rolloverSoftTokenLimit: number;
   /** Whether soft token limit auto-matches known models ("auto") or stays manually pinned ("manual"). */
   rolloverSoftTokenMode?: "auto" | "manual";
+  /** Per-model (`${provider}::${model}`) latest calibrated or manually bound soft token limits. */
+  modelTokenOverrides?: Record<string, ModelTokenOverride>;
   /** Legacy window turns setting (retained for compatibility). */
   rolloverWindowTurns: number;
   /** Whether to auto-generate a concise Baton summary on segment rollover (default true). */
@@ -480,6 +493,7 @@ export interface KernelConfig {
   dataDir: string;
   rolloverSoftTokenLimit: number;
   rolloverSoftTokenMode?: "auto" | "manual";
+  modelTokenOverrides?: Record<string, ModelTokenOverride>;
   rolloverWindowTurns: number;
   autoRolloverBaton?: boolean;
   rolloverCarryoverTurns?: number;

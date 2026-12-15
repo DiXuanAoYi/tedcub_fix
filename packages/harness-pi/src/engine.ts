@@ -14,6 +14,7 @@ import {
   parsePersonaInitPayload,
   computeEmergencyWatermark,
   PersonaInitStreamFilter,
+  resolveEffectiveSoftTokenLimit,
   resolveTurnLocale,
   type AppLocale,
   type ChatAttachment,
@@ -4365,8 +4366,18 @@ export class ChatSopEngine {
       const resolvedTurnCwd = this.kernel.resolveDefaultWorkDir(roomId, userText);
       const acpMcpServers = this.buildAcpMcpServers(roomId, context.persona.id);
       // Same emergency line as the between-turn segmenter, now enforced inside long agentic turns too.
+      const ctxCfgForCli = this.kernel.getContextConfig();
+      const resolvedCliSoftLimit = resolveEffectiveSoftTokenLimit({
+        mode: ctxCfgForCli.rolloverSoftTokenMode ?? "auto",
+        configuredLimit: ctxCfgForCli.rolloverSoftTokenLimit,
+        provider: cliProviderMode,
+        model: turnLlmConfig.model,
+        modelTokenOverrides: ctxCfgForCli.modelTokenOverrides,
+      }).effectiveLimit;
       const midTurnRolloverTokens = computeEmergencyWatermark(
-        this.kernel.getContextConfig().rolloverSoftTokenLimit,
+        ctxCfgForCli.rolloverSoftTokenLimit >= 10_000
+          ? resolvedCliSoftLimit
+          : ctxCfgForCli.rolloverSoftTokenLimit,
       );
       const runSelectedCli = async (
         promptStr: string,
@@ -4855,11 +4866,22 @@ export class ChatSopEngine {
         streamFn: useLive ? undefined : createDemoStreamFn(context),
         // In-turn watermark gate (model-API actuator): fold the oldest tool outputs out of the outgoing
         // payload once a long tool loop crosses the kernel's emergency line. Transcript stays lossless.
-        transformContext: async (messages) =>
-          foldStaleToolResults(
+        transformContext: async (messages) => {
+          const ctxCfg = this.kernel.getContextConfig();
+          const resolvedSoft = resolveEffectiveSoftTokenLimit({
+            mode: ctxCfg.rolloverSoftTokenMode ?? "auto",
+            configuredLimit: ctxCfg.rolloverSoftTokenLimit,
+            provider: turnLlmConfig.mode,
+            model: turnLlmConfig.model,
+            modelTokenOverrides: ctxCfg.modelTokenOverrides,
+          }).effectiveLimit;
+          return foldStaleToolResults(
             messages as unknown as Array<{ role?: string; toolName?: string; content?: unknown }>,
-            computeEmergencyWatermark(this.kernel.getContextConfig().rolloverSoftTokenLimit),
-          ) as unknown as typeof messages,
+            computeEmergencyWatermark(
+              ctxCfg.rolloverSoftTokenLimit >= 10_000 ? resolvedSoft : ctxCfg.rolloverSoftTokenLimit,
+            ),
+          ) as unknown as typeof messages;
+        },
         beforeToolCall: async ({ toolCall, args }) => {
           // Pure UI/plan-progress & interactive question tools: zero side effects, always auto-allowed without audit spam.
           if (isPlanToolName(toolCall.name) || isInteractivePromptToolName(toolCall.name)) {

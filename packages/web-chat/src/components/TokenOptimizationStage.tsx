@@ -28,6 +28,7 @@ interface TokenOptimizationStageProps {
   onToggleMobileSidebar?: () => void;
   onConfigUpdated?: () => Promise<void> | void;
   onOpenModelSettings?: () => void;
+  onStartCalibration?: () => Promise<void> | void;
 }
 
 const DEFAULT_PRESETS = [16000, 32000, 60000, 90000, 120000];
@@ -145,6 +146,7 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
   onToggleMobileSidebar,
   onConfigUpdated,
   onOpenModelSettings,
+  onStartCalibration,
 }: TokenOptimizationStageProps) {
   const { language } = useAppPreferences();
   const isZh = language !== "en";
@@ -155,6 +157,7 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
   const [data, setData] = useState<TokenOptimizationSummaryResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
+  const [calibrating, setCalibrating] = useState<boolean>(false);
   const [savedFlash, setSavedFlash] = useState<boolean>(false);
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const dataRef = useRef<TokenOptimizationSummaryResponse | null>(null);
@@ -241,6 +244,16 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
 
   const currentMode = tokenOpt?.mode ?? (ctx?.rolloverSoftTokenMode === "manual" ? "manual" : "auto");
   const effectiveLimit = tokenOpt?.effectiveLimit ?? ctx?.rolloverSoftTokenLimit ?? 60000;
+  const activeOverride = tokenOpt?.activeOverride ?? null;
+  const effectiveSource =
+    tokenOpt?.effectiveSource ??
+    (activeOverride
+      ? activeOverride.source
+      : currentMode === "manual"
+        ? "manual"
+        : tokenOpt?.profile?.matched
+          ? "builtin"
+          : "fallback");
   const recommendedLimit = tokenOpt?.profile?.matched
     ? tokenOpt.profile.recommendedSoftTokenLimit
     : null;
@@ -259,6 +272,14 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
       rolloverSoftTokenMode?: "auto" | "manual";
       autoRolloverBaton?: boolean;
       rolloverCarryoverTurns?: number;
+      modelTokenOverride?: {
+        key?: string;
+        provider?: string;
+        model?: string;
+        softTokenLimit: number | null;
+        source?: "calibrated" | "manual";
+        note?: string;
+      };
     }) => {
       setSaving(true);
       try {
@@ -283,24 +304,44 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
 
   const handleSelectLimit = useCallback(
     (limit: number) => {
-      const nextMode: "auto" | "manual" =
-        recommendedLimit && limit === recommendedLimit && currentMode === "auto"
-          ? "auto"
-          : "manual";
+      if (recommendedLimit && limit === recommendedLimit && !activeOverride && currentMode === "auto") {
+        void persistPatch({
+          rolloverSoftTokenLimit: limit,
+          rolloverSoftTokenMode: "auto",
+        });
+        return;
+      }
+      // Bind directly to the active provider::model so switching models keeps each model's own setting
       void persistPatch({
-        rolloverSoftTokenLimit: limit,
-        rolloverSoftTokenMode: nextMode,
+        rolloverSoftTokenMode: "auto",
+        modelTokenOverride: {
+          softTokenLimit: limit,
+          source: "manual",
+        },
       });
     },
-    [currentMode, persistPatch, recommendedLimit],
+    [activeOverride, currentMode, persistPatch, recommendedLimit],
   );
 
   const handleRestoreAuto = useCallback(() => {
     void persistPatch({
       rolloverSoftTokenMode: "auto",
+      modelTokenOverride: { softTokenLimit: null },
       ...(recommendedLimit ? { rolloverSoftTokenLimit: recommendedLimit } : {}),
     });
   }, [persistPatch, recommendedLimit]);
+
+  const handleStartCalibration = useCallback(async () => {
+    if (!onStartCalibration || calibrating) return;
+    setCalibrating(true);
+    try {
+      await onStartCalibration();
+    } catch {
+      toast.error(isZh ? "启动校准助手失败，请重试" : "Failed to start calibration assistant");
+    } finally {
+      setCalibrating(false);
+    }
+  }, [calibrating, isZh, onStartCalibration]);
 
   const totals = data?.summary.totals;
   const mech = data?.summary.mechanisms;
@@ -1347,7 +1388,7 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
                     {isZh ? "已生效" : "Saved"}
                   </span>
                 )}
-                {currentMode === "manual" && (
+                {(activeOverride !== null || currentMode === "manual") && (
                   <button
                     type="button"
                     disabled={saving}
@@ -1355,7 +1396,7 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
                     className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 transition hover:text-slate-900 disabled:opacity-50"
                   >
                     <RotateCcw className="h-3 w-3" />
-                    {isZh ? "恢复自动" : "Auto"}
+                    {isZh ? "恢复默认" : "Reset"}
                   </button>
                 )}
               </div>
@@ -1430,6 +1471,64 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
                   <option value={4}>{isZh ? "最近 4 轮" : "4 turns"}</option>
                 </select>
               </div>
+            </div>
+          </section>
+
+          {/* 6. MODEL CALIBRATION FOOTER (Minimalist Status + Black-Box Note + One-Click Calibrate) */}
+          <section className="rounded-2xl border border-slate-200/80 bg-slate-50/50 px-5 py-4 max-md:px-3.5">
+            <div className="flex items-start justify-between gap-4 max-md:flex-col max-md:items-stretch max-md:gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2 text-[12.5px] font-semibold text-slate-900">
+                  <span>
+                    {isZh
+                      ? `当前：${activeModelLabel}${tokenOpt?.model && tokenOpt.model !== activeModelLabel ? ` (${tokenOpt.model})` : ""}`
+                      : `Active: ${activeModelLabel}${tokenOpt?.model && tokenOpt.model !== activeModelLabel ? ` (${tokenOpt.model})` : ""}`}
+                  </span>
+                  <span className="inline-flex items-center rounded-md border border-slate-200/80 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 tabular-nums">
+                    {formatPresetLabel(effectiveLimit)} ·{" "}
+                    {effectiveSource === "calibrated"
+                      ? isZh
+                        ? `本机已复测${activeOverride?.updatedAt ? ` · ${formatShortDate(activeOverride.updatedAt.slice(0, 10))}` : ""}`
+                        : `Calibrated${activeOverride?.updatedAt ? ` · ${formatShortDate(activeOverride.updatedAt.slice(0, 10))}` : ""}`
+                      : effectiveSource === "manual"
+                        ? isZh
+                          ? "已绑定本模型"
+                          : "Pinned for model"
+                        : effectiveSource === "builtin"
+                          ? isZh
+                            ? "内置最优"
+                            : "Built-in optimal"
+                          : isZh
+                            ? "默认策略"
+                            : "Default"}
+                  </span>
+                </div>
+                <p className="mt-1.5 text-[11.5px] leading-relaxed text-slate-500">
+                  {isZh
+                    ? "我们重点内置并随版本维护 Antigravity、Claude Code、Codex 三家最优基线。但各家缓存倍率、TTL 与个人工具规模属动态黑盒，无法一套参数通吃所有模型与套餐；你可以随时对当前模型做一次实测校准，结果会自动绑定到该模型（未复测的模型默认走内置最优）。"
+                    : "Optimal baselines are built-in and updated for Antigravity, Claude Code, and Codex. Because cache pricing, TTL tiers, and local tool footprints vary dynamically, run a quick calibration anytime—results bind automatically to this model while others stay on built-in defaults."}
+                </p>
+              </div>
+
+              {onStartCalibration && (
+                <div className="flex shrink-0 items-center gap-2 self-center max-md:self-start">
+                  <button
+                    type="button"
+                    disabled={calibrating || saving}
+                    onClick={() => void handleStartCalibration()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-[12px] font-medium text-white shadow-xs transition hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    <Sparkles className={`h-3.5 w-3.5 ${calibrating ? "animate-pulse" : ""}`} />
+                    {calibrating
+                      ? isZh
+                        ? "正在启动…"
+                        : "Starting…"
+                      : isZh
+                        ? "一键复测优化"
+                        : "Calibrate Now"}
+                  </button>
+                </div>
+              )}
             </div>
           </section>
 

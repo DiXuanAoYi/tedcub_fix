@@ -1,4 +1,5 @@
 import type { TurnTrace } from "./diagnostics.js";
+import type { ModelTokenOverride } from "./types.js";
 
 /**
  * Standard soft-rollover token presets exposed in the Token Optimization UI.
@@ -284,22 +285,327 @@ export function resolveModelTokenProfile(
   };
 }
 
+export type EffectiveTokenLimitSource = "calibrated" | "manual" | "builtin" | "fallback";
+
 /**
- * Compute effective soft token limit respecting auto vs manual mode.
- * - `manual`: always returns `configuredLimit`.
- * - `auto`: returns matched model's recommended preset; falls back to `configuredLimit` if unknown.
+ * Canonical lookup key for binding calibrated or manually chosen limits to a specific provider + model.
+ */
+export function buildModelTokenKey(provider?: string | null, model?: string | null): string {
+  const p = String(provider || "").trim().toLowerCase() || "default";
+  const m = String(model || "").trim().toLowerCase() || "default";
+  return `${p}::${m}`;
+}
+
+export function normalizeModelTokenOverrideMap(
+  raw: unknown,
+): Record<string, ModelTokenOverride> {
+  const result: Record<string, ModelTokenOverride> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return result;
+  for (const [key, entry] of Object.entries(raw as Record<string, unknown>)) {
+    const cleanKey = String(key || "").trim().toLowerCase();
+    if (!cleanKey || !entry || typeof entry !== "object") continue;
+    const obj = entry as Partial<ModelTokenOverride>;
+    if (
+      typeof obj.softTokenLimit !== "number" ||
+      !Number.isFinite(obj.softTokenLimit) ||
+      obj.softTokenLimit < 4000
+    ) {
+      continue;
+    }
+    const clamped = Math.max(4000, Math.min(128000, Math.round(obj.softTokenLimit)));
+    const source: "calibrated" | "manual" =
+      obj.source === "calibrated" ? "calibrated" : "manual";
+    const updatedAt =
+      typeof obj.updatedAt === "string" && obj.updatedAt.trim()
+        ? obj.updatedAt.trim()
+        : new Date().toISOString();
+    const note =
+      typeof obj.note === "string" && obj.note.trim()
+        ? obj.note.trim().slice(0, 160)
+        : undefined;
+    result[cleanKey] = {
+      softTokenLimit: clamped,
+      updatedAt,
+      source,
+      ...(note ? { note } : {}),
+    };
+  }
+  return result;
+}
+
+/**
+ * Generalized EOQ optimal rollover prediction (docs/29):
+ *   L* = (P_shared + P_rewrite) + sqrt(2 * (beta - alpha) * g * P_rewrite / alpha)
+ * Maps continuous L* to Tedcub's 5 discrete presets with safety guardrails:
+ *   - Guardrail A: hardLimit (1.5 * soft) strictly < cliffLimit (200K -> soft cap 120K)
+ *   - Guardrail B: mid-64k-128k cap 32K; local-compact cap 16K
+ *   - Guardrail C: when 60K vs adjacent preset cost delta < 5%, prefer conservative 60K
+ */
+export interface EoqCalibrationPrediction {
+  continuousOptimalTokens: number;
+  recommendedPreset: TokenLimitPreset;
+  hardLimitTokens: number;
+  presetCosts: Array<{
+    preset: TokenLimitPreset;
+    hardLimit: number;
+    equivTokensPerStep: number;
+    deltaVsBestPct: number;
+  }>;
+}
+
+export function computeGeneralizedEoqPrediction(params: {
+  pShared?: number;
+  pRewrite: number;
+  avgStepGrowth: number;
+  cacheReadMult?: number;
+  cacheWriteMult?: number;
+  cliffLimit?: number | null;
+  cliffMultiplier?: number;
+  contextTier?: ModelTokenProfile["contextTier"];
+}): EoqCalibrationPrediction {
+  const pShared = Math.max(0, Number(params.pShared) || 0);
+  const pRewrite = Math.max(1_000, Number(params.pRewrite) || 22_000);
+  const g = Math.max(300, Number(params.avgStepGrowth) || 2_139);
+  const alpha = Math.max(0.01, Math.min(1, Number(params.cacheReadMult ?? 0.1)));
+  const beta = Math.max(alpha + 0.05, Number(params.cacheWriteMult ?? 1.0));
+  const cliffLimit = params.cliffLimit === null ? 0 : Math.max(0, Number(params.cliffLimit ?? 200_000));
+  const cliffMult = Math.max(1, Number(params.cliffMultiplier ?? 2.0));
+
+  const continuousOptimalTokens = Math.round(
+    pShared + pRewrite + Math.sqrt((2 * (beta - alpha) * g * pRewrite) / alpha),
+  );
+
+  // Guardrails A & B: allowed discrete presets
+  const maxAllowedSoft =
+    params.contextTier === "local-compact"
+      ? 16000
+      : params.contextTier === "mid-64k-128k"
+        ? 32000
+        : cliffLimit > 0
+          ? Math.floor((cliffLimit - 1) / 1.5)
+          : 120000;
+
+  const allowedPresets = TOKEN_LIMIT_PRESETS.filter((p) => p <= maxAllowedSoft);
+  const candidates: TokenLimitPreset[] =
+    allowedPresets.length > 0 ? [...allowedPresets] : [TOKEN_LIMIT_PRESETS[0]];
+
+  // Discrete average per-step equivalent input cost for each preset across a 500-step session
+  const rawCosts = candidates.map((preset) => {
+    const hardLimit = Math.ceil(preset * 1.5);
+    const startDepth = pShared + pRewrite;
+    const stepsPerSeg = Math.max(1, Math.round(Math.max(g, preset - startDepth) / g));
+    let totalCost = 0;
+    const totalSteps = 500;
+    let stepInSeg = 0;
+    for (let s = 0; s < totalSteps; s += 1) {
+      const depth = startDepth + stepInSeg * g;
+      const mult = cliffLimit > 0 && depth > cliffLimit ? cliffMult : 1.0;
+      if (stepInSeg === 0) {
+        totalCost += (pShared * alpha + pRewrite * beta) * mult;
+      } else {
+        totalCost += ((depth - g) * alpha + g) * mult;
+      }
+      stepInSeg += 1;
+      if (stepInSeg >= stepsPerSeg || startDepth + stepInSeg * g >= hardLimit) {
+        stepInSeg = 0;
+      }
+    }
+    return {
+      preset,
+      hardLimit,
+      equivTokensPerStep: Math.round(totalCost / totalSteps),
+    };
+  });
+
+  const bestCost = Math.min(...rawCosts.map((c) => c.equivTokensPerStep));
+  const presetCosts = rawCosts.map((c) => ({
+    ...c,
+    deltaVsBestPct: bestCost > 0 ? Number((((c.equivTokensPerStep - bestCost) / bestCost) * 100).toFixed(2)) : 0,
+  }));
+
+  const bestEntry = presetCosts.reduce((a, b) =>
+    b.equivTokensPerStep < a.equivTokensPerStep ? b : a,
+  );
+  // Guardrail C: U-curve flat valley preference -> favor 60K when within 5% of optimal
+  const sixty = presetCosts.find((c) => c.preset === 60000);
+  const recommendedPreset =
+    sixty && sixty.deltaVsBestPct <= 5.0 && bestEntry.preset > 60000
+      ? 60000
+      : bestEntry.preset;
+
+  return {
+    continuousOptimalTokens,
+    recommendedPreset,
+    hardLimitTokens: Math.ceil(recommendedPreset * 1.5),
+    presetCosts,
+  };
+}
+
+export interface ModelTraceTelemetry {
+  provider: string;
+  model: string;
+  modelKey: string;
+  sampleTurns: number;
+  enoughSamples: boolean;
+  medianDepthTokens: number;
+  avgFirstStepTokens: number;
+  avgStepGrowthTokens: number;
+  cacheHitRate: number;
+  cliffHits: number;
+  rolloverCount: number;
+}
+
+/**
+ * Summarize real local trace telemetry for a specific `provider::model` (read-only, zero token cost)
+ * to feed the one-click calibration partner with ground-truth measurements.
+ */
+export function summarizeModelTraceTelemetry(
+  traces: TurnTrace[],
+  provider?: string | null,
+  model?: string | null,
+): ModelTraceTelemetry {
+  const pNorm = String(provider || "").trim().toLowerCase();
+  const mNorm = String(model || "").trim().toLowerCase();
+  const modelKey = buildModelTokenKey(provider, model);
+
+  const matched = traces
+    .filter((t) => {
+      const tp = String(t.engineMode || "").trim().toLowerCase();
+      const tm = String(t.model || "").trim().toLowerCase();
+      if (mNorm && tm) {
+        if (tm === mNorm && (!pNorm || tp === pNorm)) return true;
+        return false;
+      }
+      return Boolean(pNorm && tp === pNorm);
+    })
+    .sort((a, b) => (Date.parse(a.timestamp || "") || 0) - (Date.parse(b.timestamp || "") || 0));
+
+  const depths: number[] = [];
+  const firstStepDepths: number[] = [];
+  const stepGrowths: number[] = [];
+  const lastDepthBySeg = new Map<string, number>();
+
+  let freshSum = 0;
+  let cacheSum = 0;
+  let cliffHits = 0;
+  let rolloverCount = 0;
+
+  for (const t of matched) {
+    const cs = t.contextStats;
+    const fresh = Math.max(0, Number(cs?.inputTokens) || 0);
+    const cache = Math.max(0, Number(cs?.cacheReadTokens) || 0);
+    const out = Math.max(0, Number(cs?.outputTokens) || 0);
+    const tools = Array.isArray(t.toolEvents) ? t.toolEvents.length : 0;
+    const calls = Math.max(1, tools + 1);
+    const prompt = fresh + cache;
+    if (prompt <= 0) continue;
+
+    freshSum += fresh;
+    cacheSum += cache;
+    if (t.rolloverTriggered) rolloverCount += 1;
+
+    const depth = prompt / calls;
+    depths.push(depth);
+    if (depth > 200_000) cliffHits += 1;
+
+    const segKey = `${t.roomId || "r"}::${t.segmentId || "seg"}`;
+    const prevDepth = lastDepthBySeg.get(segKey);
+    if (prevDepth === undefined) {
+      firstStepDepths.push(depth);
+    } else {
+      const delta = depth - prevDepth;
+      if (delta > 150 && delta < 40_000) {
+        stepGrowths.push(delta / calls);
+      } else {
+        const est = Math.min(18_000, Math.max(400, out * 1.5 + tools * 500)) / calls;
+        stepGrowths.push(est);
+      }
+    }
+    lastDepthBySeg.set(segKey, depth);
+  }
+
+  depths.sort((a, b) => a - b);
+  const medianDepthTokens =
+    depths.length > 0 ? Math.round(depths[Math.floor(depths.length * 0.5)]) : 0;
+  const avgFirstStepTokens =
+    firstStepDepths.length > 0
+      ? Math.round(firstStepDepths.reduce((s, v) => s + v, 0) / firstStepDepths.length)
+      : 0;
+  const avgStepGrowthTokens =
+    stepGrowths.length > 0
+      ? Math.round(stepGrowths.reduce((s, v) => s + v, 0) / stepGrowths.length)
+      : 0;
+  const totalPrompt = freshSum + cacheSum;
+  const cacheHitRate = totalPrompt > 0 ? Number((cacheSum / totalPrompt).toFixed(4)) : 0;
+
+  return {
+    provider: String(provider || "").trim() || "default",
+    model: String(model || "").trim() || "default",
+    modelKey,
+    sampleTurns: depths.length,
+    enoughSamples: depths.length >= 6,
+    medianDepthTokens,
+    avgFirstStepTokens,
+    avgStepGrowthTokens,
+    cacheHitRate,
+    cliffHits,
+    rolloverCount,
+  };
+}
+
+/**
+ * Compute effective soft token limit with per-model override priority (docs/29):
+ * 1. If `modelTokenOverrides[provider::model]` exists -> ALWAYS apply that model's latest calibrated/bound limit.
+ * 2. Else if `mode === "auto"` and matched in built-in sweet-spot table -> apply built-in optimal preset.
+ * 3. Else -> keep `configuredLimit` without overriding unknown/manual settings.
  */
 export function resolveEffectiveSoftTokenLimit(params: {
   mode: RolloverSoftTokenMode;
   configuredLimit: number;
   provider?: string | null;
   model?: string | null;
-}): { effectiveLimit: number; profile: ModelTokenProfile } {
+  modelTokenOverrides?: Record<string, ModelTokenOverride> | null;
+}): {
+  effectiveLimit: number;
+  profile: ModelTokenProfile;
+  modelKey: string;
+  activeOverride: ModelTokenOverride | null;
+  source: EffectiveTokenLimitSource;
+} {
   const profile = resolveModelTokenProfile(params.provider, params.model);
-  if (params.mode === "auto" && profile.matched && profile.recommendedSoftTokenLimit) {
-    return { effectiveLimit: profile.recommendedSoftTokenLimit, profile };
+  const modelKey = buildModelTokenKey(params.provider, params.model);
+  const overrideEntry = params.modelTokenOverrides?.[modelKey];
+  if (
+    overrideEntry &&
+    typeof overrideEntry.softTokenLimit === "number" &&
+    Number.isFinite(overrideEntry.softTokenLimit) &&
+    overrideEntry.softTokenLimit >= 4000
+  ) {
+    const clamped = Math.max(4000, Math.min(128000, Math.round(overrideEntry.softTokenLimit)));
+    return {
+      effectiveLimit: clamped,
+      profile,
+      modelKey,
+      activeOverride: { ...overrideEntry, softTokenLimit: clamped },
+      source: overrideEntry.source === "calibrated" ? "calibrated" : "manual",
+    };
   }
-  return { effectiveLimit: params.configuredLimit, profile };
+  if (params.mode === "auto" && profile.matched && profile.recommendedSoftTokenLimit) {
+    return {
+      effectiveLimit: profile.recommendedSoftTokenLimit,
+      profile,
+      modelKey,
+      activeOverride: null,
+      source: "builtin",
+    };
+  }
+  return {
+    effectiveLimit: params.configuredLimit,
+    profile,
+    modelKey,
+    activeOverride: null,
+    source: params.mode === "manual" ? "manual" : "fallback",
+  };
 }
 
 export type TokenBenchmarkId = "conservative" | "standard" | "large_window";

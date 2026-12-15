@@ -21,6 +21,7 @@ import type {
   GroupOriginContext,
   GroupOriginExcerpt,
   LogicalAsset,
+  ModelTokenOverride,
   Persona,
   RewindFileActionResult,
   RewindFilePreviewItem,
@@ -109,6 +110,7 @@ export type {
   GroupOriginContext,
   GroupOriginExcerpt,
   LogicalAsset,
+  ModelTokenOverride,
   Persona,
   RewindFileActionResult,
   RewindFilePreviewItem,
@@ -329,6 +331,9 @@ export interface ActiveTokenOptimizationState {
   mode: "auto" | "manual";
   configuredLimit: number;
   effectiveLimit: number;
+  effectiveSource?: "calibrated" | "manual" | "builtin" | "fallback";
+  modelKey?: string;
+  activeOverride?: ModelTokenOverride | null;
   presets: number[];
   provider: string;
   model: string;
@@ -2196,7 +2201,18 @@ export const api = {
       `/api/token-optimization/summary?days=${encodeURIComponent(String(days))}&baseline=${encodeURIComponent(baseline)}`,
     ),
 
-  updateContextConfig: (payload: Partial<ContextStrategyConfig>) =>
+  updateContextConfig: (
+    payload: Partial<ContextStrategyConfig> & {
+      modelTokenOverride?: {
+        key?: string;
+        provider?: string;
+        model?: string;
+        softTokenLimit: number | null;
+        source?: "calibrated" | "manual";
+        note?: string;
+      };
+    },
+  ) =>
     jsonFetch<{
       context: ContextStrategyConfig;
       tokenOptimization?: ActiveTokenOptimizationState;
@@ -2209,6 +2225,19 @@ export const api = {
         body: JSON.stringify(payload),
       },
     ),
+
+  openTokenCalibrator: (locale?: string) =>
+    jsonFetch<{
+      ok: boolean;
+      room: VirtualRoom;
+      rooms: VirtualRoom[];
+      personas: Persona[];
+      prompt: string;
+      tokenOptimization: ActiveTokenOptimizationState;
+    }>("/api/token-optimization/open-calibrator", {
+      method: "POST",
+      body: JSON.stringify({ locale }),
+    }),
 
   listProviders: () =>
     jsonFetch<{

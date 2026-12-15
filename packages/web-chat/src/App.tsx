@@ -364,6 +364,10 @@ export default function App() {
     initialWorkspace?.stage.kind === "draft",
   );
   const [pendingAiGuidePrompt, setPendingAiGuidePrompt] = useState<string | null>(null);
+  const [pendingRoomAutoSend, setPendingRoomAutoSend] = useState<{
+    roomId: string;
+    prompt: string;
+  } | null>(null);
   const [activeRail, setActiveRail] = useState<RailSectionId>(
     initialWorkspace?.rail ?? "chats",
   );
@@ -4854,6 +4858,29 @@ export default function App() {
   }, [pendingAiGuidePrompt, draftMode, activeRoomId]);
 
   useEffect(() => {
+    if (!pendingRoomAutoSend || draftMode || activeRoomId !== pendingRoomAutoSend.roomId) return;
+    const { prompt } = pendingRoomAutoSend;
+    setPendingRoomAutoSend(null);
+    void handleSend(prompt);
+  }, [pendingRoomAutoSend, draftMode, activeRoomId]);
+
+  const handleStartTokenCalibration = useCallback(async () => {
+    const res = await api.openTokenCalibrator(language === "en" ? "en" : "zh-CN");
+    if (sending || reviewRunning) {
+      detachForegroundTurnToBackground();
+    }
+    setRooms(res.rooms);
+    setPersonas(res.personas);
+    setDraftMode(false);
+    setDraftNotices([]);
+    setActiveRail("chats");
+    setActiveRoomId(res.room.id);
+    loadComposerDraftForKey(res.room.id);
+    void loadRoomMessages(res.room.id);
+    setPendingRoomAutoSend({ roomId: res.room.id, prompt: res.prompt });
+  }, [language, sending, reviewRunning]);
+
+  useEffect(() => {
     registerManagerToggle((room) => {
       if (isManagerRoom(room)) {
         void applyManagerRank(room, false);
@@ -7233,6 +7260,7 @@ export default function App() {
                     await refreshAll();
                   }}
                   onOpenModelSettings={() => openSettingsWindow("model")}
+                  onStartCalibration={handleStartTokenCalibration}
                 />
               </div>
             )}

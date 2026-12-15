@@ -51,7 +51,9 @@
 | **SOP.md 原生内核 & 沉浸阅读体验** | 原生内嵌 **[SOP.md](https://github.com/hooosberg/SOP.md)**（`sop-md`），搭配全宽对称正文、Markdown 内嵌图片与窄栏高清视频预览、内置零隐私 `app-screenshot-studio` 截屏技能及本机 SQLite 存档与回收站恢复。 |
 
 <details>
-<summary><strong>近期重要版本演进（v0.1.1 – v0.1.31）</strong></summary>
+<summary><strong>近期重要版本演进（v0.1.1 – v0.1.32）</strong></summary>
+
+- **v0.1.32 — 按模型绑定最优切段覆盖、广义 EOQ 预测对齐、跨段静态前缀置顶与底部极简「一键复测优化」**：在 `sop-kernel` 新增 `modelTokenOverrides`（按 `provider::model` 绑定各模型最新复测/手动档位，切模型互不干扰、未测过自动沿用 Antigravity / Claude Code / Codex 三巨头定期维护的内置最优解），内置广义 EOQ 预测公式 `computeGeneralizedEoqPrediction`（含 200K 悬崖、中小窗口与谷底稳健三道护栏）及零额外消耗的本机实盘遥测汇总 `summarizeModelTraceTelemetry`；重构 `rollover.ts` 跨段提示词为严格由静到动（将身份、SOP 中枢索引与固定纪律置顶于段 ID、热上下文与接力棒之前），段内仍 100% 字节冻结、跨段大幅压缩冷启重写税；后端新增 `POST /api/token-optimization/open-calibrator` 幂等复用单例隐藏通讯录搭档「Token 省流校准师」（`inContacts: false`），「省流与账单」底部收敛为现状 + 黑盒说明 + **「一键复测优化」** 极简闭环（`FEAT-20261215-06`）。
 
 - **v0.1.31 — 零云支出通用远程访问底座、独立「手机与远程访问」菜单及外部软件自助对接提示词**：新增 `StaticCompressionCache`（Brotli/Gzip 静态资源压缩，主包从约 1.85 MB 压缩至约 471 KB br）、本机反代/隧道免密越权封堵（`isDirectLoopbackRequest` 识别 `cloudflared` / `frpc` / Tailscale Funnel / `nginx`）、`LanLoginRateLimiter`（`429 + Retry-After` 防爆破）及 `customRemoteUrl` 自定义远程地址扫码配对与 HTTPS `Secure` Cookie（`FEAT-20261215-04`）；将「手机与远程访问」升级为设置独立一级菜单，内置四方案对比指引（Wi-Fi 局域网、Tailscale/EasyTier 虚拟组网、NAS/FRP/Cloudflare Tunnel/Tailscale Funnel 自定义远程地址、向日葵/ToDesk/RustDesk 远程桌面）与防休眠协同；并在「设置 → 模型与通道」底部新增**「想接入其他外部软件 / CLI？」**一键复制提示词卡片（`LlmSettingsDialog.tsx`），全量校准中英双语适配。
 

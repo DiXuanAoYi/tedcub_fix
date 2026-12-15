@@ -33,6 +33,11 @@ import {
   type PersonaInitPayload,
 } from "./persona-init.js";
 import {
+  buildModelTokenKey,
+  normalizeModelTokenOverrideMap,
+  resolveEffectiveSoftTokenLimit,
+} from "./model-token-profile.js";
+import {
   buildWorkingContext,
   computeEffectiveWindowWatermark,
   estimateTokens,
@@ -67,6 +72,7 @@ import type {
   InteractivePromptPayload,
   KernelConfig,
   LogicalAsset,
+  ModelTokenOverride,
   PagedDatasetResult,
   PagedRoomMessagesResult,
   PagedTrashResult,
@@ -603,6 +609,9 @@ export class SopKernel {
       if (raw.rolloverSoftTokenMode === "auto" || raw.rolloverSoftTokenMode === "manual") {
         this.config.rolloverSoftTokenMode = raw.rolloverSoftTokenMode;
       }
+      if (raw.modelTokenOverrides && typeof raw.modelTokenOverrides === "object") {
+        this.config.modelTokenOverrides = normalizeModelTokenOverrideMap(raw.modelTokenOverrides);
+      }
       if (typeof raw.autoRolloverBaton === "boolean") {
         this.config.autoRolloverBaton = raw.autoRolloverBaton;
       }
@@ -649,6 +658,7 @@ export class SopKernel {
     return {
       rolloverSoftTokenLimit: this.config.rolloverSoftTokenLimit,
       rolloverSoftTokenMode: this.config.rolloverSoftTokenMode ?? "auto",
+      modelTokenOverrides: { ...(this.config.modelTokenOverrides ?? {}) },
       rolloverWindowTurns: this.config.rolloverWindowTurns,
       autoRolloverBaton: this.config.autoRolloverBaton ?? true,
       rolloverCarryoverTurns: this.config.rolloverCarryoverTurns ?? 2,
@@ -660,6 +670,9 @@ export class SopKernel {
   updateContextConfig(patch: Partial<ContextStrategyConfig>): ContextStrategyConfig {
     if (patch.rolloverSoftTokenMode === "auto" || patch.rolloverSoftTokenMode === "manual") {
       this.config.rolloverSoftTokenMode = patch.rolloverSoftTokenMode;
+    }
+    if (patch.modelTokenOverrides !== undefined) {
+      this.config.modelTokenOverrides = normalizeModelTokenOverrideMap(patch.modelTokenOverrides);
     }
     if (
       typeof patch.rolloverSoftTokenLimit === "number" &&
@@ -704,6 +717,46 @@ export class SopKernel {
           ? expandUserDirPath(patch.workspaceRootDir)
           : null;
     }
+    this.persistContextConfig();
+    return this.getContextConfig();
+  }
+
+  /**
+   * Bind (or clear when `softTokenLimit === null`) a model-specific rollover soft limit
+   * under `modelTokenOverrides[provider::model]` (docs/29).
+   */
+  setModelTokenOverride(params: {
+    key?: string;
+    provider?: string | null;
+    model?: string | null;
+    softTokenLimit: number | null;
+    source?: "calibrated" | "manual";
+    note?: string;
+  }): ContextStrategyConfig {
+    const key = (
+      params.key?.trim().toLowerCase() ||
+      buildModelTokenKey(params.provider, params.model)
+    ).trim();
+    const nextMap: Record<string, ModelTokenOverride> = {
+      ...(this.config.modelTokenOverrides ?? {}),
+    };
+    if (params.softTokenLimit === null) {
+      delete nextMap[key];
+    } else if (
+      typeof params.softTokenLimit === "number" &&
+      Number.isFinite(params.softTokenLimit) &&
+      params.softTokenLimit >= 4000
+    ) {
+      const clamped = Math.max(4000, Math.min(128000, Math.round(params.softTokenLimit)));
+      const note = params.note?.trim() ? params.note.trim().slice(0, 160) : undefined;
+      nextMap[key] = {
+        softTokenLimit: clamped,
+        updatedAt: new Date().toISOString(),
+        source: params.source === "calibrated" ? "calibrated" : "manual",
+        ...(note ? { note } : {}),
+      };
+    }
+    this.config.modelTokenOverrides = nextMap;
     this.persistContextConfig();
     return this.getContextConfig();
   }
@@ -3894,9 +3947,25 @@ export class SopKernel {
       typeof options?.toolCount === "number" && options.toolCount >= 0
         ? options.toolCount
         : Math.max(options?.rawToolCalls?.length || 0, options?.toolCalls?.length || 0);
+    let rolloverConfig: KernelConfig = this.config;
+    if (options?.provider || options?.model) {
+      const resolved = resolveEffectiveSoftTokenLimit({
+        mode: this.config.rolloverSoftTokenMode ?? "auto",
+        configuredLimit: this.config.rolloverSoftTokenLimit,
+        provider: options?.provider,
+        model: options?.model,
+        modelTokenOverrides: this.config.modelTokenOverrides,
+      });
+      if (
+        (resolved.activeOverride || this.config.rolloverSoftTokenLimit >= 10_000) &&
+        resolved.effectiveLimit !== this.config.rolloverSoftTokenLimit
+      ) {
+        rolloverConfig = { ...this.config, rolloverSoftTokenLimit: resolved.effectiveLimit };
+      }
+    }
     const check = shouldTriggerRollover(
       activeSeg,
-      this.config,
+      rolloverConfig,
       options?.isTaskBoundary ?? true,
       { toolCount: effectiveToolCount },
     );
