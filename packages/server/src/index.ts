@@ -53,12 +53,16 @@ import { SchedulerRunner } from "./scheduler-runner.js";
 import { SleepGuard, type GlobalSleepGuardMode } from "./sleep-guard.js";
 import { SquadPipelineRunner } from "./squad-runner.js";
 import {
+  extractClientKeyForRateLimit,
   isAllowedLocalOrLanOrigin,
-  isLoopbackRemoteAddress,
+  isDirectLoopbackRequest,
   LAN_SESSION_COOKIE_NAME,
   LanAccessManager,
   LanListenerManager,
+  LanLoginRateLimiter,
+  normalizeCustomRemoteUrl,
 } from "./lan-access.js";
+import { StaticCompressionCache } from "./static-compression.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const prototypeRoot = path.resolve(__dirname, "../../..");
@@ -69,8 +73,8 @@ function readAppVersionMeta(): {
   build: string;
   displayVersion: string;
 } {
-  let version = "0.1.30";
-  let build = "038";
+  let version = "0.1.31";
+  let build = "039";
   try {
     const raw = JSON.parse(fs.readFileSync(path.join(prototypeRoot, "package.json"), "utf8")) as {
       version?: string;
@@ -348,6 +352,8 @@ function emitRoomMessagesUpdated(roomId: string, room?: VirtualRoom): void {
 }
 
 const lanAccess = new LanAccessManager(defaultDataDir);
+const lanLoginLimiter = new LanLoginRateLimiter();
+const staticCompression = new StaticCompressionCache();
 
 const sleepGuard = new SleepGuard({
   listRooms: () => kernel.listRooms(),
@@ -426,10 +432,13 @@ const mcpAuthToken = crypto.randomBytes(20).toString("hex");
 app.use(
   "/api/*",
   cors({
-    origin: (origin) =>
-      origin && isAllowedLocalOrLanOrigin(origin, lanAccess.getConfig().enabled)
+    origin: (origin) => {
+      if (!origin) return undefined;
+      const cfg = lanAccess.getConfig();
+      return isAllowedLocalOrLanOrigin(origin, cfg.enabled, cfg.customRemoteUrl)
         ? origin
-        : undefined,
+        : undefined;
+    },
     credentials: true,
   }),
 );
@@ -443,9 +452,25 @@ function getRemoteAddressFromContext(c: Context): string {
   return envObj.incoming.socket?.remoteAddress || "";
 }
 
+function isLocalDesktopRequest(c: Context): boolean {
+  return isDirectLoopbackRequest({
+    remoteAddress: getRemoteAddressFromContext(c),
+    hostHeader: c.req.header("host"),
+    originHeader: c.req.header("origin"),
+    getHeader: (name) => c.req.header(name),
+  });
+}
+
+function isRequestHttps(c: Context): boolean {
+  const fwdProto = c.req.header("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+  if (fwdProto === "https") return true;
+  const cfVisitor = c.req.header("cf-visitor") ?? "";
+  if (cfVisitor.includes('"https"')) return true;
+  return c.req.url.toLowerCase().startsWith("https://");
+}
+
 app.use("/api/*", async (c, next) => {
-  const remoteAddr = getRemoteAddressFromContext(c);
-  const isLoopback = isLoopbackRemoteAddress(remoteAddr);
+  const isLoopback = isLocalDesktopRequest(c);
   const reqPath = c.req.path;
   if (!isLoopback) {
     if (!lanAccess.getConfig().enabled) {
@@ -3095,7 +3120,7 @@ app.post("/api/runtime/trim-idle", (c) => {
 });
 
 app.post("/api/runtime/user-activity", (c) => {
-  if (!isLoopbackRemoteAddress(getRemoteAddressFromContext(c))) {
+  if (!isLocalDesktopRequest(c)) {
     return c.json({ error: "Loopback only" }, 403);
   }
   const snapshot = sleepGuard.recordActivity();
@@ -3103,7 +3128,7 @@ app.post("/api/runtime/user-activity", (c) => {
 });
 
 app.post("/api/runtime/system-wake", async (c) => {
-  if (!isLoopbackRemoteAddress(getRemoteAddressFromContext(c))) {
+  if (!isLocalDesktopRequest(c)) {
     return c.json({ error: "Loopback only" }, 403);
   }
   const body = (await c.req.json().catch(() => ({}))) as {
@@ -3463,7 +3488,7 @@ engine.setRuntimeHost(runtimeHost);
 
 // Dev-mode loopback endpoint: lets the web UI trigger a safe, prebuilt core hot-restart when idle.
 app.post("/api/dev/reload-core", async (c) => {
-  if (!isLoopbackRemoteAddress(getRemoteAddressFromContext(c))) {
+  if (!isLocalDesktopRequest(c)) {
     return c.json({ ok: false, error: "Only desktop localhost can trigger dev core reload" }, 403);
   }
   if (!isDevPrototype) {
@@ -4328,6 +4353,7 @@ function buildLanStatusResponse(isLoopback: boolean, authenticated: boolean) {
     ...(isLoopback
       ? {
           passcode: cfg.passcode,
+          customRemoteUrl: cfg.customRemoteUrl,
           endpoints: lanAccess.buildEndpoints(port),
           listener: lanListenerManager.getStatus(),
         }
@@ -4336,7 +4362,7 @@ function buildLanStatusResponse(isLoopback: boolean, authenticated: boolean) {
 }
 
 app.get("/api/lan/status", (c) => {
-  const isLoopback = isLoopbackRemoteAddress(getRemoteAddressFromContext(c));
+  const isLoopback = isLocalDesktopRequest(c);
   const isAuthed =
     isLoopback ||
     lanAccess.isRequestAuthenticated({
@@ -4348,14 +4374,23 @@ app.get("/api/lan/status", (c) => {
 });
 
 app.post("/api/lan/config", async (c) => {
-  if (!isLoopbackRemoteAddress(getRemoteAddressFromContext(c))) {
+  if (!isLocalDesktopRequest(c)) {
     return c.json({ error: "Only desktop localhost can modify LAN settings" }, 403);
   }
   const body = (await c.req.json().catch(() => ({}))) as {
     enabled?: boolean;
     sleepGuardMode?: GlobalSleepGuardMode;
     sleepGuardIdleMinutes?: number;
+    customRemoteUrl?: string;
   };
+  let nextCustomRemoteUrl: string | undefined;
+  if (body.customRemoteUrl !== undefined) {
+    const norm = normalizeCustomRemoteUrl(body.customRemoteUrl);
+    if (norm.error) {
+      return c.json({ ok: false, error: norm.error }, 400);
+    }
+    nextCustomRemoteUrl = norm.value;
+  }
   const updated = lanAccess.updateConfig({
     enabled: typeof body.enabled === "boolean" ? body.enabled : undefined,
     sleepGuardMode:
@@ -4368,6 +4403,7 @@ app.post("/api/lan/config", async (c) => {
       typeof body.sleepGuardIdleMinutes === "number" && Number.isFinite(body.sleepGuardIdleMinutes)
         ? body.sleepGuardIdleMinutes
         : undefined,
+    ...(nextCustomRemoteUrl !== undefined ? { customRemoteUrl: nextCustomRemoteUrl } : {}),
   });
   lanListenerManager.sync(updated.enabled);
   sleepGuard.recordActivity();
@@ -4375,17 +4411,37 @@ app.post("/api/lan/config", async (c) => {
 });
 
 app.post("/api/lan/rotate", (c) => {
-  if (!isLoopbackRemoteAddress(getRemoteAddressFromContext(c))) {
+  if (!isLocalDesktopRequest(c)) {
     return c.json({ error: "Only desktop localhost can rotate LAN passcode" }, 403);
   }
   lanAccess.rotatePasscode();
+  lanLoginLimiter.resetAll();
   return c.json(buildLanStatusResponse(true, true));
 });
 
 app.post("/api/lan/login", async (c) => {
-  const isLoopback = isLoopbackRemoteAddress(getRemoteAddressFromContext(c));
+  const isLoopback = isLocalDesktopRequest(c);
   if (!isLoopback && !lanAccess.getConfig().enabled) {
     return c.json({ ok: false, error: "LAN access is disabled" }, 403);
+  }
+  const clientKey = extractClientKeyForRateLimit({
+    remoteAddress: getRemoteAddressFromContext(c),
+    getHeader: (name) => c.req.header(name),
+  });
+  if (!isLoopback) {
+    const gate = lanLoginLimiter.check(clientKey);
+    if (!gate.allowed) {
+      c.header("Retry-After", String(gate.retryAfterSec));
+      return c.json(
+        {
+          ok: false,
+          rateLimited: true,
+          retryAfterSec: gate.retryAfterSec,
+          error: `尝试次数过多，请在 ${gate.retryAfterSec} 秒后重试`,
+        },
+        429,
+      );
+    }
   }
   const body = (await c.req.json().catch(() => ({}))) as {
     passcode?: string;
@@ -4395,21 +4451,41 @@ app.post("/api/lan/login", async (c) => {
     (typeof body.pairToken === "string" && lanAccess.verifyPairingToken(body.pairToken)) ||
     (typeof body.passcode === "string" && lanAccess.verifyPasscode(body.passcode));
   if (!ok) {
+    if (!isLoopback) {
+      const failState = lanLoginLimiter.recordFailure(clientKey);
+      if (failState.locked) {
+        c.header("Retry-After", String(failState.retryAfterSec));
+        return c.json(
+          {
+            ok: false,
+            rateLimited: true,
+            retryAfterSec: failState.retryAfterSec,
+            error: `连续输错次数过多，已暂时锁定，请在 ${failState.retryAfterSec} 秒后重试`,
+          },
+          429,
+        );
+      }
+    }
     return c.json({ ok: false, error: "访问码错误，请核对电脑端常规设置中的 6 位访问码" }, 401);
+  }
+  if (!isLoopback) {
+    lanLoginLimiter.recordSuccess(clientKey);
   }
   sleepGuard.recordActivity();
   const cookieVal = encodeURIComponent(lanAccess.issueSessionCookieValue());
+  const secureFlag = isRequestHttps(c) ? "; Secure" : "";
   c.header(
     "Set-Cookie",
-    `${LAN_SESSION_COOKIE_NAME}=${cookieVal}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`,
+    `${LAN_SESSION_COOKIE_NAME}=${cookieVal}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000${secureFlag}`,
   );
   return c.json({ ok: true, authenticated: true });
 });
 
 app.post("/api/lan/logout", (c) => {
+  const secureFlag = isRequestHttps(c) ? "; Secure" : "";
   c.header(
     "Set-Cookie",
-    `${LAN_SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`,
+    `${LAN_SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureFlag}`,
   );
   return c.json({ ok: true });
 });
@@ -4489,6 +4565,7 @@ app.get("*", (c) => {
   const mime = MIME_TYPES[ext] || "application/octet-stream";
   const isHashedAsset = relPath.startsWith("assets/") && ext !== ".html";
   const cacheControl = isHashedAsset ? "public, max-age=31536000, immutable" : "no-cache";
+  const fileStat = fs.statSync(safePath);
   const content = fs.readFileSync(safePath);
   const total = content.byteLength;
   const rangeHeader = c.req.header("range");
@@ -4530,14 +4607,29 @@ app.get("*", (c) => {
     });
   }
 
-  return new Response(content, {
+  const compressed = staticCompression.compress({
+    cacheKey: `${safePath}:${fileStat.mtimeMs}:${fileStat.size}`,
+    ext,
+    content,
+    acceptEncoding: c.req.header("accept-encoding"),
+  });
+  const headers: Record<string, string> = {
+    "Content-Type": mime,
+    "Content-Length": String(compressed.body.byteLength),
+    "Cache-Control": cacheControl,
+  };
+  if (compressed.compressible) {
+    headers["Vary"] = "Accept-Encoding";
+  }
+  if (compressed.encoding) {
+    headers["Content-Encoding"] = compressed.encoding;
+  } else {
+    headers["Accept-Ranges"] = "bytes";
+  }
+
+  return new Response(new Uint8Array(compressed.body), {
     status: 200,
-    headers: {
-      "Content-Type": mime,
-      "Accept-Ranges": "bytes",
-      "Content-Length": String(total),
-      "Cache-Control": cacheControl,
-    },
+    headers,
   });
 });
 

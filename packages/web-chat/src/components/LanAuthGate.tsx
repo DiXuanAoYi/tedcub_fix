@@ -56,8 +56,8 @@ export function LanAuthGate({
                   ? "电脑端暂未开启局域网手机访问"
                   : "LAN mobile access is disabled on host"
                 : isZh
-                  ? "请输入电脑端「设置 → 常规」中的 6 位访问码"
-                  : "Enter the 6-digit passcode shown in Host Settings → General"}
+                  ? "请输入电脑端「设置 → 手机与远程访问」中的 6 位访问码"
+                  : "Enter the 6-digit passcode shown in Host Settings → Mobile & Remote"}
           </p>
         </div>
 
@@ -72,8 +72,8 @@ export function LanAuthGate({
               <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
               <span>
                 {isZh
-                  ? "请在电脑端打开 Tedcub「设置 → 常规 → 手机端与局域网访问」，打开开关后点击下方重试或重新扫码。"
-                  : "Enable Mobile & LAN Access in Tedcub desktop Settings → General, then retry."}
+                  ? "请在电脑端打开 Tedcub「设置 → 手机与远程访问」，打开开关后点击下方重试或重新扫码。"
+                  : "Enable Mobile & Remote Access in Tedcub desktop Settings → Mobile & Remote, then retry."}
               </span>
             </div>
             <button

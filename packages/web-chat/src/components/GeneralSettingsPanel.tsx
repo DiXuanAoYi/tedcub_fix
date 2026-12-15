@@ -19,7 +19,6 @@ import {
   type AppLanguageMode,
   type AppThemeMode,
 } from "../preferences";
-import { LanSettingsSection } from "./LanSettingsSection";
 import { SoundSettingsSection } from "./SoundSettingsSection";
 
 export function GeneralSettingsPanel() {
@@ -361,11 +360,6 @@ export function GeneralSettingsPanel() {
 
       {/* Notification Sounds & Chimes Section */}
       <SoundSettingsSection />
-
-      <div className="border-t border-slate-100" />
-
-      {/* Mobile & LAN Access Section */}
-      <LanSettingsSection />
     </div>
   );
 }

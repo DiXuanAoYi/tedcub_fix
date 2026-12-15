@@ -7,6 +7,7 @@ import {
   Puzzle,
   ShieldCheck,
   SlidersHorizontal,
+  Smartphone,
   Trash2,
   X,
 } from "lucide-react";
@@ -28,6 +29,7 @@ import { useAppPreferences } from "../preferences";
 import { AboutSettingsPanel } from "./AboutSettingsPanel";
 import { ArchiveManagerDialog } from "./ArchiveManagerDialog";
 import { GeneralSettingsPanel } from "./GeneralSettingsPanel";
+import { LanSettingsSection } from "./LanSettingsSection";
 import { LlmSettingsDialog } from "./LlmSettingsDialog";
 import { PermissionsSettingsPanel } from "./PermissionsSettingsPanel";
 import { PluginsDialog } from "./PluginsDialog";
@@ -38,11 +40,20 @@ export type SettingsTabId =
   | "model"
   | "capabilities"
   | "permissions"
+  | "remote"
   | "archive"
   | "dashboard"
   | "about";
 
-export type LegacySettingsTabId = SettingsTabId | "plugins" | "sop" | "trails" | "diag" | "auth";
+export type LegacySettingsTabId =
+  | SettingsTabId
+  | "plugins"
+  | "sop"
+  | "trails"
+  | "diag"
+  | "auth"
+  | "mobile"
+  | "lan";
 
 export function normalizeSettingsTab(tab: LegacySettingsTabId): {
   tab: SettingsTabId;
@@ -50,6 +61,7 @@ export function normalizeSettingsTab(tab: LegacySettingsTabId): {
 } {
   if (tab === "plugins") return { tab: "capabilities" };
   if (tab === "auth") return { tab: "permissions" };
+  if (tab === "mobile" || tab === "lan") return { tab: "remote" };
   if (tab === "diag") return { tab: "dashboard", dashboardSubTab: "overview" };
   if (tab === "sop" || tab === "trails") return { tab: "dashboard", dashboardSubTab: "memory" };
   return { tab };
@@ -90,6 +102,13 @@ const SETTINGS_NAV_ITEMS: SettingsNavItem[] = [
     labelKey: "settings.nav.permissions.label",
     subtitleKey: "settings.nav.permissions.subtitle",
     icon: ShieldCheck,
+    group: "general",
+  },
+  {
+    id: "remote",
+    labelKey: "settings.nav.remote.label",
+    subtitleKey: "settings.nav.remote.subtitle",
+    icon: Smartphone,
     group: "general",
   },
   {
@@ -440,6 +459,8 @@ export function SettingsWindow({
                   onRoomUpdated={onRoomUpdated}
                 />
               )}
+
+              {activeTab === "remote" && <LanSettingsSection />}
 
               {activeTab === "archive" && (
                 <ArchiveManagerDialog

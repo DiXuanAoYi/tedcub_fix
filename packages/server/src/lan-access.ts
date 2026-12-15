@@ -12,13 +12,14 @@ export interface LanAccessConfig {
   sessionSecret: string;
   sleepGuardMode: GlobalSleepGuardMode;
   sleepGuardIdleMinutes: number;
+  customRemoteUrl: string;
   updatedAt: string;
 }
 
 export interface LanInterfaceEndpoint {
   interfaceName: string;
   ip: string;
-  kind: "lan" | "tailscale" | "other";
+  kind: "lan" | "tailscale" | "custom" | "other";
   url: string;
   pairUrl: string;
 }
@@ -40,6 +41,66 @@ function generateSecret(): string {
 }
 
 export const DEFAULT_SLEEP_GUARD_IDLE_MINUTES = 120;
+
+const REVERSE_PROXY_HEADER_NAMES = [
+  "x-forwarded-for",
+  "forwarded",
+  "cf-connecting-ip",
+  "true-client-ip",
+  "x-real-ip",
+  "x-forwarded-host",
+  "x-forwarded-proto",
+  "tailscale-user-login",
+] as const;
+
+export function normalizeCustomRemoteUrl(raw: unknown): { value: string; error?: string } {
+  if (raw === undefined || raw === null) return { value: "" };
+  if (typeof raw !== "string") {
+    return { value: "", error: "自定义远程地址必须是有效 URL 字符串" };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return { value: "" };
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return {
+      value: "",
+      error: "地址格式无效，请输入完整 http:// 或 https:// 地址（如 https://tedcub.example.com）",
+    };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { value: "", error: "仅支持 http:// 或 https:// 协议" };
+  }
+  if (parsed.username || parsed.password) {
+    return { value: "", error: "远程地址不能包含内嵌账号密码" };
+  }
+  if (parsed.pathname && parsed.pathname !== "/") {
+    return {
+      value: "",
+      error: "请只填写协议 + 域名/IP（可选端口），不要包含子路径（Tedcub 需挂载在站点根路径）",
+    };
+  }
+  if (parsed.search || parsed.hash) {
+    return { value: "", error: "远程地址不要包含查询参数或锚点" };
+  }
+  const hostLower = parsed.hostname.toLowerCase();
+  if (
+    hostLower === "localhost" ||
+    hostLower === "127.0.0.1" ||
+    hostLower === "::1" ||
+    hostLower === "[::1]" ||
+    hostLower === "0.0.0.0" ||
+    hostLower.startsWith("127.")
+  ) {
+    return {
+      value: "",
+      error: "自定义远程地址不能填本机回环地址（127.0.0.1 / localhost），请填写手机实际访问的域名或公网/穿透地址",
+    };
+  }
+  return { value: parsed.origin };
+}
 
 function normalizeSleepGuardMode(raw: unknown): GlobalSleepGuardMode {
   if (raw === "off" || raw === "ac-only" || raw === "always") {
@@ -142,7 +203,187 @@ export function isLoopbackRemoteAddress(remoteAddress: string | undefined | null
   );
 }
 
-export function isAllowedLocalOrLanOrigin(origin: string, lanEnabled: boolean): boolean {
+export function isLoopbackHostHeader(hostHeader: string | undefined | null): boolean {
+  const raw = (hostHeader ?? "").trim().toLowerCase();
+  if (!raw) return true;
+  if (raw === "[::1]" || raw.startsWith("[::1]:")) return true;
+  const colonIdx = raw.lastIndexOf(":");
+  const hostname = colonIdx > 0 && !raw.includes("]") ? raw.slice(0, colonIdx) : raw;
+  return hostname === "127.0.0.1" || hostname === "localhost";
+}
+
+export function isLoopbackOriginHeader(originHeader: string | undefined | null): boolean {
+  const raw = (originHeader ?? "").trim();
+  if (!raw || raw === "null") return true;
+  return /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(raw);
+}
+
+/**
+ * Distinguishes genuine local desktop requests from traffic forwarded through a local
+ * reverse proxy / tunnel (cloudflared, frpc, tailscale funnel, nginx, caddy) bound to 127.0.0.1.
+ * Any forwarding header or non-loopback Host/Origin forces remote authentication.
+ */
+export function isDirectLoopbackRequest(params: {
+  remoteAddress: string | undefined | null;
+  hostHeader?: string | null;
+  originHeader?: string | null;
+  getHeader?: (name: string) => string | undefined | null;
+}): boolean {
+  if (!isLoopbackRemoteAddress(params.remoteAddress)) return false;
+  if (params.getHeader) {
+    for (const name of REVERSE_PROXY_HEADER_NAMES) {
+      const val = params.getHeader(name);
+      if (typeof val === "string" && val.trim().length > 0) {
+        return false;
+      }
+    }
+  }
+  if (!isLoopbackHostHeader(params.hostHeader)) return false;
+  if (!isLoopbackOriginHeader(params.originHeader)) return false;
+  return true;
+}
+
+export function extractClientKeyForRateLimit(params: {
+  remoteAddress: string | undefined | null;
+  getHeader?: (name: string) => string | undefined | null;
+}): string {
+  const remote = (params.remoteAddress ?? "").trim() || "unknown";
+  const forwarded =
+    params.getHeader?.("cf-connecting-ip")?.trim() ||
+    params.getHeader?.("true-client-ip")?.trim() ||
+    params.getHeader?.("x-real-ip")?.trim() ||
+    params.getHeader?.("x-forwarded-for")?.split(",")[0]?.trim() ||
+    "";
+  if (forwarded && forwarded !== remote) {
+    return `${remote}|${forwarded}`;
+  }
+  return remote;
+}
+
+export class LanLoginRateLimiter {
+  private readonly perClient = new Map<
+    string,
+    { failures: number; windowStartMs: number; lockedUntilMs: number }
+  >();
+  private globalFailures = 0;
+  private globalWindowStartMs = 0;
+  private globalLockedUntilMs = 0;
+
+  private readonly windowMs: number;
+  private readonly maxFailuresBeforeLock: number;
+  private readonly baseLockMs: number;
+  private readonly maxLockMs: number;
+  private readonly globalWindowMs: number;
+  private readonly globalMaxFailures: number;
+  private readonly globalBaseLockMs: number;
+  private readonly globalMaxLockMs: number;
+
+  constructor(opts?: {
+    windowMs?: number;
+    maxFailuresBeforeLock?: number;
+    baseLockMs?: number;
+    maxLockMs?: number;
+    globalWindowMs?: number;
+    globalMaxFailures?: number;
+    globalBaseLockMs?: number;
+    globalMaxLockMs?: number;
+  }) {
+    this.windowMs = opts?.windowMs ?? 15 * 60_000;
+    this.maxFailuresBeforeLock = opts?.maxFailuresBeforeLock ?? 5;
+    this.baseLockMs = opts?.baseLockMs ?? 30_000;
+    this.maxLockMs = opts?.maxLockMs ?? 15 * 60_000;
+    this.globalWindowMs = opts?.globalWindowMs ?? 10 * 60_000;
+    this.globalMaxFailures = opts?.globalMaxFailures ?? 20;
+    this.globalBaseLockMs = opts?.globalBaseLockMs ?? 60_000;
+    this.globalMaxLockMs = opts?.globalMaxLockMs ?? 5 * 60_000;
+  }
+
+  check(clientKey: string, nowMs = Date.now()): { allowed: boolean; retryAfterSec: number } {
+    let waitMs = 0;
+    if (this.globalLockedUntilMs > nowMs) {
+      waitMs = Math.max(waitMs, this.globalLockedUntilMs - nowMs);
+    }
+    const entry = this.perClient.get(clientKey);
+    if (entry && entry.lockedUntilMs > nowMs) {
+      waitMs = Math.max(waitMs, entry.lockedUntilMs - nowMs);
+    }
+    if (waitMs > 0) {
+      return { allowed: false, retryAfterSec: Math.max(1, Math.ceil(waitMs / 1000)) };
+    }
+    return { allowed: true, retryAfterSec: 0 };
+  }
+
+  recordFailure(clientKey: string, nowMs = Date.now()): { locked: boolean; retryAfterSec: number } {
+    this.prune(nowMs);
+
+    // Per-client failure window & exponential backoff
+    let entry = this.perClient.get(clientKey);
+    if (!entry || nowMs - entry.windowStartMs > this.windowMs) {
+      entry = { failures: 0, windowStartMs: nowMs, lockedUntilMs: 0 };
+    }
+    entry.failures += 1;
+    let waitMs = 0;
+    if (entry.failures >= this.maxFailuresBeforeLock) {
+      const over = entry.failures - this.maxFailuresBeforeLock;
+      const lockMs = Math.min(this.maxLockMs, this.baseLockMs * 2 ** Math.min(over, 6));
+      entry.lockedUntilMs = Math.max(entry.lockedUntilMs, nowMs + lockMs);
+      waitMs = Math.max(waitMs, entry.lockedUntilMs - nowMs);
+    }
+    this.perClient.set(clientKey, entry);
+
+    // Global anti-XFF-spoofing failure bucket
+    if (nowMs - this.globalWindowStartMs > this.globalWindowMs) {
+      this.globalFailures = 0;
+      this.globalWindowStartMs = nowMs;
+    }
+    this.globalFailures += 1;
+    if (this.globalFailures >= this.globalMaxFailures) {
+      const globalOver = Math.floor((this.globalFailures - this.globalMaxFailures) / 5);
+      const gLockMs = Math.min(this.globalMaxLockMs, this.globalBaseLockMs * 2 ** Math.min(globalOver, 4));
+      this.globalLockedUntilMs = Math.max(this.globalLockedUntilMs, nowMs + gLockMs);
+      waitMs = Math.max(waitMs, this.globalLockedUntilMs - nowMs);
+    }
+
+    if (waitMs > 0) {
+      return { locked: true, retryAfterSec: Math.max(1, Math.ceil(waitMs / 1000)) };
+    }
+    return { locked: false, retryAfterSec: 0 };
+  }
+
+  recordSuccess(clientKey: string): void {
+    this.perClient.delete(clientKey);
+    this.globalFailures = 0;
+    this.globalLockedUntilMs = 0;
+  }
+
+  resetAll(): void {
+    this.perClient.clear();
+    this.globalFailures = 0;
+    this.globalWindowStartMs = 0;
+    this.globalLockedUntilMs = 0;
+  }
+
+  private prune(nowMs: number): void {
+    if (this.perClient.size < 256) return;
+    for (const [key, entry] of this.perClient.entries()) {
+      if (nowMs - entry.windowStartMs > this.windowMs && entry.lockedUntilMs <= nowMs) {
+        this.perClient.delete(key);
+      }
+    }
+    // Hard safety cap against unbounded memory growth
+    while (this.perClient.size >= 512) {
+      const oldestKey = this.perClient.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.perClient.delete(oldestKey);
+    }
+  }
+}
+
+export function isAllowedLocalOrLanOrigin(
+  origin: string,
+  lanEnabled: boolean,
+  customRemoteUrl?: string | null,
+): boolean {
   if (/^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(origin)) {
     return true;
   }
@@ -150,6 +391,16 @@ export function isAllowedLocalOrLanOrigin(origin: string, lanEnabled: boolean): 
   try {
     const parsed = new URL(origin);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    if (customRemoteUrl) {
+      try {
+        const customParsed = new URL(customRemoteUrl);
+        if (parsed.origin === customParsed.origin) {
+          return true;
+        }
+      } catch {
+        // ignore invalid stored custom URL
+      }
+    }
     const host = parsed.hostname;
     if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
       const kind = classifyIpv4Kind(host);
@@ -198,6 +449,7 @@ export class LanAccessManager {
       sessionSecret: generateSecret(),
       sleepGuardMode: "ac-only",
       sleepGuardIdleMinutes: DEFAULT_SLEEP_GUARD_IDLE_MINUTES,
+      customRemoteUrl: "",
       updatedAt: new Date().toISOString(),
     };
     try {
@@ -211,12 +463,15 @@ export class LanAccessManager {
           typeof parsed.sessionSecret === "string" && parsed.sessionSecret.trim().length >= 32
             ? parsed.sessionSecret.trim()
             : fallback.sessionSecret;
+        const customUrlNorm = normalizeCustomRemoteUrl(parsed.customRemoteUrl);
+        const customRemoteUrl = customUrlNorm.error ? "" : customUrlNorm.value;
         const loaded: LanAccessConfig = {
           enabled: Boolean(parsed.enabled),
           passcode,
           sessionSecret,
           sleepGuardMode: normalizeSleepGuardMode(parsed.sleepGuardMode),
           sleepGuardIdleMinutes: normalizeSleepGuardIdleMinutes(parsed.sleepGuardIdleMinutes),
+          customRemoteUrl,
           updatedAt:
             typeof parsed.updatedAt === "string" && parsed.updatedAt.trim()
               ? parsed.updatedAt
@@ -226,7 +481,8 @@ export class LanAccessManager {
           passcode !== parsed.passcode ||
           sessionSecret !== parsed.sessionSecret ||
           loaded.sleepGuardMode !== parsed.sleepGuardMode ||
-          loaded.sleepGuardIdleMinutes !== parsed.sleepGuardIdleMinutes
+          loaded.sleepGuardIdleMinutes !== parsed.sleepGuardIdleMinutes ||
+          loaded.customRemoteUrl !== parsed.customRemoteUrl
         ) {
           this.persist(loaded);
         }
@@ -265,7 +521,16 @@ export class LanAccessManager {
     enabled?: boolean;
     sleepGuardMode?: GlobalSleepGuardMode;
     sleepGuardIdleMinutes?: number;
+    customRemoteUrl?: string;
   }): LanAccessConfig {
+    let nextCustomRemoteUrl = this.config.customRemoteUrl;
+    if (patch.customRemoteUrl !== undefined) {
+      const normalized = normalizeCustomRemoteUrl(patch.customRemoteUrl);
+      if (normalized.error) {
+        throw new Error(normalized.error);
+      }
+      nextCustomRemoteUrl = normalized.value;
+    }
     const next: LanAccessConfig = {
       ...this.config,
       ...(typeof patch.enabled === "boolean" ? { enabled: patch.enabled } : {}),
@@ -275,6 +540,7 @@ export class LanAccessManager {
       ...(patch.sleepGuardIdleMinutes !== undefined
         ? { sleepGuardIdleMinutes: normalizeSleepGuardIdleMinutes(patch.sleepGuardIdleMinutes) }
         : {}),
+      customRemoteUrl: nextCustomRemoteUrl,
       updatedAt: new Date().toISOString(),
     };
     this.config = next;
@@ -362,7 +628,7 @@ export class LanAccessManager {
 
   buildEndpoints(port: number): LanInterfaceEndpoint[] {
     const pairToken = this.getPairingToken();
-    return listNonLoopbackIpv4Interfaces().map((iface) => {
+    const endpoints: LanInterfaceEndpoint[] = listNonLoopbackIpv4Interfaces().map((iface) => {
       const url = `http://${iface.ip}:${port}`;
       return {
         interfaceName: iface.interfaceName,
@@ -372,6 +638,17 @@ export class LanAccessManager {
         pairUrl: `${url}/?pair=${encodeURIComponent(pairToken)}`,
       };
     });
+    if (this.config.customRemoteUrl) {
+      const customUrl = this.config.customRemoteUrl;
+      endpoints.push({
+        interfaceName: "custom",
+        ip: "custom",
+        kind: "custom",
+        url: customUrl,
+        pairUrl: `${customUrl}/?pair=${encodeURIComponent(pairToken)}`,
+      });
+    }
+    return endpoints;
   }
 }
 

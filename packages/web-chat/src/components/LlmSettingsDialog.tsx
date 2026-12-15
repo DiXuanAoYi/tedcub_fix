@@ -148,6 +148,49 @@ function buildModuleAiSetupPrompt(params: {
   return (isZh ? stepsZh : stepsEn).join("\n");
 }
 
+function buildCustomExternalIntegrationPrompt(params: {
+  targetTool: string;
+  isZh: boolean;
+}): string {
+  const { targetTool, isZh } = params;
+  const apiBase = getCurrentApiBase();
+  const targetLabel =
+    targetTool.trim() ||
+    (isZh
+      ? "<请填写你要接入的软件 / CLI / API 名称，例如 WorkBuddy、Cursor CLI>"
+      : "<Enter the app / CLI / API name to connect, e.g. WorkBuddy, Cursor CLI>");
+
+  if (isZh) {
+    return [
+      `我想在 Tedcub 里自行接入一个外部 AI 软件 / CLI / 模型通道：`,
+      `目标软件：${targetLabel}`,
+      ``,
+      `（如果上面还是占位符，请先问我想接入哪款软件，再开始排查。）`,
+      `请按下面步骤帮我评估并接通：`,
+      `1. 先摸底该软件在本机的形态：它是否提供兼容 OpenAI 的本地/远端 HTTP 接口，还是自带无头 CLI（如 \`-p\` / \`stream-json\` / \`--acp\`）或 MCP 服务？`,
+      `2. 检查它的合法授权方式（只使用官方 CLI \`/login\` 或 API Key，不读取或绕过桌面端加密凭证），把可行方案与前提条件列给我确认后再动手。`,
+      `3. 选择最轻量的方式帮我接通：`,
+      `   - 若有 OpenAI 兼容端点：直接调用本机 \`PATCH ${apiBase}/api/config/llm/modules/openai-compatible\` 配置 \`baseUrl\`、\`apiKey\` 和 \`models\` 并验证 \`${apiBase}/api/health\`；`,
+      `   - 若需在源码中新增 CLI 模块：对照 \`packages/provider-plugins/src/types.ts\`、\`registry.ts\` 与 \`packages/harness-pi/src/external-cli.ts\` 完成注册、探活、流式解析和界面同步，跑通 \`npm run typecheck\` 与 \`npm run test:clis\`；`,
+      `   - 若它偏向工具能力而非模型通道，则按 MCP 服务方式接入。`,
+    ].join("\n");
+  }
+
+  return [
+    `I want to connect an external AI app, CLI, or model provider into Tedcub:`,
+    `Target tool: ${targetLabel}`,
+    ``,
+    `(If the placeholder above is still blank, ask me which software/CLI I want to connect first.)`,
+    `Please inspect and integrate it step by step:`,
+    `1. Probe how this tool runs locally: does it expose an OpenAI-compatible HTTP endpoint, a headless CLI (\`-p\` / \`stream-json\` / \`--acp\`), or an MCP server?`,
+    `2. Verify its official auth method (CLI \`/login\` or API key only — never read or bypass encrypted desktop credentials), and share the options & prerequisites for confirmation before editing.`,
+    `3. Wire it up in the cleanest minimal way:`,
+    `   - If OpenAI-compatible: configure and enable via \`PATCH ${apiBase}/api/config/llm/modules/openai-compatible\` (\`baseUrl\`, \`apiKey\`, \`models\`) and verify \`${apiBase}/api/health\`;`,
+    `   - If adding a new CLI module in source: update \`packages/provider-plugins/src/{types,registry}.ts\`, \`packages/harness-pi/src/external-cli.ts\`, and \`packages/web-chat\`, then verify with \`npm run typecheck\` and \`npm run test:clis\`;`,
+    `   - If it is a tool provider rather than a model runner, register it as an MCP server instead.`,
+  ].join("\n");
+}
+
 export function LlmSettingsDialog({
   open,
   onOpenChange,
@@ -180,6 +223,8 @@ export function LlmSettingsDialog({
 
   const [showAutoBootstrap, setShowAutoBootstrap] = useState(false);
   const [showAdvancedContext, setShowAdvancedContext] = useState(false);
+  const [showCustomBridgePrompt, setShowCustomBridgePrompt] = useState(false);
+  const [customBridgeTarget, setCustomBridgeTarget] = useState("");
 
   // Module interactive state
   const [expandedModuleId, setExpandedModuleId] = useState<LlmProviderMode | null>(null);
@@ -770,7 +815,11 @@ export function LlmSettingsDialog({
                   <input
                     value={customBaseUrl}
                     onChange={(e) => setCustomBaseUrl(e.target.value)}
-                    placeholder="https://api.openai.com/v1 或 http://127.0.0.1:11434/v1"
+                    placeholder={
+                      isZh
+                        ? "https://api.openai.com/v1 或 http://127.0.0.1:11434/v1"
+                        : "https://api.openai.com/v1 or http://127.0.0.1:11434/v1"
+                    }
                     className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-blue-500"
                   />
                 </div>
@@ -1270,6 +1319,98 @@ export function LlmSettingsDialog({
                 <div className="space-y-1.5">{group.ids.map((id) => renderModuleCard(id))}</div>
               </div>
             ))}
+
+            {/* Self-service prompt card for connecting any other external software / CLI */}
+            {(() => {
+              const customPrompt = buildCustomExternalIntegrationPrompt({
+                targetTool: customBridgeTarget,
+                isZh,
+              });
+              const isCopied = copiedCmdKey === "custom-external-bridge";
+              return (
+                <div className="rounded-xl border border-dashed border-slate-300/90 bg-slate-50/70 px-3.5 py-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2.5">
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex items-center gap-1.5 font-medium text-slate-800">
+                        <Sparkles className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                        <span>
+                          {isZh
+                            ? "想接入其他外部软件 / CLI？"
+                            : "Connect another app or CLI?"}
+                        </span>
+                      </div>
+                      <p className="text-[11px] leading-relaxed text-slate-500">
+                        {isZh
+                          ? "无需等官方内置。复制提示词，新建一个聊天粘贴发给 AI，即可自己排查并对接其他工具。"
+                          : "No need to wait for built-in support. Copy this prompt and paste it into a new chat so AI can help connect it."}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setShowCustomBridgePrompt((v) => !v)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-600 transition hover:bg-slate-100"
+                      >
+                        {showCustomBridgePrompt ? (
+                          <ChevronDown className="h-3 w-3" />
+                        ) : (
+                          <ChevronRight className="h-3 w-3" />
+                        )}
+                        <span>
+                          {showCustomBridgePrompt
+                            ? isZh
+                              ? "收起"
+                              : "Hide"
+                            : isZh
+                              ? "查看 / 填软件名"
+                              : "Preview / Name"}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopyCommand("custom-external-bridge", customPrompt)
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-2.5 py-1.5 text-[11px] font-medium text-white transition hover:bg-slate-800"
+                      >
+                        {isCopied ? (
+                          <>
+                            <Check className="h-3 w-3 text-emerald-400" />
+                            <span>
+                              {isZh ? "已复制，新建聊天粘贴即可" : "Copied! Paste in New Chat"}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3" />
+                            <span>{isZh ? "复制对接提示词" : "Copy Integration Prompt"}</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {showCustomBridgePrompt && (
+                    <div className="mt-2.5 space-y-2 border-t border-slate-200/70 pt-2.5">
+                      <input
+                        type="text"
+                        value={customBridgeTarget}
+                        onChange={(e) => setCustomBridgeTarget(e.target.value)}
+                        placeholder={
+                          isZh
+                            ? "选填：输入想接入的软件名（如 WorkBuddy、Cursor CLI），留空则保留占位符"
+                            : "Optional: software/CLI name (e.g. WorkBuddy, Cursor CLI)"
+                        }
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] text-slate-700 outline-none focus:border-blue-500"
+                      />
+                      <pre className="max-h-52 overflow-y-auto whitespace-pre-wrap rounded-lg border border-slate-200/80 bg-white p-2.5 font-mono text-[10.5px] leading-relaxed text-slate-700 select-all">
+                        {customPrompt}
+                      </pre>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           {/* Collapsible Advanced: Context & Workspace Strategy Form */}

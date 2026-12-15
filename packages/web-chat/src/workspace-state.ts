@@ -25,6 +25,7 @@ const VALID_SETTINGS_TABS: ReadonlySet<SettingsTabId> = new Set<SettingsTabId>([
   "model",
   "capabilities",
   "permissions",
+  "remote",
   "archive",
   "dashboard",
   "about",
@@ -88,6 +89,7 @@ export const DEFAULT_SETTINGS_SUB_TABS: SettingsSubTabState = {
 function sanitizeSettingsTab(value: unknown): SettingsTabId {
   if (value === "auth") return "permissions";
   if (value === "plugins") return "capabilities";
+  if (value === "mobile" || value === "lan") return "remote";
   if (value === "diag" || value === "sop" || value === "trails") return "dashboard";
   if (typeof value === "string" && VALID_SETTINGS_TABS.has(value as SettingsTabId)) {
     return value as SettingsTabId;

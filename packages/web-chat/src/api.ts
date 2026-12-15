@@ -278,7 +278,7 @@ export type LanSleepGuardMode = "off" | "ac-only" | "always";
 export interface LanInterfaceEndpoint {
   interfaceName: string;
   ip: string;
-  kind: "lan" | "tailscale" | "other";
+  kind: "lan" | "tailscale" | "custom" | "other";
   url: string;
   pairUrl: string;
 }
@@ -305,6 +305,7 @@ export interface LanAccessStatus {
     lastActivityAt?: number;
   };
   passcode?: string;
+  customRemoteUrl?: string;
   endpoints?: LanInterfaceEndpoint[];
   listener?: {
     boundIps: string[];
@@ -2581,6 +2582,7 @@ export const api = {
     enabled?: boolean;
     sleepGuardMode?: LanSleepGuardMode;
     sleepGuardIdleMinutes?: number;
+    customRemoteUrl?: string;
   }) =>
     jsonFetch<LanAccessStatus>("/api/lan/config", {
       method: "POST",
