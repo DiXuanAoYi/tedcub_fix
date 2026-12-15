@@ -45,6 +45,15 @@ export interface BrowserControlStatus {
   pairedClients: number;
   ready: boolean;
   reason?: string;
+  extensionReloadNeeded?: boolean;
+  extensionAutoSyncedFrom?: string | null;
+}
+
+export interface AutoSyncExtensionResult {
+  synced: boolean;
+  previousVersion: string | null;
+  version: string | null;
+  extensionDir: string;
 }
 
 export interface CoreCapabilitiesStatusSnapshot {
@@ -124,6 +133,22 @@ export function getUserExtensionStableDir(homeDir = os.homedir()): string {
     return path.join(appData, "Tedcub", "extensions", "agentlimb-chrome");
   }
   return path.join(homeDir, ".local", "share", "tedcub", "extensions", "agentlimb-chrome");
+}
+
+function compareSemver(a: string | null | undefined, b: string | null | undefined): number {
+  if (!a && !b) return 0;
+  if (!a) return -1;
+  if (!b) return 1;
+  const pa = a.replace(/^v/i, "").split("-")[0].split(".").map((n) => Number.parseInt(n, 10) || 0);
+  const pb = b.replace(/^v/i, "").split("-")[0].split(".").map((n) => Number.parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i += 1) {
+    const na = pa[i] ?? 0;
+    const nb = pb[i] ?? 0;
+    if (na > nb) return 1;
+    if (na < nb) return -1;
+  }
+  return 0;
 }
 
 function readJsonSafe(filePath: string): Record<string, any> | null {
@@ -427,6 +452,7 @@ export class CoreCapabilitiesManager {
   private config: CoreCapabilityPersistedConfig;
   private browserClient: StdioMcpProxyClient | null = null;
   private desktopClient: StdioMcpProxyClient | null = null;
+  private extensionAutoSyncedFrom: string | null = null;
 
   constructor(opts: { dataDir: string; homeDir?: string }) {
     this.homeDir = opts.homeDir || os.homedir();
@@ -599,6 +625,56 @@ export class CoreCapabilitiesManager {
     };
   }
 
+  /**
+   * Startup auto-sync for unpacked/local AgentLimb Chrome extension installs:
+   * Only runs when the user already has a local extension copy in the stable folder
+   * (Chrome Web Store users are untouched) and the bundled vendor extension is newer.
+   */
+  syncInstalledAgentLimbExtensionIfOutdated(): AutoSyncExtensionResult {
+    const targetDir = getUserExtensionStableDir(this.homeDir);
+    const dstManifest = readJsonSafe(path.join(targetDir, "manifest.json"));
+    if (!dstManifest) {
+      return {
+        synced: false,
+        previousVersion: null,
+        version: null,
+        extensionDir: targetDir,
+      };
+    }
+
+    const dstVer = dstManifest.version ? String(dstManifest.version) : null;
+    const resolved = this.resolveBundledAgentLimb();
+    if (!resolved.extensionSourceDir) {
+      return {
+        synced: false,
+        previousVersion: dstVer,
+        version: dstVer,
+        extensionDir: targetDir,
+      };
+    }
+
+    const srcManifest = readJsonSafe(path.join(resolved.extensionSourceDir, "manifest.json"));
+    const srcVer = srcManifest?.version ? String(srcManifest.version) : resolved.version;
+    if (!srcVer || (dstVer && compareSemver(srcVer, dstVer) <= 0)) {
+      return {
+        synced: false,
+        previousVersion: dstVer,
+        version: dstVer,
+        extensionDir: targetDir,
+      };
+    }
+
+    fs.rmSync(targetDir, { recursive: true, force: true });
+    copyDirRecursive(resolved.extensionSourceDir, targetDir);
+    this.extensionAutoSyncedFrom = dstVer;
+    return {
+      synced: true,
+      previousVersion: dstVer,
+      version: srcVer,
+      extensionDir: targetDir,
+    };
+  }
+
   private countAgentLimbPairedClients(): number {
     const agentLimbDir = path.join(this.homeDir, ".agentlimb");
     const pairedIds = new Set<string>();
@@ -723,6 +799,8 @@ export class CoreCapabilitiesManager {
           browserOwner === "none"
             ? "未检测到内置或本机 AgentLimb 桥接服务"
             : undefined,
+        extensionReloadNeeded: Boolean(this.extensionAutoSyncedFrom),
+        extensionAutoSyncedFrom: this.extensionAutoSyncedFrom,
       },
     };
   }

@@ -24,6 +24,11 @@ if [[ "${TEDCUB_SKIP_SOP_CHECK:-0}" != "1" ]]; then
   node "${PROTOTYPE_DIR}/scripts/sync-sop-core.mjs" --check
 fi
 
+if [[ "${TEDCUB_SKIP_VENDOR_CHECK:-0}" != "1" ]]; then
+  echo "[Tedcub DMG] 0/6 Verifying vendor/agentlimb & vendor/cua-driver parity..."
+  node "${PROTOTYPE_DIR}/scripts/sync-core-capabilities.mjs" --check
+fi
+
 if [[ "${TEDCUB_SKIP_APP_BUILD:-0}" != "1" ]]; then
   echo "[Tedcub DMG] 1/6 Building Layer 1 web-chat production bundle..."
   npm --prefix "${PROTOTYPE_DIR}" run build:web

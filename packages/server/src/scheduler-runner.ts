@@ -178,7 +178,10 @@ export class SchedulerRunner {
   private disposed = false;
   private lastTrafficFingerprint = "";
   private inGateCallback = false;
-  private readonly inFlightTaskIds = new Set<string>();
+  private readonly inFlightTasks = new Map<
+    string,
+    { roomId: string; abort?: () => void; cancelled: boolean }
+  >();
   private readonly triggerListeners = new Set<(ev: SchedulerTriggeredEvent) => void>();
   private readonly unsubKernel: () => void;
   private readonly unsubTurns: () => void;
@@ -239,8 +242,35 @@ export class SchedulerRunner {
     if (this.started || this.disposed) return;
     this.started = true;
     this.deps.kernel.purgeCompletedScheduledTasks();
+    this.deps.kernel.purgeOrphanedScheduledTasks();
     this.armNextTick(500);
     this.startResourceMonitor();
+  }
+
+  /**
+   * Immediately cancels an in-flight scheduled task (e.g. when deleted from the right-side panel)
+   * so it cannot emit a late notification or record a run after deletion.
+   */
+  cancelTask(taskId: string): boolean {
+    const entry = this.inFlightTasks.get(taskId);
+    if (!entry) return false;
+    entry.cancelled = true;
+    try {
+      entry.abort?.();
+    } catch {
+      // ignore abort errors
+    }
+    return true;
+  }
+
+  cancelTasksForRoom(roomId: string): number {
+    let cancelled = 0;
+    for (const [taskId, entry] of this.inFlightTasks.entries()) {
+      if (entry.roomId === roomId) {
+        if (this.cancelTask(taskId)) cancelled += 1;
+      }
+    }
+    return cancelled;
   }
 
   stop(): void {
@@ -304,10 +334,13 @@ export class SchedulerRunner {
     // 1. Early wakeup when a detached OS job monitored by self_check(pid) has exited.
     for (const task of activeTasks) {
       if (task.purpose !== "self_check" || !task.selfCheckMeta?.pid) continue;
-      if (this.inFlightTaskIds.has(task.id)) continue;
+      if (this.inFlightTasks.has(task.id)) continue;
       if (this.deps.activeTurnHub.getRunningRun(task.roomId)) continue;
-      const room = this.deps.kernel.getRoom(task.roomId);
-      if (!room || room.deletedAt) continue;
+      const targetCheck = this.deps.kernel.validateScheduledTaskTarget(task.roomId, task.personaId);
+      if (!targetCheck.ok) {
+        this.deps.kernel.deleteScheduledTask(task.id);
+        continue;
+      }
       const probe = probeSelfCheckTarget(task.selfCheckMeta, now);
       if (probe && (probe.exitCode !== null || probe.pidAlive === false)) {
         void this.executeTask(task, {
@@ -325,14 +358,17 @@ export class SchedulerRunner {
           (t) =>
             t.purpose === "self_check" &&
             t.selfCheckMeta?.waitForResource === kind &&
-            !this.inFlightTaskIds.has(t.id) &&
+            !this.inFlightTasks.has(t.id) &&
             !this.deps.activeTurnHub.getRunningRun(t.roomId),
         )
         .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
       const next = candidates[0];
       if (!next) continue;
-      const room = this.deps.kernel.getRoom(next.roomId);
-      if (!room || room.deletedAt) continue;
+      const targetCheck = this.deps.kernel.validateScheduledTaskTarget(next.roomId, next.personaId);
+      if (!targetCheck.ok) {
+        this.deps.kernel.deleteScheduledTask(next.id);
+        continue;
+      }
       void this.executeTask(next, {
         isManualRun: false,
         earlyWakeReason: `宿主机算力红绿灯已转为绿灯（${kind === "heavy" ? "重算力" : "检索"}槽位空闲），已秒级提前唤醒你继续执行`,
@@ -361,7 +397,7 @@ export class SchedulerRunner {
       const now = Date.now();
       let earliestMs = Infinity;
       for (const task of activeTasks) {
-        if (this.inFlightTaskIds.has(task.id)) continue;
+        if (this.inFlightTasks.has(task.id)) continue;
         if (!task.nextRunAt) continue;
         const ts = Date.parse(task.nextRunAt);
         if (Number.isFinite(ts) && ts < earliestMs) {
@@ -386,15 +422,11 @@ export class SchedulerRunner {
     let deferredBusyRoom = false;
 
     for (const task of dueTasks) {
-      if (this.inFlightTaskIds.has(task.id)) continue;
-      const room = this.deps.kernel.getRoom(task.roomId);
-      if (!room || room.deletedAt) {
-        this.deps.kernel.recordScheduledTaskRun(task.id, {
-          status: "error",
-          fatal: true,
-          error: "原代理或会话已删除，未能通知到",
-          executedAtMs: now,
-        });
+      if (this.inFlightTasks.has(task.id)) continue;
+      const targetCheck = this.deps.kernel.validateScheduledTaskTarget(task.roomId, task.personaId);
+      if (!targetCheck.ok) {
+        // Zero-Zombie Gate: never resurrect an archived/cleaned room or fire for a deleted persona.
+        this.deps.kernel.deleteScheduledTask(task.id);
         continue;
       }
 
@@ -432,21 +464,13 @@ export class SchedulerRunner {
     if (!task) {
       throw new Error(`Scheduled task not found: ${taskId}`);
     }
-    if (this.inFlightTaskIds.has(task.id)) {
+    if (this.inFlightTasks.has(task.id)) {
       return { started: false, task, reason: "该定时任务正在执行中" };
     }
-    const room = this.deps.kernel.getRoom(task.roomId);
-    if (!room || room.deletedAt) {
-      if (task.status === "active") {
-        this.deps.kernel.recordScheduledTaskRun(task.id, {
-          status: "error",
-          fatal: true,
-          error: "原代理或会话已删除，未能通知到",
-          executedAtMs: Date.now(),
-          isManualRun: true,
-        });
-      }
-      throw new Error("原代理或会话已删除，无法触发");
+    const targetCheck = this.deps.kernel.validateScheduledTaskTarget(task.roomId, task.personaId);
+    if (!targetCheck.ok) {
+      this.deps.kernel.deleteScheduledTask(task.id);
+      throw new Error(`${targetCheck.reason || "原代理或会话已清理"}，无法触发`);
     }
     if (this.deps.activeTurnHub.getRunningRun(task.roomId)) {
       return { started: false, task, reason: "目标会话当前正在对话中，请稍后再试" };
@@ -460,13 +484,23 @@ export class SchedulerRunner {
     task: ScheduledTask,
     options: { isManualRun: boolean; earlyWakeReason?: string },
   ): Promise<void> {
-    if (this.disposed || this.inFlightTaskIds.has(task.id)) return;
-    this.inFlightTaskIds.add(task.id);
+    if (this.disposed || this.inFlightTasks.has(task.id)) return;
+    const entry: { roomId: string; abort?: () => void; cancelled: boolean } = {
+      roomId: task.roomId,
+      cancelled: false,
+    };
+    this.inFlightTasks.set(task.id, entry);
+
+    const isStillValid = () =>
+      !entry.cancelled &&
+      Boolean(this.deps.kernel.getScheduledTask(task.id)) &&
+      this.deps.kernel.validateScheduledTaskTarget(task.roomId, task.personaId).ok;
 
     const mode: ScheduledTaskMode = task.mode === "notify" ? "notify" : "execute";
 
     if (mode === "notify") {
       try {
+        if (!isStillValid()) return;
         const cleanTitle = task.title.trim();
         const cleanPrompt = task.prompt.trim();
         const reminderContent =
@@ -485,6 +519,7 @@ export class SchedulerRunner {
         });
         const preview = extractPreview(cleanPrompt) || "已发送定时提醒";
         const triggeredAt = new Date().toISOString();
+        if (!isStillValid()) return;
         this.deps.kernel.recordScheduledTaskRun(task.id, {
           status: "ok",
           preview,
@@ -507,6 +542,7 @@ export class SchedulerRunner {
           triggeredAt,
         });
       } catch (err) {
+        if (!isStillValid()) return;
         const message = (err as Error).message || String(err);
         this.deps.kernel.recordScheduledTaskRun(task.id, {
           status: "error",
@@ -515,11 +551,16 @@ export class SchedulerRunner {
           isManualRun: options.isManualRun,
         });
       } finally {
-        this.inFlightTaskIds.delete(task.id);
+        this.inFlightTasks.delete(task.id);
         if (this.started && !this.disposed) {
           this.armNextTick();
         }
       }
+      return;
+    }
+
+    if (!isStillValid()) {
+      this.inFlightTasks.delete(task.id);
       return;
     }
 
@@ -528,6 +569,13 @@ export class SchedulerRunner {
     const run = this.deps.activeTurnHub.createRun(task.roomId, triggerText, undefined, activeModel, {
       source: "schedule",
     });
+    entry.abort = () => {
+      try {
+        run.abortController.abort("schedule_deleted");
+      } catch {
+        // ignore
+      }
+    };
 
     try {
       const result = await this.deps.engine.sendMessage(
@@ -539,6 +587,7 @@ export class SchedulerRunner {
           signal: run.abortController.signal,
         },
       );
+      if (!isStillValid()) return;
       const preview = extractPreview(result.assistantMessage?.content) || "已完成触发执行";
       this.deps.kernel.recordScheduledTaskRun(task.id, {
         status: "ok",
@@ -572,6 +621,7 @@ export class SchedulerRunner {
     } catch (err) {
       const message = (err as Error).message || String(err);
       this.deps.activeTurnHub.failRun(run, message);
+      if (!isStillValid()) return;
       this.deps.kernel.recordScheduledTaskRun(task.id, {
         status: "error",
         error: message,
@@ -583,7 +633,7 @@ export class SchedulerRunner {
       }
     } finally {
       this.deps.activeTurnHub.markRunSettled(run);
-      this.inFlightTaskIds.delete(task.id);
+      this.inFlightTasks.delete(task.id);
       if (this.started && !this.disposed) {
         this.armNextTick();
       }

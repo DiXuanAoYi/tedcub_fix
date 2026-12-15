@@ -5,6 +5,7 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowRight,
+  ArrowUp,
   Bookmark,
   Check,
   CheckCircle2,
@@ -98,14 +99,24 @@ import {
 } from "../utils/chat-time";
 import { useFramePacedText } from "../utils/streaming-motion";
 import {
+  HEAD_ANCHOR_TOP_GAP_PX,
+  computeCappedChaseTarget,
+  computeMessageHeadScrollTop,
   computePrependScrollTop,
   computeReadingAnchorFromRects,
   computeRestoredScrollTop,
+  computeSmartDownTarget,
   createRoomScrollStore,
+  findFirstUnreadAssistantMessageId,
+  findLatestMessageHeadId,
+  isUnreadEntrySignalReady,
   shouldPersistRoomScrollCleanup,
+  shouldShowBackToLatestHeadButton,
   shouldStopAutoChaseOnScroll,
   shouldStopAutoChaseOnWheel,
+  shouldUseSmoothScroll,
   type ReadingAnchor,
+  type UnreadEntrySignal,
 } from "../utils/scroll-anchor";
 
 interface ChatStageProps {
@@ -202,6 +213,9 @@ interface ChatStageProps {
     taskId?: string;
   }) => void;
   onAcknowledgeUnread?: (roomId: string) => void;
+  unreadEntrySignal?: UnreadEntrySignal | null;
+  messagesFreshVersion?: number;
+  onConsumeUnreadEntry?: (roomId: string) => void;
   onNotice?: (message: string) => void;
 }
 
@@ -1138,6 +1152,9 @@ export function ChatStage({
   roomResourceActivity = null,
   onOpenScheduler,
   onAcknowledgeUnread,
+  unreadEntrySignal = null,
+  messagesFreshVersion = 0,
+  onConsumeUnreadEntry,
   onNotice,
 }: ChatStageProps) {
   const isGroup = room.kind === "group" || room.personas.length > 1;
@@ -1203,6 +1220,27 @@ export function ChatStage({
   const lastContainerSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
   const wasContainerCollapsedRef = useRef<boolean>(false);
   const [showScrollBottomBtn, setShowScrollBottomBtn] = useState(false);
+  const [showBackToHeadBtn, setShowBackToHeadBtn] = useState(false);
+  const backToHeadHideTimerRef = useRef<number | null>(null);
+  const backToHeadHoveredRef = useRef<boolean>(false);
+  const wasAtBottomRef = useRef<boolean>(true);
+  const lastFloatingBtnKindRef = useRef<"unread-down" | "down" | "up">("down");
+  const latestMessageHeadId = useMemo(
+    () => findLatestMessageHeadId(messages),
+    [messages],
+  );
+  const latestMessageHeadIdRef = useRef<string | null>(null);
+  latestMessageHeadIdRef.current = latestMessageHeadId;
+  const [pendingNewReplyAnchorId, setPendingNewReplyAnchorId] = useState<string | null>(null);
+  const pendingNewReplyAnchorIdRef = useRef<string | null>(null);
+  pendingNewReplyAnchorIdRef.current = pendingNewReplyAnchorId;
+  const turnFirstReplyAnchorIdRef = useRef<string | null>(null);
+  const turnHeadCapActiveRef = useRef<boolean>(false);
+  const prevSeenMessagesRef = useRef<{ roomId: string; ids: Set<string>; initialized: boolean }>({
+    roomId: "",
+    ids: new Set(),
+    initialized: false,
+  });
   const [previewImage, setPreviewImage] = useState<{ url: string; name: string } | null>(null);
   const highlightedMessageIdRef = useRef<string | null>(highlightedMessageId);
   highlightedMessageIdRef.current = highlightedMessageId;
@@ -1370,17 +1408,103 @@ export function ChatStage({
     chase.lastTs = null;
   }, []);
 
+  const getActiveReplyHeadTop = useCallback((container: HTMLElement): number | null => {
+    const anchoredId = turnFirstReplyAnchorIdRef.current;
+    if (anchoredId) {
+      const anchoredEl = container.querySelector<HTMLElement>(
+        `[data-message-id="${CSS.escape(anchoredId)}"]`,
+      );
+      if (anchoredEl) {
+        return anchoredEl.getBoundingClientRect().top;
+      }
+    }
+    const liveHeadEl = container.querySelector<HTMLElement>("[data-live-reply-head='true']");
+    if (liveHeadEl) {
+      return liveHeadEl.getBoundingClientRect().top;
+    }
+    return null;
+  }, []);
+
+  const scrollToMessageHead = useCallback(
+    (messageId: string, smooth = false): boolean => {
+      const el = scrollContainerRef.current;
+      if (!el || !messageId) return false;
+      const targetEl = el.querySelector<HTMLElement>(
+        `[data-message-id="${CSS.escape(messageId)}"]`,
+      );
+      if (!targetEl) return false;
+
+      stopAutoChase();
+      releaseRoomRestoreLock();
+      const containerRect = el.getBoundingClientRect();
+      const targetRect = targetEl.getBoundingClientRect();
+      const { nextScrollTop, isNearBottom, clampedByBottom } = computeMessageHeadScrollTop({
+        currentScrollTop: el.scrollTop,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        containerTop: containerRect.top,
+        targetTop: targetRect.top,
+        topGapPx: HEAD_ANCHOR_TOP_GAP_PX,
+      });
+
+      const useSmooth = smooth && shouldUseSmoothScroll(el.scrollTop, nextScrollTop, el.clientHeight);
+      if (useSmooth) {
+        el.scrollTo({ top: nextScrollTop, behavior: "smooth" });
+      } else {
+        el.scrollTop = nextScrollTop;
+      }
+      lastScrollTopRef.current = nextScrollTop;
+      isNearBottomRef.current = isNearBottom;
+      turnHeadCapActiveRef.current = !isNearBottom;
+      readingAnchorRef.current =
+        isNearBottom && clampedByBottom
+          ? { pinnedBottom: true }
+          : {
+              pinnedBottom: false,
+              messageId,
+              mode: "top",
+              viewportOffsetPx: HEAD_ANCHOR_TOP_GAP_PX,
+              ratioInMessage: 0,
+            };
+      fallbackScrollTopRef.current = isNearBottom ? null : nextScrollTop;
+      const dist = el.scrollHeight - nextScrollTop - el.clientHeight;
+      wasAtBottomRef.current = dist <= 24;
+      setShowScrollBottomBtn(!isNearBottom && dist > 200);
+      persistCurrentRoomScroll(el);
+      return true;
+    },
+    [stopAutoChase, releaseRoomRestoreLock, persistCurrentRoomScroll],
+  );
+
   const startSmoothBottomChase = useCallback(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
     if (typeof document !== "undefined" && document.hidden) {
       stopAutoChase();
-      const target = Math.max(0, el.scrollHeight - el.clientHeight);
+      const containerRect = el.getBoundingClientRect();
+      const { targetScrollTop: target, hitHeadCap } = computeCappedChaseTarget({
+        currentScrollTop: el.scrollTop,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        containerTop: containerRect.top,
+        headElementTop: getActiveReplyHeadTop(el),
+      });
       if (Math.abs(el.scrollTop - target) >= 1) {
         el.scrollTop = target;
       }
       lastScrollTopRef.current = el.scrollTop;
-      readingAnchorRef.current = { pinnedBottom: true };
+      turnHeadCapActiveRef.current = hitHeadCap;
+      if (hitHeadCap && turnFirstReplyAnchorIdRef.current) {
+        readingAnchorRef.current = {
+          pinnedBottom: false,
+          messageId: turnFirstReplyAnchorIdRef.current,
+          mode: "top",
+          viewportOffsetPx: HEAD_ANCHOR_TOP_GAP_PX,
+          ratioInMessage: 0,
+        };
+      } else if (!hitHeadCap) {
+        readingAnchorRef.current = { pinnedBottom: true };
+      }
       return;
     }
     const chase = scrollChaseRef.current;
@@ -1396,7 +1520,7 @@ export function ChatStage({
       const container = scrollContainerRef.current;
       if (
         !container ||
-        !isNearBottomRef.current ||
+        (!isNearBottomRef.current && !turnHeadCapActiveRef.current) ||
         isResizeLockActiveRef.current ||
         pendingPrependAnchorRef.current !== null ||
         Boolean(highlightedMessageIdRef.current)
@@ -1405,7 +1529,16 @@ export function ChatStage({
         return;
       }
 
-      const target = Math.max(0, container.scrollHeight - container.clientHeight);
+      const containerRect = container.getBoundingClientRect();
+      const { targetScrollTop: target, hitHeadCap } = computeCappedChaseTarget({
+        currentScrollTop: container.scrollTop,
+        scrollHeight: container.scrollHeight,
+        clientHeight: container.clientHeight,
+        containerTop: containerRect.top,
+        headElementTop: getActiveReplyHeadTop(container),
+      });
+      turnHeadCapActiveRef.current = hitHeadCap;
+
       const prevTs = chase.lastTs;
       chase.lastTs = now;
       const dt = prevTs === null ? 1 / 60 : Math.min(0.05, Math.max(0.001, (now - prevTs) / 1000));
@@ -1425,7 +1558,24 @@ export function ChatStage({
         chase.rafId = null;
         chase.active = false;
         chase.lastTs = null;
-        readingAnchorRef.current = { pinnedBottom: true };
+        const distToBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
+        if (hitHeadCap) {
+          isNearBottomRef.current = distToBottom < 90;
+          if (turnFirstReplyAnchorIdRef.current) {
+            readingAnchorRef.current = {
+              pinnedBottom: false,
+              messageId: turnFirstReplyAnchorIdRef.current,
+              mode: "top",
+              viewportOffsetPx: HEAD_ANCHOR_TOP_GAP_PX,
+              ratioInMessage: 0,
+            };
+          }
+          setShowScrollBottomBtn(distToBottom > 200);
+        } else {
+          isNearBottomRef.current = true;
+          readingAnchorRef.current = { pinnedBottom: true };
+          setShowScrollBottomBtn(false);
+        }
         return;
       }
 
@@ -1435,23 +1585,39 @@ export function ChatStage({
       chase.lastWrittenTop = chase.virtualTop;
       container.scrollTop = chase.virtualTop;
       lastScrollTopRef.current = container.scrollTop;
-      readingAnchorRef.current = { pinnedBottom: true };
+      if (!hitHeadCap) {
+        readingAnchorRef.current = { pinnedBottom: true };
+      }
 
       chase.rafId = requestAnimationFrame(step);
     };
 
     chase.rafId = requestAnimationFrame(step);
-  }, [stopAutoChase]);
+  }, [stopAutoChase, getActiveReplyHeadTop]);
 
   const scrollToBottom = (smooth = false) => {
     stopAutoChase();
     releaseRoomRestoreLock();
+    turnFirstReplyAnchorIdRef.current = null;
+    turnHeadCapActiveRef.current = false;
+    setPendingNewReplyAnchorId(null);
     const el = scrollContainerRef.current;
     if (!el) return;
-    if (smooth) {
+    const maxBottomTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    const useSmooth = smooth && shouldUseSmoothScroll(el.scrollTop, maxBottomTop, el.clientHeight);
+    if (useSmooth) {
+      const distBefore = el.scrollHeight - el.scrollTop - el.clientHeight;
+      if (distBefore > 24) {
+        wasAtBottomRef.current = false;
+      }
       el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     } else {
+      const distBefore = el.scrollHeight - el.scrollTop - el.clientHeight;
       el.scrollTop = el.scrollHeight;
+      wasAtBottomRef.current = true;
+      if (distBefore > 24) {
+        triggerBackToHeadIfEligible(el);
+      }
     }
     lastScrollTopRef.current = el.scrollTop;
     isNearBottomRef.current = true;
@@ -1459,6 +1625,148 @@ export function ChatStage({
     fallbackScrollTopRef.current = null;
     setShowScrollBottomBtn(false);
     persistCurrentRoomScroll(el);
+  };
+
+  const clearBackToHeadTimer = useCallback(() => {
+    if (backToHeadHideTimerRef.current !== null) {
+      window.clearTimeout(backToHeadHideTimerRef.current);
+      backToHeadHideTimerRef.current = null;
+    }
+  }, []);
+
+  const hideBackToHeadBtn = useCallback(() => {
+    clearBackToHeadTimer();
+    backToHeadHoveredRef.current = false;
+    setShowBackToHeadBtn(false);
+  }, [clearBackToHeadTimer]);
+
+  const scheduleBackToHeadAutoHide = useCallback(() => {
+    clearBackToHeadTimer();
+    if (backToHeadHoveredRef.current) return;
+    backToHeadHideTimerRef.current = window.setTimeout(() => {
+      backToHeadHideTimerRef.current = null;
+      setShowBackToHeadBtn(false);
+    }, 4000);
+  }, [clearBackToHeadTimer]);
+
+  const getLatestReplyHeadTarget = useCallback(
+    (container: HTMLElement): { el: HTMLElement; messageId: string | null } | null => {
+      const liveHeadEl = container.querySelector<HTMLElement>("[data-live-reply-head='true']");
+      if (liveHeadEl) {
+        return { el: liveHeadEl, messageId: null };
+      }
+      const latestId = latestMessageHeadIdRef.current;
+      if (!latestId) return null;
+      const latestEl = container.querySelector<HTMLElement>(
+        `[data-message-id="${CSS.escape(latestId)}"]`,
+      );
+      return latestEl ? { el: latestEl, messageId: latestId } : null;
+    },
+    [],
+  );
+
+  const triggerBackToHeadIfEligible = useCallback(
+    (container: HTMLElement) => {
+      if (pendingNewReplyAnchorIdRef.current) return;
+      const target = getLatestReplyHeadTarget(container);
+      if (!target) {
+        hideBackToHeadBtn();
+        return;
+      }
+      const distanceToBottom =
+        container.scrollHeight - container.scrollTop - container.clientHeight;
+      const containerRect = container.getBoundingClientRect();
+      const targetRect = target.el.getBoundingClientRect();
+      if (
+        shouldShowBackToLatestHeadButton({
+          distanceToBottom,
+          latestHeadTop: targetRect.top,
+          containerTop: containerRect.top,
+          topGapPx: HEAD_ANCHOR_TOP_GAP_PX,
+        })
+      ) {
+        setShowBackToHeadBtn(true);
+        scheduleBackToHeadAutoHide();
+      } else {
+        hideBackToHeadBtn();
+      }
+    },
+    [getLatestReplyHeadTarget, hideBackToHeadBtn, scheduleBackToHeadAutoHide],
+  );
+
+  const scrollToLatestReplyHead = useCallback(
+    (smooth = true): boolean => {
+      const el = scrollContainerRef.current;
+      if (!el) return false;
+      const target = getLatestReplyHeadTarget(el);
+      if (!target) return false;
+      hideBackToHeadBtn();
+      if (target.messageId) {
+        return scrollToMessageHead(target.messageId, smooth);
+      }
+      // Live streaming reply head (not yet persisted to messages[])
+      stopAutoChase();
+      releaseRoomRestoreLock();
+      const containerRect = el.getBoundingClientRect();
+      const targetRect = target.el.getBoundingClientRect();
+      const { nextScrollTop, isNearBottom } = computeMessageHeadScrollTop({
+        currentScrollTop: el.scrollTop,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        containerTop: containerRect.top,
+        targetTop: targetRect.top,
+        topGapPx: HEAD_ANCHOR_TOP_GAP_PX,
+      });
+      const useSmooth = smooth && shouldUseSmoothScroll(el.scrollTop, nextScrollTop, el.clientHeight);
+      if (useSmooth) {
+        el.scrollTo({ top: nextScrollTop, behavior: "smooth" });
+      } else {
+        el.scrollTop = nextScrollTop;
+      }
+      lastScrollTopRef.current = nextScrollTop;
+      isNearBottomRef.current = isNearBottom;
+      turnHeadCapActiveRef.current = !isNearBottom;
+      fallbackScrollTopRef.current = isNearBottom ? null : nextScrollTop;
+      const dist = el.scrollHeight - nextScrollTop - el.clientHeight;
+      setShowScrollBottomBtn(!isNearBottom && dist > 200);
+      return true;
+    },
+    [getLatestReplyHeadTarget, hideBackToHeadBtn, scrollToMessageHead, stopAutoChase, releaseRoomRestoreLock],
+  );
+
+  const handleFloatingDownClick = () => {
+    const unreadTargetId = pendingNewReplyAnchorIdRef.current;
+    if (unreadTargetId) {
+      setPendingNewReplyAnchorId(null);
+      hideBackToHeadBtn();
+      if (scrollToMessageHead(unreadTargetId, true)) {
+        return;
+      }
+    }
+    if (!showScrollBottomBtn && showBackToHeadBtn) {
+      scrollToLatestReplyHead(true);
+      return;
+    }
+    // Unified smart-down: when scrolled above the latest message's avatar top,
+    // first jump to the start (avatar top) of the latest message; once already at/past
+    // its head, jump all the way to the bottom.
+    const el = scrollContainerRef.current;
+    if (el) {
+      const target = getLatestReplyHeadTarget(el);
+      const containerRect = el.getBoundingClientRect();
+      const decision = computeSmartDownTarget({
+        currentScrollTop: el.scrollTop,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        containerTop: containerRect.top,
+        targetHeadTop: target ? target.el.getBoundingClientRect().top : null,
+        topGapPx: HEAD_ANCHOR_TOP_GAP_PX,
+      });
+      if (decision.action === "head" && scrollToLatestReplyHead(true)) {
+        return;
+      }
+    }
+    scrollToBottom(true);
   };
 
   // Reset per-room settle gate whenever switching rooms (and snapshot outgoing anchor only if unmounting same room)
@@ -1475,11 +1783,17 @@ export function ChatStage({
     fallbackScrollTopRef.current = null;
     lastScrollTopRef.current = 0;
     wasContainerCollapsedRef.current = false;
+    turnFirstReplyAnchorIdRef.current = null;
+    turnHeadCapActiveRef.current = false;
+    setPendingNewReplyAnchorId(null);
+    prevSeenMessagesRef.current = { roomId: room.id, ids: new Set(), initialized: false };
     if (resizeLockTimerRef.current !== null) {
       window.clearTimeout(resizeLockTimerRef.current);
       resizeLockTimerRef.current = null;
     }
     setShowScrollBottomBtn(false);
+    hideBackToHeadBtn();
+    wasAtBottomRef.current = true;
 
     const activeRoomId = room.id;
     const wasHistorical = isViewingHistoricalSegment;
@@ -1525,6 +1839,19 @@ export function ChatStage({
         isNearBottomRef.current = dist < 90;
         setShowScrollBottomBtn(!isNearBottomRef.current && dist > 200);
         return;
+      }
+
+      const hasUnreadEntry = isUnreadEntrySignalReady({
+        signal: unreadEntrySignal,
+        roomId: room.id,
+        roomFreshVersion: messagesFreshVersion,
+      });
+      if (hasUnreadEntry && unreadEntrySignal) {
+        const targetId = findFirstUnreadAssistantMessageId(messages, unreadEntrySignal.afterMessageId);
+        if (targetId && scrollToMessageHead(targetId, false)) {
+          onConsumeUnreadEntry?.(room.id);
+          return;
+        }
       }
 
       const saved = roomScrollStore.get(room.id);
@@ -1595,7 +1922,149 @@ export function ChatStage({
     captureReadingAnchor,
     restoreReadingAnchor,
     persistCurrentRoomScroll,
+    scrollToMessageHead,
+    unreadEntrySignal,
+    messagesFreshVersion,
+    onConsumeUnreadEntry,
+    messages,
   ]);
+
+  // Apply unread-entry head anchor when entering an unread room ONLY after fresh server messages
+  // have landed (never prematurely consumed while rendering stale in-memory cache).
+  useLayoutEffect(() => {
+    if (
+      !isUnreadEntrySignalReady({
+        signal: unreadEntrySignal,
+        roomId: room.id,
+        roomFreshVersion: messagesFreshVersion,
+      }) ||
+      !unreadEntrySignal ||
+      !messagesReady ||
+      !isVisible ||
+      isViewingHistoricalSegment ||
+      highlightedMessageIdRef.current
+    ) {
+      return;
+    }
+    const targetId = findFirstUnreadAssistantMessageId(messages, unreadEntrySignal.afterMessageId);
+    if (!targetId) {
+      onConsumeUnreadEntry?.(room.id);
+      return;
+    }
+    if (scrollToMessageHead(targetId, false)) {
+      turnFirstReplyAnchorIdRef.current = targetId;
+      setPendingNewReplyAnchorId(null);
+      onConsumeUnreadEntry?.(room.id);
+      isRoomRestoreLockActiveRef.current = true;
+      if (roomRestoreLockTimerRef.current !== null) {
+        window.clearTimeout(roomRestoreLockTimerRef.current);
+      }
+      roomRestoreLockTimerRef.current = window.setTimeout(() => {
+        isRoomRestoreLockActiveRef.current = false;
+        roomRestoreLockTimerRef.current = null;
+      }, 450);
+    }
+  }, [
+    unreadEntrySignal,
+    messagesFreshVersion,
+    room.id,
+    messages,
+    messagesReady,
+    isVisible,
+    isViewingHistoricalSegment,
+    scrollToMessageHead,
+    onConsumeUnreadEntry,
+  ]);
+
+  // Synchronously detect newly appended messages BEFORE the smooth-chase useLayoutEffect runs:
+  // - New user turn: reset previous turn's head-anchor cap so the upcoming reply anchors cleanly.
+  // - New assistant reply while watching live / head-capped: bind `turnFirstReplyAnchorIdRef`
+  //   synchronously before paint so streaming-to-persisted handoff and non-streaming long replies
+  //   never slip past the avatar top and slam to the bottom.
+  // - New assistant reply while reading older history above: light up the green ↓ button.
+  useLayoutEffect(() => {
+    if (!messagesReady || isViewingHistoricalSegment) return;
+    const prev = prevSeenMessagesRef.current;
+    if (!prev.initialized || prev.roomId !== room.id) {
+      prevSeenMessagesRef.current = {
+        roomId: room.id,
+        ids: new Set(messages.map((m) => m.id)),
+        initialized: true,
+      };
+      return;
+    }
+
+    const nextIds = new Set(messages.map((m) => m.id));
+    // Ignore top prepends (loading older history)
+    if (pendingPrependAnchorRef.current === null && messages.length > 0) {
+      let lastKnownIdx = -1;
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        if (prev.ids.has(messages[i].id)) {
+          lastKnownIdx = i;
+          break;
+        }
+      }
+      let hasNewUserMessage = false;
+      const newAssistants: ChatMessage[] = [];
+      for (let i = lastKnownIdx + 1; i < messages.length; i += 1) {
+        const m = messages[i];
+        if (!prev.ids.has(m.id)) {
+          if (m.role === "user") {
+            hasNewUserMessage = true;
+          } else if (m.role === "assistant") {
+            newAssistants.push(m);
+          }
+        }
+      }
+
+      if (hasNewUserMessage) {
+        turnFirstReplyAnchorIdRef.current = null;
+        turnHeadCapActiveRef.current = false;
+      }
+
+      if (newAssistants.length > 0) {
+        const firstNewAssistant = newAssistants[0];
+        if (isNearBottomRef.current || turnHeadCapActiveRef.current) {
+          if (!turnFirstReplyAnchorIdRef.current || hasNewUserMessage) {
+            turnFirstReplyAnchorIdRef.current = firstNewAssistant.id;
+          }
+          if (turnHeadCapActiveRef.current) {
+            const anchorId = turnFirstReplyAnchorIdRef.current;
+            readingAnchorRef.current = {
+              pinnedBottom: false,
+              messageId: anchorId,
+              mode: "top",
+              viewportOffsetPx: HEAD_ANCHOR_TOP_GAP_PX,
+              ratioInMessage: 0,
+            };
+          }
+        } else if (!pendingNewReplyAnchorIdRef.current) {
+          // User manually scrolled up reading older messages: check if new reply is below viewport
+          const container = scrollContainerRef.current;
+          let isBelowViewport = true;
+          if (container) {
+            const targetEl = container.querySelector<HTMLElement>(
+              `[data-message-id="${CSS.escape(firstNewAssistant.id)}"]`,
+            );
+            if (targetEl) {
+              const containerRect = container.getBoundingClientRect();
+              const targetRect = targetEl.getBoundingClientRect();
+              isBelowViewport = targetRect.top > containerRect.bottom - 36;
+            }
+          }
+          if (isBelowViewport) {
+            setPendingNewReplyAnchorId(firstNewAssistant.id);
+          }
+        }
+      }
+    }
+
+    prevSeenMessagesRef.current = {
+      roomId: room.id,
+      ids: nextIds,
+      initialized: true,
+    };
+  }, [messages, messagesReady, room.id, isViewingHistoricalSegment]);
 
   const triggerResizeAnchorLock = useCallback(() => {
     const container = scrollContainerRef.current;
@@ -1717,7 +2186,7 @@ export function ChatStage({
         }
         if (
           initialScrollSettledRef.current &&
-          isNearBottomRef.current &&
+          (isNearBottomRef.current || turnHeadCapActiveRef.current) &&
           !isViewingHistoricalSegment &&
           !highlightedMessageIdRef.current
         ) {
@@ -1758,10 +2227,17 @@ export function ChatStage({
       }
       if (shouldStopAutoChaseOnWheel(e.deltaY)) {
         stopAutoChase();
+        turnHeadCapActiveRef.current = false;
         if (container.scrollHeight > container.clientHeight + 20) {
           isNearBottomRef.current = false;
           readingAnchorRef.current = captureReadingAnchor(container);
           persistCurrentRoomScroll(container);
+        }
+      } else if (e.deltaY > 0) {
+        const dist = container.scrollHeight - container.scrollTop - container.clientHeight;
+        if (dist <= 24) {
+          wasAtBottomRef.current = true;
+          triggerBackToHeadIfEligible(container);
         }
       }
     };
@@ -1799,6 +2275,7 @@ export function ChatStage({
       if (pendingRaf !== null) cancelAnimationFrame(pendingRaf);
       releaseResizeLock();
       stopAutoChase();
+      clearBackToHeadTimer();
     };
   }, [
     room.id,
@@ -1810,6 +2287,8 @@ export function ChatStage({
     triggerResizeAnchorLock,
     startSmoothBottomChase,
     stopAutoChase,
+    triggerBackToHeadIfEligible,
+    clearBackToHeadTimer,
   ]);
 
   // Smart damped stick-to-bottom: smoothly eases upward when content grows near bottom
@@ -1825,7 +2304,7 @@ export function ChatStage({
     ) {
       return;
     }
-    if (isNearBottomRef.current) {
+    if (isNearBottomRef.current || turnHeadCapActiveRef.current) {
       startSmoothBottomChase();
     }
   }, [
@@ -1912,12 +2391,40 @@ export function ChatStage({
     const prevScrollTop = lastScrollTopRef.current;
     lastScrollTopRef.current = el.scrollTop;
     const scrolledUp = el.scrollTop < prevScrollTop - 1;
+    if (scrolledUp) {
+      turnHeadCapActiveRef.current = false;
+    }
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
     const near = scrolledUp ? distance <= 8 : distance < 90;
     isNearBottomRef.current = near;
+    if (near) {
+      turnHeadCapActiveRef.current = false;
+      if (pendingNewReplyAnchorIdRef.current) {
+        setPendingNewReplyAnchorId(null);
+      }
+    } else if (pendingNewReplyAnchorIdRef.current) {
+      const targetEl = el.querySelector<HTMLElement>(
+        `[data-message-id="${CSS.escape(pendingNewReplyAnchorIdRef.current)}"]`,
+      );
+      if (targetEl) {
+        const containerRect = el.getBoundingClientRect();
+        const targetRect = targetEl.getBoundingClientRect();
+        if (targetRect.top <= containerRect.bottom - 36) {
+          setPendingNewReplyAnchorId(null);
+        }
+      }
+    }
     readingAnchorRef.current = captureReadingAnchor(el);
     fallbackScrollTopRef.current = near ? null : el.scrollTop;
     setShowScrollBottomBtn(!near && distance > 200);
+    const atBottom = distance <= 24;
+    if (!atBottom) {
+      wasAtBottomRef.current = false;
+      hideBackToHeadBtn();
+    } else if (!wasAtBottomRef.current && !scrolledUp) {
+      wasAtBottomRef.current = true;
+      triggerBackToHeadIfEligible(el);
+    }
     persistCurrentRoomScroll(el);
 
     // Seamless WeChat-style auto-load when user scrolls near the very top
@@ -1935,6 +2442,9 @@ export function ChatStage({
 
   const handleComposerSend = useCallback(() => {
     releaseRoomRestoreLock();
+    turnFirstReplyAnchorIdRef.current = null;
+    turnHeadCapActiveRef.current = false;
+    setPendingNewReplyAnchorId(null);
     isNearBottomRef.current = true;
     readingAnchorRef.current = { pinnedBottom: true };
     fallbackScrollTopRef.current = null;
@@ -1944,8 +2454,10 @@ export function ChatStage({
       isNearBottom: true,
     });
     setShowScrollBottomBtn(false);
+    hideBackToHeadBtn();
+    wasAtBottomRef.current = true;
     onSend();
-  }, [room.id, onSend, releaseRoomRestoreLock]);
+  }, [room.id, onSend, releaseRoomRestoreLock, hideBackToHeadBtn]);
 
   const handleBackToLatestWithReset = useCallback(() => {
     roomScrollStore.save(room.id, {
@@ -2157,7 +2669,7 @@ export function ChatStage({
         ref={scrollContainerRef}
         onScroll={handleScroll}
         style={{ overflowAnchor: "none" }}
-        className="w-full min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-3 py-5 sm:px-6 lg:px-8"
+        className="w-full min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-3 pt-5 pb-12 sm:px-6 lg:px-8"
       >
         <div
           ref={scrollContentRef}
@@ -2342,7 +2854,7 @@ export function ChatStage({
           {sending && (() => {
             const liveSpeaker = streamingPersona || activePersona;
             return (
-              <div className="flex w-full min-w-0 gap-2.5">
+              <div data-live-reply-head="true" className="flex w-full min-w-0 gap-2.5">
                 <PersonaAvatar
                   avatar={liveSpeaker?.avatar}
                   name={liveSpeaker?.name}
@@ -2421,7 +2933,7 @@ export function ChatStage({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+              <div data-live-reply-head="true" className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
                 {liveReview.members.map((m) => (
                   <div
                     key={m.personaId}
@@ -2526,18 +3038,75 @@ export function ChatStage({
       {/* Codex-style Minimalist Bottom Composer + Seamless Top-Docked Drawer (Steps / Interactive Q&A) */}
       <footer className="w-full min-w-0 shrink-0 bg-gradient-to-t from-[#f8fafc] via-[#f8fafc] to-transparent px-3 pb-4 pt-1.5 max-md:pb-[calc(1rem+env(safe-area-inset-bottom,0px))] sm:px-6 lg:px-8">
         <div className="relative mx-auto w-full min-w-0">
-          {/* Floating Scroll-to-Bottom Button: anchored dead-center right above the composer & any docked tray */}
-          {showScrollBottomBtn && (
-            <button
-              type="button"
-              onClick={() => scrollToBottom(true)}
-              title={language === "en" ? "Scroll to bottom" : "回到底部"}
-              aria-label={language === "en" ? "Scroll to bottom" : "回到底部"}
-              className="absolute bottom-full left-1/2 z-20 mb-2.5 flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full border border-slate-200/90 bg-white/95 text-slate-600 shadow-md transition-all hover:bg-slate-900 hover:text-white"
-            >
-              <ArrowDown className="h-4 w-4" />
-            </button>
-          )}
+          {/* Floating Scroll Action Button: anchored dead-center right above the composer & any docked tray.
+              - Green ↓: new AI replies arrived while reading older messages above → jump to first new reply's avatar top.
+              - White ↓: scrolled up away from bottom → jump to bottom.
+              - Transient White ↑: triggered for 4s when manually scrolling to the very bottom of a long reply → jump to latest reply's avatar top, then smoothly fades out (re-triggered by another downward scroll at bottom). */}
+          {(() => {
+            const activeKind: "unread-down" | "down" | "up" | null = pendingNewReplyAnchorId
+              ? "unread-down"
+              : showScrollBottomBtn
+                ? "down"
+                : showBackToHeadBtn
+                  ? "up"
+                  : null;
+            if (activeKind) {
+              lastFloatingBtnKindRef.current = activeKind;
+            }
+            const displayKind = activeKind ?? lastFloatingBtnKindRef.current;
+            const visible = activeKind !== null;
+            const label =
+              displayKind === "unread-down"
+                ? language === "en"
+                  ? "Jump to new reply"
+                  : "跳到新回复开头"
+                : displayKind === "up"
+                  ? language === "en"
+                    ? "Back to start of latest message"
+                    : "回到最新消息开头"
+                  : language === "en"
+                    ? "Jump to latest message"
+                    : "跳到最新消息";
+            return (
+              <button
+                type="button"
+                onClick={handleFloatingDownClick}
+                onMouseEnter={() => {
+                  if (showBackToHeadBtn) {
+                    backToHeadHoveredRef.current = true;
+                    clearBackToHeadTimer();
+                  }
+                }}
+                onMouseLeave={() => {
+                  if (backToHeadHoveredRef.current) {
+                    backToHeadHoveredRef.current = false;
+                    if (showBackToHeadBtn) {
+                      scheduleBackToHeadAutoHide();
+                    }
+                  }
+                }}
+                title={label}
+                aria-label={label}
+                aria-hidden={!visible}
+                tabIndex={visible ? 0 : -1}
+                className={`absolute bottom-full left-1/2 z-20 mb-2.5 flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full border shadow-md transition-all duration-300 ${
+                  visible
+                    ? "opacity-100 scale-100"
+                    : "pointer-events-none opacity-0 scale-90"
+                } ${
+                  displayKind === "unread-down"
+                    ? "tedcub-scroll-btn-unread border-emerald-500 bg-emerald-500 text-white shadow-[0_4px_14px_rgba(16,185,129,0.38)] hover:border-emerald-600 hover:bg-emerald-600"
+                    : "border-slate-200/90 bg-white/95 text-slate-600 hover:bg-slate-900 hover:text-white"
+                }`}
+              >
+                {displayKind === "up" ? (
+                  <ArrowUp className="h-4 w-4" />
+                ) : (
+                  <ArrowDown className="h-4 w-4" />
+                )}
+              </button>
+            );
+          })()}
           {!sending &&
           !reviewRunning &&
           interactivePrompt &&

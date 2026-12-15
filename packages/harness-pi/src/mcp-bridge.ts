@@ -678,7 +678,9 @@ export function handleTedcubMcpRequest(
           const targetRoomId = resolveRoomId(kernel, assetRoomArg, context?.defaultRoomId);
           const rawItems: Record<string, unknown>[] = Array.isArray(args.assets)
             ? args.assets.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"))
-            : [args];
+            : args.asset && typeof args.asset === "object" && !Array.isArray(args.asset)
+              ? [args.asset as Record<string, unknown>]
+              : [args];
 
           const registered: string[] = [];
           for (const item of rawItems) {
@@ -688,6 +690,9 @@ export function handleTedcubMcpRequest(
               "filePath",
               "file_path",
               "filepath",
+              "asset",
+              "resource",
+              "value",
               "url",
               "uri",
               "href",

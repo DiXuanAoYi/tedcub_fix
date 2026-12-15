@@ -69,8 +69,8 @@ function readAppVersionMeta(): {
   build: string;
   displayVersion: string;
 } {
-  let version = "0.1.29";
-  let build = "037";
+  let version = "0.1.30";
+  let build = "038";
   try {
     const raw = JSON.parse(fs.readFileSync(path.join(prototypeRoot, "package.json"), "utf8")) as {
       version?: string;
@@ -393,6 +393,35 @@ const iosSimulatorPlugin = new IosSimulatorPluginManager({ dataDir: defaultDataD
 engine.setIosSimulatorPlugin(iosSimulatorPlugin);
 const coreCapabilities = new CoreCapabilitiesManager({ dataDir: defaultDataDir });
 engine.setCoreCapabilities(coreCapabilities);
+
+// Startup auto-sync for local AgentLimb extension copy (silent no-op for Web Store users)
+try {
+  const extSync = coreCapabilities.syncInstalledAgentLimbExtensionIfOutdated();
+  if (extSync.synced) {
+    console.log(
+      `[Tedcub] Auto-synced local AgentLimb extension: v${extSync.previousVersion || "unknown"} -> v${extSync.version || "latest"}`,
+    );
+  }
+} catch {
+  // non-fatal startup sync
+}
+
+// Background once-per-app-version sync for installed & enabled iOS Simulator plugin
+setImmediate(() => {
+  const appMeta = readAppVersionMeta();
+  void iosSimulatorPlugin
+    .syncOnAppUpgrade(appMeta.displayVersion)
+    .then((res) => {
+      if (res.updated) {
+        console.log(
+          `[Tedcub] Auto-updated iOS Simulator plugin: ${res.previousSha?.slice(0, 7) || "unknown"} -> ${res.currentSha?.slice(0, 7) || "latest"}`,
+        );
+      }
+    })
+    .catch(() => {
+      // non-fatal offline / git failure
+    });
+});
 const mcpAuthToken = crypto.randomBytes(20).toString("hex");
 app.use(
   "/api/*",
@@ -483,24 +512,8 @@ function terminateRoomBackgroundWork(
     void squadRunner.stopFlowByRoom(roomId, "group", { reason }).catch(() => {});
   }
   if (shouldAbandonSquad || reason === "room_deleted") {
-    if (reason === "room_deleted" || reason === "group_dissolved") {
-      kernel.markRoomScheduledTasksOrphaned(
-        roomId,
-        reason === "group_dissolved"
-          ? "原群聊已解散，未能通知到"
-          : "原代理或会话已删除，未能通知到",
-      );
-    } else {
-      for (const st of kernel.listScheduledTasks({ roomId, status: "active" })) {
-        if (st.purpose === "self_check") {
-          try {
-            kernel.deleteScheduledTask(st.id);
-          } catch {
-            // ignore
-          }
-        }
-      }
-    }
+    schedulerRunner.cancelTasksForRoom(roomId);
+    kernel.purgeScheduledTasksForRoom(roomId);
   }
   const execRes = engine.terminateRoomExecution(roomId, reason, options);
   const hubAborted = activeTurnHub.forceAbortRoom(roomId);
@@ -3352,6 +3365,7 @@ app.delete("/api/schedules/completed", (c) => {
 
 app.delete("/api/schedules/:id", (c) => {
   const id = c.req.param("id");
+  schedulerRunner.cancelTask(id);
   const deleted = kernel.deleteScheduledTask(id);
   if (!deleted) return c.json({ error: "Scheduled task not found" }, 404);
   return c.json({ ok: true, id });
@@ -3642,7 +3656,7 @@ app.all("/api/plugins/ios-simulator/proxy/*", async (c) => {
     const subPath = reqUrl.pathname.slice(prefix.length) || "/";
     // Guard: while viewer is hidden, never serve frames or resurrect a reaped sidecar from stray polls.
     if (!iosSimulatorPlugin.isViewerVisible()) {
-      if (subPath === "/api/frame") {
+      if (subPath === "/api/frame" || subPath === "/api/stream") {
         return c.body(null, 204);
       }
       if (!iosSimulatorPlugin.isRunning()) {
@@ -3662,6 +3676,7 @@ app.all("/api/plugins/ios-simulator/proxy/*", async (c) => {
     const method = c.req.method.toUpperCase();
     const hasBody = method !== "GET" && method !== "HEAD";
     const bodyBuf = hasBody ? await c.req.arrayBuffer() : undefined;
+    const isStreamPath = subPath === "/api/stream";
 
     const upstreamRes = await fetch(upstreamUrl, {
       method,
@@ -3669,7 +3684,7 @@ app.all("/api/plugins/ios-simulator/proxy/*", async (c) => {
         ? { "Content-Type": c.req.header("Content-Type") || "application/json" }
         : undefined,
       body: hasBody && bodyBuf ? bodyBuf : undefined,
-      signal: AbortSignal.timeout(45_000),
+      signal: isStreamPath ? c.req.raw.signal : AbortSignal.timeout(45_000),
     });
 
     const headers = new Headers();
@@ -3682,12 +3697,20 @@ app.all("/api/plugins/ios-simulator/proxy/*", async (c) => {
     if (upstreamRes.status === 204) {
       return new Response(null, { status: 204, headers });
     }
+    if (isStreamPath || (ct && ct.includes("multipart/x-mixed-replace"))) {
+      headers.set("X-Accel-Buffering", "no");
+      return new Response(upstreamRes.body, {
+        status: upstreamRes.status,
+        headers,
+      });
+    }
     const payloadBuf = await upstreamRes.arrayBuffer();
     return new Response(payloadBuf, {
       status: upstreamRes.status,
       headers,
     });
   } catch (err) {
+    iosSimulatorPlugin.invalidateHealthCache();
     return c.json({ ok: false, error: (err as Error).message }, 502);
   }
 });

@@ -51,7 +51,9 @@
 | **SOP.md 原生内核 & 沉浸阅读体验** | 原生内嵌 **[SOP.md](https://github.com/hooosberg/SOP.md)**（`sop-md`），搭配全宽对称正文、Markdown 内嵌图片与窄栏高清视频预览、内置零隐私 `app-screenshot-studio` 截屏技能及本机 SQLite 存档与回收站恢复。 |
 
 <details>
-<summary><strong>近期重要版本演进（v0.1.1 – v0.1.29）</strong></summary>
+<summary><strong>近期重要版本演进（v0.1.1 – v0.1.30）</strong></summary>
+
+- **v0.1.30 — 聊天气泡双向锚点闭环、定时任务零僵尸指针、iOS 模拟器 60fps 原生 MJPEG 推流、内嵌 AgentLimb v0.9.4 及省流账单全卡片联动**：落地聊天气泡双向阅读锚点闭环（`FEAT-20261215-02/03`、`BUG-20261215-08`：未读首条 AI 头像置顶、流式封顶、智能 `↓` 与贴底短暂 `↑`、`localStorage` 持久化）；彻底根治已清理/归档/取消关注房间的僵尸定时诈尸拉回与跨房串人问题，启动自动扫净孤儿定时且右侧栏删除即刻熔断在途任务（`BUG-20261215-09`）；升级 iOS 模拟器侧车直连与 `/api/stream` 60fps 原生 MJPEG 透传（配套 `antigravity-ios-simulator v1.2.0`）及 10s 健康缓存（`BUG-20261215-07`）；内置同步 `vendor/agentlimb v0.9.4`（SSE 3s 瞬断宽限、35s 心跳回收、`upload_file` 动态挂载重试、`javascript_eval` 可控超时）与 `check:core-capabilities` 漂移门禁（`FEAT-20261215-01`）；统一省流与账单页默认对比 `Antigravity` 全卡片联动及隔离运行时只读白名单加固（`BUG-20261215-06`）。
 
 - **v0.1.29 — Chrome 扩展断连精准识别、三方式安装与全态常驻 GitHub 恢复入口、拖拽授权弹窗深浅自适应及开发态热检重载**：修复 `core-capabilities.ts` 在扩展被卸载或停用后受历史 `~/.agentlimb/paired-clients.json` 误判仍显示已连接的问题（暴露 `bridgeRunning` / `liveConnected`，`BUG-20261215-05`）；升级 **设置 → 能力与扩展**（`PluginsDialog.tsx`），未安装/断连时清晰提供「Chrome 应用商店 + GitHub/本地扩展文件夹 + AI 引导」三种方式，已连接或关闭开关时自动收起向导，并在浏览器操控、电脑桌面控制（`cua-driver`）与 iOS 模拟器卡片全态常驻轻量 **Chrome 应用商店 / GitHub** 恢复入口（`BUG-20261215-04`、`BUG-20261215-05`）；修复 `PermissionAssistant.swift`「拖拽授权助手」弹窗卡片在深浅色模式下的动态语义底色适配（`BUG-20261215-03`）；新增开发态 `Cmd + R` 过期后端热检与左轨开发刷新入口（`isDevMode` / `backendStale` + `POST /api/dev/reload-core`，`DEV-20261215-01`）。
 

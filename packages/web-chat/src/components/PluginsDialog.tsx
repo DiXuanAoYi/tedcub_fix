@@ -72,6 +72,7 @@ export function PluginsDialog({
   const [iosSimStatus, setIosSimStatus] = useState<IosSimulatorPluginStatus | null>(null);
   const [iosSimBusy, setIosSimBusy] = useState(false);
   const [iosSimError, setIosSimError] = useState<string | null>(null);
+  const [iosSimNotice, setIosSimNotice] = useState<string | null>(null);
 
   const loadCoreStatus = useCallback(async (probe = true) => {
     try {
@@ -236,12 +237,24 @@ Walk me through in 3 short, plain steps (no need to pop up a folder window autom
   };
 
   const handleInstallIosSim = async (updateIfExists = true) => {
+    const wasInstalled = Boolean(iosSimStatus?.installed);
     setIosSimBusy(true);
     setIosSimError(null);
+    setIosSimNotice(null);
     try {
       const res = await api.installIosSimulatorPlugin({ enableAfter: true, updateIfExists });
       setIosSimStatus(res.status);
       onIosSimulatorStatusChange?.(res.status);
+      const shaLabel = res.status.commitSha ? ` (${res.status.commitSha})` : "";
+      setIosSimNotice(
+        wasInstalled
+          ? isZh
+            ? `已同步至最新版本${shaLabel}`
+            : `Updated to latest version${shaLabel}`
+          : isZh
+            ? `安装完成${shaLabel}`
+            : `Installed${shaLabel}`,
+      );
     } catch (err) {
       setIosSimError((err as Error).message || (isZh ? "安装失败" : "Install failed"));
     } finally {
@@ -538,6 +551,14 @@ Walk me through in 3 short, plain steps (no need to pop up a folder window autom
               </button>
             </div>
 
+            {browserEnabled && coreStatus?.browser.extensionReloadNeeded && (
+              <div className="mt-2.5 text-[11px] text-amber-700">
+                {isZh
+                  ? `已自动同步本地扩展至最新版${coreStatus.browser.version ? `（v${coreStatus.browser.version}）` : ""}，请在 Chrome 打开 chrome://extensions 点击刷新图标生效。`
+                  : `Local extension files auto-updated${coreStatus.browser.version ? ` (v${coreStatus.browser.version})` : ""}. Click Reload on chrome://extensions in Chrome to apply.`}
+              </div>
+            )}
+
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5">
               <div className="flex flex-wrap items-center gap-2">
                 <a
@@ -752,6 +773,11 @@ Walk me through in 3 short, plain steps (no need to pop up a folder window autom
           {iosSimError && (
             <div className="mt-2.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-700">
               {iosSimError}
+            </div>
+          )}
+          {iosSimNotice && (
+            <div className="mt-2.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] text-emerald-800">
+              {iosSimNotice}
             </div>
           )}
 

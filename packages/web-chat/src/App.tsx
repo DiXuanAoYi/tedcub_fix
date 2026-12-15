@@ -55,6 +55,12 @@ import {
 import { Sidebar } from "./components/Sidebar";
 import { shellBridge, type AppUpdateState } from "./shell-bridge";
 import { triggerDevReload } from "./utils/dev-reload";
+import {
+  findLastPersistedMessageId,
+  loadRoomLastSeenMap,
+  saveRoomLastSeenMap,
+  type UnreadEntrySignal,
+} from "./utils/scroll-anchor";
 import { SummaryBatonDialog } from "./components/SummaryBatonDialog";
 import type { LiveTaskPlanState } from "./components/TaskPlanTray";
 import {
@@ -1069,6 +1075,41 @@ export default function App() {
   const notifiedNoticeKeysRef = useRef<Set<string>>(new Set());
   const unreadRoomStatusesRef = useRef<Record<string, UnreadRoomStatus>>(unreadRoomStatuses);
   unreadRoomStatusesRef.current = unreadRoomStatuses;
+  const roomLastSeenMessageIdRef = useRef<Record<string, string>>(loadRoomLastSeenMap());
+  const recordRoomLastSeen = useCallback((roomId: string, msgId: string) => {
+    if (!roomId || !msgId) return;
+    if (roomLastSeenMessageIdRef.current[roomId] === msgId) return;
+    roomLastSeenMessageIdRef.current[roomId] = msgId;
+    saveRoomLastSeenMap(roomLastSeenMessageIdRef.current);
+  }, []);
+  const roomFreshVersionRef = useRef<Record<string, number>>({});
+  const [roomFreshVersions, setRoomFreshVersions] = useState<Record<string, number>>({});
+  const bumpRoomFreshVersion = useCallback((roomId: string) => {
+    if (!roomId) return;
+    const next = (roomFreshVersionRef.current[roomId] || 0) + 1;
+    roomFreshVersionRef.current = {
+      ...roomFreshVersionRef.current,
+      [roomId]: next,
+    };
+    setRoomFreshVersions((prev) => ({ ...prev, [roomId]: next }));
+  }, []);
+  const [unreadEntrySignal, setUnreadEntrySignal] = useState<UnreadEntrySignal | null>(null);
+  const triggerUnreadEntryForRoom = useCallback(
+    (roomId: string, requireFreshFetch = false) => {
+      if (!roomId || !unreadRoomStatusesRef.current[roomId]) return;
+      const currentVer = roomFreshVersionRef.current[roomId] || 0;
+      setUnreadEntrySignal({
+        roomId,
+        afterMessageId: roomLastSeenMessageIdRef.current[roomId] ?? null,
+        seq: Date.now(),
+        minFreshVersion: requireFreshFetch ? currentVer + 1 : currentVer,
+      });
+    },
+    [],
+  );
+  const consumeUnreadEntrySignal = useCallback((roomId: string) => {
+    setUnreadEntrySignal((prev) => (prev && prev.roomId === roomId ? null : prev));
+  }, []);
   const markedTerminalRunIdsRef = useRef<Set<string>>(new Set());
 
   const recordMarkedRunId = useCallback((runId?: string) => {
@@ -1549,9 +1590,12 @@ export default function App() {
       }
       if (seq !== loadSeqRef.current) return null;
       applySegment(effectiveSeg, hydratedFromCache);
+      if (!segmentId) {
+        bumpRoomFreshVersion(roomId);
+      }
       return effectiveSeg;
     },
-    [cacheRoomSegmentWindow, syncSegmentPaginationState],
+    [cacheRoomSegmentWindow, syncSegmentPaginationState, bumpRoomFreshVersion],
   );
 
   // Connect global backend-authoritative Squad Pipeline SSE (100% refresh-decoupled)
@@ -2152,12 +2196,35 @@ export default function App() {
     };
   }, []);
 
-  // Clicking/viewing a room immediately clears its "awaiting reply / error" sidebar status back to idle
+  // Clicking/viewing a room immediately clears its "awaiting reply / error" sidebar status back to idle,
+  // while capturing a one-shot unread entry signal so ChatStage can anchor to the first unread AI reply head.
   useEffect(() => {
     if (activeRail === "chats" && !draftMode && activeRoomId) {
+      if (unreadRoomStatusesRef.current[activeRoomId]) {
+        triggerUnreadEntryForRoom(activeRoomId);
+      }
       clearUnreadRoomStatus(activeRoomId);
     }
-  }, [activeRail, draftMode, activeRoomId, clearUnreadRoomStatus]);
+  }, [activeRail, draftMode, activeRoomId, clearUnreadRoomStatus, triggerUnreadEntryForRoom]);
+
+  // Track the latest seen message ID for each viewed room so returning with unread replies
+  // anchors cleanly to the first new assistant reply after what the user last saw.
+  useEffect(() => {
+    if (
+      activeRail === "chats" &&
+      !draftMode &&
+      activeRoomId &&
+      messagesRoomId === activeRoomId &&
+      messages.length > 0 &&
+      !unreadRoomStatusesRef.current[activeRoomId] &&
+      !(unreadEntrySignal && unreadEntrySignal.roomId === activeRoomId)
+    ) {
+      const lastPersistedId = findLastPersistedMessageId(messages);
+      if (lastPersistedId) {
+        recordRoomLastSeen(activeRoomId, lastPersistedId);
+      }
+    }
+  }, [activeRail, draftMode, activeRoomId, messagesRoomId, messages, unreadEntrySignal]);
 
   // Listen for native menu shortcut (Cmd+, / Ctrl+,) event to open unified Settings Window
   useEffect(() => {
@@ -3124,8 +3191,12 @@ export default function App() {
 
   const handleSelectRoomRef = useRef<((roomId: string) => void) | null>(null);
   const handleSelectRoom = (roomId: string) => {
+    const wasUnread = Boolean(unreadRoomStatusesRef.current[roomId]);
     if (roomId === activeRoomId && !draftMode) {
       setActiveRail("chats");
+      if (wasUnread) {
+        triggerUnreadEntryForRoom(roomId);
+      }
       clearUnreadRoomStatus(roomId);
       setMobileSidebarOpen(false);
       if (viewportWidth < 680 && isPreviewOpen) {
@@ -3133,12 +3204,28 @@ export default function App() {
       }
       return;
     }
+    if (
+      activeRoomId &&
+      messagesRoomId === activeRoomId &&
+      messages.length > 0 &&
+      !unreadRoomStatusesRef.current[activeRoomId]
+    ) {
+      const lastPersistedId = findLastPersistedMessageId(messages);
+      if (lastPersistedId) {
+        recordRoomLastSeen(activeRoomId, lastPersistedId);
+      }
+    }
     if (sending || reviewRunning) {
       detachForegroundTurnToBackground();
     }
     userNavigatedDuringBootRef.current = true;
     pendingSegmentRestoreRef.current = null;
     setActiveRail("chats");
+    if (wasUnread) {
+      triggerUnreadEntryForRoom(roomId, true);
+    } else {
+      setUnreadEntrySignal(null);
+    }
     clearUnreadRoomStatus(roomId);
     setDraftMode(false);
     setDraftNotices([]);
@@ -7407,6 +7494,9 @@ export default function App() {
                     leftSidebarCollapsed={hasDesktopLeft && isPreviewOpen}
                     onExpandLeftSidebar={handleCollapseRightPane}
                     onAcknowledgeUnread={acknowledgeRoomUnread}
+                    unreadEntrySignal={unreadEntrySignal}
+                    messagesFreshVersion={roomFreshVersions[selectedRoom.id] ?? 0}
+                    onConsumeUnreadEntry={consumeUnreadEntrySignal}
                     onNotice={(msg) => appendSystemNotice(msg, selectedRoom.id)}
                   />
                 )}

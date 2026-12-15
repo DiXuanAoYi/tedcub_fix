@@ -1853,6 +1853,9 @@ export class SopKernel {
       }
     }
     this.storage.saveRoom(directRoom);
+    if (directRoom.archived) {
+      this.purgeScheduledTasksForRoom(directRoom.id);
+    }
   }
 
   removePersonaFromGroup(roomId: string, personaId: string): VirtualRoom {
@@ -1876,6 +1879,17 @@ export class SopKernel {
     room.description = `${room.personas.length} 位成员协作群`;
     room.updatedAt = now;
     this.storage.saveRoom(room);
+
+    // Purge any scheduled tasks inside this group that were bound specifically to the removed persona
+    let removedGroupTasks = 0;
+    for (const task of this.storage.listScheduledTasks({ roomId })) {
+      if (task.personaId === personaId && this.storage.deleteScheduledTask(task.id)) {
+        removedGroupTasks += 1;
+      }
+    }
+    if (removedGroupTasks > 0) {
+      this.emitScheduleChanged();
+    }
 
     // Losslessly release member's direct chat back to outer sidebar (or another group they still belong to)
     const allRooms = this.storage.listRooms();
@@ -1918,7 +1932,7 @@ export class SopKernel {
     }
 
     this.storage.deleteRoom(groupId);
-    this.markRoomScheduledTasksOrphaned(groupId, "原群聊已解散，未能通知到");
+    this.purgeScheduledTasksForRoom(groupId);
     return {
       dissolvedGroupId: groupId,
       releasedRoomIds,
@@ -1955,7 +1969,7 @@ export class SopKernel {
     const deleted = this.storage.deleteRoom(roomId);
     if (deleted) {
       this.storage.deleteInflightTurn(roomId);
-      this.markRoomScheduledTasksOrphaned(roomId, "原代理或会话已删除，未能通知到");
+      this.purgeScheduledTasksForRoom(roomId);
     }
 
     // Clean up orphaned persona if deleting a direct room
@@ -2047,6 +2061,7 @@ export class SopKernel {
     };
     room.updatedAt = now;
     this.storage.saveRoom(room);
+    this.purgeScheduledTasksForRoom(roomId);
 
     return {
       cleared: true,
@@ -2086,7 +2101,7 @@ export class SopKernel {
         const nextMembers = r.personas.filter((p) => p.id !== personaId);
         if (nextMembers.length === 0) {
           this.storage.deleteRoom(r.id);
-          this.markRoomScheduledTasksOrphaned(r.id, "原代理或会话已删除，未能通知到");
+          this.purgeScheduledTasksForRoom(r.id);
         } else {
           r.personas = nextMembers;
           if (r.activePersonaId === personaId) {
@@ -2101,7 +2116,8 @@ export class SopKernel {
 
     this.storage.deleteRoom(directRoom.id);
     this.storage.softDeletePersona(personaId);
-    this.markRoomScheduledTasksOrphaned(directRoom.id, "原代理或会话已删除，未能通知到");
+    this.purgeScheduledTasksForRoom(directRoom.id);
+    this.purgeScheduledTasksForPersona(personaId);
 
     return {
       unfollowed: true,
@@ -2443,6 +2459,7 @@ export class SopKernel {
       if (patch.archived) {
         room.pinned = false;
         room.pinnedAt = undefined;
+        this.purgeScheduledTasksForRoom(roomId);
       }
     }
     if (typeof patch.preventSleep === "boolean") {
@@ -4746,17 +4763,22 @@ export class SopKernel {
   }
 
   private resolveSchedulePersona(
-    room: Pick<VirtualRoom, "name" | "personas" | "primaryPersonaId" | "activePersonaId">,
+    room: Pick<VirtualRoom, "name" | "personas" | "primaryPersonaId" | "activePersonaId"> & {
+      kind?: VirtualRoom["kind"];
+    },
     requestedPersonaId?: string,
     fallbackName?: string,
     fallbackAvatar?: string,
   ): { personaId?: string; personaName?: string; personaAvatar?: string } {
     const trimmedId = requestedPersonaId?.trim() || undefined;
-    const allPersonas = trimmedId ? this.storage.loadPersonas() : [];
+    const inRoomMatch = trimmedId ? room.personas.find((p) => p.id === trimmedId) : undefined;
+    // Never cross-bind a foreign persona onto a direct room (prevents pointer drift when another room schedules for it).
+    const allPersonas =
+      trimmedId && !inRoomMatch && room.kind !== "direct" ? this.storage.loadPersonas() : [];
     const matched =
-      (trimmedId
-        ? room.personas.find((p) => p.id === trimmedId) ||
-          allPersonas.find((p) => p.id === trimmedId)
+      inRoomMatch ||
+      (trimmedId && room.kind !== "direct"
+        ? allPersonas.find((p) => p.id === trimmedId)
         : undefined) ||
       room.personas.find((p) => p.id === room.primaryPersonaId) ||
       room.personas.find((p) => p.id === room.activePersonaId) ||
@@ -4773,6 +4795,33 @@ export class SopKernel {
       personaName: fallbackName?.trim() || room.name,
       personaAvatar: fallbackAvatar?.trim() || undefined,
     };
+  }
+
+  /**
+   * Single source of truth for whether a scheduled task's target room & persona are still alive.
+   * Archived (cleaned) rooms, deleted rooms, deleted personas, or removed group members fail this check.
+   */
+  validateScheduledTaskTarget(
+    roomId: string,
+    personaId?: string,
+  ): { ok: boolean; reason?: string } {
+    const room = this.storage.loadRoom(roomId);
+    if (!room || room.deletedAt) {
+      return { ok: false, reason: "原会话已删除" };
+    }
+    if (room.archived) {
+      return { ok: false, reason: "原会话已清理归档" };
+    }
+    if (personaId) {
+      const persona = this.getPersona(personaId);
+      if (!persona) {
+        return { ok: false, reason: "原搭档已删除" };
+      }
+      if (room.kind === "group" && !room.personas.some((p) => p.id === personaId)) {
+        return { ok: false, reason: "原搭档已不在该群聊内" };
+      }
+    }
+    return { ok: true };
   }
 
   private normalizeSelfCheckMeta(
@@ -4823,6 +4872,9 @@ export class SopKernel {
 
   createScheduledTask(input: CreateScheduledTaskInput): ScheduledTask {
     const room = this.requireRoom(input.roomId);
+    if (room.deletedAt || room.archived) {
+      throw new Error("目标会话已清理归档或删除，无法创建定时任务");
+    }
     const prompt = String(input.prompt || "").trim();
     if (!prompt) {
       throw new Error("Scheduled task prompt is required");
@@ -4976,6 +5028,16 @@ export class SopKernel {
         ? "active"
         : existing.status);
 
+    if (nextStatus === "active") {
+      const targetCheck = this.validateScheduledTaskTarget(
+        nextRoomId,
+        patch.personaId !== undefined ? patch.personaId : existing.personaId,
+      );
+      if (!targetCheck.ok) {
+        throw new Error(`${targetCheck.reason || "目标会话已失效"}，无法启用定时任务`);
+      }
+    }
+
     const owner =
       patch.personaId !== undefined || patch.roomId !== undefined
         ? this.resolveSchedulePersona(
@@ -5124,34 +5186,82 @@ export class SopKernel {
     return updated;
   }
 
-  markRoomScheduledTasksOrphaned(roomId: string, errorMessage: string): number {
+  purgeScheduledTasksForRoom(roomId: string): number {
     const tasks = this.storage.listScheduledTasks({ roomId });
     if (tasks.length === 0) return 0;
-    const nowIso = new Date().toISOString();
-    let changed = 0;
+    let removed = 0;
     for (const task of tasks) {
-      if (task.status !== "active") continue;
-      if (isProgrammaticWaitTask(task)) {
+      if (this.storage.deleteScheduledTask(task.id)) {
+        removed += 1;
+      }
+    }
+    if (removed > 0) {
+      this.emitScheduleChanged();
+    }
+    return removed;
+  }
+
+  purgeScheduledTasksForPersona(personaId: string): number {
+    const tasks = this.storage.listScheduledTasks();
+    let removed = 0;
+    for (const task of tasks) {
+      if (task.personaId === personaId) {
         if (this.storage.deleteScheduledTask(task.id)) {
-          changed += 1;
+          removed += 1;
+        }
+      }
+    }
+    if (removed > 0) {
+      this.emitScheduleChanged();
+    }
+    return removed;
+  }
+
+  /**
+   * Startup / maintenance sweep: physically removes any scheduled tasks whose target room
+   * is deleted/archived or whose bound persona is deleted/removed from the group.
+   * Also repairs legacy cross-bound personaId pointers on live direct rooms.
+   */
+  purgeOrphanedScheduledTasks(): { removed: number; repaired: number } {
+    const tasks = this.storage.listScheduledTasks();
+    let removed = 0;
+    let repaired = 0;
+    for (const task of tasks) {
+      const check = this.validateScheduledTaskTarget(task.roomId, task.personaId);
+      if (!check.ok) {
+        if (this.storage.deleteScheduledTask(task.id)) {
+          removed += 1;
         }
         continue;
       }
-      this.storage.saveScheduledTask({
-        ...task,
-        status: "error",
-        nextRunAt: null,
-        lastRunAt: task.lastRunAt ?? nowIso,
-        lastRunStatus: "error",
-        lastError: errorMessage,
-        updatedAt: nowIso,
-      });
-      changed += 1;
+      // Repair legacy direct-room tasks where another room's personaId was mis-bound
+      const room = this.storage.loadRoom(task.roomId);
+      if (
+        room &&
+        room.kind === "direct" &&
+        room.primaryPersonaId &&
+        task.personaId &&
+        task.personaId !== room.primaryPersonaId
+      ) {
+        const owner = this.resolveSchedulePersona(room, room.primaryPersonaId);
+        this.storage.saveScheduledTask({
+          ...task,
+          personaId: owner.personaId,
+          personaName: owner.personaName,
+          personaAvatar: owner.personaAvatar,
+          updatedAt: new Date().toISOString(),
+        });
+        repaired += 1;
+      }
     }
-    if (changed > 0) {
+    if (removed > 0 || repaired > 0) {
       this.emitScheduleChanged();
     }
-    return changed;
+    return { removed, repaired };
+  }
+
+  markRoomScheduledTasksOrphaned(roomId: string, _errorMessage?: string): number {
+    return this.purgeScheduledTasksForRoom(roomId);
   }
 
   purgeCompletedScheduledTasks(): number {

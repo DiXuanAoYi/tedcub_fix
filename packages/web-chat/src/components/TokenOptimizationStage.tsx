@@ -1,12 +1,12 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
-  Activity,
   Check,
   Cpu,
   Gauge,
   Layers,
   Menu,
+  Receipt,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
@@ -30,37 +30,43 @@ interface TokenOptimizationStageProps {
   onOpenModelSettings?: () => void;
 }
 
-type StageViewTab = "optimization" | "usage";
-
 const DEFAULT_PRESETS = [16000, 32000, 60000, 90000, 120000];
 
 const BENCHMARK_OPTIONS: Array<{
   id: TokenBenchmarkId;
   shortZh: string;
   shortEn: string;
+  clientZh: string;
+  clientEn: string;
   hintZh: string;
   hintEn: string;
 }> = [
   {
     id: "conservative",
-    shortZh: "vs OpenCode",
-    shortEn: "vs OpenCode",
-    hintZh: "模拟被动压缩基线：167K 压缩线（保守）",
-    hintEn: "Simulated Passive Baseline: 167K compact (Conservative)",
-  },
-  {
-    id: "standard",
-    shortZh: "vs Codex/Claude",
-    shortEn: "vs Codex/Claude",
-    hintZh: "模拟被动压缩基线：270K 压缩线（标准）",
-    hintEn: "Simulated Passive Baseline: 270K compact (Standard)",
+    shortZh: "OpenCode",
+    shortEn: "OpenCode",
+    clientZh: "OpenCode",
+    clientEn: "OpenCode",
+    hintZh: "对比 OpenCode 约 167K 才压缩的默认策略（保守基准）",
+    hintEn: "Compare with OpenCode's ~167K passive compaction (Conservative)",
   },
   {
     id: "large_window",
-    shortZh: "vs Gemini CLI",
-    shortEn: "vs Gemini CLI",
-    hintZh: "模拟被动压缩基线：700K 大窗压缩 + 200K 2× 悬崖",
-    hintEn: "Simulated Passive Baseline: 700K compact + 200K 2x cliff",
+    shortZh: "Antigravity",
+    shortEn: "Antigravity",
+    clientZh: "Antigravity",
+    clientEn: "Antigravity",
+    hintZh: "对比 Antigravity（Gemini CLI 大窗策略，含超 200K 翻倍计费）",
+    hintEn: "Compare with Antigravity (Gemini CLI ~700K window, incl. >200K 2x pricing)",
+  },
+  {
+    id: "standard",
+    shortZh: "Codex / Claude",
+    shortEn: "Codex / Claude",
+    clientZh: "Codex / Claude",
+    clientEn: "Codex / Claude",
+    hintZh: "对比 Codex / Claude Code 约 270K 才压缩的默认策略（标准基准）",
+    hintEn: "Compare with Codex / Claude Code's ~270K passive compaction (Standard)",
   },
 ];
 
@@ -83,6 +89,12 @@ function formatMoney(amount: number, currency: "CNY" | "USD"): string {
   if (amount >= 1000) return `${prefix}${Math.round(amount).toLocaleString("en-US")}`;
   if (amount >= 10) return `${prefix}${amount.toFixed(1)}`;
   return `${prefix}${amount.toFixed(2)}`;
+}
+
+function formatMultiplier(mult: number): string {
+  if (!Number.isFinite(mult) || mult <= 1) return "1.0";
+  if (mult >= 10) return mult.toFixed(0);
+  return mult.toFixed(1);
 }
 
 function formatShortDate(dateStr: string): string {
@@ -138,15 +150,13 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
   const isZh = language !== "en";
   const uid = useId().replace(/:/g, "");
 
-  const [activeTab, setActiveTab] = useState<StageViewTab>("optimization");
   const [daysWindow, setDaysWindow] = useState<7 | 30 | 0>(7);
-  const [baseline, setBaseline] = useState<TokenBenchmarkId>("standard");
+  const [baseline, setBaseline] = useState<TokenBenchmarkId>("large_window");
   const [data, setData] = useState<TokenOptimizationSummaryResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
   const [savedFlash, setSavedFlash] = useState<boolean>(false);
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
-  const [rawHoveredIdx, setRawHoveredIdx] = useState<number | null>(null);
   const dataRef = useRef<TokenOptimizationSummaryResponse | null>(null);
   const onConfigUpdatedRef = useRef(onConfigUpdated);
   onConfigUpdatedRef.current = onConfigUpdated;
@@ -189,13 +199,13 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
           } else if (nextTurns === 0) {
             toast.success(
               isZh
-                ? "已是最新状态 · 表盘已完成首次初始化，首轮对话后自动记录"
-                : "Up to date · Dashboard initialized, awaiting your first turn",
+                ? "已就绪 · 发出第一条消息后就会自动开始记账"
+                : "Ready · Tracking starts automatically after your first message",
             );
           } else {
             toast.success(
               isZh
-                ? `当前已是最新数据（共 ${nextTurns} 轮）`
+                ? `已经是最新数据（共 ${nextTurns} 轮）`
                 : `Already up to date (${nextTurns} turns)`,
             );
           }
@@ -214,7 +224,6 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
         if (options?.manual) {
           toast.error(isZh ? "刷新失败，请检查本地服务连接" : "Failed to refresh, please try again");
         }
-        // Keep previous snapshot on transient fetch error
       } finally {
         setLoading(false);
       }
@@ -297,7 +306,11 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
   const mech = data?.summary.mechanisms;
   const rawUsage = data?.summary.rawUsage;
 
+  const activeBenchmark =
+    BENCHMARK_OPTIONS.find((opt) => opt.id === baseline) ?? BENCHMARK_OPTIONS[1];
+
   const totalTurns = totals?.turns ?? 0;
+  const totalToolCalls = rawUsage?.toolCalls ?? 0;
   const isInitialLoading = loading && data === null;
   const isInitializedEmpty = !isInitialLoading && data !== null && totalTurns === 0;
   const activeModelLabel = tokenOpt?.profile?.matched
@@ -314,12 +327,31 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
     (mech?.cliffShield.baselineCliffTurns ?? 0) - (mech?.cliffShield.tedcubCliffTurns ?? 0),
   );
 
-  // Depth bar ratio for "Why Tedcub vs Native CLI" visual comparison
+  // Raw usage & unified 3-number bill math:
+  // Official Estimated Cost = Tedcub Actual Cost + Net Saved Cost
+  const rawTotalTokens =
+    rawUsage?.totalTokens ??
+    (totals ? totals.freshInputTokens + totals.cacheReadTokens + totals.outputTokens : 0);
+  const rawFreshInput = rawUsage?.freshInputTokens ?? totals?.freshInputTokens ?? 0;
+  const rawCacheRead = rawUsage?.cacheReadTokens ?? totals?.cacheReadTokens ?? 0;
+  const rawOutput = rawUsage?.outputTokens ?? totals?.outputTokens ?? 0;
+  const rawApiUsd = Math.max(0, rawUsage?.apiEquivalentUsd ?? 0);
+  const savedUsd = Math.max(0, totals?.estimatedSavedUsd ?? 0);
+  const officialEstimatedUsd = rawApiUsd + savedUsd;
+  const quotaStretchMultiplier =
+    rawApiUsd > 0.005 ? officialEstimatedUsd / rawApiUsd : 1;
+  const rawByModel = rawUsage?.byModel ?? [];
+
+  const freshSharePct = rawTotalTokens > 0 ? ((rawFreshInput / rawTotalTokens) * 100).toFixed(1) : "0.0";
+  const cacheSharePct = rawTotalTokens > 0 ? ((rawCacheRead / rawTotalTokens) * 100).toFixed(1) : "0.0";
+  const outputSharePct = rawTotalTokens > 0 ? ((rawOutput / rawTotalTokens) * 100).toFixed(1) : "0.0";
+
+  // Depth bar ratio for "Why Tedcub vs Official Client"
   const tedcubDepth = mech?.rollover.tedcubMedianDepth ?? 0;
   const baseDepth = Math.max(tedcubDepth, mech?.rollover.baselineAvgDepth ?? 0);
   const tedcubDepthBarPct = baseDepth > 0 ? Math.max(12, Math.round((tedcubDepth / baseDepth) * 100)) : 0;
 
-  // Speedtest-style 240-deg arc gauge geometry (-120 deg to +120 deg)
+  // 240-deg arc gauge geometry (-120 deg to +120 deg)
   const gaugeStart = -120;
   const gaugeSweep = 240;
   const gaugeEnd = gaugeStart + gaugeSweep;
@@ -353,13 +385,13 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
     return out;
   }, [netSavingsRate]);
 
-  // Daily series (shared across both tabs)
+  // Daily series (up to 14 points)
   const dailySeries = useMemo(() => {
     const raw = data?.summary.dailySeries ?? [];
     return raw.length > 14 ? raw.slice(-14) : raw;
   }, [data?.summary.dailySeries]);
 
-  // Tab 1 Chart Geometry: Native CLI vs Tedcub Billable
+  // Daily Comparison Chart Geometry: Official Client Est. vs Tedcub Actual
   const chartGeom = useMemo(() => {
     const W = 640;
     const H = 146;
@@ -401,43 +433,6 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
     return { W, H, padX, padTop, baseY, maxVal, basePts, tedcubPts, baseLine, tedcubLine, tedcubArea, baseArea };
   }, [dailySeries]);
 
-  // Tab 2 Chart Geometry: Daily Raw Total Tokens
-  const rawChartGeom = useMemo(() => {
-    const W = 640;
-    const H = 146;
-    const padX = 16;
-    const padTop = 14;
-    const padBottom = 18;
-    const plotW = W - padX * 2;
-    const plotH = H - padTop - padBottom;
-
-    let maxVal = 0;
-    for (const pt of dailySeries) {
-      const total = pt.rawTotalTokens ?? pt.freshInputTokens + pt.cacheReadTokens + pt.outputTokens;
-      maxVal = Math.max(maxVal, total);
-    }
-
-    const n = dailySeries.length;
-    const stepX = n > 1 ? plotW / (n - 1) : 0;
-
-    const pts = dailySeries.map((pt, idx) => {
-      const total = pt.rawTotalTokens ?? pt.freshInputTokens + pt.cacheReadTokens + pt.outputTokens;
-      return {
-        x: n > 1 ? padX + idx * stepX : W / 2,
-        y: maxVal > 0 ? padTop + plotH * (1 - total / maxVal) : padTop + plotH,
-      };
-    });
-
-    const baseY = padTop + plotH;
-    const line = buildSmoothPath(pts);
-    const area =
-      pts.length > 0
-        ? `${line} L ${pts[pts.length - 1].x.toFixed(1)} ${baseY} L ${pts[0].x.toFixed(1)} ${baseY} Z`
-        : "";
-
-    return { W, H, padX, padTop, baseY, maxVal, pts, line, area };
-  }, [dailySeries]);
-
   const activeIdx =
     hoveredIdx !== null && hoveredIdx >= 0 && hoveredIdx < dailySeries.length
       ? hoveredIdx
@@ -447,15 +442,6 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
   const activeDay: TokenOptimizationDailyPoint | null =
     activeIdx !== null ? dailySeries[activeIdx] : null;
 
-  const rawActiveIdx =
-    rawHoveredIdx !== null && rawHoveredIdx >= 0 && rawHoveredIdx < dailySeries.length
-      ? rawHoveredIdx
-      : dailySeries.length > 0
-        ? dailySeries.length - 1
-        : null;
-  const rawActiveDay: TokenOptimizationDailyPoint | null =
-    rawActiveIdx !== null ? dailySeries[rawActiveIdx] : null;
-
   const modelStatusTone =
     currentMode === "manual"
       ? "manual"
@@ -463,23 +449,9 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
         ? "auto-matched"
         : "unknown";
 
-  // Raw usage derived metrics
-  const rawTotalTokens =
-    rawUsage?.totalTokens ??
-    (totals ? totals.freshInputTokens + totals.cacheReadTokens + totals.outputTokens : 0);
-  const rawFreshInput = rawUsage?.freshInputTokens ?? totals?.freshInputTokens ?? 0;
-  const rawCacheRead = rawUsage?.cacheReadTokens ?? totals?.cacheReadTokens ?? 0;
-  const rawOutput = rawUsage?.outputTokens ?? totals?.outputTokens ?? 0;
-  const rawApiUsd = rawUsage?.apiEquivalentUsd ?? 0;
-  const rawByModel = rawUsage?.byModel ?? [];
-
-  const freshSharePct = rawTotalTokens > 0 ? ((rawFreshInput / rawTotalTokens) * 100).toFixed(1) : "0.0";
-  const cacheSharePct = rawTotalTokens > 0 ? ((rawCacheRead / rawTotalTokens) * 100).toFixed(1) : "0.0";
-  const outputSharePct = rawTotalTokens > 0 ? ((rawOutput / rawTotalTokens) * 100).toFixed(1) : "0.0";
-
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col bg-white">
-      {/* Ultra-Clean Header with Primary View Switcher */}
+      {/* Unified Header */}
       <header
         onMouseDown={handleFramelessTopbarMouseDown}
         className="flex h-13 shrink-0 select-none items-center justify-between gap-2 border-b border-slate-200/70 px-5 max-md:px-3"
@@ -496,42 +468,11 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
             </button>
           )}
 
-          {/* Primary Top-Level View Switcher: Token Optimization vs Usage & Value */}
-          <div
-            role="tablist"
-            aria-label={isZh ? "视图切换" : "View mode"}
-            className="inline-flex items-center rounded-xl border border-slate-200/90 bg-slate-50 p-0.5 text-[12px]"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "optimization"}
-              onClick={() => setActiveTab("optimization")}
-              className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[10px] px-3 py-1 font-semibold transition max-md:px-2 max-md:text-[11px] ${
-                activeTab === "optimization"
-                  ? "bg-white text-slate-900 shadow-xs"
-                  : "text-slate-500 hover:text-slate-800"
-              }`}
-            >
-              <Gauge className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-              <span className="max-md:hidden">{isZh ? "Token 优化" : "Optimization"}</span>
-              <span className="hidden max-md:inline">{isZh ? "优化" : "Optimize"}</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "usage"}
-              onClick={() => setActiveTab("usage")}
-              className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[10px] px-3 py-1 font-semibold transition max-md:px-2 max-md:text-[11px] ${
-                activeTab === "usage"
-                  ? "bg-white text-slate-900 shadow-xs"
-                  : "text-slate-500 hover:text-slate-800"
-              }`}
-            >
-              <Activity className="h-3.5 w-3.5 shrink-0 text-sky-500" />
-              <span className="max-md:hidden">{isZh ? "用量账单" : "Usage & Value"}</span>
-              <span className="hidden max-md:inline">{isZh ? "账单" : "Usage"}</span>
-            </button>
+          <div className="inline-flex min-w-0 items-center gap-2">
+            <Gauge className="h-4 w-4 shrink-0 text-emerald-500" />
+            <h1 className="truncate text-[14px] font-semibold text-slate-900">
+              {isZh ? "省流与账单" : "Savings & Usage"}
+            </h1>
           </div>
 
           {/* Quiet Active Model Status Pill (Desktop) */}
@@ -614,16 +555,19 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
         </div>
       </header>
 
-      {/* Main Centered Dashboard */}
+      {/* Unified Single-Page Dashboard: Total Bill First → Why Saved → Daily Trend → Detailed Receipt → Settings */}
       <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5 max-md:px-4 max-md:py-4">
-        {activeTab === "optimization" ? (
-          <div className="mx-auto flex w-full max-w-[760px] flex-col gap-5">
-            {/* 1. VISUAL CENTER (5-Second Rule): Clean Net Savings Gauge + Baseline Switcher */}
-            <section className="flex flex-col items-center">
+        <div className="mx-auto flex w-full max-w-[780px] flex-col gap-5">
+          {/* 1. HERO: Savings Gauge + Clear 3-Column Bill (Original vs Actual vs Saved) */}
+          <section className="flex flex-col items-center">
+            <div className="mb-1 flex flex-wrap items-center justify-center gap-2">
+              <span className="text-[11px] font-medium text-slate-400">
+                {isZh ? "对比客户端" : "Compare vs"}
+              </span>
               <div
                 role="tablist"
-                aria-label={isZh ? "对比基准" : "Comparison baseline"}
-                className="mb-1 inline-flex flex-wrap items-center justify-center rounded-full border border-slate-200/90 bg-slate-50/90 p-0.5 text-[11px]"
+                aria-label={isZh ? "对比客户端" : "Comparison client"}
+                className="inline-flex flex-wrap items-center justify-center rounded-full border border-slate-200/90 bg-slate-50/90 p-0.5 text-[11px]"
               >
                 {BENCHMARK_OPTIONS.map((opt) => (
                   <button
@@ -643,726 +587,703 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
                   </button>
                 ))}
               </div>
+            </div>
 
-              <div className="relative flex w-full max-w-[288px] flex-col items-center">
-                <svg
-                  viewBox="0 0 280 214"
-                  className="w-full overflow-visible select-none"
-                  role="img"
-                  aria-label={
-                    isZh
-                      ? `比官方客户端净省 ${netSavingsPct}%，净省 ${formatCompactTokens(totals?.estimatedSavedTokens ?? 0)} 等效计费 Token`
-                      : `Net ${netSavingsPct}% saved vs official clients (${formatCompactTokens(totals?.estimatedSavedTokens ?? 0)} billable tokens)`
-                  }
-                >
-                  <defs>
-                    <linearGradient id={`gauge-grad-${uid}`} x1="0%" y1="100%" x2="100%" y2="0%">
-                      <stop offset="0%" stopColor="#10b981" />
-                      <stop offset="55%" stopColor="#14b8a6" />
-                      <stop offset="100%" stopColor="#0ea5e9" />
-                    </linearGradient>
-                    <filter id={`gauge-glow-${uid}`} x="-20%" y="-20%" width="140%" height="140%">
-                      <feGaussianBlur stdDeviation="3.5" result="blur" />
-                      <feMerge>
-                        <feMergeNode in="blur" />
-                        <feMergeNode in="SourceGraphic" />
-                      </feMerge>
-                    </filter>
-                  </defs>
+            <div className="relative flex w-full max-w-[280px] flex-col items-center">
+              <svg
+                viewBox="0 0 280 214"
+                className="w-full overflow-visible select-none"
+                role="img"
+                aria-label={
+                  isZh
+                    ? `相比 ${activeBenchmark.clientZh} 帮你省下 ${netSavingsPct}%`
+                    : `Saved ${netSavingsPct}% compared with ${activeBenchmark.clientEn}`
+                }
+              >
+                <defs>
+                  <linearGradient id={`gauge-grad-${uid}`} x1="0%" y1="100%" x2="100%" y2="0%">
+                    <stop offset="0%" stopColor="#10b981" />
+                    <stop offset="55%" stopColor="#14b8a6" />
+                    <stop offset="100%" stopColor="#0ea5e9" />
+                  </linearGradient>
+                  <filter id={`gauge-glow-${uid}`} x="-20%" y="-20%" width="140%" height="140%">
+                    <feGaussianBlur stdDeviation="3.5" result="blur" />
+                    <feMerge>
+                      <feMergeNode in="blur" />
+                      <feMergeNode in="SourceGraphic" />
+                    </feMerge>
+                  </filter>
+                </defs>
 
-                  {/* Subtle Inner Scale Ticks */}
-                  {ticks.map((tk, idx) => (
-                    <line
-                      key={idx}
-                      x1={tk.x1}
-                      y1={tk.y1}
-                      x2={tk.x2}
-                      y2={tk.y2}
-                      stroke={tk.lit ? "#10b981" : "currentColor"}
-                      strokeWidth={tk.major ? 1.8 : 1.1}
-                      strokeLinecap="round"
-                      className={tk.lit ? "opacity-75" : "text-slate-300 opacity-65"}
-                    />
-                  ))}
+                {/* Subtle Inner Scale Ticks */}
+                {ticks.map((tk, idx) => (
+                  <line
+                    key={idx}
+                    x1={tk.x1}
+                    y1={tk.y1}
+                    x2={tk.x2}
+                    y2={tk.y2}
+                    stroke={tk.lit ? "#10b981" : "currentColor"}
+                    strokeWidth={tk.major ? 1.8 : 1.1}
+                    strokeLinecap="round"
+                    className={tk.lit ? "opacity-75" : "text-slate-300 opacity-65"}
+                  />
+                ))}
 
-                  {/* Base Track Arc */}
+                {/* Base Track Arc */}
+                <path
+                  d={trackArc}
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="12"
+                  strokeLinecap="round"
+                  className="text-slate-100"
+                />
+
+                {/* Active Gradient Arc */}
+                {activeArc && (
                   <path
-                    d={trackArc}
+                    d={activeArc}
                     fill="none"
-                    stroke="currentColor"
+                    stroke={`url(#gauge-grad-${uid})`}
                     strokeWidth="12"
                     strokeLinecap="round"
-                    className="text-slate-100"
+                    style={{ transition: "all 450ms cubic-bezier(0.22, 1, 0.36, 1)" }}
                   />
-
-                  {/* Active Gradient Arc */}
-                  {activeArc && (
-                    <path
-                      d={activeArc}
-                      fill="none"
-                      stroke={`url(#gauge-grad-${uid})`}
-                      strokeWidth="12"
-                      strokeLinecap="round"
-                      style={{ transition: "all 450ms cubic-bezier(0.22, 1, 0.36, 1)" }}
-                    />
-                  )}
-
-                  {/* Glowing Tip Indicator */}
-                  {netSavingsRate > 0 && (
-                    <circle
-                      cx={tipPos.x}
-                      cy={tipPos.y}
-                      r="5.5"
-                      fill="#ffffff"
-                      stroke="#0ea5e9"
-                      strokeWidth="3"
-                      filter={`url(#gauge-glow-${uid})`}
-                    />
-                  )}
-
-                  {/* Scale Endpoints */}
-                  <text
-                    x="44"
-                    y="202"
-                    textAnchor="middle"
-                    fill="currentColor"
-                    className="text-slate-400 text-[10px] font-medium tabular-nums"
-                  >
-                    0%
-                  </text>
-                  <text
-                    x="236"
-                    y="202"
-                    textAnchor="middle"
-                    fill="currentColor"
-                    className="text-slate-400 text-[10px] font-medium tabular-nums"
-                  >
-                    100%
-                  </text>
-                </svg>
-
-                {/* Center Readout Overlay: Single fixed-width percentage line anchored at widest arc chord */}
-                <div className="pointer-events-none absolute inset-x-0 top-[61%] flex -translate-y-1/2 items-center justify-center">
-                  <span
-                    className={`text-[48px] leading-none font-semibold tracking-tight tabular-nums ${
-                      isInitialLoading
-                        ? "animate-pulse text-slate-400"
-                        : isInitializedEmpty
-                          ? "text-slate-400"
-                          : "text-slate-900"
-                    }`}
-                  >
-                    {isInitialLoading || isInitializedEmpty ? "--%" : `${netSavingsPct}%`}
-                  </span>
-                </div>
-              </div>
-
-              {/* Below-Gauge Summary: Unbounded width so billion-scale tokens & currency never clip */}
-              {isInitialLoading ? (
-                <div className="-mt-2 flex flex-wrap items-center justify-center gap-2 text-[12px]">
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-3 py-0.5 font-medium text-slate-500">
-                    {isZh ? "正在初始化表盘与模型策略..." : "Initializing dashboard & model profile..."}
-                  </span>
-                </div>
-              ) : isInitializedEmpty ? (
-                <div className="-mt-2 flex flex-col items-center gap-1.5 text-center">
-                  <div className="inline-flex flex-wrap items-center justify-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50 px-3 py-0.5 text-[11.5px] font-medium text-emerald-700">
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                    <span>
-                      {isZh
-                        ? "表盘已完成首次初始化 · 等待首轮对话"
-                        : "Dashboard initialized · Awaiting first turn"}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center justify-center gap-1.5 text-[11px] text-slate-500">
-                    <span>
-                      {isZh
-                        ? `已按「${activeModelLabel}」自动匹配软切 ${formatPresetLabel(effectiveLimit)}，悬崖防护与缓存锁已就绪`
-                        : `Calibrated for ${activeModelLabel}: ${formatPresetLabel(effectiveLimit)} rollover, cliff shield & KV lock ready`}
-                    </span>
-                    {!tokenOpt?.model && !health?.llm?.model && onOpenModelSettings && (
-                      <button
-                        type="button"
-                        onClick={onOpenModelSettings}
-                        className="font-medium text-emerald-600 underline-offset-2 hover:underline"
-                      >
-                        {isZh ? "去配置模型" : "Configure model"}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <div className="-mt-2 flex flex-wrap items-center justify-center gap-2 text-[12px] tabular-nums">
-                  <span className="font-medium text-slate-500">
-                    {isZh ? "比官方客户端净省" : "Net saved vs official clients"}
-                  </span>
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-0.5 font-semibold text-emerald-700">
-                    <span>{formatCompactTokens(totals?.estimatedSavedTokens ?? 0)}</span>
-                    <span className="text-emerald-400">·</span>
-                    <span>≈ {formatMoney(totals?.estimatedSavedUsd ?? 0, "USD")}</span>
-                  </span>
-                </div>
-              )}
-
-              {/* 2. Tedcub's 3 Unique Savings Engines */}
-              <div className="mt-4 grid w-full grid-cols-3 gap-3 max-md:grid-cols-1 max-md:gap-2.5">
-                {/* Engine 1: Silent Rollover */}
-                <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 px-4 py-3.5">
-                  <div className="flex items-center justify-between text-[11px] font-semibold text-slate-700">
-                    <span className="inline-flex items-center gap-1.5">
-                      <Layers className="h-3.5 w-3.5 text-emerald-600" />
-                      {isZh ? "静默切段减负" : "Silent Rollover"}
-                    </span>
-                    <span className="text-[10.5px] font-medium text-emerald-600 tabular-nums">
-                      {isInitializedEmpty
-                        ? isZh
-                          ? "已就绪"
-                          : "Ready"
-                        : isZh
-                          ? `${mech?.rollover.count ?? 0} 次`
-                          : `${mech?.rollover.count ?? 0}x`}
-                    </span>
-                  </div>
-
-                  <div className="mt-2 flex items-baseline gap-1.5 tabular-nums">
-                    <span className="text-[20px] font-semibold tracking-tight text-slate-900">
-                      {isInitializedEmpty
-                        ? formatPresetLabel(effectiveLimit)
-                        : formatCompactTokens(tedcubDepth)}
-                    </span>
-                    <span className="text-[11px] text-slate-400">
-                      {isInitializedEmpty
-                        ? isZh
-                          ? "软切阈值已预设"
-                          : "Soft limit armed"
-                        : `vs ${formatCompactTokens(baseDepth)}`}
-                    </span>
-                  </div>
-
-                  <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80">
-                    <div
-                      style={{ width: `${tedcubDepthBarPct}%` }}
-                      className="h-full rounded-full bg-emerald-500 transition-all duration-500"
-                    />
-                  </div>
-                  <div className="mt-2 text-[10.5px] text-slate-500">
-                    {isZh ? "单次轻装上阵 · 不背长历史雪球" : "Light per-call context, no snowball"}
-                  </div>
-                </div>
-
-                {/* Engine 2: >200K 2x Cliff Shield */}
-                <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 px-4 py-3.5">
-                  <div className="flex items-center justify-between text-[11px] font-semibold text-slate-700">
-                    <span className="inline-flex items-center gap-1.5">
-                      <ShieldCheck className="h-3.5 w-3.5 text-sky-600" />
-                      {isZh ? "200K 悬崖防护" : "200K Cliff Shield"}
-                    </span>
-                    <span className="text-[10.5px] font-medium text-sky-600 tabular-nums">
-                      {isInitializedEmpty
-                        ? isZh
-                          ? "已布防"
-                          : "Armed"
-                        : avoidedCliffTurns > 0
-                          ? isZh
-                            ? `挡 ${avoidedCliffTurns} 次`
-                            : `-${avoidedCliffTurns} hits`
-                          : isZh
-                            ? "零撞线"
-                            : "0 hits"}
-                    </span>
-                  </div>
-
-                  <div className="mt-2 flex items-baseline gap-1.5 tabular-nums">
-                    <span className="text-[20px] font-semibold tracking-tight text-slate-900">
-                      {isInitializedEmpty ? "200K" : `${safeRatePct}%`}
-                    </span>
-                    <span className="text-[11px] text-slate-400">
-                      {isInitializedEmpty
-                        ? isZh
-                          ? "警戒线已就绪"
-                          : "Cliff guard ready"
-                        : isZh
-                          ? "稳压低价区"
-                          : "in base tier"}
-                    </span>
-                  </div>
-
-                  <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80">
-                    <div
-                      style={{
-                        width: `${
-                          isInitializedEmpty || isInitialLoading
-                            ? 0
-                            : Math.min(100, Math.round((mech?.cliffShield.safeRate ?? 1) * 100))
-                        }%`,
-                      }}
-                      className="h-full rounded-full bg-sky-500 transition-all duration-500"
-                    />
-                  </div>
-                  <div className="mt-2 text-[10.5px] text-slate-500">
-                    {isZh ? "避开超 200K 长文 2× 翻倍计费" : "Avoids >200K 2x long-context cliff"}
-                  </div>
-                </div>
-
-                {/* Engine 3: Sparse External SOP + Frozen Prefix KV Lock */}
-                <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 px-4 py-3.5">
-                  <div className="flex items-center justify-between text-[11px] font-semibold text-slate-700">
-                    <span className="inline-flex items-center gap-1.5">
-                      <Sparkles className="h-3.5 w-3.5 text-teal-600" />
-                      {isZh ? "SOP 外置 + 前缀锁" : "SOP & Prefix Lock"}
-                    </span>
-                    <span className="text-[10.5px] font-medium text-teal-600 tabular-nums">
-                      {isInitializedEmpty
-                        ? isZh
-                          ? "已锁定"
-                          : "Locked"
-                        : isZh
-                          ? `${totals?.turns ?? 0} 轮`
-                          : `${totals?.turns ?? 0}t`}
-                    </span>
-                  </div>
-
-                  <div className="mt-2 flex items-baseline gap-1.5 tabular-nums">
-                    <span className="text-[20px] font-semibold tracking-tight text-slate-900">
-                      {isInitializedEmpty ? (isZh ? "就绪" : "Ready") : `${hitRatePct}%`}
-                    </span>
-                    <span className="text-[11px] text-slate-400">
-                      {isInitializedEmpty
-                        ? isZh
-                          ? "首轮起记录命中"
-                          : "KV cache ready"
-                        : isZh
-                          ? "KV 命中"
-                          : "KV hit"}
-                    </span>
-                  </div>
-
-                  <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80">
-                    <div
-                      style={{
-                        width: `${isInitializedEmpty || isInitialLoading ? 0 : Math.min(100, Math.round(hitRate * 100))}%`,
-                      }}
-                      className="h-full rounded-full bg-teal-500 transition-all duration-500"
-                    />
-                  </div>
-                  <div className="mt-2 text-[10.5px] text-slate-500">
-                    {isZh ? "记忆按需唤起 · 护航厂商缓存命中" : "On-demand SOP · Preserves KV prefix"}
-                  </div>
-                </div>
-              </div>
-            </section>
-
-            {/* 3. Native CLI vs Tedcub Billable Consumption Comparison Chart */}
-            <section className="rounded-2xl border border-slate-200/80 bg-white px-5 py-4 max-md:px-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-3">
-                  <span className="text-[12.5px] font-semibold text-slate-900">
-                    {isZh ? "每日消耗对照" : "Daily Billable Comparison"}
-                  </span>
-                  <div className="flex items-center gap-2.5 text-[11px] text-slate-500">
-                    <span className="inline-flex items-center gap-1">
-                      <span className="h-0.5 w-3 border-t-2 border-dashed border-slate-400" />
-                      {isZh ? "官方客户端预计" : "Official Client"}
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <span className="h-2 w-2 rounded-full bg-emerald-500" />
-                      {isZh ? "Tedcub 实际" : "Tedcub Actual"}
-                    </span>
-                  </div>
-                </div>
-
-                {activeDay && (
-                  <div className="inline-flex items-center gap-2 rounded-full bg-slate-50 px-2.5 py-0.5 text-[11px] text-slate-600 tabular-nums">
-                    <span className="font-medium text-slate-800">{formatShortDate(activeDay.date)}</span>
-                    <span className="text-slate-400">
-                      {formatCompactTokens(activeDay.baselineBillableTokens)} →{" "}
-                      <span className="font-medium text-slate-800">
-                        {formatCompactTokens(activeDay.tedcubBillableTokens)}
-                      </span>
-                    </span>
-                    <span className="font-medium text-emerald-600">
-                      {isZh
-                        ? `净省 ${formatCompactTokens(activeDay.estimatedSavedTokens)}`
-                        : `-${formatCompactTokens(activeDay.estimatedSavedTokens)}`}
-                    </span>
-                  </div>
                 )}
-              </div>
 
-              {dailySeries.length === 0 || chartGeom.maxVal === 0 ? (
-                <div className="mt-3 flex h-32 items-center justify-center rounded-xl bg-slate-50/60 text-xs text-slate-400">
-                  {isZh ? "开始对话后自动生成对照曲线" : "Comparison chart will appear after your first turns"}
-                </div>
-              ) : (
-                <div className="mt-3">
-                  <svg
-                    viewBox={`0 0 ${chartGeom.W} ${chartGeom.H}`}
-                    className="h-[136px] w-full overflow-visible select-none"
-                    onMouseLeave={() => setHoveredIdx(null)}
-                  >
-                    <defs>
-                      <linearGradient id={`base-gap-${uid}`} x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#94a3b8" stopOpacity="0.14" />
-                        <stop offset="100%" stopColor="#94a3b8" stopOpacity="0.01" />
-                      </linearGradient>
-                      <linearGradient id={`tedcub-area-${uid}`} x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#10b981" stopOpacity="0.26" />
-                        <stop offset="100%" stopColor="#10b981" stopOpacity="0.02" />
-                      </linearGradient>
-                    </defs>
+                {/* Glowing Tip Indicator */}
+                {netSavingsRate > 0 && (
+                  <circle
+                    cx={tipPos.x}
+                    cy={tipPos.y}
+                    r="5.5"
+                    fill="#ffffff"
+                    stroke="#0ea5e9"
+                    strokeWidth="3"
+                    filter={`url(#gauge-glow-${uid})`}
+                  />
+                )}
 
-                    {[0, 0.5, 1].map((ratio, idx) => {
-                      const y = chartGeom.padTop + (chartGeom.baseY - chartGeom.padTop) * ratio;
-                      return (
-                        <line
-                          key={idx}
-                          x1={chartGeom.padX}
-                          y1={y}
-                          x2={chartGeom.W - chartGeom.padX}
-                          y2={y}
-                          stroke="currentColor"
-                          strokeDasharray={ratio === 1 ? undefined : "3 4"}
-                          strokeWidth="1"
-                          className="text-slate-200/80"
-                        />
-                      );
-                    })}
+                {/* Scale Endpoints */}
+                <text
+                  x="44"
+                  y="202"
+                  textAnchor="middle"
+                  fill="currentColor"
+                  className="text-slate-400 text-[10px] font-medium tabular-nums"
+                >
+                  0%
+                </text>
+                <text
+                  x="236"
+                  y="202"
+                  textAnchor="middle"
+                  fill="currentColor"
+                  className="text-slate-400 text-[10px] font-medium tabular-nums"
+                >
+                  100%
+                </text>
+              </svg>
 
-                    {chartGeom.baseArea && (
-                      <path d={chartGeom.baseArea} fill={`url(#base-gap-${uid})`} />
-                    )}
-                    {chartGeom.baseLine && (
-                      <path
-                        d={chartGeom.baseLine}
-                        fill="none"
-                        stroke="#94a3b8"
-                        strokeWidth="1.8"
-                        strokeDasharray="4 3"
-                        strokeLinecap="round"
-                      />
-                    )}
-
-                    {chartGeom.tedcubArea && (
-                      <path d={chartGeom.tedcubArea} fill={`url(#tedcub-area-${uid})`} />
-                    )}
-                    {chartGeom.tedcubLine && (
-                      <path
-                        d={chartGeom.tedcubLine}
-                        fill="none"
-                        stroke="#10b981"
-                        strokeWidth="2.3"
-                        strokeLinecap="round"
-                      />
-                    )}
-
-                    {activeIdx !== null && chartGeom.tedcubPts[activeIdx] && (
-                      <g>
-                        <line
-                          x1={chartGeom.tedcubPts[activeIdx].x}
-                          y1={chartGeom.padTop}
-                          x2={chartGeom.tedcubPts[activeIdx].x}
-                          y2={chartGeom.baseY}
-                          stroke="#10b981"
-                          strokeWidth="1"
-                          strokeDasharray="2 3"
-                          className="opacity-50"
-                        />
-                        <circle
-                          cx={chartGeom.basePts[activeIdx].x}
-                          cy={chartGeom.basePts[activeIdx].y}
-                          r="3.5"
-                          fill="#ffffff"
-                          stroke="#94a3b8"
-                          strokeWidth="2"
-                        />
-                        <circle
-                          cx={chartGeom.tedcubPts[activeIdx].x}
-                          cy={chartGeom.tedcubPts[activeIdx].y}
-                          r="4.5"
-                          fill="#ffffff"
-                          stroke="#10b981"
-                          strokeWidth="2.5"
-                        />
-                      </g>
-                    )}
-
-                    {dailySeries.map((pt, idx) => {
-                      const x = chartGeom.tedcubPts[idx].x;
-                      const colW =
-                        dailySeries.length > 1
-                          ? (chartGeom.W - chartGeom.padX * 2) / dailySeries.length
-                          : chartGeom.W;
-                      const showLabel =
-                        dailySeries.length <= 8 ||
-                        idx === 0 ||
-                        idx === dailySeries.length - 1 ||
-                        idx % 2 === 0;
-                      return (
-                        <g key={pt.date}>
-                          <rect
-                            x={x - colW / 2}
-                            y={0}
-                            width={colW}
-                            height={chartGeom.H}
-                            fill="transparent"
-                            className="cursor-pointer"
-                            onMouseEnter={() => setHoveredIdx(idx)}
-                            onClick={() => setHoveredIdx(idx)}
-                          />
-                          {showLabel && (
-                            <text
-                              x={x}
-                              y={chartGeom.H - 2}
-                              textAnchor="middle"
-                              fill="currentColor"
-                              className={`text-[10px] tabular-nums ${
-                                activeIdx === idx
-                                  ? "text-slate-900 font-semibold"
-                                  : "text-slate-400"
-                              }`}
-                            >
-                              {formatShortDate(pt.date)}
-                            </text>
-                          )}
-                        </g>
-                      );
-                    })}
-                  </svg>
-                </div>
-              )}
-            </section>
-
-            {/* 4. Compact Strategy Bar */}
-            <section className="rounded-2xl border border-slate-200/80 bg-slate-50/50 px-5 py-4 max-md:px-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-[12.5px] font-semibold text-slate-900">
-                  <span>{isZh ? "分段甜点区" : "Segment Sweet Spot"}</span>
-                  <span className="text-[11px] font-normal text-slate-400 tabular-nums">
-                    {isZh
-                      ? `软切 ${formatPresetLabel(effectiveLimit)} · 硬切 ${formatPresetLabel(Math.ceil(effectiveLimit * 1.5))}`
-                      : `Soft ${formatPresetLabel(effectiveLimit)} · Hard ${formatPresetLabel(Math.ceil(effectiveLimit * 1.5))}`}
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  {savedFlash && (
-                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600">
-                      <Check className="h-3.5 w-3.5" />
-                      {isZh ? "已生效" : "Saved"}
-                    </span>
-                  )}
-                  {currentMode === "manual" && (
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={handleRestoreAuto}
-                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 transition hover:text-slate-900 disabled:opacity-50"
-                    >
-                      <RotateCcw className="h-3 w-3" />
-                      {isZh ? "恢复自动" : "Auto"}
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div className="mt-3 grid grid-cols-5 gap-1.5">
-                {presets.map((limit) => {
-                  const isSelected = effectiveLimit === limit;
-                  const isRec = recommendedLimit === limit;
-                  return (
-                    <button
-                      key={limit}
-                      type="button"
-                      disabled={saving}
-                      onClick={() => handleSelectLimit(limit)}
-                      className={`flex items-center justify-center gap-1 rounded-xl border py-2 text-xs font-medium transition disabled:opacity-60 ${
-                        isSelected
-                          ? "border-slate-900 bg-slate-900 text-white shadow-xs"
-                          : "border-slate-200/90 bg-white text-slate-700 hover:border-slate-300"
-                      }`}
-                    >
-                      <span className="tabular-nums">{formatPresetLabel(limit)}</span>
-                      {isRec && (
-                        <span
-                          className={`h-1.5 w-1.5 rounded-full ${
-                            isSelected ? "bg-emerald-400" : "bg-emerald-500"
-                          }`}
-                          title={isZh ? "当前模型推荐" : "Recommended for active model"}
-                        />
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200/70 pt-3 text-[12px]">
-                <label className="flex cursor-pointer items-center gap-2.5 text-slate-700">
-                  <span className="font-medium">{isZh ? "自动接力摘要" : "Auto Baton"}</span>
-                  <button
-                    type="button"
-                    role="switch"
-                    disabled={saving}
-                    aria-checked={autoRolloverBaton}
-                    onClick={() =>
-                      void persistPatch({ autoRolloverBaton: !autoRolloverBaton })
-                    }
-                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition disabled:opacity-50 ${
-                      autoRolloverBaton ? "bg-emerald-600" : "bg-slate-300"
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition ${
-                        autoRolloverBaton ? "translate-x-4.5" : "translate-x-1"
-                      }`}
-                    />
-                  </button>
-                </label>
-
-                <div className="flex items-center gap-2 text-slate-700">
-                  <span className="font-medium">{isZh ? "衔接原话" : "Carryover"}</span>
-                  <select
-                    value={carryoverTurns}
-                    disabled={saving}
-                    onChange={(e) =>
-                      void persistPatch({ rolloverCarryoverTurns: Number(e.target.value) })
-                    }
-                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-700 outline-none focus:border-slate-400 disabled:opacity-50"
-                  >
-                    <option value={0}>{isZh ? "0 轮" : "0 turns"}</option>
-                    <option value={1}>{isZh ? "1 轮" : "1 turn"}</option>
-                    <option value={2}>{isZh ? "2 轮（推荐）" : "2 turns (Rec)"}</option>
-                    <option value={4}>{isZh ? "4 轮" : "4 turns"}</option>
-                  </select>
-                </div>
-              </div>
-            </section>
-
-            {/* Single, Non-Repetitive Transparent Footnote */}
-            <p className="pb-2 text-center text-[10.5px] text-slate-400">
-              {isZh
-                ? `* 同等厂商缓存折扣下与${data?.summary.benchmark.labelZh ?? "模拟被动压缩基线（167K / 270K / 700K）"}反事实对照（间隔 >24h 归零、已扣切段冷启），金额按公开 API 参考价估算`
-                : `* Counterfactual vs ${data?.summary.benchmark.labelEn ?? "Simulated Passive Baseline (167K / 270K / 700K)"} under equal provider cache discount (24h reset, net of rollover cold-start)`}
-            </p>
-          </div>
-        ) : (
-          /* TAB 2: RAW USAGE & API VALUE MONITOR */
-          <div className="mx-auto flex w-full max-w-[760px] flex-col gap-5">
-            {/* 1. 5-Second Hero: Total API Equivalent Value + Subscription ROI */}
-            <section className="rounded-2xl border border-slate-200/80 bg-slate-50/60 px-6 py-5 max-md:px-4">
-              <div className="flex flex-col items-center text-center">
-                <span className="text-[11px] font-medium tracking-wide text-slate-400">
-                  {isZh ? "官方 API 等价市值" : "ESTIMATED API EQUIVALENT VALUE"}
+              {/* Center Readout Overlay */}
+              <div className="pointer-events-none absolute inset-x-0 top-[59%] flex -translate-y-1/2 flex-col items-center justify-center">
+                <span
+                  className={`text-[46px] leading-none font-semibold tracking-tight tabular-nums ${
+                    isInitialLoading || isInitializedEmpty ? "text-slate-400" : "text-slate-900"
+                  } ${isInitialLoading ? "animate-pulse" : ""}`}
+                >
+                  {isInitialLoading || isInitializedEmpty ? "--%" : `${netSavingsPct}%`}
                 </span>
+                <span className="mt-1.5 text-[11px] font-medium text-slate-400">
+                  {isZh ? "已帮你省掉" : "Total Saved"}
+                </span>
+              </div>
+            </div>
 
-                <div className="mt-1.5 flex items-baseline justify-center tabular-nums">
-                  <span className="text-[44px] leading-none font-semibold tracking-tight text-slate-900">
-                    {formatMoney(rawApiUsd, "USD")}
+            {/* Checkout-Style 3-Column Bill: Original vs Actual (Lower is Better) vs Net Saved */}
+            {isInitialLoading ? (
+              <div className="-mt-1 inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-3.5 py-1 text-[12px] font-medium text-slate-500">
+                {isZh ? "正在计算账单与省流数据..." : "Calculating your savings & usage..."}
+              </div>
+            ) : isInitializedEmpty ? (
+              <div className="-mt-1 flex flex-col items-center gap-1.5 text-center">
+                <div className="inline-flex flex-wrap items-center justify-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50 px-3.5 py-1 text-[11.5px] font-medium text-emerald-700">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                  <span>
+                    {isZh
+                      ? "省流记账已就绪 · 发出第一条消息后自动开始统计"
+                      : "Ready to track · Stats appear automatically after your first message"}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-1.5 text-[11px] text-slate-500">
+                  <span>
+                    {isZh
+                      ? `当前已按「${activeModelLabel}」配好 ${formatPresetLabel(effectiveLimit)} 自动切段与缓存省钱策略`
+                      : `Auto-tuned for ${activeModelLabel} with ${formatPresetLabel(effectiveLimit)} rollover & cache lock`}
+                  </span>
+                  {!tokenOpt?.model && !health?.llm?.model && onOpenModelSettings && (
+                    <button
+                      type="button"
+                      onClick={onOpenModelSettings}
+                      className="font-medium text-emerald-600 underline-offset-2 hover:underline"
+                    >
+                      {isZh ? "去配置模型" : "Configure model"}
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="mt-1 flex w-full flex-col gap-3">
+                <div className="grid w-full grid-cols-3 gap-3 max-md:grid-cols-1 max-md:gap-2.5">
+                  {/* Card 1: Official Estimated Cost (What you WOULD have spent) */}
+                  <div className="rounded-2xl border border-slate-200/80 bg-slate-50/60 px-4 py-3.5">
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-slate-500">
+                      <span className="truncate">
+                        {isZh ? `${activeBenchmark.clientZh} 原本要花` : `${activeBenchmark.clientEn} Est.`}
+                      </span>
+                      <span className="shrink-0 rounded-md bg-slate-200/70 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">
+                        {isZh ? "预估原价" : "Est. Cost"}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 text-[26px] leading-tight font-semibold tracking-tight text-slate-500 line-through decoration-slate-300 tabular-nums">
+                      ~{formatMoney(officialEstimatedUsd, "USD")}
+                    </div>
+                    <div className="mt-1 text-[11px] text-slate-400">
+                      {isZh
+                        ? `同样干完这 ${totalTurns.toLocaleString("en-US")} 轮活的预计花费`
+                        : `Estimated cost for the same ${totalTurns.toLocaleString("en-US")} turns`}
+                    </div>
+                  </div>
+
+                  {/* Card 2: Tedcub Actual Spent (Fuel Gauge - Lower is Better!) */}
+                  <div className="rounded-2xl border border-slate-200/90 bg-white px-4 py-3.5 shadow-2xs">
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-700">
+                      <span>{isZh ? "Tedcub 实际花了" : "Tedcub Actually Spent"}</span>
+                      <span className="rounded-md bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700">
+                        {isZh ? "越低越省" : "Lower = Better"}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 text-[26px] leading-tight font-semibold tracking-tight text-slate-900 tabular-nums">
+                      {formatMoney(rawApiUsd, "USD")}
+                    </div>
+                    <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
+                      {isZh
+                        ? `真实消耗 · ${totalTurns.toLocaleString("en-US")} 轮 · ${formatCompactTokens(totalToolCalls)} 次工具`
+                        : `Actual burn · ${totalTurns.toLocaleString("en-US")} turns · ${formatCompactTokens(totalToolCalls)} tools`}
+                    </div>
+                  </div>
+
+                  {/* Card 3: Net Saved + Quota Stretch Multiplier */}
+                  <div className="rounded-2xl border border-emerald-200/80 bg-emerald-50/70 px-4 py-3.5">
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-emerald-700">
+                      <span>{isZh ? "实打实帮你省了" : "You Saved"}</span>
+                      {quotaStretchMultiplier >= 1.1 && (
+                        <span className="rounded-md bg-emerald-100/90 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 tabular-nums">
+                          {isZh
+                            ? `额度多顶 ${formatMultiplier(quotaStretchMultiplier)} 倍`
+                            : `${formatMultiplier(quotaStretchMultiplier)}× more mileage`}
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1.5 text-[26px] leading-tight font-semibold tracking-tight text-emerald-700 tabular-nums">
+                      {formatMoney(savedUsd, "USD")}
+                    </div>
+                    <div className="mt-1 text-[11px] text-emerald-700/80 tabular-nums">
+                      {isZh
+                        ? `少烧了 ${formatCompactTokens(totals?.estimatedSavedTokens ?? 0)} 计费 Token`
+                        : `${formatCompactTokens(totals?.estimatedSavedTokens ?? 0)} fewer billable tokens`}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Plain-Language Takeaway Banner */}
+                <div className="rounded-xl border border-emerald-200/70 bg-emerald-50/50 px-4 py-2.5 text-center text-[12px] leading-relaxed text-slate-700 tabular-nums">
+                  {isZh ? (
+                    <>
+                      <span className="font-semibold text-emerald-700">直白说：</span>
+                      你实际只烧了 <span className="font-semibold text-slate-900">{formatMoney(rawApiUsd, "USD")}</span> 的额度，却干完了{" "}
+                      {activeBenchmark.clientZh} 预计要花{" "}
+                      <span className="font-semibold text-slate-900">~{formatMoney(officialEstimatedUsd, "USD")}</span>{" "}
+                      才能跑完的活
+                      {quotaStretchMultiplier >= 1.1 ? (
+                        <>
+                          ——同一份套餐或额度，在这里能当{" "}
+                          <span className="font-semibold text-emerald-700">
+                            {formatMultiplier(quotaStretchMultiplier)} 份
+                          </span>
+                          用。
+                        </>
+                      ) : (
+                        "。"
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <span className="font-semibold text-emerald-700">In plain terms: </span>
+                      You only burned <span className="font-semibold text-slate-900">{formatMoney(rawApiUsd, "USD")}</span> of quota to finish work that would cost{" "}
+                      <span className="font-semibold text-slate-900">~{formatMoney(officialEstimatedUsd, "USD")}</span> on {activeBenchmark.clientEn}
+                      {quotaStretchMultiplier >= 1.1 ? (
+                        <>
+                          {" "}— stretching the same plan{" "}
+                          <span className="font-semibold text-emerald-700">
+                            {formatMultiplier(quotaStretchMultiplier)}×
+                          </span>{" "}
+                          further.
+                        </>
+                      ) : (
+                        "."
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* 2. HOW IT SAVES: 3 Plain-Language Mechanism Cards */}
+          <section className="flex flex-col gap-2.5">
+            <div className="flex items-center justify-between px-0.5">
+              <h2 className="text-[12.5px] font-semibold text-slate-900">
+                {isZh ? "怎么省下来的？" : "How Tedcub Saves Your Quota"}
+              </h2>
+              <span className="text-[11px] text-slate-400">
+                {isZh ? "全程后台自动运行，不用操心" : "Runs automatically in the background"}
+              </span>
+            </div>
+
+            <div className="grid w-full grid-cols-3 gap-3 max-md:grid-cols-1 max-md:gap-2.5">
+              {/* Mechanism 1: Auto Rollover */}
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 px-4 py-3.5">
+                <div className="flex items-center justify-between text-[11.5px] font-semibold text-slate-700">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Layers className="h-3.5 w-3.5 text-emerald-600" />
+                    {isZh ? "自动切段轻装聊" : "Auto Segment Rollover"}
+                  </span>
+                  <span className="text-[10.5px] font-medium text-emerald-600 tabular-nums">
+                    {isInitializedEmpty
+                      ? isZh
+                        ? "已开启"
+                        : "Ready"
+                      : isZh
+                        ? `切了 ${mech?.rollover.count ?? 0} 次`
+                        : `${mech?.rollover.count ?? 0}x`}
                   </span>
                 </div>
 
-                {isInitialLoading ? (
-                  <div className="mt-3 inline-flex items-center gap-2 rounded-full bg-white px-3.5 py-1 text-[11.5px] font-medium text-slate-500 shadow-2xs ring-1 ring-slate-200/80">
-                    {isZh ? "正在同步账单统计..." : "Syncing usage metrics..."}
-                  </div>
-                ) : isInitializedEmpty ? (
-                  <div className="mt-3 inline-flex flex-wrap items-center justify-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50 px-3.5 py-1 text-[11.5px] font-medium text-emerald-700">
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                    <span>
-                      {isZh
-                        ? "已完成首次初始化 · 首轮对话后自动记录真实用量与账单"
-                        : "Initialized · Usage & API value will populate after your first turn"}
-                    </span>
-                  </div>
-                ) : (
-                  <div className="mt-3 inline-flex flex-wrap items-center justify-center gap-2 rounded-full bg-white px-3.5 py-1 text-[11.5px] font-medium text-slate-600 shadow-2xs ring-1 ring-slate-200/80 tabular-nums">
-                    <span>
-                      {isZh
-                        ? `原始总计 ${formatCompactTokens(rawTotalTokens)} Token`
-                        : `${formatCompactTokens(rawTotalTokens)} Raw Tokens`}
-                    </span>
-                    <span className="text-slate-300">·</span>
-                    <span>
-                      {isZh ? `${rawUsage?.turns ?? totals?.turns ?? 0} 轮` : `${rawUsage?.turns ?? totals?.turns ?? 0} turns`}
-                    </span>
-                    <span className="text-slate-300">·</span>
-                    <span>
-                      {isZh
-                        ? `${formatCompactTokens(rawUsage?.toolCalls ?? 0)} 次工具调用`
-                        : `${formatCompactTokens(rawUsage?.toolCalls ?? 0)} tool calls`}
-                    </span>
-                  </div>
-                )}
-              </div>
-            </section>
+                <div className="mt-2 flex items-baseline gap-1.5 tabular-nums">
+                  <span className="text-[20px] font-semibold tracking-tight text-slate-900">
+                    {isInitializedEmpty
+                      ? formatPresetLabel(effectiveLimit)
+                      : formatCompactTokens(tedcubDepth)}
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    {isInitializedEmpty
+                      ? isZh
+                        ? "切段门槛已设好"
+                        : "Rollover threshold"
+                      : isZh
+                        ? `对比 ${activeBenchmark.clientZh} ${formatCompactTokens(baseDepth)}`
+                        : `vs ${activeBenchmark.clientEn} ${formatCompactTokens(baseDepth)}`}
+                  </span>
+                </div>
 
-            {/* 2. Raw Token Composition (3 clean cards) */}
-            <section className="grid grid-cols-3 gap-3 max-md:grid-cols-1 max-md:gap-2.5">
+                <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80">
+                  <div
+                    style={{ width: `${tedcubDepthBarPct}%` }}
+                    className="h-full rounded-full bg-emerald-500 transition-all duration-500"
+                  />
+                </div>
+                <div className="mt-2 text-[10.5px] leading-snug text-slate-500">
+                  {isZh
+                    ? "聊太长自动开新段接力，不用每句话都重背旧历史"
+                    : "Starts a fresh segment with a brief handoff instead of resending old history"}
+                </div>
+              </div>
+
+              {/* Mechanism 2: Avoid 2x Long-Context Pricing */}
               <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 px-4 py-3.5">
+                <div className="flex items-center justify-between text-[11.5px] font-semibold text-slate-700">
+                  <span className="inline-flex items-center gap-1.5">
+                    <ShieldCheck className="h-3.5 w-3.5 text-sky-600" />
+                    {isZh ? "避开超长翻倍价" : "2x Price Cliff Guard"}
+                  </span>
+                  <span className="text-[10.5px] font-medium text-sky-600 tabular-nums">
+                    {isInitializedEmpty
+                      ? isZh
+                        ? "已防护"
+                        : "Armed"
+                      : avoidedCliffTurns > 0
+                        ? isZh
+                          ? `挡掉 ${avoidedCliffTurns} 次`
+                          : `-${avoidedCliffTurns} hits`
+                        : isZh
+                          ? "零翻倍"
+                          : "0 hits"}
+                  </span>
+                </div>
+
+                <div className="mt-2 flex items-baseline gap-1.5 tabular-nums">
+                  <span className="text-[20px] font-semibold tracking-tight text-slate-900">
+                    {isInitializedEmpty ? "200K" : `${safeRatePct}%`}
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    {isInitializedEmpty
+                      ? isZh
+                        ? "200K 红线防护"
+                        : "200K guard line"
+                      : isZh
+                        ? "稳在低价区"
+                        : "in base tier"}
+                  </span>
+                </div>
+
+                <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80">
+                  <div
+                    style={{
+                      width: `${
+                        isInitializedEmpty || isInitialLoading
+                          ? 0
+                          : Math.min(100, Math.round((mech?.cliffShield.safeRate ?? 1) * 100))
+                      }%`,
+                    }}
+                    className="h-full rounded-full bg-sky-500 transition-all duration-500"
+                  />
+                </div>
+                <div className="mt-2 text-[10.5px] leading-snug text-slate-500">
+                  {isZh
+                    ? "对话超 200K 厂商会翻倍计费，帮你稳稳压在低价区"
+                    : "Keeps prompts under 200K so providers don't charge 2x long-context rates"}
+                </div>
+              </div>
+
+              {/* Mechanism 3: On-demand Memory + Cache Discount */}
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 px-4 py-3.5">
+                <div className="flex items-center justify-between text-[11.5px] font-semibold text-slate-700">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Sparkles className="h-3.5 w-3.5 text-teal-600" />
+                    {isZh ? "按需记事 + 缓存打折" : "On-Demand Memory + Cache"}
+                  </span>
+                  <span className="text-[10.5px] font-medium text-teal-600 tabular-nums">
+                    {isInitializedEmpty
+                      ? isZh
+                        ? "已就绪"
+                        : "Ready"
+                      : isZh
+                        ? `${totals?.turns ?? 0} 轮`
+                        : `${totals?.turns ?? 0}t`}
+                  </span>
+                </div>
+
+                <div className="mt-2 flex items-baseline gap-1.5 tabular-nums">
+                  <span className="text-[20px] font-semibold tracking-tight text-slate-900">
+                    {isInitializedEmpty ? (isZh ? "就绪" : "Ready") : `${hitRatePct}%`}
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    {isInitializedEmpty
+                      ? isZh
+                        ? "自动吃满缓存折扣"
+                        : "Cache discount ready"
+                      : isZh
+                        ? "命中缓存折扣"
+                        : "cache hit"}
+                  </span>
+                </div>
+
+                <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80">
+                  <div
+                    style={{
+                      width: `${isInitializedEmpty || isInitialLoading ? 0 : Math.min(100, Math.round(hitRate * 100))}%`,
+                    }}
+                    className="h-full rounded-full bg-teal-500 transition-all duration-500"
+                  />
+                </div>
+                <div className="mt-2 text-[10.5px] leading-snug text-slate-500">
+                  {isZh
+                    ? "背景资料需要时才翻看，固定开头让厂商给你打折"
+                    : "Loads notes only when needed and keeps prefixes stable for cache discounts"}
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* 3. DAILY COMPARISON CHART: Official Estimated vs Tedcub Actual */}
+          <section className="rounded-2xl border border-slate-200/80 bg-white px-5 py-4 max-md:px-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="text-[12.5px] font-semibold text-slate-900">
+                  {isZh ? "每天消耗对比" : "Daily Consumption Comparison"}
+                </span>
+                <div className="flex items-center gap-2.5 text-[11px] text-slate-500">
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-0.5 w-3 border-t-2 border-dashed border-slate-400" />
+                    {isZh ? `${activeBenchmark.clientZh} 预计` : `${activeBenchmark.clientEn} Est.`}
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                    {isZh ? "Tedcub 实际" : "Tedcub Actual"}
+                  </span>
+                </div>
+              </div>
+
+              {activeDay && (
+                <div className="inline-flex flex-wrap items-center gap-2 rounded-full bg-slate-50 px-2.5 py-0.5 text-[11px] text-slate-600 tabular-nums">
+                  <span className="font-medium text-slate-800">{formatShortDate(activeDay.date)}</span>
+                  <span className="text-slate-400">
+                    {formatCompactTokens(activeDay.baselineBillableTokens)} →{" "}
+                    <span className="font-medium text-slate-800">
+                      {formatCompactTokens(activeDay.tedcubBillableTokens)}
+                    </span>
+                  </span>
+                  {(activeDay.rawApiEquivalentUsd ?? 0) > 0 && (
+                    <span className="text-slate-400">
+                      ({isZh ? "实耗 " : ""}
+                      {formatMoney(activeDay.rawApiEquivalentUsd ?? 0, "USD")})
+                    </span>
+                  )}
+                  <span className="font-medium text-emerald-600">
+                    {isZh
+                      ? `省了 ${formatCompactTokens(activeDay.estimatedSavedTokens)}`
+                      : `-${formatCompactTokens(activeDay.estimatedSavedTokens)}`}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {dailySeries.length === 0 || chartGeom.maxVal === 0 ? (
+              <div className="mt-3 flex h-32 items-center justify-center rounded-xl bg-slate-50/60 text-xs text-slate-400">
+                {isZh ? "开始聊天后，这里会自动画出每天省了多少" : "Daily savings chart will appear after your first turns"}
+              </div>
+            ) : (
+              <div className="mt-3">
+                <svg
+                  viewBox={`0 0 ${chartGeom.W} ${chartGeom.H}`}
+                  className="h-[136px] w-full overflow-visible select-none"
+                  onMouseLeave={() => setHoveredIdx(null)}
+                >
+                  <defs>
+                    <linearGradient id={`base-gap-${uid}`} x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#94a3b8" stopOpacity="0.14" />
+                      <stop offset="100%" stopColor="#94a3b8" stopOpacity="0.01" />
+                    </linearGradient>
+                    <linearGradient id={`tedcub-area-${uid}`} x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#10b981" stopOpacity="0.26" />
+                      <stop offset="100%" stopColor="#10b981" stopOpacity="0.02" />
+                    </linearGradient>
+                  </defs>
+
+                  {[0, 0.5, 1].map((ratio, idx) => {
+                    const y = chartGeom.padTop + (chartGeom.baseY - chartGeom.padTop) * ratio;
+                    return (
+                      <line
+                        key={idx}
+                        x1={chartGeom.padX}
+                        y1={y}
+                        x2={chartGeom.W - chartGeom.padX}
+                        y2={y}
+                        stroke="currentColor"
+                        strokeDasharray={ratio === 1 ? undefined : "3 4"}
+                        strokeWidth="1"
+                        className="text-slate-200/80"
+                      />
+                    );
+                  })}
+
+                  {chartGeom.baseArea && (
+                    <path d={chartGeom.baseArea} fill={`url(#base-gap-${uid})`} />
+                  )}
+                  {chartGeom.baseLine && (
+                    <path
+                      d={chartGeom.baseLine}
+                      fill="none"
+                      stroke="#94a3b8"
+                      strokeWidth="1.8"
+                      strokeDasharray="4 3"
+                      strokeLinecap="round"
+                    />
+                  )}
+
+                  {chartGeom.tedcubArea && (
+                    <path d={chartGeom.tedcubArea} fill={`url(#tedcub-area-${uid})`} />
+                  )}
+                  {chartGeom.tedcubLine && (
+                    <path
+                      d={chartGeom.tedcubLine}
+                      fill="none"
+                      stroke="#10b981"
+                      strokeWidth="2.3"
+                      strokeLinecap="round"
+                    />
+                  )}
+
+                  {activeIdx !== null && chartGeom.tedcubPts[activeIdx] && (
+                    <g>
+                      <line
+                        x1={chartGeom.tedcubPts[activeIdx].x}
+                        y1={chartGeom.padTop}
+                        x2={chartGeom.tedcubPts[activeIdx].x}
+                        y2={chartGeom.baseY}
+                        stroke="#10b981"
+                        strokeWidth="1"
+                        strokeDasharray="2 3"
+                        className="opacity-50"
+                      />
+                      <circle
+                        cx={chartGeom.basePts[activeIdx].x}
+                        cy={chartGeom.basePts[activeIdx].y}
+                        r="3.5"
+                        fill="#ffffff"
+                        stroke="#94a3b8"
+                        strokeWidth="2"
+                      />
+                      <circle
+                        cx={chartGeom.tedcubPts[activeIdx].x}
+                        cy={chartGeom.tedcubPts[activeIdx].y}
+                        r="4.5"
+                        fill="#ffffff"
+                        stroke="#10b981"
+                        strokeWidth="2.5"
+                      />
+                    </g>
+                  )}
+
+                  {dailySeries.map((pt, idx) => {
+                    const x = chartGeom.tedcubPts[idx].x;
+                    const colW =
+                      dailySeries.length > 1
+                        ? (chartGeom.W - chartGeom.padX * 2) / dailySeries.length
+                        : chartGeom.W;
+                    const showLabel =
+                      dailySeries.length <= 8 ||
+                      idx === 0 ||
+                      idx === dailySeries.length - 1 ||
+                      idx % 2 === 0;
+                    return (
+                      <g key={pt.date}>
+                        <rect
+                          x={x - colW / 2}
+                          y={0}
+                          width={colW}
+                          height={chartGeom.H}
+                          fill="transparent"
+                          className="cursor-pointer"
+                          onMouseEnter={() => setHoveredIdx(idx)}
+                          onClick={() => setHoveredIdx(idx)}
+                        />
+                        {showLabel && (
+                          <text
+                            x={x}
+                            y={chartGeom.H - 2}
+                            textAnchor="middle"
+                            fill="currentColor"
+                            className={`text-[10px] tabular-nums ${
+                              activeIdx === idx
+                                ? "text-slate-900 font-semibold"
+                                : "text-slate-400"
+                            }`}
+                          >
+                            {formatShortDate(pt.date)}
+                          </text>
+                        )}
+                      </g>
+                    );
+                  })}
+                </svg>
+              </div>
+            )}
+          </section>
+
+          {/* 4. ACTUAL RECEIPT BREAKDOWN (Merged from former Usage & Value tab) */}
+          <section className="rounded-2xl border border-slate-200/80 bg-white px-5 py-4 max-md:px-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Receipt className="h-3.5 w-3.5 text-sky-500" />
+                <h2 className="text-[12.5px] font-semibold text-slate-900">
+                  {isZh ? "真实消耗明细" : "Actual Spend Breakdown"}
+                </h2>
+              </div>
+              <span className="text-[11px] text-slate-500 tabular-nums">
+                {isInitializedEmpty
+                  ? isZh
+                    ? "暂无消耗记录"
+                    : "No usage yet"
+                  : isZh
+                    ? `实际花掉的 ${formatMoney(rawApiUsd, "USD")}（共 ${formatCompactTokens(rawTotalTokens)} Token）构成如下`
+                    : `Breakdown of your ${formatMoney(rawApiUsd, "USD")} actual spend (${formatCompactTokens(rawTotalTokens)} tokens)`}
+              </span>
+            </div>
+
+            {/* 3-Part Token Composition */}
+            <div className="mt-3 grid grid-cols-3 gap-3 max-md:grid-cols-1 max-md:gap-2.5">
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 px-4 py-3">
                 <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
-                  <span>{isZh ? "新鲜输入 Input" : "Fresh Input"}</span>
+                  <span>{isZh ? "新发内容（全价）" : "New Input (Full Price)"}</span>
                   <span className="text-[10.5px] font-medium text-sky-600 tabular-nums">
                     {freshSharePct}%
                   </span>
                 </div>
-                <div className="mt-2 text-[22px] font-semibold tracking-tight text-slate-900 tabular-nums">
+                <div className="mt-1.5 text-[20px] font-semibold tracking-tight text-slate-900 tabular-nums">
                   {formatCompactTokens(rawFreshInput)}
                 </div>
-                <div className="mt-1.5 text-[10.5px] text-slate-500">
-                  {isZh ? "按官方全价计费的新增上下文" : "Uncached prompt tokens at full rate"}
+                <div className="mt-1 text-[10.5px] text-slate-500">
+                  {isZh ? "你新发的问题和文件，按原价算" : "Newly sent messages & files at full rate"}
                 </div>
               </div>
 
-              <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 px-4 py-3.5">
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 px-4 py-3">
                 <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
-                  <span>{isZh ? "缓存读取 Cache" : "Cache Read"}</span>
+                  <span>{isZh ? "命中缓存（打折）" : "Cached Context (Discounted)"}</span>
                   <span className="text-[10.5px] font-medium text-emerald-600 tabular-nums">
                     {cacheSharePct}%
                   </span>
                 </div>
-                <div className="mt-2 text-[22px] font-semibold tracking-tight text-slate-900 tabular-nums">
+                <div className="mt-1.5 text-[20px] font-semibold tracking-tight text-slate-900 tabular-nums">
                   {formatCompactTokens(rawCacheRead)}
                 </div>
-                <div className="mt-1.5 text-[10.5px] text-slate-500">
-                  {isZh ? "命中厂商缓存 · 按官方缓存折扣计价" : "Provider KV cache at official discount"}
+                <div className="mt-1 text-[10.5px] text-slate-500">
+                  {isZh ? "重复读到的背景资料，享厂商大幅折扣" : "Reused context billed at provider cache discount"}
                 </div>
               </div>
 
-              <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 px-4 py-3.5">
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 px-4 py-3">
                 <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
-                  <span>{isZh ? "模型输出 Output" : "Output"}</span>
+                  <span>{isZh ? "AI 回复与干活" : "AI Replies & Tool Calls"}</span>
                   <span className="text-[10.5px] font-medium text-violet-600 tabular-nums">
                     {outputSharePct}%
                   </span>
                 </div>
-                <div className="mt-2 text-[22px] font-semibold tracking-tight text-slate-900 tabular-nums">
+                <div className="mt-1.5 text-[20px] font-semibold tracking-tight text-slate-900 tabular-nums">
                   {formatCompactTokens(rawOutput)}
                 </div>
-                <div className="mt-1.5 text-[10.5px] text-slate-500">
-                  {isZh ? "回复文本与工具调用参数生成" : "Generated replies & tool calls"}
+                <div className="mt-1 text-[10.5px] text-slate-500">
+                  {isZh ? "AI 写出的回答和调用工具产生的内容" : "Generated answers and tool call arguments"}
                 </div>
               </div>
-            </section>
+            </div>
 
-            {/* 3. Per-Model / Per-Engine Breakdown */}
-            <section className="rounded-2xl border border-slate-200/80 bg-white px-5 py-4 max-md:px-3.5">
+            {/* Per-Model / Per-Engine List */}
+            <div className="mt-4 border-t border-slate-100 pt-3.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-slate-900">
+                <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-slate-800">
                   <Cpu className="h-3.5 w-3.5 text-sky-500" />
-                  {isZh ? "按模型与引擎明细" : "Breakdown by Model & Provider"}
+                  {isZh ? "按模型分项账单" : "Spend by Model"}
                 </span>
                 <span className="text-[11px] text-slate-400 tabular-nums">
-                  {isZh ? `${rawByModel.length} 个通道` : `${rawByModel.length} models`}
+                  {isZh ? `${rawByModel.length} 个模型` : `${rawByModel.length} models`}
                 </span>
               </div>
 
               {rawByModel.length === 0 ? (
-                <div className="mt-3 flex h-24 items-center justify-center rounded-xl bg-slate-50/60 text-xs text-slate-400">
-                  {isZh ? "当前周期暂无调用记录" : "No model calls recorded in this window"}
+                <div className="mt-2.5 flex h-20 items-center justify-center rounded-xl bg-slate-50/60 text-xs text-slate-400">
+                  {isZh ? "这个时间段还没有模型调用记录" : "No model calls recorded in this window"}
                 </div>
               ) : (
-                <div className="mt-3 divide-y divide-slate-100">
+                <div className="mt-2.5 divide-y divide-slate-100">
                   {rawByModel.map((item) => {
-                    const share = rawTotalTokens > 0 ? Math.max(2, Math.round((item.totalTokens / rawTotalTokens) * 100)) : 0;
+                    const share =
+                      rawTotalTokens > 0
+                        ? Math.max(2, Math.round((item.totalTokens / rawTotalTokens) * 100))
+                        : 0;
                     return (
                       <div key={`${item.provider}::${item.model}`} className="py-2.5 first:pt-1 last:pb-1">
                         <div className="flex items-center justify-between gap-3">
@@ -1385,11 +1306,11 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
                           </div>
                         </div>
 
-                        <div className="mt-1.5 flex items-center justify-between gap-3 text-[10.5px] text-slate-400 tabular-nums">
+                        <div className="mt-1 flex items-center justify-between gap-3 text-[10.5px] text-slate-400 tabular-nums">
                           <span>
                             {isZh
-                              ? `${item.turns} 轮 · 输入 ${formatCompactTokens(item.freshInputTokens)} · 缓存 ${formatCompactTokens(item.cacheReadTokens)} · 输出 ${formatCompactTokens(item.outputTokens)}`
-                              : `${item.turns}t · In ${formatCompactTokens(item.freshInputTokens)} · Cache ${formatCompactTokens(item.cacheReadTokens)} · Out ${formatCompactTokens(item.outputTokens)}`}
+                              ? `${item.turns} 轮 · 新发 ${formatCompactTokens(item.freshInputTokens)} · 缓存 ${formatCompactTokens(item.cacheReadTokens)} · 回复 ${formatCompactTokens(item.outputTokens)}`
+                              : `${item.turns}t · New ${formatCompactTokens(item.freshInputTokens)} · Cache ${formatCompactTokens(item.cacheReadTokens)} · Out ${formatCompactTokens(item.outputTokens)}`}
                           </span>
                         </div>
 
@@ -1404,156 +1325,121 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
                   })}
                 </div>
               )}
-            </section>
+            </div>
+          </section>
 
-            {/* 4. Daily Raw Token Trend */}
-            <section className="rounded-2xl border border-slate-200/80 bg-white px-5 py-4 max-md:px-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[12.5px] font-semibold text-slate-900">
-                  {isZh ? "每日原始用量" : "Daily Raw Token Volume"}
+          {/* 5. AUTO-ROLLOVER SETTINGS (Plain Language) */}
+          <section className="rounded-2xl border border-slate-200/80 bg-slate-50/50 px-5 py-4 max-md:px-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-[12.5px] font-semibold text-slate-900">
+                <span>{isZh ? "自动切段档位" : "Auto-Rollover Limit"}</span>
+                <span className="text-[11px] font-normal text-slate-400 tabular-nums">
+                  {isZh
+                    ? `满 ${formatPresetLabel(effectiveLimit)} 柔和切段 · 满 ${formatPresetLabel(Math.ceil(effectiveLimit * 1.5))} 强制切段`
+                    : `Soft ${formatPresetLabel(effectiveLimit)} · Hard ${formatPresetLabel(Math.ceil(effectiveLimit * 1.5))}`}
                 </span>
-
-                {rawActiveDay && (
-                  <div className="inline-flex items-center gap-2 rounded-full bg-slate-50 px-2.5 py-0.5 text-[11px] text-slate-600 tabular-nums">
-                    <span className="font-medium text-slate-800">{formatShortDate(rawActiveDay.date)}</span>
-                    <span className="font-medium text-sky-600">
-                      {formatCompactTokens(
-                        rawActiveDay.rawTotalTokens ??
-                          rawActiveDay.freshInputTokens + rawActiveDay.cacheReadTokens + rawActiveDay.outputTokens,
-                      )}
-                    </span>
-                    <span className="text-slate-400">
-                      ≈ {formatMoney(rawActiveDay.rawApiEquivalentUsd ?? 0, "USD")}
-                    </span>
-                  </div>
-                )}
               </div>
 
-              {dailySeries.length === 0 || rawChartGeom.maxVal === 0 ? (
-                <div className="mt-3 flex h-32 items-center justify-center rounded-xl bg-slate-50/60 text-xs text-slate-400">
-                  {isZh ? "开始对话后自动记录每日原始用量" : "Daily raw usage will appear after your first turns"}
-                </div>
-              ) : (
-                <div className="mt-3">
-                  <svg
-                    viewBox={`0 0 ${rawChartGeom.W} ${rawChartGeom.H}`}
-                    className="h-[136px] w-full overflow-visible select-none"
-                    onMouseLeave={() => setRawHoveredIdx(null)}
+              <div className="flex items-center gap-2">
+                {savedFlash && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600">
+                    <Check className="h-3.5 w-3.5" />
+                    {isZh ? "已生效" : "Saved"}
+                  </span>
+                )}
+                {currentMode === "manual" && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={handleRestoreAuto}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 transition hover:text-slate-900 disabled:opacity-50"
                   >
-                    <defs>
-                      <linearGradient id={`raw-area-${uid}`} x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#0ea5e9" stopOpacity="0.25" />
-                        <stop offset="100%" stopColor="#0ea5e9" stopOpacity="0.02" />
-                      </linearGradient>
-                    </defs>
+                    <RotateCcw className="h-3 w-3" />
+                    {isZh ? "恢复自动" : "Auto"}
+                  </button>
+                )}
+              </div>
+            </div>
 
-                    {[0, 0.5, 1].map((ratio, idx) => {
-                      const y = rawChartGeom.padTop + (rawChartGeom.baseY - rawChartGeom.padTop) * ratio;
-                      return (
-                        <line
-                          key={idx}
-                          x1={rawChartGeom.padX}
-                          y1={y}
-                          x2={rawChartGeom.W - rawChartGeom.padX}
-                          y2={y}
-                          stroke="currentColor"
-                          strokeDasharray={ratio === 1 ? undefined : "3 4"}
-                          strokeWidth="1"
-                          className="text-slate-200/80"
-                        />
-                      );
-                    })}
-
-                    {rawChartGeom.area && (
-                      <path d={rawChartGeom.area} fill={`url(#raw-area-${uid})`} />
-                    )}
-                    {rawChartGeom.line && (
-                      <path
-                        d={rawChartGeom.line}
-                        fill="none"
-                        stroke="#0ea5e9"
-                        strokeWidth="2.3"
-                        strokeLinecap="round"
+            <div className="mt-3 grid grid-cols-5 gap-1.5">
+              {presets.map((limit) => {
+                const isSelected = effectiveLimit === limit;
+                const isRec = recommendedLimit === limit;
+                return (
+                  <button
+                    key={limit}
+                    type="button"
+                    disabled={saving}
+                    onClick={() => handleSelectLimit(limit)}
+                    className={`flex items-center justify-center gap-1 rounded-xl border py-2 text-xs font-medium transition disabled:opacity-60 ${
+                      isSelected
+                        ? "border-slate-900 bg-slate-900 text-white shadow-xs"
+                        : "border-slate-200/90 bg-white text-slate-700 hover:border-slate-300"
+                    }`}
+                  >
+                    <span className="tabular-nums">{formatPresetLabel(limit)}</span>
+                    {isRec && (
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          isSelected ? "bg-emerald-400" : "bg-emerald-500"
+                        }`}
+                        title={isZh ? "当前模型推荐" : "Recommended for active model"}
                       />
                     )}
+                  </button>
+                );
+              })}
+            </div>
 
-                    {rawActiveIdx !== null && rawChartGeom.pts[rawActiveIdx] && (
-                      <g>
-                        <line
-                          x1={rawChartGeom.pts[rawActiveIdx].x}
-                          y1={rawChartGeom.padTop}
-                          x2={rawChartGeom.pts[rawActiveIdx].x}
-                          y2={rawChartGeom.baseY}
-                          stroke="#0ea5e9"
-                          strokeWidth="1"
-                          strokeDasharray="2 3"
-                          className="opacity-50"
-                        />
-                        <circle
-                          cx={rawChartGeom.pts[rawActiveIdx].x}
-                          cy={rawChartGeom.pts[rawActiveIdx].y}
-                          r="4.5"
-                          fill="#ffffff"
-                          stroke="#0ea5e9"
-                          strokeWidth="2.5"
-                        />
-                      </g>
-                    )}
+            <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200/70 pt-3 text-[12px]">
+              <label className="flex cursor-pointer items-center gap-2.5 text-slate-700">
+                <span className="font-medium">{isZh ? "切段时自动带摘要" : "Auto Handoff Summary"}</span>
+                <button
+                  type="button"
+                  role="switch"
+                  disabled={saving}
+                  aria-checked={autoRolloverBaton}
+                  onClick={() =>
+                    void persistPatch({ autoRolloverBaton: !autoRolloverBaton })
+                  }
+                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition disabled:opacity-50 ${
+                    autoRolloverBaton ? "bg-emerald-600" : "bg-slate-300"
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition ${
+                      autoRolloverBaton ? "translate-x-4.5" : "translate-x-1"
+                    }`}
+                  />
+                </button>
+              </label>
 
-                    {dailySeries.map((pt, idx) => {
-                      const x = rawChartGeom.pts[idx].x;
-                      const colW =
-                        dailySeries.length > 1
-                          ? (rawChartGeom.W - rawChartGeom.padX * 2) / dailySeries.length
-                          : rawChartGeom.W;
-                      const showLabel =
-                        dailySeries.length <= 8 ||
-                        idx === 0 ||
-                        idx === dailySeries.length - 1 ||
-                        idx % 2 === 0;
-                      return (
-                        <g key={pt.date}>
-                          <rect
-                            x={x - colW / 2}
-                            y={0}
-                            width={colW}
-                            height={rawChartGeom.H}
-                            fill="transparent"
-                            className="cursor-pointer"
-                            onMouseEnter={() => setRawHoveredIdx(idx)}
-                            onClick={() => setRawHoveredIdx(idx)}
-                          />
-                          {showLabel && (
-                            <text
-                              x={x}
-                              y={rawChartGeom.H - 2}
-                              textAnchor="middle"
-                              fill="currentColor"
-                              className={`text-[10px] tabular-nums ${
-                                rawActiveIdx === idx
-                                  ? "text-slate-900 font-semibold"
-                                  : "text-slate-400"
-                              }`}
-                            >
-                              {formatShortDate(pt.date)}
-                            </text>
-                          )}
-                        </g>
-                      );
-                    })}
-                  </svg>
-                </div>
-              )}
-            </section>
+              <div className="flex items-center gap-2 text-slate-700">
+                <span className="font-medium">{isZh ? "顺带保留最近原话" : "Keep Recent Turns"}</span>
+                <select
+                  value={carryoverTurns}
+                  disabled={saving}
+                  onChange={(e) =>
+                    void persistPatch({ rolloverCarryoverTurns: Number(e.target.value) })
+                  }
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-700 outline-none focus:border-slate-400 disabled:opacity-50"
+                >
+                  <option value={0}>{isZh ? "不保留" : "0 turns"}</option>
+                  <option value={1}>{isZh ? "最近 1 轮" : "1 turn"}</option>
+                  <option value={2}>{isZh ? "最近 2 轮（推荐）" : "2 turns (Rec)"}</option>
+                  <option value={4}>{isZh ? "最近 4 轮" : "4 turns"}</option>
+                </select>
+              </div>
+            </div>
+          </section>
 
-            {/* Transparent Billing Footnote */}
-            <p className="pb-2 text-center text-[10.5px] text-slate-400">
-              {isZh
-                ? "* 按各模型子代及免费/本地模型对应的云端公开 API 美元参考价估算等价市值（含缓存折扣 + 输出单价 + >200K 悬崖）"
-                : "* Market-equivalent USD value estimated via per-model public cloud API rates (incl. cache discount, output rate & >200K cliff; free & local models valued at cloud equivalents)"}
-            </p>
-          </div>
-        )}
+          {/* Plain-Language Footnote */}
+          <p className="pb-2 text-center text-[10.5px] leading-relaxed text-slate-400">
+            {isZh
+              ? `* 就算你用的是免费额度、包月订阅或本地模型，这里也统一按主流云端 API 公开价折算，方便你直观对比「${activeBenchmark.clientZh} 原本要花多少」和「实际只花多少」。`
+              : `* Free tiers, subscriptions, and local models are all converted using public cloud API rates so you can directly compare what ${activeBenchmark.clientEn} would have cost vs what you actually spent.`}
+          </p>
+        </div>
       </div>
     </div>
   );

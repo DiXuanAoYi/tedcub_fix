@@ -313,12 +313,23 @@ export function IosSimulatorTab({
     );
   }
 
+  const isLocalHost =
+    typeof window !== "undefined" &&
+    (window.location.hostname === "127.0.0.1" || window.location.hostname === "localhost");
+  // Connect directly to the sidecar's ephemeral localhost port on the same machine so WebKit
+  // gives it a dedicated HTTP/1.1 connection pool (no contention with main-app SSE streams)
+  // and zero proxy hops. LAN clients fall back to the server proxy automatically.
+  const iframeSrc =
+    isLocalHost && status.port
+      ? `http://127.0.0.1:${status.port}/`
+      : "/api/plugins/ios-simulator/proxy/";
+
   return (
     <div className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[#fafbfc]">
       <iframe
-        key={frameSrcKey}
+        key={`${frameSrcKey}-${status.port ?? "proxy"}`}
         ref={iframeRef}
-        src="/api/plugins/ios-simulator/proxy/"
+        src={iframeSrc}
         title={isEn ? "iOS Simulator" : "iOS 模拟器"}
         onLoad={() => {
           const win = iframeRef.current?.contentWindow;

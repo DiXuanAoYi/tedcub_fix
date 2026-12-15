@@ -22,7 +22,16 @@ export interface IosSimulatorPersistedState {
   repoUrl: string;
   installedAt?: string | null;
   commitSha?: string | null;
+  lastSyncedAppVersion?: string | null;
   updatedAt?: string;
+}
+
+export interface IosSimulatorAutoSyncResult {
+  checked: boolean;
+  updated: boolean;
+  previousSha: string | null;
+  currentSha: string | null;
+  skippedReason?: string;
 }
 
 export interface IosSimulatorPluginStatus {
@@ -211,6 +220,9 @@ export class SidecarApp {
       try {
         const url = new URL(req.url || "/", "http://" + (req.headers.host || "127.0.0.1"));
         const method = (req.method || "GET").toUpperCase();
+        if (req.socket && typeof req.socket.setNoDelay === "function") {
+          req.socket.setNoDelay(true);
+        }
 
         if (method === "GET" && url.pathname === "/preload.js") {
           res.writeHead(200, {
@@ -253,7 +265,10 @@ export class SidecarApp {
           }
         }
 
-        const out = await handler(data, req);
+        const out = await handler(data, req, res);
+        if (res.headersSent || res.writableEnded) {
+          return;
+        }
         if (out instanceof Response) {
           const headers = {
             "Content-Type": out.contentType || "application/octet-stream",
@@ -318,6 +333,7 @@ export class IosSimulatorPluginManager {
   private state: IosSimulatorPersistedState;
   private child: ChildProcess | null = null;
   private port: number | null = null;
+  private lastHealthOkAt = 0;
   private startPromise: Promise<{ port: number; pid: number }> | null = null;
   private installPromise: Promise<IosSimulatorPluginStatus> | null = null;
   private installing = false;
@@ -353,6 +369,7 @@ export class IosSimulatorPluginManager {
       repoUrl: defaultRepoUrl,
       installedAt: null,
       commitSha: null,
+      lastSyncedAppVersion: null,
     };
     try {
       if (!fs.existsSync(this.statePath)) return defaults;
@@ -369,6 +386,8 @@ export class IosSimulatorPluginManager {
             : defaults.repoUrl,
         installedAt: typeof raw.installedAt === "string" ? raw.installedAt : null,
         commitSha: typeof raw.commitSha === "string" ? raw.commitSha : null,
+        lastSyncedAppVersion:
+          typeof raw.lastSyncedAppVersion === "string" ? raw.lastSyncedAppVersion : null,
         updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : undefined,
       };
     } catch {
@@ -632,6 +651,154 @@ export class IosSimulatorPluginManager {
     return this.installPromise;
   }
 
+  /**
+   * Silent background sync triggered once per Tedcub app version upgrade when the user
+   * already has the iOS Simulator plugin installed and enabled.
+   * Only rebuilds native helpers when `git pull --ff-only` actually advances HEAD.
+   * Offline / network errors are silently ignored so startup is never disrupted.
+   */
+  async syncOnAppUpgrade(currentAppVersion: string): Promise<IosSimulatorAutoSyncResult> {
+    const versionKey = currentAppVersion.trim();
+    if (process.platform !== "darwin") {
+      return {
+        checked: false,
+        updated: false,
+        previousSha: this.state.commitSha ?? null,
+        currentSha: this.state.commitSha ?? null,
+        skippedReason: "unsupported_platform",
+      };
+    }
+    if (!this.isInstalled() || !this.state.enabled) {
+      return {
+        checked: false,
+        updated: false,
+        previousSha: this.state.commitSha ?? null,
+        currentSha: this.state.commitSha ?? null,
+        skippedReason: "not_installed_or_disabled",
+      };
+    }
+    if (this.installing || this.installPromise) {
+      return {
+        checked: false,
+        updated: false,
+        previousSha: this.state.commitSha ?? null,
+        currentSha: this.state.commitSha ?? null,
+        skippedReason: "install_in_progress",
+      };
+    }
+    if (!fs.existsSync(path.join(this.repoDir, ".git"))) {
+      return {
+        checked: false,
+        updated: false,
+        previousSha: this.state.commitSha ?? null,
+        currentSha: this.state.commitSha ?? null,
+        skippedReason: "no_git_repo",
+      };
+    }
+    if (versionKey && this.state.lastSyncedAppVersion === versionKey) {
+      return {
+        checked: false,
+        updated: false,
+        previousSha: this.state.commitSha ?? null,
+        currentSha: this.state.commitSha ?? null,
+        skippedReason: "already_synced_for_version",
+      };
+    }
+
+    // Persist version marker up front so offline/failed pulls won't retry on every launch
+    if (versionKey) {
+      this.state = { ...this.state, lastSyncedAppVersion: versionKey };
+      this.saveState();
+    }
+
+    let beforeSha: string | null = null;
+    try {
+      const { stdout } = await execFileAsync(
+        "git",
+        ["-C", this.repoDir, "rev-parse", "HEAD"],
+        { timeout: 5000 },
+      );
+      beforeSha = stdout.trim() || null;
+    } catch {
+      return {
+        checked: true,
+        updated: false,
+        previousSha: null,
+        currentSha: null,
+        skippedReason: "rev_parse_failed",
+      };
+    }
+
+    try {
+      await execFileAsync("git", ["-C", this.repoDir, "pull", "--ff-only"], {
+        timeout: 15_000,
+      });
+    } catch {
+      return {
+        checked: true,
+        updated: false,
+        previousSha: beforeSha,
+        currentSha: beforeSha,
+        skippedReason: "pull_failed_or_offline",
+      };
+    }
+
+    let afterSha: string | null = beforeSha;
+    let shortSha: string | null = this.state.commitSha ?? null;
+    try {
+      const { stdout } = await execFileAsync(
+        "git",
+        ["-C", this.repoDir, "rev-parse", "HEAD"],
+        { timeout: 5000 },
+      );
+      afterSha = stdout.trim() || beforeSha;
+      const { stdout: shortOut } = await execFileAsync(
+        "git",
+        ["-C", this.repoDir, "rev-parse", "--short", "HEAD"],
+        { timeout: 5000 },
+      );
+      shortSha = shortOut.trim() || shortSha;
+    } catch {
+      // ignore
+    }
+
+    if (!afterSha || afterSha === beforeSha) {
+      return {
+        checked: true,
+        updated: false,
+        previousSha: beforeSha,
+        currentSha: afterSha,
+        skippedReason: "already_up_to_date",
+      };
+    }
+
+    // HEAD advanced -> rebuild helpers cleanly
+    if (this.isRunning()) {
+      await this.stopServer();
+    }
+    this.ensureSidecarSdkShim();
+    const buildScript = path.join(this.repoDir, "scripts", "build-helpers.sh");
+    if (fs.existsSync(buildScript)) {
+      await execFileAsync("bash", [buildScript], {
+        cwd: this.repoDir,
+        timeout: 120_000,
+      });
+    }
+    this.state = {
+      ...this.state,
+      commitSha: shortSha,
+      installedAt: new Date().toISOString(),
+    };
+    this.saveState();
+
+    return {
+      checked: true,
+      updated: true,
+      previousSha: beforeSha,
+      currentSha: afterSha,
+    };
+  }
+
   async setEnabled(enabled: boolean): Promise<IosSimulatorPluginStatus> {
     if (enabled && !this.isInstalled()) {
       throw new Error("请先从 GitHub 安装 iOS 模拟器插件后再开启。");
@@ -689,6 +856,10 @@ export class IosSimulatorPluginManager {
     }
   }
 
+  invalidateHealthCache(): void {
+    this.lastHealthOkAt = 0;
+  }
+
   async ensureRunning(): Promise<{ port: number; pid: number }> {
     if (process.platform !== "darwin") {
       throw new Error("iOS Simulator plugin requires macOS.");
@@ -705,12 +876,18 @@ export class IosSimulatorPluginManager {
     }
 
     if (this.port && this.child && this.child.exitCode === null && !this.child.killed) {
-      if (await this.isAliveHttp(this.port)) {
+      const now = Date.now();
+      const healthy = now - this.lastHealthOkAt < 10_000 || (await this.isAliveHttp(this.port));
+      if (healthy) {
+        if (now - this.lastHealthOkAt >= 10_000) {
+          this.lastHealthOkAt = now;
+        }
         if (!this.viewerVisible && !this.idleReaperTimer) {
           this.scheduleHiddenIdleReaper(30_000);
         }
         return { port: this.port, pid: this.child.pid || 0 };
       }
+      this.lastHealthOkAt = 0;
       await this.stopServer();
     }
 
@@ -796,6 +973,7 @@ export class IosSimulatorPluginManager {
       });
 
       this.port = boundPort;
+      this.lastHealthOkAt = Date.now();
       if (proc.pid) {
         recordManagedServicePid("ios-simulator", proc.pid, boundPort);
       }
@@ -804,6 +982,7 @@ export class IosSimulatorPluginManager {
         if (this.child === proc) {
           this.child = null;
           this.port = null;
+          this.lastHealthOkAt = 0;
           clearManagedServicePid("ios-simulator");
         }
       });
@@ -936,6 +1115,7 @@ export class IosSimulatorPluginManager {
     const pid = this.child?.pid || getManagedServicePid("ios-simulator");
     this.child = null;
     this.port = null;
+    this.lastHealthOkAt = 0;
     if (!pid) {
       clearManagedServicePid("ios-simulator");
       return;
@@ -1062,6 +1242,7 @@ export class IosSimulatorPluginManager {
     const pid = this.child?.pid || getManagedServicePid("ios-simulator");
     this.child = null;
     this.port = null;
+    this.lastHealthOkAt = 0;
     if (pid && isProcessAlive(pid)) {
       if (process.platform !== "win32") {
         try {

@@ -1113,6 +1113,17 @@ html[data-theme="dark"] .text-emerald-700,
 html[data-theme="dark"] .text-emerald-600 {
   color: #6ee7b7;
 }
+html[data-theme="dark"] .tedcub-scroll-btn-unread {
+  background-color: #10b981;
+  border-color: #34d399;
+  color: #ffffff;
+  box-shadow: 0 4px 16px rgba(16, 185, 129, 0.36);
+}
+html[data-theme="dark"] .tedcub-scroll-btn-unread:hover {
+  background-color: #059669;
+  border-color: #34d399;
+  color: #ffffff;
+}
 
 html[data-theme="dark"] .bg-sky-50,
 html[data-theme="dark"] .bg-sky-50\/90,

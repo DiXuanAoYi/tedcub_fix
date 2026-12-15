@@ -84,9 +84,10 @@ export function executeTedcubScheduleTool(
       if (!wake.ok) return deny("该定时任务不属于本房间，无权操作。");
     }
   }
+  const isCrossRoom = Boolean(targetRoomId && actorRoomId && targetRoomId !== actorRoomId);
   const targetPersonaId =
     (typeof params.personaId === "string" && params.personaId.trim()) ||
-    (defaultPersonaId && defaultPersonaId.trim()) ||
+    (!isCrossRoom && defaultPersonaId && defaultPersonaId.trim()) ||
     undefined;
 
   if (action === "list") {

@@ -840,6 +840,8 @@ export interface BrowserControlStatus {
   pairedClients: number;
   ready: boolean;
   reason?: string;
+  extensionReloadNeeded?: boolean;
+  extensionAutoSyncedFrom?: string | null;
 }
 
 export interface CoreCapabilitiesStatusSnapshot {

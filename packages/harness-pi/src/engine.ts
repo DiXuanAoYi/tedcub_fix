@@ -572,12 +572,19 @@ export class ChatSopEngine {
     };
     const sopHubDir = kernel.getConfig().sopHubDir;
     const builtinSkillsDir = resolveBuiltinSkillsDir();
+    const agyRuntimeRoot = path.join(os.homedir(), ".tedcub", "agy-gemini", "antigravity-cli");
+    const runtimeReadOnlyDirs = [
+      ...(builtinSkillsDir ? [builtinSkillsDir] : []),
+      path.join(agyRuntimeRoot, "brain"),
+      path.join(agyRuntimeRoot, "skills"),
+      path.join(agyRuntimeRoot, "mcp"),
+    ];
     this.authManager =
       deps?.authManager ||
       new HarnessAuthManager({
         dataDir: kernel.getConfig().dataDir,
         defaultAllowedDirectories: sopHubDir ? [sopHubDir] : [],
-        readOnlyAllowedDirectories: builtinSkillsDir ? [builtinSkillsDir] : [],
+        readOnlyAllowedDirectories: runtimeReadOnlyDirs,
         resolveRoomAuth: (roomId) => {
           const resolved = resolveEffectiveRoomAuth(
             this.kernel,
