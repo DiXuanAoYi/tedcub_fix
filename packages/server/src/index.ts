@@ -248,7 +248,8 @@ interface ParsedModelConnectionFields {
   apiVersion?: string;
   clientCompatibility?: ClientCompatibilityProfile;
   headers?: Record<string, string>;
-  reasoningLevel?: ReasoningLevel;
+  /** `null` is an explicit command to clear the saved reasoning level. */
+  reasoningLevel?: ReasoningLevel | null;
   modelMetadata?: Record<string, ModelMetadataEntry>;
 }
 
@@ -289,7 +290,10 @@ function parseModelConnectionFields(
   if (body.headers !== undefined) {
     fields.headers = body.headers as Record<string, string>;
   }
-  if (body.reasoningLevel !== undefined) {
+  if (body.reasoningLevel === null) {
+    // Explicit clear command: removes any persisted reasoning level.
+    fields.reasoningLevel = null;
+  } else if (body.reasoningLevel !== undefined) {
     if (!isReasoningLevel(body.reasoningLevel)) {
       return { fields, error: "不支持的 reasoningLevel" };
     }
@@ -3924,6 +3928,10 @@ app.patch("/api/config/llm/modules/:id", async (c) => {
     fallbackModule: fbCfg.fallbackModule,
     lastWorking: fbCfg.lastWorking,
   });
+  // Model/module mutations can change the active model (e.g. enabling the custom slot while in
+  // demo mode) — return the freshly resolved token rule so the client never keeps a stale
+  // auto-matched soft limit until the next /api/health poll.
+  const tokenOptimization = getActiveTokenOptimizationState({ syncIfAuto: result.applied });
   return c.json({
     ok: result.applied,
     applied: result.applied,
@@ -3936,6 +3944,8 @@ app.patch("/api/config/llm/modules/:id", async (c) => {
     modules: engine.getModulesPublicState(),
     providers: engine.listProviderPlugins(),
     detectedClis: detectInstalledExternalClis(),
+    kernelConfig: kernel.getContextConfig(),
+    tokenOptimization,
   });
 });
 
@@ -4138,12 +4148,15 @@ app.post("/api/ollama/pull", async (c) => {
         fallbackModule: fbCfg.fallbackModule,
       });
 
+      const doneTokenOptimization = getActiveTokenOptimizationState({ syncIfAuto: true });
       enqueueEvent("done", {
         type: "done",
         model: result.model,
         llm: result.llm,
         modules: result.modules,
         providers: engine.listProviderPlugins(),
+        kernelConfig: kernel.getContextConfig(),
+        tokenOptimization: doneTokenOptimization,
       });
     } catch (err) {
       if (!abortController.signal.aborted) {

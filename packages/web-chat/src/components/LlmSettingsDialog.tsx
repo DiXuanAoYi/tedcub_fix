@@ -30,12 +30,14 @@ import {
   shouldSeedLlmSettingsForm,
 } from "./llmSettingsFormSync";
 import {
+  applyCustomFormPatch,
   buildContextSavePayload,
   buildCustomApiSavePayload,
   buildModelDiscoveryPayload,
   contextTokenStateFromHealth,
   createInitialLlmSettingsFormState,
   createLlmSettingsFormState,
+  discoveryConnectionSignature,
   extractSavedCustomApiState,
   parseModelIds,
   rebaseCustomApiFormAfterSave,
@@ -242,6 +244,35 @@ function useOperationSet() {
   return { active, begin, end, has, busy, any };
 }
 
+/**
+ * Serializes module-mutating operations from this dialog (PATCH module / default switch / fallback
+ * pin / channel evaluate) so their full `modules` snapshots can never race each other. Individual
+ * single-module PATCH responses are additionally merged only for the affected module ids.
+ */
+const MODULE_MUTATION_LOCK = "modules:mutate";
+
+interface ModuleMutationResponse {
+  llm: HealthInfo["llm"];
+  modules?: ProviderModulePublicState[];
+  providers?: HealthInfo["providers"];
+  tokenOptimization?: HealthInfo["tokenOptimization"];
+  kernelConfig?: HealthInfo["kernelConfig"];
+}
+
+/** Builds the health patch consumed by the host from a module-mutation response. */
+function buildModuleHealthPatch(
+  res: ModuleMutationResponse,
+  moduleIds: string[],
+): LlmHealthMutationPatch {
+  return {
+    llm: res.llm,
+    ...(res.modules ? { modules: res.modules, moduleIds } : {}),
+    ...(res.providers ? { providers: res.providers } : {}),
+    ...(res.tokenOptimization ? { tokenOptimization: res.tokenOptimization } : {}),
+    ...(res.kernelConfig ? { kernelConfig: res.kernelConfig } : {}),
+  };
+}
+
 export function LlmSettingsDialog({
   open,
   onOpenChange,
@@ -289,10 +320,15 @@ export function LlmSettingsDialog({
   } | null>(null);
   const [ollamaCustomModel, setOllamaCustomModel] = useState("");
   const ollamaPullAbortRef = useRef<AbortController | null>(null);
+  // Model discovery request generation + abort handle: late responses are always ignored.
+  const discoverySeqRef = useRef(0);
+  const discoveryAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     return () => {
       ollamaPullAbortRef.current?.abort();
+      discoverySeqRef.current += 1;
+      discoveryAbortRef.current?.abort();
     };
   }, []);
 
@@ -320,10 +356,12 @@ export function LlmSettingsDialog({
   const seededForOpenRef = useRef(false);
   const savingContext = ops.has("context:save");
   const evaluatingChannels = ops.has("channels:evaluate");
+  const modulesLocked = ops.has(MODULE_MUTATION_LOCK);
 
   const handleEvaluateChannels = async () => {
     const key = "channels:evaluate";
-    if (ops.busy(key)) return;
+    if (ops.busy(key) || ops.busy(MODULE_MUTATION_LOCK)) return;
+    ops.begin(MODULE_MUTATION_LOCK);
     ops.begin(key);
     try {
       const res = await api.evaluateLlmChannels();
@@ -338,6 +376,7 @@ export function LlmSettingsDialog({
       });
     } finally {
       ops.end(key);
+      ops.end(MODULE_MUTATION_LOCK);
     }
   };
 
@@ -357,6 +396,17 @@ export function LlmSettingsDialog({
     return map;
   }, [health?.providers]);
 
+  /** Drops any in-flight discovery and its candidates (connection edited, saved or re-seeded). */
+  const invalidateDiscovery = useCallback(() => {
+    discoverySeqRef.current += 1;
+    discoveryAbortRef.current?.abort();
+    discoveryAbortRef.current = null;
+    // Releasing the busy key here lets a new discovery start immediately; the aborted old
+    // request's finally block sees a stale generation and does not touch the new request's key.
+    ops.end("discover:custom");
+    setDiscovery({ status: "idle", models: [] });
+  }, [ops.end]);
+
   useEffect(() => {
     const decision = shouldSeedLlmSettingsForm(open, Boolean(health), seededForOpenRef.current);
     seededForOpenRef.current = decision.nextSeeded;
@@ -364,7 +414,7 @@ export function LlmSettingsDialog({
     const snap = extractLlmSettingsFormSnapshot(health);
     setCustomForm(createLlmSettingsFormState(snap));
     setCustomErrors({});
-    setDiscovery({ status: "idle", models: [] });
+    invalidateDiscovery();
     setSoftTokenLimit(snap.softTokenLimit);
     setAutoRolloverBaton(snap.autoRolloverBaton);
     setCarryoverTurns(snap.carryoverTurns);
@@ -373,7 +423,7 @@ export function LlmSettingsDialog({
     setDirPickNotice(null);
     setContextError(null);
     setContextEffectiveLimit(null);
-  }, [open, health]);
+  }, [open, health, invalidateDiscovery]);
 
   /** Saved (persisted) baseline for the standalone API slot; drives key/header/default checks. */
   const savedCustom = useMemo(
@@ -397,7 +447,8 @@ export function LlmSettingsDialog({
 
   const handleCustomFormChange = useCallback(
     (patch: Partial<LlmSettingsFormState>) => {
-      setCustomForm((prev) => ({ ...prev, ...patch }));
+      const result = applyCustomFormPatch(customForm, patch);
+      setCustomForm(result.state);
       const toClear: Array<keyof LlmFormFieldErrors> = [];
       // The key requirement depends on base URL origin + protocol, so editing those clears it too.
       if ("baseUrl" in patch) toClear.push("baseUrl", "apiKey");
@@ -409,14 +460,32 @@ export function LlmSettingsDialog({
       if ("defaultModel" in patch) toClear.push("defaultModel");
       if ("headersText" in patch || "headersCleared" in patch) toClear.push("headers");
       if ("modelMetadataDrafts" in patch) toClear.push("metadata");
+      // Side effects of the reducer: origin/protocol change dropped header text; removed models pruned drafts.
+      if (result.clearedHeaders) toClear.push("headers");
+      if (result.prunedMetadataModels.length > 0) toClear.push("metadata");
       if (toClear.length > 0) clearCustomFieldErrors(toClear);
+      // Any change to the discovery-relevant draft invalidates in-flight/last candidates.
+      if (result.discoveryConnectionChanged) invalidateDiscovery();
     },
-    [clearCustomFieldErrors],
+    [customForm, clearCustomFieldErrors, invalidateDiscovery],
   );
 
   const handleMetadataDraftChange = useCallback(
     (modelId: string, patch: Partial<ModelMetadataDraft>) => {
       setCustomForm((prev) => withMetadataDraft(prev, modelId, patch));
+      clearCustomFieldErrors(["metadata"]);
+    },
+    [clearCustomFieldErrors],
+  );
+
+  const handleClearMetadataDraft = useCallback(
+    (modelId: string) => {
+      setCustomForm((prev) => {
+        if (!(modelId in prev.modelMetadataDrafts)) return prev;
+        const nextDrafts = { ...prev.modelMetadataDrafts };
+        delete nextDrafts[modelId];
+        return { ...prev, modelMetadataDrafts: nextDrafts };
+      });
       clearCustomFieldErrors(["metadata"]);
     },
     [clearCustomFieldErrors],
@@ -477,12 +546,14 @@ export function LlmSettingsDialog({
       }
     }
     const key = `module:${id}`;
-    if (ops.busy(key)) return;
+    if (ops.busy(key) || ops.busy(MODULE_MUTATION_LOCK)) return;
+    ops.begin(MODULE_MUTATION_LOCK);
     ops.begin(key);
     try {
       const res = await api.updateProviderModule(id, { enabled: nextEnabled });
       // Consume the mutation response directly; no full refreshAll (rooms/traces etc.).
-      await onRefreshHealth?.({ llm: res.llm, modules: res.modules, providers: res.providers });
+      const affectedIds = [id, ...(res.autoActivatedFallback ? [res.autoActivatedFallback] : [])];
+      await onRefreshHealth?.(buildModuleHealthPatch(res, affectedIds));
       if (!res.applied && res.warning) {
         const latestMod = res.modules?.find((m) => m.id === id) || modulesById.get(id);
         if (!latestMod?.available || id === "openai-compatible") {
@@ -508,6 +579,7 @@ export function LlmSettingsDialog({
       setModuleNotice({ id, kind: "warn", text: (err as Error).message });
     } finally {
       ops.end(key);
+      ops.end(MODULE_MUTATION_LOCK);
     }
   };
 
@@ -515,12 +587,13 @@ export function LlmSettingsDialog({
     const trimmed = nextModel.trim();
     if (!trimmed) return;
     const key = `module:${id}`;
-    if (ops.busy(key)) return;
+    if (ops.busy(key) || ops.busy(MODULE_MUTATION_LOCK)) return;
+    ops.begin(MODULE_MUTATION_LOCK);
     ops.begin(key);
     setModuleNotice(null);
     try {
       const res = await api.updateProviderModule(id, { defaultModel: trimmed });
-      await onRefreshHealth?.({ llm: res.llm, modules: res.modules, providers: res.providers });
+      await onRefreshHealth?.(buildModuleHealthPatch(res, [id]));
       if (!res.applied && res.warning) {
         setModuleNotice({ id, kind: "warn", text: res.warning });
       }
@@ -528,12 +601,14 @@ export function LlmSettingsDialog({
       setModuleNotice({ id, kind: "warn", text: (err as Error).message });
     } finally {
       ops.end(key);
+      ops.end(MODULE_MUTATION_LOCK);
     }
   };
 
   const handleSetAsDefaultModule = async (id: LlmProviderMode, defaultModel?: string) => {
     const key = `module:${id}`;
-    if (ops.busy(key)) return;
+    if (ops.busy(key) || ops.busy(MODULE_MUTATION_LOCK)) return;
+    ops.begin(MODULE_MUTATION_LOCK);
     ops.begin(key);
     setModuleNotice(null);
     try {
@@ -541,7 +616,7 @@ export function LlmSettingsDialog({
         mode: id,
         model: defaultModel,
       });
-      await onRefreshHealth?.({ llm: res.llm, modules: res.modules, providers: res.providers });
+      await onRefreshHealth?.(buildModuleHealthPatch(res, [id]));
       if (res.warning) {
         setModuleNotice({ id, kind: "warn", text: res.warning });
       } else {
@@ -555,18 +630,24 @@ export function LlmSettingsDialog({
       setModuleNotice({ id, kind: "warn", text: (err as Error).message });
     } finally {
       ops.end(key);
+      ops.end(MODULE_MUTATION_LOCK);
     }
   };
 
   const handleSetFallbackModule = async (id: LlmProviderMode | null) => {
     const busyTarget = id || (health?.llm.fallback?.configuredModuleId as LlmProviderMode) || "ninerouter";
     const key = `module:${busyTarget}`;
-    if (ops.busy(key)) return;
+    if (ops.busy(key) || ops.busy(MODULE_MUTATION_LOCK)) return;
+    const previousFallbackId = health?.llm.fallback?.configuredModuleId ?? null;
+    ops.begin(MODULE_MUTATION_LOCK);
     ops.begin(key);
     setModuleNotice(null);
     try {
       const res = await api.setFallbackModule(id);
-      await onRefreshHealth?.({ llm: res.llm, modules: res.modules, providers: res.providers });
+      const affectedIds = [previousFallbackId, res.fallback?.configuredModuleId].filter(
+        (value): value is LlmProviderMode => Boolean(value),
+      );
+      await onRefreshHealth?.(buildModuleHealthPatch(res, affectedIds));
       if (!res.applied && res.warning) {
         if (id) setExpandedModuleId(id);
         setModuleNotice({ id: busyTarget, kind: "warn", text: res.warning });
@@ -583,6 +664,7 @@ export function LlmSettingsDialog({
       setModuleNotice({ id: busyTarget, kind: "warn", text: (err as Error).message });
     } finally {
       ops.end(key);
+      ops.end(MODULE_MUTATION_LOCK);
     }
   };
 
@@ -644,7 +726,7 @@ export function LlmSettingsDialog({
           },
           onDone: (ev) => {
             completedModel = ev.model;
-            completedHealth = { llm: ev.llm, modules: ev.modules };
+            completedHealth = buildModuleHealthPatch(ev, ["ollama"]);
           },
           onError: (msg) => {
             setOllamaPullState((prev) => ({
@@ -690,6 +772,16 @@ export function LlmSettingsDialog({
 
   const handleSaveCustomApiModule = async (enableAfterSave: boolean) => {
     if (!savedCustom) return;
+    // Discovered context windows (only if they belong to the current draft) help validate
+    // maxTokens when no explicit context-window override is entered.
+    const knownContextWindows: Record<string, number> = {};
+    if (discovery.signature === discoveryConnectionSignature(customForm)) {
+      for (const candidate of discovery.models) {
+        if (typeof candidate.contextWindow === "number" && candidate.contextWindow > 0) {
+          knownContextWindows[candidate.id] = candidate.contextWindow;
+        }
+      }
+    }
     // Validate first: any field error blocks the PATCH entirely.
     const built = buildCustomApiSavePayload(customForm, {
       enableAfterSave,
@@ -697,6 +789,7 @@ export function LlmSettingsDialog({
       savedBaseUrl: savedCustom.baseUrl,
       savedApiProtocol: savedCustom.apiProtocol,
       savedDefaultModel: savedCustom.defaultModel,
+      knownContextWindows,
     });
     if (!built.payload) {
       setCustomErrors(built.errors);
@@ -704,20 +797,22 @@ export function LlmSettingsDialog({
       return;
     }
     const key = "module:openai-compatible";
-    if (ops.busy(key)) return;
+    if (ops.busy(key) || ops.busy(MODULE_MUTATION_LOCK)) return;
+    ops.begin(MODULE_MUTATION_LOCK);
     ops.begin(key);
     setCustomErrors({});
     setModuleNotice(null);
     const payload = built.payload;
     try {
       const res = await api.updateProviderModule("openai-compatible", payload);
-      await onRefreshHealth?.({ llm: res.llm, modules: res.modules, providers: res.providers });
+      await onRefreshHealth?.(buildModuleHealthPatch(res, ["openai-compatible"]));
       const keyWasCleared = Boolean(payload.clearApiKey) && !res.module?.hasApiKey;
       if (!res.applied && res.warning) {
         if (keyWasCleared) {
           // Clearing the only key of a remote endpoint disables the slot by design; reflect the
           // persisted (keyless, disabled) state instead of leaving a stale "pending clear" draft.
           setCustomForm((prev) => rebaseCustomApiFormAfterSave(prev, res.module));
+          invalidateDiscovery();
           setModuleNotice({
             id: "openai-compatible",
             kind: "ok",
@@ -730,6 +825,8 @@ export function LlmSettingsDialog({
         }
       } else {
         setCustomForm((prev) => rebaseCustomApiFormAfterSave(prev, res.module));
+        // Candidates were discovered for the pre-save draft: never let them be added after save.
+        invalidateDiscovery();
         setModuleNotice({
           id: "openai-compatible",
           kind: "ok",
@@ -744,6 +841,7 @@ export function LlmSettingsDialog({
       setModuleNotice({ id: "openai-compatible", kind: "warn", text: (err as Error).message });
     } finally {
       ops.end(key);
+      ops.end(MODULE_MUTATION_LOCK);
     }
   };
 
@@ -753,6 +851,7 @@ export function LlmSettingsDialog({
       hasSavedApiKey: savedCustom.apiKeySaved,
       savedBaseUrl: savedCustom.baseUrl,
       savedApiProtocol: savedCustom.apiProtocol,
+      savedApiVersion: savedCustom.apiVersion,
       hasSavedHeaders: savedCustom.headerNames.length > 0,
     });
     if (!built.payload) {
@@ -763,6 +862,14 @@ export function LlmSettingsDialog({
     const key = "discover:custom";
     if (ops.busy(key)) return;
     ops.begin(key);
+    const signature = discoveryConnectionSignature(customForm);
+    // Generation token + AbortController: only the latest request for the current connection
+    // may ever apply its result; late responses are ignored even if they still resolve.
+    discoveryAbortRef.current?.abort();
+    const controller = new AbortController();
+    discoveryAbortRef.current = controller;
+    const requestSeq = discoverySeqRef.current + 1;
+    discoverySeqRef.current = requestSeq;
     setCustomErrors((prev) => {
       const next = { ...prev };
       delete next.baseUrl;
@@ -771,49 +878,62 @@ export function LlmSettingsDialog({
       delete next.headers;
       return next;
     });
-    // Retain the previous candidate list while loading / after errors.
+    // Retain the previous candidate list while loading / after errors (same connection only).
     setDiscovery((prev) => ({
       status: "loading",
-      models: prev.models,
+      models: prev.signature === signature ? prev.models : [],
+      signature,
       warnings: undefined,
       error: undefined,
     }));
     try {
-      const res = await api.discoverLlmModels(built.payload);
+      const res = await api.discoverLlmModels(built.payload, controller.signal);
+      if (requestSeq !== discoverySeqRef.current) return;
       if (res.ok) {
         const models = Array.isArray(res.models) ? res.models : [];
         setDiscovery({
           status: models.length > 0 ? "success" : "empty",
           models,
+          signature,
           warnings: res.warnings,
           endpoint: res.endpoint,
         });
       } else {
         setDiscovery((prev) => ({
           status: "error",
-          models: prev.models,
+          models: prev.signature === signature ? prev.models : [],
+          signature,
           error: res.error || (isZh ? "获取模型失败" : "Failed to fetch models"),
           warnings: res.warnings,
           endpoint: res.endpoint,
         }));
       }
     } catch (err) {
+      if (requestSeq !== discoverySeqRef.current || controller.signal.aborted) return;
       setDiscovery((prev) => ({
         status: "error",
-        models: prev.models,
+        models: prev.signature === signature ? prev.models : [],
+        signature,
         error: (err as Error)?.message || (isZh ? "获取模型失败" : "Failed to fetch models"),
       }));
     } finally {
-      ops.end(key);
+      // Only the still-current request may release the busy key; invalidation already released it.
+      if (requestSeq === discoverySeqRef.current) ops.end(key);
     }
   };
 
   const handleAddDiscoveredModel = (modelId: string) => {
+    // Never add candidates discovered for a different protocol/URL/credential draft.
+    if (discovery.signature !== discoveryConnectionSignature(customForm)) return;
+    if (!discovery.models.some((model) => model.id === modelId)) return;
     setCustomForm((prev) => {
       const existing = parseModelIds(prev.modelsText);
       if (existing.includes(modelId)) return prev;
       // Only appends to the candidate list; defaultModel is never changed implicitly.
-      return { ...prev, modelsText: [...existing, modelId].join(", ") };
+      const next = applyCustomFormPatch(prev, {
+        modelsText: [...existing, modelId].join(", "),
+      });
+      return next.state;
     });
     setCustomErrors((prev) => {
       if (prev.models === undefined && prev.defaultModel === undefined) return prev;
@@ -888,7 +1008,9 @@ export function LlmSettingsDialog({
     const isFallback = Boolean(mod?.isFallback || health?.llm.fallback?.configuredModuleId === id);
     const channelStatus = health?.llm.channelHealth?.[id];
     const isExpanded = expandedModuleId === id;
-    const isBusy = ops.has(`module:${id}`);
+    const isModuleBusy = ops.has(`module:${id}`);
+    // Global module-mutation lock: all module actions are disabled while one runs (serialized).
+    const isBusy = isModuleBusy || modulesLocked;
     const isRechecking = ops.has(`module:${id}:recheck`);
     const title = isZh
       ? meta?.nameZh || meta?.shortNameZh || id
@@ -1004,7 +1126,7 @@ export function LlmSettingsDialog({
           </button>
 
           <div className="flex shrink-0 items-center gap-2">
-            {isBusy && <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-400" />}
+            {isModuleBusy && <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-400" />}
             {canShowSwitch ? (
               <button
                 type="button"
@@ -1095,6 +1217,7 @@ export function LlmSettingsDialog({
                 isDiscovering={ops.has("discover:custom")}
                 onChange={handleCustomFormChange}
                 onMetadataChange={handleMetadataDraftChange}
+                onClearMetadataDraft={handleClearMetadataDraft}
                 onSave={() => void handleSaveCustomApiModule(true)}
                 onToggleFallback={() => void handleSetFallbackModule(isFallback ? null : id)}
                 onDiscover={() => void handleDiscoverCustomModels()}

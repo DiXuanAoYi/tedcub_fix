@@ -194,14 +194,23 @@ export interface CustomApiValidationContext {
   savedBaseUrl: string;
   savedApiProtocol: ApiProtocol;
   savedDefaultModel: string;
+  /** Optional known context windows (e.g. discovered candidates) used when maxTokens has no context override. */
+  knownContextWindows?: Record<string, number>;
+  defaultContextWindow?: number;
 }
 
 export interface ModelDiscoveryContext {
   hasSavedApiKey: boolean;
   savedBaseUrl: string;
   savedApiProtocol: ApiProtocol;
+  savedApiVersion?: string;
   hasSavedHeaders: boolean;
 }
+
+/** Backend default context window (model-gateway `DEFAULT_CONTEXT_WINDOW`). */
+export const DEFAULT_CONTEXT_WINDOW = 128_000;
+/** Backend default max output tokens (model-gateway `DEFAULT_MAX_TOKENS`). */
+export const DEFAULT_MAX_TOKENS = 8_192;
 
 export interface CustomApiValidationResult {
   payload: CustomApiSavePayload | null;
@@ -217,6 +226,8 @@ export interface ModelDiscoveryUiState {
   status: "idle" | "loading" | "success" | "empty" | "error";
   /** Candidates from the last successful discovery; retained across later errors. */
   models: DiscoveredLlmModel[];
+  /** `discoveryConnectionSignature(state)` of the draft the candidates were discovered for. */
+  signature?: string;
   error?: string;
   warnings?: string[];
   endpoint?: string;
@@ -454,6 +465,129 @@ export function withMetadataDraft(
   };
 }
 
+/** Identity of the inputs that determine a model-discovery request's endpoint/credentials. */
+export function discoveryConnectionSignature(state: LlmSettingsFormState): string {
+  return JSON.stringify({
+    apiProtocol: state.apiProtocol,
+    baseUrl: state.baseUrl.trim(),
+    apiVersion: state.apiVersion.trim(),
+    clientCompatibility: state.clientCompatibility,
+    apiKey: state.apiKey,
+    headersText: state.headersText,
+    headersCleared: state.headersCleared,
+  });
+}
+
+export interface CustomFormPatchResult {
+  state: LlmSettingsFormState;
+  /** True when an origin/protocol change dropped typed header text / a pending clear. */
+  clearedHeaders: boolean;
+  /** Model ids whose metadata drafts were pruned because they are no longer configured. */
+  prunedMetadataModels: string[];
+  /** True when anything affecting model discovery changed (callers must invalidate results). */
+  discoveryConnectionChanged: boolean;
+}
+
+/**
+ * Applies a field patch to the custom API draft with the safety side effects:
+ * - changing the endpoint origin or wire protocol clears typed custom-header text (and a pending
+ *   header-clear), so header secrets never linger or get silently carried to a new endpoint;
+ * - removing a model from the id list prunes its capability draft so stale validation errors can
+ *   never silently block a save.
+ */
+export function applyCustomFormPatch(
+  state: LlmSettingsFormState,
+  patch: Partial<LlmSettingsFormState>,
+): CustomFormPatchResult {
+  const next: LlmSettingsFormState = { ...state, ...patch };
+  let clearedHeaders = false;
+  const protocolChanged =
+    patch.apiProtocol !== undefined && patch.apiProtocol !== state.apiProtocol;
+  const originChanged =
+    patch.baseUrl !== undefined && originOfUrl(patch.baseUrl) !== originOfUrl(state.baseUrl);
+  if ((protocolChanged || originChanged) && (next.headersText !== "" || next.headersCleared)) {
+    next.headersText = "";
+    next.headersCleared = false;
+    clearedHeaders = true;
+  }
+  let prunedMetadataModels: string[] = [];
+  if ("modelsText" in patch || "defaultModel" in patch) {
+    const models = new Set(parseModelIds(next.modelsText));
+    const keep = next.defaultModel.trim();
+    const keptDrafts: Record<string, ModelMetadataDraft> = {};
+    for (const [id, draft] of Object.entries(next.modelMetadataDrafts)) {
+      if (models.has(id) || (keep && id === keep)) {
+        keptDrafts[id] = draft;
+      } else {
+        prunedMetadataModels.push(id);
+      }
+    }
+    if (prunedMetadataModels.length > 0) next.modelMetadataDrafts = keptDrafts;
+  }
+  return {
+    state: next,
+    clearedHeaders,
+    prunedMetadataModels,
+    discoveryConnectionChanged:
+      discoveryConnectionSignature(state) !== discoveryConnectionSignature(next),
+  };
+}
+
+/**
+ * Concurrent-safe module merge: replace only the module entries a mutation actually affected
+ * (using that response's snapshot for those ids) and keep every other module entry as-is, so a
+ * late response from an older request can never clobber a newer module state.
+ */
+export function mergeAffectedModules(
+  previous: ProviderModulePublicState[] | undefined,
+  incoming: ProviderModulePublicState[] | undefined,
+  affectedIds?: readonly string[],
+): ProviderModulePublicState[] | undefined {
+  if (!incoming) return previous;
+  if (!previous) return incoming;
+  if (!affectedIds) return incoming;
+  if (affectedIds.length === 0) return previous;
+  const affected = new Set(affectedIds);
+  const incomingById = new Map(incoming.map((m) => [m.id as string, m]));
+  let changed = false;
+  const merged = previous.map((entry) => {
+    if (!affected.has(entry.id)) return entry;
+    const nextEntry = incomingById.get(entry.id);
+    if (!nextEntry) return entry;
+    changed = true;
+    return nextEntry;
+  });
+  for (const entry of incoming) {
+    if (!affected.has(entry.id)) continue;
+    if (previous.some((p) => p.id === entry.id)) continue;
+    merged.push(entry);
+    changed = true;
+  }
+  return changed ? merged : previous;
+}
+
+/**
+ * Pure health reducer used by App for mutation responses. Applies `llm` / `providers` / fresh
+ * `tokenOptimization` + `kernelConfig`, and merges `modules` only for `moduleIds` when given
+ * (concurrent-safe; a late response cannot clobber another module's state).
+ */
+export function applyHealthMutationPatch(
+  health: HealthInfo,
+  patch: LlmHealthMutationPatch,
+): HealthInfo {
+  const next: HealthInfo = { ...health };
+  if (patch.llm) next.llm = patch.llm;
+  if (patch.providers) next.providers = patch.providers;
+  if (patch.tokenOptimization) next.tokenOptimization = patch.tokenOptimization;
+  if (patch.kernelConfig) next.kernelConfig = patch.kernelConfig;
+  if (patch.modules) {
+    next.modules = patch.moduleIds
+      ? mergeAffectedModules(health.modules, patch.modules, patch.moduleIds)
+      : patch.modules;
+  }
+  return next;
+}
+
 /**
  * Re-bases the editable form on a freshly saved module projection: the draft now mirrors the
  * persisted state (models include the default, normalized metadata, secret input cleared).
@@ -466,6 +600,8 @@ export function rebaseCustomApiFormAfterSave(
     ...state,
     apiKey: "",
     clearApiKey: false,
+    // Saved header values are write-only: never keep secret text in the draft after a save.
+    headersText: "",
     headersCleared: false,
   };
   if (!module) return base;
@@ -603,12 +739,24 @@ function parsePositiveIntText(
   return { value };
 }
 
-export function buildModelMetadataFromDrafts(drafts: Record<string, ModelMetadataDraft>): {
+export function buildModelMetadataFromDrafts(
+  drafts: Record<string, ModelMetadataDraft>,
+  options?: {
+    knownContextWindows?: Record<string, number>;
+    defaultContextWindow?: number;
+  },
+): {
   metadata: Record<string, ModelMetadataEntry>;
   errors: Record<string, ModelMetadataFieldErrors>;
 } {
   const metadata: Record<string, ModelMetadataEntry> = {};
   const errors: Record<string, ModelMetadataFieldErrors> = {};
+  const defaultContextWindow =
+    typeof options?.defaultContextWindow === "number" &&
+    Number.isFinite(options.defaultContextWindow) &&
+    options.defaultContextWindow > 0
+      ? options.defaultContextWindow
+      : DEFAULT_CONTEXT_WINDOW;
   for (const [rawId, draft] of Object.entries(drafts)) {
     const id = String(rawId).trim();
     if (!id || id === "__proto__" || id === "constructor" || id === "prototype") continue;
@@ -625,12 +773,19 @@ export function buildModelMetadataFromDrafts(drafts: Record<string, ModelMetadat
     } else if (maxTokens.error === "tooLarge") {
       fieldErrors.maxOutputTokens = { code: "metadata.maxTokens.tooLarge" };
     }
+    // Without an explicit context-window override the backend falls back to its 128k default
+    // (or a known context window), so maxTokens must still fit inside that budget.
+    const knownContext = options?.knownContextWindows?.[id];
+    const effectiveContextWindow =
+      contextWindow.value ??
+      (typeof knownContext === "number" && Number.isFinite(knownContext) && knownContext > 0
+        ? knownContext
+        : defaultContextWindow);
     if (
       !fieldErrors.contextWindow &&
       !fieldErrors.maxOutputTokens &&
-      contextWindow.value !== undefined &&
       maxTokens.value !== undefined &&
-      maxTokens.value > contextWindow.value
+      maxTokens.value > effectiveContextWindow
     ) {
       fieldErrors.maxOutputTokens = { code: "metadata.maxTokens.exceedsContextWindow" };
     }
@@ -662,6 +817,43 @@ function validateBaseUrl(raw: string): LlmFieldError | undefined {
   }
   if (!url.hostname) return { code: "baseUrl.invalid" };
   return undefined;
+}
+
+/**
+ * Client mirror of the backend `normalizeBaseUrlForProtocol` (used by model discovery to decide
+ * whether a saved key/header may be reused). A full normalized-URL comparison — not just the
+ * origin — is required: path changes and, for host-only Gemini URLs, API-version changes alter
+ * the request endpoint. Returns "" for empty/invalid input.
+ */
+export function normalizeBaseUrlForProtocolClient(
+  baseUrl: string,
+  protocol: ApiProtocol,
+  apiVersion?: string,
+): string {
+  const trimmed = String(baseUrl || "").trim();
+  if (!trimmed) return "";
+  if (apiVersion !== undefined && apiVersion !== "") {
+    if (!isValidApiVersion(String(apiVersion).trim())) return "";
+  }
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return "";
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return "";
+  let pathname = url.pathname.replace(/\/+$/, "");
+  if (protocol === "openai-completions" || protocol === "openai-responses") {
+    if (!pathname) pathname = "/v1";
+  } else if (protocol === "anthropic-messages") {
+    if (pathname === "/v1" || pathname.endsWith("/v1")) pathname = pathname.slice(0, -3);
+  } else if (protocol === "google-generative-ai") {
+    if (!pathname) {
+      const version = (apiVersion || "").trim().replace(/^\/+|\/+$/g, "") || "v1beta";
+      pathname = `/${version}`;
+    }
+  }
+  return `${url.protocol}//${url.host}${pathname}`;
 }
 
 /** Builds the PATCH payload for `openai-compatible`, or returns field errors without a payload. */
@@ -704,7 +896,18 @@ export function buildCustomApiSavePayload(
     headersToSend = {};
   }
 
-  const metadataResult = buildModelMetadataFromDrafts(state.modelMetadataDrafts);
+  // Only drafts for models that are still part of this configuration may be validated/sent.
+  // Stale drafts for removed models must never silently block a save (they are dropped).
+  const metadataModels = new Set(models);
+  if (defaultModel) metadataModels.add(defaultModel);
+  const draftsToValidate: Record<string, ModelMetadataDraft> = {};
+  for (const [rawId, draft] of Object.entries(state.modelMetadataDrafts)) {
+    if (metadataModels.has(rawId.trim())) draftsToValidate[rawId] = draft;
+  }
+  const metadataResult = buildModelMetadataFromDrafts(draftsToValidate, {
+    knownContextWindows: context.knownContextWindows,
+    defaultContextWindow: context.defaultContextWindow,
+  });
   if (Object.keys(metadataResult.errors).length > 0) errors.metadata = metadataResult.errors;
 
   const typedKey = state.apiKey.trim();
@@ -742,7 +945,8 @@ export function buildCustomApiSavePayload(
     clientCompatibility: state.clientCompatibility,
     // Always send the metadata map so clearing a field on disk works ({} removes all overrides).
     modelMetadata: metadataResult.metadata,
-    ...(state.reasoningLevel ? { reasoningLevel: state.reasoningLevel } : {}),
+    // Always send reasoningLevel: the unset option explicitly clears any saved level (null).
+    reasoningLevel: state.reasoningLevel ? state.reasoningLevel : null,
     ...(typedKey ? { apiKey: typedKey } : {}),
     ...(state.clearApiKey && !typedKey ? { clearApiKey: true } : {}),
     ...(headersToSend !== undefined ? { headers: headersToSend } : {}),
@@ -774,25 +978,33 @@ export function buildModelDiscoveryPayload(
   }
 
   const typedKey = state.apiKey.trim();
+  // Mirror engine.discoverModels exactly: the saved key/headers may be reused only when the
+  // protocol AND the normalized endpoint URL (incl. API-version-dependent Gemini path) match.
+  const normalizedNext = normalizeBaseUrlForProtocolClient(baseUrl, state.apiProtocol, apiVersion);
+  const normalizedSaved = context.savedBaseUrl
+    ? normalizeBaseUrlForProtocolClient(
+        context.savedBaseUrl,
+        context.savedApiProtocol,
+        context.savedApiVersion ?? "",
+      )
+    : "";
   const connectionChanged =
     state.apiProtocol !== context.savedApiProtocol ||
-    originOfUrl(baseUrl) !== originOfUrl(context.savedBaseUrl);
+    normalizedNext.replace(/\/+$/, "") !== normalizedSaved.replace(/\/+$/, "");
 
   if (headersToSend === undefined) {
     if (state.headersCleared) {
       headersToSend = {};
     } else if (connectionChanged && context.hasSavedHeaders) {
-      // Saved headers may be scoped to the old origin/protocol; never send them to a new one.
+      // Saved headers may be scoped to the old endpoint/protocol; never send them to a new one.
       headersToSend = {};
     }
   }
 
   if (!baseUrlError && !typedKey && !isLoopbackBaseUrl(baseUrl)) {
-    const hasSavedConfig =
-      Boolean(context.savedBaseUrl.trim()) || context.hasSavedApiKey;
     if (state.clearApiKey) {
       errors.apiKey = { code: "apiKey.requiredAfterClear" };
-    } else if (hasSavedConfig && connectionChanged) {
+    } else if (context.hasSavedApiKey && connectionChanged) {
       errors.apiKey = { code: "apiKey.requiredAfterConnectionChange" };
     } else if (!context.hasSavedApiKey) {
       errors.apiKey = { code: "apiKey.required" };
@@ -897,6 +1109,15 @@ export interface LlmHealthMutationPatch {
   llm?: HealthInfo["llm"];
   modules?: HealthInfo["modules"];
   providers?: HealthInfo["providers"];
+  /** Fresh runtime token rule returned by the mutation (POST /api/config/llm, PATCH module, …). */
+  tokenOptimization?: HealthInfo["tokenOptimization"];
+  /** Fresh context strategy returned by the mutation. */
+  kernelConfig?: HealthInfo["kernelConfig"];
+  /**
+   * When set, only these module ids are updated from `modules` (concurrent-safe merge). Used by
+   * single-module PATCHes so a late response can never clobber another module's newer state.
+   */
+  moduleIds?: string[];
 }
 
 export function contextTokenStateFromHealth(health: HealthInfo | null | undefined): ContextTokenState {
@@ -1066,8 +1287,8 @@ export function formatLlmFieldError(error: LlmFieldError, isZh: boolean): string
         : `Max output tokens is too large (max ${MAX_MODEL_METADATA_NUMBER})`;
     case "metadata.maxTokens.exceedsContextWindow":
       return isZh
-        ? "最大输出不能大于上下文窗口"
-        : "Max output tokens cannot exceed the context window";
+        ? "最大输出不能大于上下文窗口（未单独设置上下文窗口时按默认 128000 校验）"
+        : "Max output tokens cannot exceed the context window (default 128000 when no context override is set)";
     default:
       return isZh ? "输入无效" : "Invalid input";
   }

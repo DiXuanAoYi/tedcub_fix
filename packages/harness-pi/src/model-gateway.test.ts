@@ -2062,8 +2062,117 @@ test("channel-health: auth hard-failure comes only from the protocol-correct end
   }
 });
 
+test("engine: fresh custom slot projects no fabricated gpt-4.1 and enabling without a model is rejected", async () => {
+  const tmp = makeTempDataDir("tedcub-gw-fresh-nomodel-");
+  try {
+    const kernel = makeKernel(tmp);
+    const engine = makeEngine(kernel);
+    const fresh = engine.getModulesPublicState().find((m) => m.id === "openai-compatible");
+    assert.ok(fresh);
+    assert.deepEqual(fresh.models, []);
+    assert.equal(fresh.defaultModel, "");
+    assert.equal(fresh.enabled, false);
+    assert.equal(fresh.available, false);
+    assert.equal(JSON.stringify(fresh).includes("gpt-4.1"), false);
+
+    // baseUrl + key but no model/defaultModel: must not enable and must not persist gpt-4.1.
+    const rejected = await engine.updateProviderModule("openai-compatible", {
+      enabled: true,
+      baseUrl: "https://api.nomodel.example/v1",
+      apiKey: "sk-nomodel-1",
+    });
+    assert.equal(rejected.applied, false);
+    assert.match(rejected.warning || "", /模型/);
+    assert.equal(rejected.module?.enabled, false);
+    assert.deepEqual(rejected.module?.models, []);
+    assert.equal(rejected.module?.defaultModel, "");
+    assert.equal(JSON.stringify(engine.getPersistedModulesSnapshot()).includes("gpt-4.1"), false);
+
+    // POST /api/config/llm (updateLlmConfig) must not borrow the previous provider's model either.
+    const rejectedPost = await engine.updateLlmConfig({
+      mode: "openai-compatible",
+      baseUrl: "https://api.nomodel.example/v1",
+      apiKey: "sk-nomodel-1",
+    });
+    assert.equal(rejectedPost.applied, false);
+    assert.match(rejectedPost.warning || "", /模型/);
+    assert.equal(engine.getLlmPublicConfig().mode, "demo");
+    assert.equal(JSON.stringify(engine.getPersistedModulesSnapshot()).includes("gpt-4.1"), false);
+
+    // models only (no explicit defaultModel) still works: the default is a real listed model.
+    const okModels = await engine.updateProviderModule("openai-compatible", {
+      enabled: true,
+      baseUrl: "https://api.nomodel.example/v1",
+      apiKey: "sk-nomodel-1",
+      models: ["real-a", "real-b"],
+    });
+    assert.equal(okModels.applied, true);
+    assert.equal(okModels.module?.defaultModel, "real-a");
+    assert.deepEqual(okModels.module?.models, ["real-a", "real-b"]);
+  } finally {
+    cleanupDir(tmp);
+  }
+});
+
+test("engine: reasoningLevel null explicitly clears it (PATCH module and POST llm); invalid values rejected", async () => {
+  const tmp = makeTempDataDir("tedcub-gw-reasoning-clear-");
+  try {
+    const kernel = makeKernel(tmp);
+    const engine = makeEngine(kernel);
+    const slotOf = () => engine.getPersistedModulesSnapshot()["openai-compatible"];
+    const pubOf = () => engine.getModulesPublicState().find((m) => m.id === "openai-compatible");
+
+    let res = await engine.updateProviderModule("openai-compatible", {
+      enabled: true,
+      defaultModel: "m",
+      baseUrl: "https://api.reasoning.example/v1",
+      apiKey: "sk-reasoning-1",
+      models: ["m"],
+      reasoningLevel: "high",
+    });
+    assert.equal(res.applied, true);
+    assert.equal(pubOf()?.reasoningLevel, "high");
+    assert.equal(slotOf()?.reasoningLevel, "high");
+
+    // Invalid enum values are still rejected and leave the saved level untouched.
+    res = await engine.updateProviderModule("openai-compatible", {
+      reasoningLevel: "extreme" as never,
+    });
+    assert.equal(res.applied, false);
+    assert.equal(slotOf()?.reasoningLevel, "high");
+
+    // Explicit null clears the persisted field (it is omitted, not stored as null/"").
+    res = await engine.updateProviderModule("openai-compatible", { reasoningLevel: null });
+    assert.equal(res.applied, true);
+    assert.equal(pubOf()?.reasoningLevel, undefined);
+    assert.equal(slotOf()?.reasoningLevel, undefined);
+    assert.equal("reasoningLevel" in (slotOf() ?? {}), false);
+    assert.equal(engine.getLlmPublicConfig().reasoningLevel, undefined);
+    const runtime = await engine.resolveTurnLlmConfig();
+    assert.equal(runtime.reasoningLevel, undefined);
+
+    // Set then clear through updateLlmConfig (POST /api/config/llm path) behaves identically.
+    let llmRes = await engine.updateLlmConfig({ reasoningLevel: "low" });
+    assert.equal(llmRes.applied, true);
+    assert.equal(engine.getLlmPublicConfig().reasoningLevel, "low");
+    assert.equal(pubOf()?.reasoningLevel, "low");
+    llmRes = await engine.updateLlmConfig({ reasoningLevel: null });
+    assert.equal(llmRes.applied, true);
+    assert.equal(engine.getLlmPublicConfig().reasoningLevel, undefined);
+    assert.equal(pubOf()?.reasoningLevel, undefined);
+    assert.equal("reasoningLevel" in (slotOf() ?? {}), false);
+
+    const bad = await engine.updateLlmConfig({ reasoningLevel: "bogus" as never });
+    assert.equal(bad.applied, false);
+  } finally {
+    cleanupDir(tmp);
+  }
+});
+
 // Type-level sanity: the exported update patch accepts clearApiKey while persisted config does not carry it.
 const _patch: ProviderModuleUpdatePatch = { clearApiKey: true, apiProtocol: "openai-responses" };
+const _clearReasoning: ProviderModuleUpdatePatch = { reasoningLevel: null };
 const _persisted: ProviderModuleConfig = { enabled: false, apiProtocol: "google-generative-ai" };
 void _patch;
+void _clearReasoning;
 void _persisted;

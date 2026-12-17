@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
+import { SopKernel } from "@chat-sop/sop-kernel";
+import { ChatSopEngine } from "@chat-sop/harness-pi";
 import type { HealthInfo } from "../api";
 import {
   extractLlmSettingsFormSnapshot,
@@ -348,4 +351,100 @@ test("extractLlmSettingsFormSnapshot prefers customMod.defaultModel and never fa
   assert.equal(liveSnap.customDefaultModel, "live-model");
   assert.equal(liveSnap.customModelsText, "live-model");
   assert.equal(liveSnap.customApiProtocol, "openai-responses");
+});
+
+test("fresh engine projection -> snapshot/form state has empty models/default (integration-shaped, real kernel + temp dataDir)", async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "tedcub-task6-fresh-"));
+  try {
+    const kernel = new SopKernel({
+      dataDir,
+      rolloverSoftTokenLimit: 60000,
+      rolloverWindowTurns: 6,
+      sopHubDir: null,
+    });
+    const engine = new ChatSopEngine(kernel, { mode: "demo" });
+
+    const freshMod = engine.getModulesPublicState().find((m) => m.id === "openai-compatible");
+    assert.ok(freshMod, "engine exposes the standalone Model API module");
+    // Real engine projection of an unconfigured slot must not fabricate models or a default.
+    assert.deepEqual(freshMod.models, []);
+    assert.equal(freshMod.defaultModel, "");
+    assert.equal(freshMod.enabled, false);
+    assert.equal(freshMod.available, false);
+    assert.equal(JSON.stringify(freshMod).includes("gpt-4.1"), false);
+
+    const healthOf = (): HealthInfo =>
+      ({
+        ok: true,
+        llm: engine.getLlmPublicConfig(),
+        modules: engine.getModulesPublicState(),
+        providers: engine.listProviderPlugins(),
+        kernelConfig: kernel.getContextConfig(),
+      }) as unknown as HealthInfo;
+
+    const freshSnap = extractLlmSettingsFormSnapshot(healthOf());
+    assert.equal(freshSnap.customModelsText, "");
+    assert.equal(freshSnap.customDefaultModel, "");
+    assert.equal(freshSnap.customModelMetadata && Object.keys(freshSnap.customModelMetadata).length, 0);
+    assert.equal(freshSnap.hasSavedCustomHeaders, false);
+    const freshState = createLlmSettingsFormState(freshSnap);
+    assert.equal(freshState.modelsText, "");
+    assert.equal(freshState.defaultModel, "");
+    assert.deepEqual(freshState.modelMetadataDrafts, {});
+    assert.equal(JSON.stringify(freshSnap).includes("gpt-4.1"), false);
+
+    // Enabling with base URL + key but no model must be rejected and stay disabled; the persisted
+    // snapshot must not contain the fabricated vendor default.
+    const rejected = await engine.updateProviderModule("openai-compatible", {
+      enabled: true,
+      baseUrl: "https://api.example.com/v1",
+      apiKey: "sk-fresh-1",
+    });
+    assert.equal(rejected.applied, false);
+    assert.match(String(rejected.warning || ""), /模型/);
+    const afterReject = engine.getModulesPublicState().find((m) => m.id === "openai-compatible");
+    assert.equal(afterReject?.enabled, false);
+    assert.deepEqual(afterReject?.models, []);
+    assert.equal(afterReject?.defaultModel, "");
+    assert.equal(JSON.stringify(engine.getPersistedModulesSnapshot()).includes("gpt-4.1"), false);
+
+    // Even with a partial saved draft (baseUrl/key, no model), the UI still seeds no model.
+    const partialSnap = extractLlmSettingsFormSnapshot(healthOf());
+    assert.equal(partialSnap.customBaseUrl, "https://api.example.com/v1");
+    assert.equal(partialSnap.customModelsText, "");
+    assert.equal(partialSnap.customDefaultModel, "");
+    assert.equal(createLlmSettingsFormState(partialSnap).defaultModel, "");
+
+    // POST /api/config/llm path (updateLlmConfig) also refuses to invent a model for the custom slot.
+    const rejectedPost = await engine.updateLlmConfig({
+      mode: "openai-compatible",
+      baseUrl: "https://api.example.com/v1",
+      apiKey: "sk-fresh-1",
+    });
+    assert.equal(rejectedPost.applied, false);
+    assert.equal(JSON.stringify(engine.getPersistedModulesSnapshot()).includes("gpt-4.1"), false);
+
+    // Configured flows still work: an explicit model is accepted and projected/snapshot correctly.
+    const accepted = await engine.updateProviderModule("openai-compatible", {
+      enabled: true,
+      baseUrl: "https://api.example.com/v1",
+      apiKey: "sk-fresh-1",
+      defaultModel: "real-model",
+      models: ["real-model"],
+    });
+    assert.equal(accepted.applied, true);
+    const configuredMod = engine.getModulesPublicState().find((m) => m.id === "openai-compatible");
+    assert.equal(configuredMod?.defaultModel, "real-model");
+    assert.deepEqual(configuredMod?.models, ["real-model"]);
+    assert.equal(configuredMod?.enabled, true);
+    const configuredSnap = extractLlmSettingsFormSnapshot(healthOf());
+    assert.equal(configuredSnap.customDefaultModel, "real-model");
+    assert.equal(configuredSnap.customModelsText, "real-model");
+  } finally {
+    try {
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch {
+      // Windows may keep a handle briefly; best-effort cleanup.
+    }
+  }
 });

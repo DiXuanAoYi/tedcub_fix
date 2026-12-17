@@ -236,7 +236,8 @@ export interface ModelConnectionFields {
   clientCompatibility?: ClientCompatibilityProfile;
   /** Extra request headers. Values are write-only: public state exposes only headerNames. */
   headers?: Record<string, string>;
-  reasoningLevel?: ReasoningLevel;
+  /** `null` explicitly clears the saved reasoning level (config PATCH/POST only). */
+  reasoningLevel?: ReasoningLevel | null;
   modelMetadata?: Record<string, ModelMetadataEntry>;
 }
 
@@ -2188,6 +2189,10 @@ export const api = {
       providers?: HealthInfo["providers"];
       detectedClis?: DetectedCliRuntime[];
       room?: VirtualRoom;
+      /** Fresh context strategy after the mutation (may have auto-synced to the new model). */
+      kernelConfig?: ContextStrategyConfig;
+      /** Fresh effective token rule for the active model after the mutation. */
+      tokenOptimization?: ActiveTokenOptimizationState;
     }>("/api/config/llm", {
       method: "POST",
       body: JSON.stringify(payload),
@@ -2206,6 +2211,10 @@ export const api = {
       modules: ProviderModulePublicState[];
       providers?: HealthInfo["providers"];
       detectedClis?: DetectedCliRuntime[];
+      /** Fresh context strategy after the mutation (may have auto-synced to the new model). */
+      kernelConfig?: ContextStrategyConfig;
+      /** Fresh effective token rule for the active model after the mutation. */
+      tokenOptimization?: ActiveTokenOptimizationState;
     }>(`/api/config/llm/modules/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body: JSON.stringify(payload),
@@ -2225,6 +2234,8 @@ export const api = {
         model: string;
         llm: HealthInfo["llm"];
         modules: ProviderModulePublicState[];
+        kernelConfig?: ContextStrategyConfig;
+        tokenOptimization?: ActiveTokenOptimizationState;
       }) => void | Promise<void>;
       onError?: (message: string) => void;
     },
@@ -2247,6 +2258,8 @@ export const api = {
             model: String(ev.model || payload.model),
             llm: ev.llm,
             modules: Array.isArray(ev.modules) ? ev.modules : [],
+            ...(ev.kernelConfig ? { kernelConfig: ev.kernelConfig } : {}),
+            ...(ev.tokenOptimization ? { tokenOptimization: ev.tokenOptimization } : {}),
           });
         } else if (ev.type === "error") {
           handlers.onError?.(String(ev.message || "Ollama pull failed"));
@@ -2283,10 +2296,12 @@ export const api = {
       apiKey?: string;
       timeoutMs?: number;
     },
+    signal?: AbortSignal,
   ) =>
     jsonFetch<LlmModelDiscoveryResponse>("/api/config/llm/models/discover", {
       method: "POST",
       body: JSON.stringify(payload),
+      ...(signal ? { signal } : {}),
     }),
 
   evaluateLlmChannels: (timeoutMs?: number) =>

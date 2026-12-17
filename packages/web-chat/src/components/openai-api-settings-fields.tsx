@@ -101,6 +101,8 @@ export interface OpenAiApiSettingsFieldsProps {
   initialAdvancedOpen?: boolean;
   onChange: (patch: Partial<LlmSettingsFormState>) => void;
   onMetadataChange: (modelId: string, patch: Partial<ModelMetadataDraft>) => void;
+  /** Removes all capability-override drafts for a model (clears a blocking validation state). */
+  onClearMetadataDraft: (modelId: string) => void;
   onSave: () => void;
   onToggleFallback: () => void;
   onDiscover: () => void;
@@ -126,6 +128,7 @@ export function OpenAiApiSettingsFields({
   initialAdvancedOpen = false,
   onChange,
   onMetadataChange,
+  onClearMetadataDraft,
   onSave,
   onToggleFallback,
   onDiscover,
@@ -148,6 +151,12 @@ export function OpenAiApiSettingsFields({
   const metadataFieldErrors = selectedDefault ? errors.metadata?.[selectedDefault] : undefined;
   const metadataDisabled = !selectedDefault || isBusy;
   const hasSavedHeaders = savedHeaderNames.length > 0;
+  // Capability-override validation errors for models other than the selected default: rendered
+  // outside the collapsed advanced panel so a blocked save is always visible and fixable.
+  const otherMetadataErrors = Object.entries(errors.metadata ?? {}).filter(
+    ([modelId, entry]) =>
+      modelId !== selectedDefault && Boolean(entry.contextWindow || entry.maxOutputTokens),
+  );
 
   return (
     <form
@@ -507,6 +516,46 @@ export function OpenAiApiSettingsFields({
           </p>
         )}
       </div>
+
+      {otherMetadataErrors.length > 0 && (
+        <div
+          role="alert"
+          className="rounded-lg border border-rose-200 bg-rose-50/80 px-2.5 py-1.5 text-[10.5px] leading-relaxed text-rose-800"
+        >
+          <div className="font-medium">
+            {isZh
+              ? "以下模型的能力覆盖无效，保存会被阻止："
+              : "These models have invalid capability overrides that block saving:"}
+          </div>
+          <ul className="mt-1 space-y-1">
+            {otherMetadataErrors.map(([modelId, entry]) => (
+              <li key={modelId} className="flex items-start justify-between gap-2">
+                <span className="min-w-0 break-all">
+                  <code className="font-mono">{modelId}</code>
+                  {" — "}
+                  {[entry.contextWindow, entry.maxOutputTokens]
+                    .filter((value): value is LlmFieldError => Boolean(value))
+                    .map((value) => formatLlmFieldError(value, isZh))
+                    .join(isZh ? "；" : "; ")}
+                </span>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => onClearMetadataDraft(modelId)}
+                  className="shrink-0 rounded border border-rose-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-rose-700 transition hover:bg-rose-50 disabled:opacity-50"
+                >
+                  {isZh ? "清除覆盖" : "Clear override"}
+                </button>
+              </li>
+            ))}
+          </ul>
+          <div className="mt-1 text-[10px] text-rose-700/90">
+            {isZh
+              ? "可在「默认模型」下拉选择该模型后修正数值，或点击「清除覆盖」移除该模型的元数据。"
+              : "Select the model as the default to edit its values, or clear that model's override."}
+          </div>
+        </div>
+      )}
 
       {/* 7. Advanced: capability overrides, reasoning level, compatibility, custom headers */}
       <div className="rounded-lg border border-slate-200/80 bg-slate-50/50">

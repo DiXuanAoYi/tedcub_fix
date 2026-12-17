@@ -53,7 +53,10 @@ import {
   type SettingsTabId,
 } from "./components/SettingsWindow";
 import { Sidebar } from "./components/Sidebar";
-import type { LlmHealthMutationPatch } from "./components/llm-settings-form";
+import {
+  applyHealthMutationPatch as applyHealthMutationPatchToHealth,
+  type LlmHealthMutationPatch,
+} from "./components/llm-settings-form";
 import { shellBridge, type AppUpdateState } from "./shell-bridge";
 import { triggerDevReload } from "./utils/dev-reload";
 import {
@@ -1267,6 +1270,16 @@ export default function App() {
   }, []);
 
   /**
+   * Applies a mutation response patch: `llm` / `providers` / fresh `tokenOptimization` +
+   * `kernelConfig`, and a concurrent-safe module merge (only `moduleIds` entries from the
+   * response snapshot replace local state unless the caller explicitly passes a full snapshot).
+   */
+  const applyHealthMutationPatch = useCallback((patch: LlmHealthMutationPatch) => {
+    healthGenerationRef.current += 1;
+    setHealth((prev) => (prev ? applyHealthMutationPatchToHealth(prev, patch) : prev));
+  }, []);
+
+  /**
    * `onRefreshHealth` used by the settings window: use the mutation response directly when
    * available, otherwise do a health-only fetch (never a full refreshAll whose unrelated
    * room/trace failures could clobber a successful mutation).
@@ -1277,13 +1290,9 @@ export default function App() {
         await refreshHealthOnly();
         return;
       }
-      const healthPatch: Partial<HealthInfo> = {};
-      if (patch.llm) healthPatch.llm = patch.llm;
-      if (patch.modules) healthPatch.modules = patch.modules;
-      if (patch.providers) healthPatch.providers = patch.providers;
-      applyHealthMutation(healthPatch);
+      applyHealthMutationPatch(patch);
     },
-    [applyHealthMutation, refreshHealthOnly],
+    [applyHealthMutationPatch, refreshHealthOnly],
   );
 
   const refreshAll = useCallback(async () => {
@@ -1469,10 +1478,17 @@ export default function App() {
         if (res.warning) {
           appendSystemNotice(`切换模型提示：${res.warning}`);
         }
-        const healthPatch: Partial<HealthInfo> = { llm: res.llm };
-        if (res.modules) healthPatch.modules = res.modules;
+        const healthPatch: LlmHealthMutationPatch = { llm: res.llm };
+        if (res.modules) {
+          healthPatch.modules = res.modules;
+          // Only the selected module is affected by a model switch: don't clobber other modules.
+          healthPatch.moduleIds = [targetMode];
+        }
         if (res.providers) healthPatch.providers = res.providers;
-        applyHealthMutation(healthPatch);
+        // Fresh runtime token rule for the newly selected model (auto-matched limit etc.).
+        if (res.kernelConfig) healthPatch.kernelConfig = res.kernelConfig;
+        if (res.tokenOptimization) healthPatch.tokenOptimization = res.tokenOptimization;
+        applyHealthMutationPatch(healthPatch);
         if (res.room) {
           upsertFreshRoom(res.room);
         }
@@ -1480,7 +1496,7 @@ export default function App() {
         appendSystemNotice(`切换模型失败：${(err as Error).message}`);
       }
     },
-    [health, draftMode, activeRoomId, rooms, appendSystemNotice, applyHealthMutation],
+    [health, draftMode, activeRoomId, rooms, appendSystemNotice, applyHealthMutationPatch],
   );
 
   const handleQuickSelectAuthPreset = useCallback(

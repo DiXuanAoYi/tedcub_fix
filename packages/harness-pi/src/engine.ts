@@ -201,11 +201,23 @@ export interface LlmRuntimeConfig extends ModelGatewayConfig {
   availableModels?: ZenGateModelInfo[];
 }
 
-/** Patch accepted by `updateLlmConfig`; `clearApiKey` is a command, never persisted as config. */
-export type LlmConfigUpdatePatch = Partial<LlmRuntimeConfig> & { clearApiKey?: boolean };
+/**
+ * Patch accepted by `updateLlmConfig`; `clearApiKey` is a command, never persisted as config.
+ * `reasoningLevel: null` is an explicit "clear the saved reasoning level" command.
+ */
+export type LlmConfigUpdatePatch = Omit<Partial<LlmRuntimeConfig>, "reasoningLevel"> & {
+  clearApiKey?: boolean;
+  reasoningLevel?: ReasoningLevel | null;
+};
 
-/** Patch accepted by `updateProviderModule`; `clearApiKey` is a command, never persisted as config. */
-export type ProviderModuleUpdatePatch = Partial<ProviderModuleConfig> & { clearApiKey?: boolean };
+/**
+ * Patch accepted by `updateProviderModule`; `clearApiKey` is a command, never persisted as config.
+ * `reasoningLevel: null` is an explicit "clear the saved reasoning level" command.
+ */
+export type ProviderModuleUpdatePatch = Omit<Partial<ProviderModuleConfig>, "reasoningLevel"> & {
+  clearApiKey?: boolean;
+  reasoningLevel?: ReasoningLevel | null;
+};
 
 export interface EngineModelDiscoveryRequest {
   apiProtocol?: ApiProtocol;
@@ -701,6 +713,10 @@ export class ChatSopEngine {
   }
 
   private getDefaultModelForMode(mode: EngineMode): string {
+    // The standalone Model API has no vendor model: never fabricate a fake default such as
+    // "gpt-4.1" for an unconfigured slot. A real model id must come from the user (models /
+    // defaultModel) or from discovery.
+    if (mode === "openai-compatible") return "";
     const plugin = this.providerRegistry.get(mode);
     if (plugin?.defaultModel) return plugin.defaultModel;
     switch (mode) {
@@ -718,8 +734,6 @@ export class ChatSopEngine {
         return "nvidia/nemotron-3-ultra-550b-a55b:free";
       case "ollama":
         return this.ollamaState.models[0]?.id || "qwen3:8b";
-      case "openai-compatible":
-        return "gpt-4.1";
       default:
         return "demo-local";
     }
@@ -1202,7 +1216,11 @@ export class ChatSopEngine {
             }
           }
           const keyValid = Boolean(rawCfg.apiKey?.trim()) || this.isLoopbackUrl(candidateBaseUrl);
-          if (!urlValid || !keyValid) {
+          const hasSavedModel =
+            Boolean(rawCfg.defaultModel?.trim()) ||
+            (Array.isArray(rawCfg.models) &&
+              rawCfg.models.some((m) => Boolean(String(m ?? "").trim())));
+          if (!urlValid || !keyValid || !hasSavedModel) {
             enabled = false;
             changed = true;
           }
@@ -1626,18 +1644,21 @@ export class ChatSopEngine {
       } catch {
         return null;
       }
+      // Never invent a vendor model for an unconfigured slot: without any saved model id the
+      // slot fails closed (callers demote/disable it) instead of calling a fabricated default.
       const models = slot?.models?.length
         ? slot.models
         : desiredModel
           ? [desiredModel]
-          : ["gpt-4.1"];
+          : [];
+      if (models.length === 0) return null;
       return {
         ...connection,
         mode: "openai-compatible",
         apiProtocol: connection.apiProtocol ?? "openai-completions",
         baseUrl,
         apiKey,
-        model: desiredModel || models[0] || "gpt-4.1",
+        model: desiredModel || models[0],
         nineRouterRunning: this.nineRouterState.running,
         zenGateRunning: this.zenGateState.running,
         availableModels: models.map((id) => {
@@ -1889,7 +1910,6 @@ export class ChatSopEngine {
           }
         }
         const hasKey = Boolean(slot?.apiKey?.trim() || this.isLoopbackUrl(baseUrl));
-        const configured = Boolean(baseUrl && hasKey && urlValid);
         const customModels = Array.from(
           new Set(
             [...(slot?.models || []), slot?.defaultModel]
@@ -1897,7 +1917,10 @@ export class ChatSopEngine {
               .filter((m): m is string => Boolean(m)),
           ),
         );
-        const models = customModels.length > 0 ? customModels : [descriptor.defaultModel];
+        // Never fabricate a model for an unconfigured/unsaved slot: an empty projection is the
+        // truthful public state and lets the UI seed an empty form (no fake "gpt-4.1").
+        const models = customModels;
+        const configured = Boolean(baseUrl && hasKey && urlValid && models.length > 0);
         results.push({
           id,
           enabled,
@@ -1905,7 +1928,7 @@ export class ChatSopEngine {
           running: configured,
           lifecycle: "remote-api",
           isFallback: this.fallbackModuleId === id,
-          defaultModel: slot?.defaultModel || models[0] || descriptor.defaultModel,
+          defaultModel: slot?.defaultModel || models[0] || "",
           baseUrl,
           hasApiKey: Boolean(
             slot?.apiKey?.trim() && slot.apiKey.trim() !== "local-no-key",
@@ -2002,7 +2025,11 @@ export class ChatSopEngine {
           module: this.getModulesPublicState().find((m) => m.id === id),
         };
       }
-      if (patch.reasoningLevel !== undefined && !isReasoningLevel(patch.reasoningLevel)) {
+      if (
+        patch.reasoningLevel !== undefined &&
+        patch.reasoningLevel !== null &&
+        !isReasoningLevel(patch.reasoningLevel)
+      ) {
         return {
           applied: false,
           warning: `不支持的推理等级：${String(patch.reasoningLevel)}`,
@@ -2074,8 +2101,10 @@ export class ChatSopEngine {
       patch.clientCompatibility !== undefined
         ? patch.clientCompatibility
         : prevConnection.clientCompatibility;
-    const nextReasoningLevel =
-      patch.reasoningLevel !== undefined ? patch.reasoningLevel : prevConnection.reasoningLevel;
+    const nextReasoningLevel: ReasoningLevel | undefined =
+      patch.reasoningLevel !== undefined
+        ? (patch.reasoningLevel ?? undefined)
+        : prevConnection.reasoningLevel;
     const nextHeaders =
       patch.headers !== undefined
         ? (() => {
@@ -2106,10 +2135,21 @@ export class ChatSopEngine {
       patch.models !== undefined
         ? Array.from(new Set(patch.models.map((m) => m.trim()).filter(Boolean)))
         : prev.models;
+    // The standalone Model API has no vendor default model: an empty models/defaultModel must
+    // stay empty (never become "gpt-4.1") so the projection and persisted snapshot stay truthful.
     const nextDefaultModel =
-      patch.defaultModel !== undefined
-        ? patch.defaultModel.trim() || this.getDefaultModelForMode(id)
-        : prev.defaultModel || nextModels?.[0] || this.getDefaultModelForMode(id);
+      id === "openai-compatible"
+        ? (patch.defaultModel !== undefined ? patch.defaultModel.trim() : "") ||
+          prev.defaultModel?.trim() ||
+          nextModels?.[0] ||
+          ""
+        : patch.defaultModel !== undefined
+          ? patch.defaultModel.trim() || this.getDefaultModelForMode(id)
+          : prev.defaultModel || nextModels?.[0] || this.getDefaultModelForMode(id);
+    const hasCustomModel =
+      id !== "openai-compatible" ||
+      Boolean(nextDefaultModel) ||
+      Boolean(nextModels && nextModels.length > 0);
 
     const isResidentService = id === "ninerouter" || id === "zengate" || id === "ollama";
     const isFallbackService = id === "ninerouter" || id === "zengate";
@@ -2264,7 +2304,7 @@ export class ChatSopEngine {
     if (
       nextEnabled &&
       id === "openai-compatible" &&
-      (!nextBaseUrl || (!nextApiKey && !this.isLoopbackUrl(nextBaseUrl)))
+      (!nextBaseUrl || (!nextApiKey && !this.isLoopbackUrl(nextBaseUrl)) || !hasCustomModel)
     ) {
       // Save partial draft fields as DISABLED until required fields are filled. If this slot was
       // the active route, it must stop being called immediately (and must not resurrect on restart):
@@ -2275,7 +2315,7 @@ export class ChatSopEngine {
         defaultModel: nextDefaultModel,
         baseUrl: nextBaseUrl,
         apiKey: nextApiKey,
-        models: nextModels,
+        models: nextModels && nextModels.length > 0 ? nextModels : undefined,
       };
       this.clearFallbackStateForModule(id);
       if (this.llmConfig.mode === id) {
@@ -2284,8 +2324,9 @@ export class ChatSopEngine {
       }
       return {
         applied: false,
-        warning:
-          connectionChanged && !providedNewApiKey
+        warning: !hasCustomModel
+          ? "启用独立模型 API 至少需要填写一个模型 ID（可先「获取模型」或手动填写 models / defaultModel）。"
+          : connectionChanged && !providedNewApiKey
             ? "Base URL 或 API 协议已变更，请重新输入 API Key 后再启用独立模型 API。"
             : "启用独立模型 API 需要填写 Base URL 和 API Key（本机 Ollama 等 127.0.0.1/localhost 端点可免填 API Key）。",
         module: this.getModulesPublicState().find((m) => m.id === id),
@@ -3219,7 +3260,11 @@ export class ChatSopEngine {
         warning: `不支持的客户端兼容标识：${String(patch.clientCompatibility)}`,
       };
     }
-    if (patch.reasoningLevel !== undefined && !isReasoningLevel(patch.reasoningLevel)) {
+    if (
+      patch.reasoningLevel !== undefined &&
+      patch.reasoningLevel !== null &&
+      !isReasoningLevel(patch.reasoningLevel)
+    ) {
       return { applied: false, warning: `不支持的推理等级：${String(patch.reasoningLevel)}` };
     }
     let sanitizedHeaders: Record<string, string> | undefined;
@@ -3272,10 +3317,15 @@ export class ChatSopEngine {
       nextApiKey = "local-no-key";
     }
 
+    // Never borrow the previous provider's model (e.g. a CLI/demo model) for the standalone
+    // Model API: only a saved custom default/listed model (or an explicit patch.model) may be used.
+    const legacyCustomModel =
+      customSlot?.defaultModel ||
+      customSlot?.models?.[0] ||
+      (currentlyCustom ? this.llmConfig.model : "");
     const nextModel =
       patch.model?.trim() ||
-      (nextMode === "openai-compatible" ? customSlot?.defaultModel : undefined) ||
-      this.llmConfig.model;
+      (nextMode === "openai-compatible" ? legacyCustomModel : this.llmConfig.model);
     const prevConnection =
       customSlot ? pickConnectionFields(customSlot) : pickConnectionFields(currentlyCustom ? this.llmConfig : {});
     const resolvedApiVersion =
@@ -3286,8 +3336,10 @@ export class ChatSopEngine {
       patch.clientCompatibility !== undefined
         ? patch.clientCompatibility
         : prevConnection.clientCompatibility;
-    const resolvedReasoningLevel =
-      patch.reasoningLevel !== undefined ? patch.reasoningLevel : prevConnection.reasoningLevel;
+    const resolvedReasoningLevel: ReasoningLevel | undefined =
+      patch.reasoningLevel !== undefined
+        ? (patch.reasoningLevel ?? undefined)
+        : prevConnection.reasoningLevel;
     const resolvedHeaders =
       patch.headers !== undefined
         ? sanitizedHeaders
@@ -3349,14 +3401,17 @@ export class ChatSopEngine {
         nextMode === "ninerouter" ||
         nextMode === "ollama") &&
       (!nextBaseUrl ||
-        (!nextApiKey && !(nextMode === "openai-compatible" && isLoopbackUrl(nextBaseUrl))))
+        (!nextApiKey && !(nextMode === "openai-compatible" && isLoopbackUrl(nextBaseUrl))) ||
+        (nextMode === "openai-compatible" && !nextModel.trim()))
     ) {
       return {
         applied: false,
         warning:
-          connectionChanged && !providedNewApiKey && nextMode === "openai-compatible"
-            ? "Base URL 或 API 协议已变更，请重新输入 API Key 后再保存独立模型 API 配置。"
-            : "Both baseUrl and apiKey are required for remote OpenAI-compatible endpoints (local loopback endpoints such as Ollama on 127.0.0.1/localhost do not require an apiKey).",
+          nextMode === "openai-compatible" && !nextModel.trim()
+            ? "独立模型 API 至少需要一个模型 ID（model / defaultModel），不会自动填入厂商默认模型。"
+            : connectionChanged && !providedNewApiKey && nextMode === "openai-compatible"
+              ? "Base URL 或 API 协议已变更，请重新输入 API Key 后再保存独立模型 API 配置。"
+              : "Both baseUrl and apiKey are required for remote OpenAI-compatible endpoints (local loopback endpoints such as Ollama on 127.0.0.1/localhost do not require an apiKey).",
       };
     }
 
