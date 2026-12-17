@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import {
   extractClientKeyForRateLimit,
+  isAllowedLocalOrLanOrigin,
   isDirectLoopbackRequest,
   isLoopbackOriginHeader,
   isSensitiveSecretPath,
@@ -12,6 +13,8 @@ import {
   LAN_SESSION_COOKIE_NAME,
   LanAccessManager,
   LanLoginRateLimiter,
+  parseTrustedProxyIps,
+  TRUSTED_PROXY_IPS_ENV,
 } from "./lan-access.js";
 
 function withTempLanManager(fn: (manager: LanAccessManager) => void): void {
@@ -53,6 +56,22 @@ test("isLoopbackOriginHeader accepts the service port and the Vite dev port 5178
   assert.equal(isLoopbackOriginHeader("https://localhost:3789", 3789), true);
 });
 
+test("isLoopbackOriginHeader normalizes default ports and matches the expected effective port", () => {
+  // Browsers omit the default port for http:80 / https:443 in Host and Origin.
+  assert.equal(isLoopbackOriginHeader("http://127.0.0.1", 80), true);
+  assert.equal(isLoopbackOriginHeader("http://localhost", 80), true);
+  assert.equal(isLoopbackOriginHeader("http://[::1]", 80), true);
+  assert.equal(isLoopbackOriginHeader("http://127.0.0.1:80", 80), true);
+  assert.equal(isLoopbackOriginHeader("https://localhost", 443), true);
+  assert.equal(isLoopbackOriginHeader("https://127.0.0.1", "443"), true);
+  // Mismatched effective port is rejected.
+  assert.equal(isLoopbackOriginHeader("http://127.0.0.1", 81), false);
+  assert.equal(isLoopbackOriginHeader("http://127.0.0.1:3789", 80), false);
+  assert.equal(isLoopbackOriginHeader("https://localhost", 80), false);
+  // Vite dev port still accepted regardless of the service port.
+  assert.equal(isLoopbackOriginHeader("http://127.0.0.1:5178", 80), true);
+});
+
 test("isDirectLoopbackRequest validates Origin against the Host port and Sec-Fetch-Site", () => {
   const base = {
     remoteAddress: "127.0.0.1",
@@ -81,6 +100,63 @@ test("isDirectLoopbackRequest validates Origin against the Host port and Sec-Fet
       remoteAddress: "::ffff:127.0.0.1",
       hostHeader: "localhost:4000",
       originHeader: "http://localhost:3789",
+    }),
+    false,
+  );
+
+  // Default-port browser form: Host and Origin omit the port while the server is on 80/443.
+  assert.equal(
+    isDirectLoopbackRequest({
+      remoteAddress: "127.0.0.1",
+      hostHeader: "127.0.0.1",
+      originHeader: "http://127.0.0.1",
+      expectedPort: 80,
+    }),
+    true,
+  );
+  assert.equal(
+    isDirectLoopbackRequest({
+      remoteAddress: "127.0.0.1",
+      hostHeader: "localhost",
+      originHeader: "https://localhost",
+      expectedPort: 443,
+    }),
+    true,
+  );
+  assert.equal(
+    isDirectLoopbackRequest({
+      remoteAddress: "127.0.0.1",
+      hostHeader: "127.0.0.1",
+      originHeader: "http://127.0.0.1",
+      expectedPort: 3789,
+    }),
+    false,
+  );
+  assert.equal(
+    isDirectLoopbackRequest({
+      remoteAddress: "127.0.0.1",
+      hostHeader: "127.0.0.1",
+      originHeader: "http://127.0.0.1:3789",
+      expectedPort: 80,
+    }),
+    false,
+  );
+  // When the real server port is supplied it is authoritative over the Host header port.
+  assert.equal(
+    isDirectLoopbackRequest({
+      remoteAddress: "::ffff:127.0.0.1",
+      hostHeader: "localhost:4000",
+      originHeader: "http://localhost:3789",
+      expectedPort: 3789,
+    }),
+    true,
+  );
+  assert.equal(
+    isDirectLoopbackRequest({
+      remoteAddress: "::ffff:127.0.0.1",
+      hostHeader: "localhost:4000",
+      originHeader: "http://localhost:4000",
+      expectedPort: 3789,
     }),
     false,
   );
@@ -114,6 +190,187 @@ test("extractClientKeyForRateLimit only trusts the socket remoteAddress", () => 
   assert.equal(extractClientKeyForRateLimit({ remoteAddress: "10.0.0.5", getHeader }), "10.0.0.5");
   assert.equal(extractClientKeyForRateLimit({ remoteAddress: " 10.0.0.5 ", getHeader }), "10.0.0.5");
   assert.equal(extractClientKeyForRateLimit({ remoteAddress: undefined, getHeader }), "unknown");
+});
+
+test("isAllowedLocalOrLanOrigin applies the strict localhost port allowlist to CORS", () => {
+  // Loopback origins: only the service port (or its default-port form) and Vite port 5178.
+  assert.equal(isAllowedLocalOrLanOrigin("http://localhost:3789", false, null, 3789), true);
+  assert.equal(isAllowedLocalOrLanOrigin("http://127.0.0.1:3789", false, null, 3789), true);
+  assert.equal(isAllowedLocalOrLanOrigin("http://[::1]:3789", false, null, 3789), true);
+  assert.equal(isAllowedLocalOrLanOrigin("http://localhost:5178", false, null, 3789), true);
+  assert.equal(isAllowedLocalOrLanOrigin("http://127.0.0.1:5178", false, null, 3789), true);
+  // Arbitrary localhost ports are rejected, even when LAN access is enabled.
+  assert.equal(isAllowedLocalOrLanOrigin("http://localhost:9999", false, null, 3789), false);
+  assert.equal(isAllowedLocalOrLanOrigin("http://127.0.0.1:9999", false, null, 3789), false);
+  assert.equal(isAllowedLocalOrLanOrigin("http://localhost:9999", true, null, 3789), false);
+  assert.equal(isAllowedLocalOrLanOrigin("http://127.0.0.1:9999", true, null, 3789), false);
+  assert.equal(isAllowedLocalOrLanOrigin("null", false, null, 3789), false);
+  assert.equal(isAllowedLocalOrLanOrigin("https://evil.example", true, null, 3789), false);
+  assert.equal(isAllowedLocalOrLanOrigin("http://localhost:3789/path", false, null, 3789), false);
+  // Default-port browser forms.
+  assert.equal(isAllowedLocalOrLanOrigin("http://127.0.0.1", false, null, 80), true);
+  assert.equal(isAllowedLocalOrLanOrigin("https://localhost", false, null, 443), true);
+  assert.equal(isAllowedLocalOrLanOrigin("http://127.0.0.1", false, null, 3789), false);
+  assert.equal(isAllowedLocalOrLanOrigin("http://127.0.0.1:3789", false, null, 80), false);
+  // LAN / custom origins keep the previous behavior when LAN access is enabled.
+  assert.equal(isAllowedLocalOrLanOrigin("http://192.168.1.20:3789", false, null, 3789), false);
+  assert.equal(isAllowedLocalOrLanOrigin("http://192.168.1.20:3789", true, null, 3789), true);
+  assert.equal(isAllowedLocalOrLanOrigin("http://100.64.0.5:3789", true, null, 3789), true);
+  assert.equal(isAllowedLocalOrLanOrigin("http://mybox.local:3789", true, null, 3789), true);
+  assert.equal(isAllowedLocalOrLanOrigin("https://node.tailnet.ts.net", true, null, 3789), true);
+  assert.equal(
+    isAllowedLocalOrLanOrigin("https://tedcub.example.com", true, "https://tedcub.example.com", 3789),
+    true,
+  );
+  assert.equal(
+    isAllowedLocalOrLanOrigin("https://tedcub.example.com", false, "https://tedcub.example.com", 3789),
+    false,
+  );
+  assert.equal(
+    isAllowedLocalOrLanOrigin("https://evil.example", true, "https://tedcub.example.com", 3789),
+    false,
+  );
+});
+
+test("extractClientKeyForRateLimit uses forwarded identity only from trusted proxies", () => {
+  const headers = (overrides: Record<string, string>) => (name: string) =>
+    overrides[name.toLowerCase()];
+  const xff = headers({ "x-forwarded-for": "203.0.113.9" });
+
+  // Default (no config) and untrusted peers: forwarded headers are ignored.
+  assert.equal(
+    extractClientKeyForRateLimit({ remoteAddress: "127.0.0.1", getHeader: xff }),
+    "127.0.0.1",
+  );
+  assert.equal(
+    extractClientKeyForRateLimit({ remoteAddress: "127.0.0.1", getHeader: xff, env: {} }),
+    "127.0.0.1",
+  );
+  assert.equal(
+    extractClientKeyForRateLimit({ remoteAddress: "127.0.0.1", getHeader: xff, trustedProxies: [] }),
+    "127.0.0.1",
+  );
+  assert.equal(
+    extractClientKeyForRateLimit({
+      remoteAddress: "10.0.0.5",
+      getHeader: xff,
+      trustedProxies: ["127.0.0.1"],
+    }),
+    "10.0.0.5",
+  );
+
+  // Trusted proxy configured explicitly, as a comma string, or via env.
+  assert.equal(
+    extractClientKeyForRateLimit({
+      remoteAddress: "127.0.0.1",
+      getHeader: xff,
+      trustedProxies: ["127.0.0.1"],
+    }),
+    "203.0.113.9",
+  );
+  assert.equal(
+    extractClientKeyForRateLimit({
+      remoteAddress: "127.0.0.1",
+      getHeader: xff,
+      trustedProxies: "10.0.0.1, 127.0.0.1",
+    }),
+    "203.0.113.9",
+  );
+  assert.equal(
+    extractClientKeyForRateLimit({
+      remoteAddress: "127.0.0.1",
+      getHeader: xff,
+      env: { [TRUSTED_PROXY_IPS_ENV]: "127.0.0.1" },
+    }),
+    "203.0.113.9",
+  );
+  // IPv4-mapped IPv6 socket peers match the plain IPv4 trusted-proxy entry.
+  assert.equal(
+    extractClientKeyForRateLimit({
+      remoteAddress: "::ffff:127.0.0.1",
+      getHeader: xff,
+      trustedProxies: ["127.0.0.1"],
+    }),
+    "203.0.113.9",
+  );
+
+  // Multi-hop XFF: walk right-to-left, skipping trusted proxies; the proxy-appended
+  // rightmost untrusted hop wins over attacker-prepended entries.
+  assert.equal(
+    extractClientKeyForRateLimit({
+      remoteAddress: "127.0.0.1",
+      trustedProxies: ["127.0.0.1"],
+      getHeader: headers({ "x-forwarded-for": "198.51.100.7, 203.0.113.9" }),
+    }),
+    "203.0.113.9",
+  );
+  assert.equal(
+    extractClientKeyForRateLimit({
+      remoteAddress: "127.0.0.1",
+      trustedProxies: ["127.0.0.1", "10.0.0.2"],
+      getHeader: headers({ "x-forwarded-for": "198.51.100.7, 10.0.0.2" }),
+    }),
+    "198.51.100.7",
+  );
+
+  // Single-value proxy headers take precedence when valid.
+  assert.equal(
+    extractClientKeyForRateLimit({
+      remoteAddress: "127.0.0.1",
+      trustedProxies: ["127.0.0.1"],
+      getHeader: headers({ "cf-connecting-ip": "198.51.100.20", "x-forwarded-for": "203.0.113.9" }),
+    }),
+    "198.51.100.20",
+  );
+  assert.equal(
+    extractClientKeyForRateLimit({
+      remoteAddress: "127.0.0.1",
+      trustedProxies: ["127.0.0.1"],
+      getHeader: headers({ "x-real-ip": "198.51.100.21" }),
+    }),
+    "198.51.100.21",
+  );
+
+  // Sanitization: malformed values never become keys; IP:port and quoted forms normalize.
+  assert.equal(
+    extractClientKeyForRateLimit({
+      remoteAddress: "127.0.0.1",
+      trustedProxies: ["127.0.0.1"],
+      getHeader: headers({ "x-forwarded-for": "not-an-ip" }),
+    }),
+    "127.0.0.1",
+  );
+  assert.equal(
+    extractClientKeyForRateLimit({
+      remoteAddress: "127.0.0.1",
+      trustedProxies: ["127.0.0.1"],
+      getHeader: headers({ "x-forwarded-for": "203.0.113.9; rm -rf /" }),
+    }),
+    "127.0.0.1",
+  );
+  assert.equal(
+    extractClientKeyForRateLimit({
+      remoteAddress: "127.0.0.1",
+      trustedProxies: ["127.0.0.1"],
+      getHeader: headers({ "x-forwarded-for": "203.0.113.9:4321" }),
+    }),
+    "203.0.113.9",
+  );
+  assert.equal(
+    extractClientKeyForRateLimit({
+      remoteAddress: "127.0.0.1",
+      trustedProxies: ["127.0.0.1"],
+      getHeader: headers({ "x-forwarded-for": '"2001:db8::1"' }),
+    }),
+    "2001:db8::1",
+  );
+
+  // Invalid trusted entries are ignored.
+  assert.deepEqual(parseTrustedProxyIps(" 127.0.0.1, ::1 ,,garbage, ::ffff:10.0.0.2 "), [
+    "127.0.0.1",
+    "::1",
+    "10.0.0.2",
+  ]);
 });
 
 test("isRequestAuthenticated only accepts the HMAC session cookie", () => {

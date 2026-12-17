@@ -69,6 +69,8 @@ import {
   LanListenerManager,
   LanLoginRateLimiter,
   normalizeCustomRemoteUrl,
+  parseTrustedProxyIps,
+  TRUSTED_PROXY_IPS_ENV,
 } from "./lan-access.js";
 import { StaticCompressionCache } from "./static-compression.js";
 
@@ -361,6 +363,10 @@ function emitRoomMessagesUpdated(roomId: string, room?: VirtualRoom): void {
 
 const lanAccess = new LanAccessManager(defaultDataDir);
 const lanLoginLimiter = new LanLoginRateLimiter();
+// Explicit trusted reverse-proxy IPs (comma-separated env). Empty default = socket only,
+// so client-supplied X-Forwarded-For / CF-Connecting-IP headers are ignored unless the
+// immediate peer is listed here.
+const trustedProxyIps = parseTrustedProxyIps(process.env[TRUSTED_PROXY_IPS_ENV]);
 const staticCompression = new StaticCompressionCache();
 
 const sleepGuard = new SleepGuard({
@@ -443,7 +449,7 @@ app.use(
     origin: (origin) => {
       if (!origin) return undefined;
       const cfg = lanAccess.getConfig();
-      return isAllowedLocalOrLanOrigin(origin, cfg.enabled, cfg.customRemoteUrl)
+      return isAllowedLocalOrLanOrigin(origin, cfg.enabled, cfg.customRemoteUrl, port)
         ? origin
         : undefined;
     },
@@ -483,6 +489,7 @@ function isLocalDesktopRequest(c: Context): boolean {
     remoteAddress: getRemoteAddressFromContext(c),
     hostHeader: c.req.header("host"),
     originHeader: c.req.header("origin"),
+    expectedPort: port,
     getHeader: (name) => c.req.header(name),
   });
 }
@@ -4620,6 +4627,8 @@ app.post("/api/lan/login", async (c) => {
   }
   const clientKey = extractClientKeyForRateLimit({
     remoteAddress: getRemoteAddressFromContext(c),
+    getHeader: (name) => c.req.header(name),
+    trustedProxies: trustedProxyIps,
   });
   if (!isLoopback) {
     const gate = lanLoginLimiter.check(clientKey);

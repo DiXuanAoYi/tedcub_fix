@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import type http from "node:http";
+import { isIP } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { createAdaptorServer } from "@hono/node-server";
@@ -48,6 +49,8 @@ export const LAN_HTTP_REQUEST_TIMEOUT_MS = 300_000;
 export const LAN_HTTP_HEADERS_TIMEOUT_MS = 30_000;
 /** Vite dev server port (packages/web-chat/vite.config.*). */
 const VITE_DEV_SERVER_PORT = 5178;
+/** Env var holding a comma-separated allowlist of reverse-proxy IPs trusted for XFF. */
+export const TRUSTED_PROXY_IPS_ENV = "TEDCUB_TRUSTED_PROXY_IPS";
 
 const REVERSE_PROXY_HEADER_NAMES = [
   "x-forwarded-for",
@@ -308,6 +311,12 @@ export function isDirectLoopbackRequest(params: {
   remoteAddress: string | undefined | null;
   hostHeader?: string | null;
   originHeader?: string | null;
+  /**
+   * Effective port the Tedcub server is listening on. When provided it is authoritative
+   * for Origin validation (the Host header is client-controlled); without it the explicit
+   * port from `hostHeader` is used as a fallback.
+   */
+  expectedPort?: number | string | null;
   getHeader?: (name: string) => string | undefined | null;
 }): boolean {
   if (!isLoopbackRemoteAddress(params.remoteAddress)) return false;
@@ -324,19 +333,130 @@ export function isDirectLoopbackRequest(params: {
     }
   }
   if (!isLoopbackHostHeader(params.hostHeader)) return false;
-  const expectedPort = getHostHeaderPort(params.hostHeader);
+  const expectedPort = params.expectedPort ?? getHostHeaderPort(params.hostHeader);
   if (!isLoopbackOriginHeader(params.originHeader, expectedPort)) return false;
   return true;
+}
+
+function normalizeIpAddress(raw: string): string {
+  let ip = raw.trim().toLowerCase();
+  if (ip.startsWith("[") && ip.endsWith("]")) ip = ip.slice(1, -1);
+  // Strip an IPv6 zone identifier (fe80::1%eth0 -> fe80::1).
+  const zoneIdx = ip.indexOf("%");
+  if (zoneIdx > 0) ip = ip.slice(0, zoneIdx);
+  // IPv4-mapped IPv6 and IPv4 share one bucket (::ffff:127.0.0.1 -> 127.0.0.1).
+  if (ip.startsWith("::ffff:") && isIP(ip.slice(7)) === 4) ip = ip.slice(7);
+  return ip;
+}
+
+/**
+ * Parses one forwarded address into a canonical IP literal, or returns null when the
+ * value is not a well-formed IPv4/IPv6 address. Accepts optional brackets, an optional
+ * port and optional surrounding quotes; hostnames/garbage are rejected.
+ */
+function sanitizeForwardedIp(raw: string | undefined | null): string | null {
+  let s = (raw ?? "").trim();
+  if (!s || s.length > 128) return null;
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) s = s.slice(1, -1).trim();
+  if (!s) return null;
+  let host = s;
+  let port: string | undefined;
+  if (s.startsWith("[")) {
+    const end = s.indexOf("]");
+    if (end < 0) return null;
+    host = s.slice(1, end);
+    const rest = s.slice(end + 1);
+    if (rest) {
+      if (!/^:\d{1,5}$/.test(rest)) return null;
+      port = rest.slice(1);
+    }
+  } else {
+    const firstColon = s.indexOf(":");
+    const lastColon = s.lastIndexOf(":");
+    if (firstColon >= 0 && firstColon === lastColon) {
+      const maybeHost = s.slice(0, lastColon);
+      const maybePort = s.slice(lastColon + 1);
+      if (isIP(maybeHost) === 4 && /^\d{1,5}$/.test(maybePort)) {
+        host = maybeHost;
+        port = maybePort;
+      }
+    }
+  }
+  if (port !== undefined) {
+    const portNum = Number(port);
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return null;
+  }
+  const version = isIP(host);
+  if (version !== 4 && version !== 6) return null;
+  return normalizeIpAddress(host);
+}
+
+/**
+ * Normalizes a trusted-proxy allowlist from a comma-separated env string or an array.
+ * Invalid entries are ignored; duplicates are removed. Supports exact IPv4/IPv6 only
+ * (no CIDR ranges, no hostnames, no wildcards).
+ */
+export function parseTrustedProxyIps(
+  raw: string | readonly string[] | null | undefined,
+): string[] {
+  if (!raw) return [];
+  const parts = typeof raw === "string" ? raw.split(",") : raw;
+  const out: string[] = [];
+  for (const part of parts) {
+    const ip = sanitizeForwardedIp(part);
+    if (ip && !out.includes(ip)) out.push(ip);
+  }
+  return out;
 }
 
 export function extractClientKeyForRateLimit(params: {
   remoteAddress: string | undefined | null;
   getHeader?: (name: string) => string | undefined | null;
+  /**
+   * Explicit trusted reverse-proxy IPs (comma-separated string or array). When omitted,
+   * `env[TRUSTED_PROXY_IPS_ENV]` is used. Default (empty) trusts the socket only.
+   */
+  trustedProxies?: string | readonly string[] | null;
+  /** Optional env bag, e.g. `process.env`, read for TEDCUB_TRUSTED_PROXY_IPS. */
+  env?: Record<string, string | undefined> | null;
 }): string {
-  // Only the socket peer address is trustworthy for rate limiting. Client-supplied
+  // Only the socket peer address is trustworthy by default. Client-supplied
   // X-Forwarded-For / CF-Connecting-IP / X-Real-IP headers can be rotated freely and
   // must never split a single attacker into many independent rate-limit buckets.
-  return (params.remoteAddress ?? "").trim() || "unknown";
+  const remote = normalizeIpAddress(params.remoteAddress ?? "") || "unknown";
+  const configured =
+    params.trustedProxies !== undefined
+      ? params.trustedProxies
+      : params.env?.[TRUSTED_PROXY_IPS_ENV];
+  const trusted = parseTrustedProxyIps(configured);
+  if (trusted.length === 0 || !trusted.includes(remote)) {
+    // Untrusted (or default socket-only): forwarded headers are ignored completely.
+    return remote;
+  }
+  const getHeader = params.getHeader;
+  if (!getHeader) return remote;
+
+  // The immediate peer is an explicitly trusted reverse proxy. Single-value headers set
+  // by well-known proxies take precedence; their value must be a valid IP literal.
+  for (const name of ["cf-connecting-ip", "true-client-ip", "x-real-ip"]) {
+    const value = sanitizeForwardedIp(getHeader(name));
+    if (value && !trusted.includes(value)) return value;
+  }
+  const forwardedFor = getHeader("x-forwarded-for");
+  if (typeof forwardedFor === "string" && forwardedFor.trim()) {
+    const hops = forwardedFor
+      .split(",")
+      .map((hop) => sanitizeForwardedIp(hop))
+      .filter((hop): hop is string => hop !== null);
+    // Walk the chain right-to-left (closest to our trusted proxy first), skipping hops
+    // that are themselves trusted proxies. The first other valid address is the client;
+    // attacker-prepended entries on the left never win over the proxy-appended right.
+    for (let i = hops.length - 1; i >= 0; i -= 1) {
+      if (!trusted.includes(hops[i])) return hops[i];
+    }
+  }
+  // No usable forwarded identity: fall back to the socket peer (the proxy itself).
+  return remote;
 }
 
 export class LanLoginRateLimiter {
@@ -459,36 +579,42 @@ export function isAllowedLocalOrLanOrigin(
   origin: string,
   lanEnabled: boolean,
   customRemoteUrl?: string | null,
+  expectedPort?: number | string | null,
 ): boolean {
-  if (/^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(origin)) {
-    return true;
-  }
-  if (!lanEnabled) return false;
+  let parsed: URL;
   try {
-    const parsed = new URL(origin);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-    if (customRemoteUrl) {
-      try {
-        const customParsed = new URL(customRemoteUrl);
-        if (parsed.origin === customParsed.origin) {
-          return true;
-        }
-      } catch {
-        // ignore invalid stored custom URL
-      }
-    }
-    const host = parsed.hostname;
-    if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
-      const kind = classifyIpv4Kind(host);
-      return kind === "lan" || kind === "tailscale";
-    }
-    if (host.endsWith(".local") || host.endsWith(".ts.net")) {
-      return true;
-    }
-    return false;
+    parsed = new URL(origin);
   } catch {
     return false;
   }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  // Loopback origins (including CORS preflight from a local browser page) use the same
+  // strict allowlist as local-desktop trust: only the actual service port (or its
+  // scheme-default form) and the Vite dev port 5178. Arbitrary localhost ports must
+  // never be reflected with credentials, even when LAN access is enabled.
+  if (isLoopbackHostname(parsed.hostname.toLowerCase())) {
+    return isLoopbackOriginHeader(origin, expectedPort);
+  }
+  if (!lanEnabled) return false;
+  if (customRemoteUrl) {
+    try {
+      const customParsed = new URL(customRemoteUrl);
+      if (parsed.origin === customParsed.origin) {
+        return true;
+      }
+    } catch {
+      // ignore invalid stored custom URL
+    }
+  }
+  const host = parsed.hostname;
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
+    const kind = classifyIpv4Kind(host);
+    return kind === "lan" || kind === "tailscale";
+  }
+  if (host.endsWith(".local") || host.endsWith(".ts.net")) {
+    return true;
+  }
+  return false;
 }
 
 export function parseCookieHeader(cookieHeader: string | undefined | null): Record<string, string> {
