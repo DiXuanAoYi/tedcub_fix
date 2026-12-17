@@ -47,8 +47,8 @@ export interface TurnUsageSummary {
   /** Sum over every step of the turn (all steps, not only the peak window). */
   total: StepUsage;
   /**
-   * Peak live context window of the turn: `input` / `cacheRead` / `cacheWrite` come from the step
-   * with the largest `input + cacheRead + cacheWrite`; `output` is the largest output across steps.
+   * Peak live context window of the turn: the complete usage of the single step with the largest
+   * `input + cacheRead + cacheWrite` (its own `output` included — never an output from another step).
    */
   peakWindow: StepUsage;
 }
@@ -80,7 +80,6 @@ export function sumTurnUsage(steps: readonly (Partial<StepUsage> | null | undefi
   const total = emptyStepUsage();
   let peakWindow = emptyStepUsage();
   let peakFound = false;
-  let maxOutput = 0;
 
   for (const step of steps || []) {
     if (!step) continue;
@@ -93,7 +92,6 @@ export function sumTurnUsage(steps: readonly (Partial<StepUsage> | null | undefi
     total.output += output;
     total.cacheRead += cacheRead;
     total.cacheWrite += cacheWrite;
-    if (output > maxOutput) maxOutput = output;
 
     const windowTokens = input + cacheRead + cacheWrite;
     if (
@@ -106,9 +104,40 @@ export function sumTurnUsage(steps: readonly (Partial<StepUsage> | null | undefi
     }
   }
 
-  // The peak window reports the maximum output seen in the turn (it may come from another step).
-  peakWindow.output = maxOutput;
   return { total, peakWindow };
+}
+
+/**
+ * Read the prompt-cache-write ledger from any provider usage frame.
+ * Covers Anthropic (`cache_creation_input_tokens` / `cacheCreationInputTokens`),
+ * camelCase variants, generic `cacheWriteTokens`, and OpenCode's nested `cache.write`
+ * (the caller passes the nested `cache` object for the latter). Missing/invalid → 0.
+ */
+const CACHE_WRITE_USAGE_KEYS = [
+  "cacheWriteTokens",
+  "cache_write_tokens",
+  "cacheWriteInputTokens",
+  "cache_write_input_tokens",
+  "cacheCreationInputTokens",
+  "cache_creation_input_tokens",
+  "cacheCreationTokens",
+  "cache_creation_tokens",
+  "cachedWriteTokens",
+  "cacheWrite",
+  "cache_write",
+  "writeTokens",
+  "write_tokens",
+  "write",
+] as const;
+
+export function extractCacheWriteTokens(usage: unknown): number {
+  if (!usage || typeof usage !== "object") return 0;
+  const record = usage as Record<string, unknown>;
+  for (const key of CACHE_WRITE_USAGE_KEYS) {
+    const value = Number(record[key]);
+    if (Number.isFinite(value) && value > 0) return value;
+  }
+  return 0;
 }
 
 /** Raw OpenAI/Codex `turn.completed` usage frame (cached input is a subset of input_tokens). */
@@ -154,16 +183,14 @@ export function normalizeCodexUsage(
   // cached_input_tokens is a subset of input_tokens; never let the subtraction go negative.
   const fresh = Math.max(0, inputRaw - cachedRaw);
   const cacheRead = cachedRaw;
-  const usage: StepUsage = {
+  // `fresh` / `cache` are plain enumerable aliases (they survive structuredClone / spread);
+  // `input` / `cacheRead` remain the authoritative StepUsage fields.
+  return {
     input: fresh,
     output: outputRaw,
     cacheRead,
     cacheWrite: 0,
+    fresh,
+    cache: cacheRead,
   };
-  // Non-enumerable aliases keep the StepUsage shape intact for deep-equality assertions/serialization.
-  Object.defineProperties(usage, {
-    fresh: { value: fresh, enumerable: false },
-    cache: { value: cacheRead, enumerable: false },
-  });
-  return usage as NormalizedCodexUsage;
 }

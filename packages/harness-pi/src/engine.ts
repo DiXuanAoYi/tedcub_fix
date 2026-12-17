@@ -4591,6 +4591,20 @@ export class ChatSopEngine {
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
     };
+    // Fold a failed/sub-attempt's usage into the discarded ledger before its result is thrown
+    // away (outer retry/fallback, stale-session CLI restart, failed resume -> fresh retry).
+    const recordDiscardedUsage = (usage: {
+      inputTokens?: number;
+      outputTokens?: number;
+      cacheReadTokens?: number;
+      cacheWriteTokens?: number;
+    }): void => {
+      discardedUsage.failedAttempts += 1;
+      discardedUsage.inputTokens += usage.inputTokens || 0;
+      discardedUsage.outputTokens += usage.outputTokens || 0;
+      discardedUsage.cacheReadTokens += usage.cacheReadTokens || 0;
+      discardedUsage.cacheWriteTokens += usage.cacheWriteTokens || 0;
+    };
     const buildUsageTraceFields = (): {
       cacheWriteTokens: number;
       failedAttempts?: number;
@@ -4748,11 +4762,7 @@ export class ChatSopEngine {
       if (turnAttempt > 0) {
         // Preserve whatever the failed previous attempt consumed before zeroing the per-attempt
         // counters for the retry / fallback route.
-        discardedUsage.failedAttempts += 1;
-        discardedUsage.inputTokens += inputTokens;
-        discardedUsage.outputTokens += outputTokens;
-        discardedUsage.cacheReadTokens += cacheReadTokens;
-        discardedUsage.cacheWriteTokens += cacheWriteTokens;
+        recordDiscardedUsage({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens });
         runError = undefined;
         outputTruncated = false;
         turnTimedOut = false;
@@ -5371,6 +5381,7 @@ export class ChatSopEngine {
             inputTokens: Math.max(prevRes.inputTokens, nextRes.inputTokens),
             outputTokens: prevRes.outputTokens + nextRes.outputTokens,
             cacheReadTokens: prevRes.cacheReadTokens + nextRes.cacheReadTokens,
+            cacheWriteTokens: prevRes.cacheWriteTokens + nextRes.cacheWriteTokens,
             steps: [...prevRes.steps, ...nextRes.steps],
             rawToolCalls: [...(prevRes.rawToolCalls || []), ...(nextRes.rawToolCalls || [])],
           };
@@ -5489,6 +5500,7 @@ export class ChatSopEngine {
           !turnSignal.aborted
         ) {
           this.kernel.clearSegmentCliSessionId(roomId, context.segmentId);
+          recordDiscardedUsage(nextRes);
           nextRes = await runSelectedCli(`${buildFreshCliPrompt()}\n\n${continuePrompt}`, undefined);
         }
         cliRes = {
@@ -5502,6 +5514,7 @@ export class ChatSopEngine {
           inputTokens: prevRes.inputTokens + nextRes.inputTokens,
           outputTokens: prevRes.outputTokens + nextRes.outputTokens,
           cacheReadTokens: prevRes.cacheReadTokens + nextRes.cacheReadTokens,
+          cacheWriteTokens: prevRes.cacheWriteTokens + nextRes.cacheWriteTokens,
           steps: [...prevRes.steps, ...nextRes.steps],
           rawToolCalls: [...(prevRes.rawToolCalls || []), ...(nextRes.rawToolCalls || [])],
         };
@@ -5567,6 +5580,7 @@ export class ChatSopEngine {
           inputTokens: Math.max(prevRes.inputTokens, wrapRes.inputTokens),
           outputTokens: prevRes.outputTokens + wrapRes.outputTokens,
           cacheReadTokens: prevRes.cacheReadTokens + wrapRes.cacheReadTokens,
+          cacheWriteTokens: prevRes.cacheWriteTokens + wrapRes.cacheWriteTokens,
           steps: [...prevRes.steps, ...wrapRes.steps],
           rawToolCalls: [...(prevRes.rawToolCalls || []), ...(wrapRes.rawToolCalls || [])],
         };
@@ -5621,12 +5635,14 @@ export class ChatSopEngine {
         let wrapDurationMs = 0;
         let wrapOutputTokens = 0;
         let wrapCacheReadTokens = 0;
+        let wrapCacheWriteTokens = 0;
         try {
           const wrapRes = await runSelectedCli(`${buildFreshCliPrompt()}\n\n${wrapUpBaton}`, undefined, 0);
           wrapText = (wrapRes.text || "").trim();
           wrapDurationMs = wrapRes.durationMs || 0;
           wrapOutputTokens = wrapRes.outputTokens || 0;
           wrapCacheReadTokens = wrapRes.cacheReadTokens || 0;
+          wrapCacheWriteTokens = wrapRes.cacheWriteTokens || 0;
         } catch {
           // Fall through to deterministic local progress report
         }
@@ -5646,6 +5662,7 @@ export class ChatSopEngine {
           durationMs: prevRes.durationMs + wrapDurationMs,
           outputTokens: prevRes.outputTokens + wrapOutputTokens,
           cacheReadTokens: prevRes.cacheReadTokens + wrapCacheReadTokens,
+          cacheWriteTokens: prevRes.cacheWriteTokens + wrapCacheWriteTokens,
         };
       }
       if (
@@ -5668,6 +5685,7 @@ export class ChatSopEngine {
           detail: "已无损携带近期滑窗上下文重试",
           state: "done",
         });
+        recordDiscardedUsage(cliRes);
         cliRes = await runSelectedCli(buildFreshCliPrompt(), undefined);
       }
 
@@ -5678,6 +5696,8 @@ export class ChatSopEngine {
       watermarkOutputTokens = cliRes.outputTokens;
       cacheReadTokens = cliRes.cacheReadTokens || 0;
       watermarkCacheReadTokens = cliRes.cacheReadTokens || 0;
+      cacheWriteTokens = cliRes.cacheWriteTokens || 0;
+      watermarkCacheWriteTokens = cliRes.cacheWriteTokens || 0;
       rawToolCalls = cliRes.rawToolCalls;
 
       for (const s of cliRes.steps) {
@@ -8011,6 +8031,7 @@ export class ChatSopEngine {
                 inputTokens: cliRes.inputTokens + nextRes.inputTokens,
                 outputTokens: cliRes.outputTokens + nextRes.outputTokens,
                 cacheReadTokens: cliRes.cacheReadTokens + nextRes.cacheReadTokens,
+                cacheWriteTokens: cliRes.cacheWriteTokens + nextRes.cacheWriteTokens,
                 durationMs: cliRes.durationMs + nextRes.durationMs,
                 steps: [...cliRes.steps, ...nextRes.steps],
               };

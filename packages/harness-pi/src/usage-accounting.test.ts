@@ -17,6 +17,7 @@ import {
 import {
   ANTHROPIC_CACHE_WRITE_INPUT_WEIGHT,
   DEFAULT_CACHE_WRITE_INPUT_WEIGHT,
+  extractCacheWriteTokens,
   normalizeCodexUsage,
   sumTurnUsage,
   weightedInputTokens,
@@ -24,6 +25,7 @@ import {
   type StepUsage,
 } from "./usage-accounting.js";
 import { ChatSopEngine } from "./engine.js";
+import { ChannelHealthMonitor } from "./channel-health.js";
 
 // ---------------------------------------------------------------------------
 // Codex cached-input normalization
@@ -37,8 +39,18 @@ test("normalizeCodexUsage: cached_input_tokens is a subset of input_tokens (210 
   assert.equal(usage.cacheRead, 100);
   assert.equal(usage.cacheWrite, 0);
   assert.equal(usage.output, 0);
-  // The normalized StepUsage shape is what gets serialized/compared.
-  assert.deepEqual(usage, { input: 110, output: 0, cacheRead: 100, cacheWrite: 0 });
+  // input/cacheRead are authoritative; fresh/cache are plain enumerable aliases that survive cloning.
+  assert.deepEqual(usage, {
+    input: 110,
+    output: 0,
+    cacheRead: 100,
+    cacheWrite: 0,
+    fresh: 110,
+    cache: 100,
+  });
+  assert.deepEqual(structuredClone(usage), usage);
+  assert.equal(structuredClone(usage).fresh, 110);
+  assert.equal(structuredClone(usage).cache, 100);
 });
 
 test("normalizeCodexUsage: accepts the raw turn.completed usage frame and clamps invalid subsets", () => {
@@ -47,7 +59,14 @@ test("normalizeCodexUsage: accepts the raw turn.completed usage frame and clamps
     cached_input_tokens: 100,
     output_tokens: 60,
   });
-  assert.deepEqual(fromFrame, { input: 110, output: 60, cacheRead: 100, cacheWrite: 0 });
+  assert.deepEqual(fromFrame, {
+    input: 110,
+    output: 60,
+    cacheRead: 100,
+    cacheWrite: 0,
+    fresh: 110,
+    cache: 100,
+  });
   assert.equal(fromFrame.fresh, 110);
   assert.equal(fromFrame.cache, 100);
 
@@ -62,13 +81,37 @@ test("normalizeCodexUsage: accepts the raw turn.completed usage frame and clamps
     output: 0,
     cacheRead: 0,
     cacheWrite: 0,
+    fresh: 0,
+    cache: 0,
   });
   assert.deepEqual(normalizeCodexUsage({ input_tokens: -50, cached_input_tokens: 20 }), {
     input: 0,
     output: 0,
     cacheRead: 20,
     cacheWrite: 0,
+    fresh: 0,
+    cache: 20,
   });
+});
+
+test("extractCacheWriteTokens: Claude / OpenCode / ACP schema variants", () => {
+  // Anthropic Claude Code stream-json result frame.
+  assert.equal(
+    extractCacheWriteTokens({ cache_creation_input_tokens: 321, input_tokens: 10 }),
+    321,
+  );
+  assert.equal(extractCacheWriteTokens({ cacheCreationInputTokens: 123 }), 123);
+  // OpenCode step_finish nested part.tokens.cache.write.
+  assert.equal(extractCacheWriteTokens({ read: 40, write: 77 }), 77);
+  // ACP usage variants (camelCase + snake_case).
+  assert.equal(extractCacheWriteTokens({ cacheWriteTokens: 55 }), 55);
+  assert.equal(extractCacheWriteTokens({ cache_write_tokens: 66 }), 66);
+  assert.equal(extractCacheWriteTokens({ cache_write_input_tokens: 88 }), 88);
+  assert.equal(extractCacheWriteTokens({ cacheWrite: 99 }), 99);
+  // Missing / invalid / zero values.
+  assert.equal(extractCacheWriteTokens(undefined), 0);
+  assert.equal(extractCacheWriteTokens({ input_tokens: 10, cache_creation_input_tokens: 0 }), 0);
+  assert.equal(extractCacheWriteTokens({ write: "not-a-number" }), 0);
 });
 
 test("Codex normalization does not double-count cached tokens in turn totals", () => {
@@ -88,7 +131,7 @@ test("Codex normalization does not double-count cached tokens in turn totals", (
 test("sumTurnUsage: totals sum across all steps and peak window picks max input+cacheRead+cacheWrite", () => {
   const steps: StepUsage[] = [
     { input: 100, output: 20, cacheRead: 50, cacheWrite: 200 }, // window 350
-    { input: 30, output: 400, cacheRead: 10, cacheWrite: 5 }, // window 45, max output
+    { input: 30, output: 400, cacheRead: 10, cacheWrite: 5 }, // window 45, largest output (other step)
     { input: 10, output: 5, cacheRead: 120, cacheWrite: 30 }, // window 160
   ];
   const { total, peakWindow } = sumTurnUsage(steps);
@@ -104,8 +147,8 @@ test("sumTurnUsage: totals sum across all steps and peak window picks max input+
   assert.equal(peakWindow.cacheRead, 50);
   assert.equal(peakWindow.cacheWrite, 200);
   assert.equal(windowInputTokens(peakWindow), 350);
-  // Output peak is the maximum output across steps.
-  assert.equal(peakWindow.output, 400);
+  // The peak window is a complete single step: its output comes from the SAME (window 350) step.
+  assert.equal(peakWindow.output, 20);
 });
 
 test("sumTurnUsage: cacheWrite alone can define the peak window; empty/missing steps are zero-safe", () => {
@@ -135,6 +178,7 @@ test("sumTurnUsage: negative / non-finite fields are ignored", () => {
   assert.deepEqual(summary.total, { input: 5, output: 3, cacheRead: 22, cacheWrite: 1 });
   // Peak is the first step: its valid cacheRead (20) beats the second step's 5 + 2 + 1 = 8.
   assert.equal(windowInputTokens(summary.peakWindow), 20);
+  assert.equal(summary.peakWindow.output, 0);
 });
 
 // ---------------------------------------------------------------------------
@@ -462,9 +506,121 @@ test("engine Agent loop: sums every step, records cacheWrite, and uses cacheWrit
     assert.equal(cs.cacheReadTokens, 30);
     assert.equal(cs.cacheWriteTokens, 320);
     assert.equal(cs.failedAttempts, undefined);
-    // Peak window = step 1 input 100 + cacheRead 20 + cacheWrite 300 = 420,
-    // and the peak window's output is the max output across steps (200).
-    assert.equal(kernel.getActiveSegmentMeta(room.id).estimatedTokens, 420 + 200);
+    // Peak window = step 1 input 100 + cacheRead 20 + cacheWrite 300 + its own output 10 = 430.
+    // Step 2's larger output (200) belongs to a smaller window and must NOT inflate the watermark.
+    assert.equal(kernel.getActiveSegmentMeta(room.id).estimatedTokens, 430);
+  } finally {
+    Agent.prototype.prompt = originalPrompt;
+    kernel?.dispose();
+    try {
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch {
+      // Windows may keep the SQLite handle briefly; best-effort cleanup.
+    }
+  }
+});
+
+test("engine outer retry: failed-attempt usage is preserved separately from final totals", async () => {
+  const dataDir = makeTempDataDir("tedcub-usage-retry-");
+  const originalPrompt = Agent.prototype.prompt;
+  let promptCalls = 0;
+  (Agent.prototype as unknown as { prompt: (...args: unknown[]) => Promise<void> }).prompt =
+    async function (this: Agent) {
+      promptCalls += 1;
+      const base = {
+        role: "assistant",
+        api: "openai-completions",
+        provider: "openai",
+        model: "test-model",
+        timestamp: Date.now(),
+        content: [{ type: "text", text: "ok" }],
+      };
+      if (promptCalls === 1) {
+        const failed = {
+          ...base,
+          stopReason: "error",
+          errorMessage: "temporary upstream 503 blip",
+          usage: {
+            input: 111,
+            output: 22,
+            cacheRead: 33,
+            cacheWrite: 44,
+            totalTokens: 210,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+        };
+        this.state.messages = [...this.state.messages, failed as never];
+        return;
+      }
+      const recovered = {
+        ...base,
+        content: [{ type: "text", text: "RECOVERED_ANSWER" }],
+        stopReason: "stop",
+        usage: {
+          input: 10,
+          output: 20,
+          cacheRead: 30,
+          cacheWrite: 40,
+          totalTokens: 100,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+      };
+      this.state.messages = [...this.state.messages, recovered as never];
+    };
+
+  let kernel: SopKernel | null = null;
+  try {
+    kernel = new SopKernel({
+      dataDir,
+      rolloverSoftTokenLimit: 32000,
+      rolloverWindowTurns: 12,
+      sopHubDir: null,
+      workspaceRootDir: path.join(dataDir, "..", "workspaces"),
+      fallbackWorkspaceDir: path.join(dataDir, "..", "fallback"),
+    });
+    const channelHealth = new ChannelHealthMonitor({
+      maxSameChannelRetries: 1,
+      customProbe: async () => ({
+        ok: true,
+        latencyMs: 1,
+        reachable: true,
+        retryable: true,
+        probedAt: new Date().toISOString(),
+      }),
+    });
+    const engine = new ChatSopEngine(kernel, { mode: "demo" }, { channelHealth, retryBackoffMs: 1 });
+    (
+      engine as unknown as { ensureGatewayModuleReady: () => Promise<boolean> }
+    ).ensureGatewayModuleReady = async () => false;
+    const updated = await engine.updateProviderModule("openai-compatible", {
+      enabled: true,
+      defaultModel: "test-model",
+      baseUrl: "https://api.usage-retry.example/v1",
+      apiKey: "sk-usage-retry-test",
+      apiProtocol: "openai-completions",
+    });
+    assert.equal(updated.applied, true);
+
+    const room = kernel.createRoom({ name: "UsageRetry", kind: "direct" });
+    const result = await engine.sendMessage(room.id, "hello retry");
+    assert.equal(promptCalls, 2, "the failed first attempt must be retried on the same channel");
+    assert.match(result.assistantMessage.content, /RECOVERED_ANSWER/);
+    assert.equal(result.error, undefined);
+
+    const cs = result.trace.contextStats;
+    // Final totals describe only the successful second attempt.
+    assert.equal(cs.inputTokens, 10);
+    assert.equal(cs.outputTokens, 20);
+    assert.equal(cs.cacheReadTokens, 30);
+    assert.equal(cs.cacheWriteTokens, 40);
+    // The discarded first attempt survives in separate failed-* ledgers.
+    assert.equal(cs.failedAttempts, 1);
+    assert.equal(cs.failedInputTokens, 111);
+    assert.equal(cs.failedOutputTokens, 22);
+    assert.equal(cs.failedCacheReadTokens, 33);
+    assert.equal(cs.failedCacheWriteTokens, 44);
+    // Final watermark = 10 + 30 + 40 + 20 = 100; the discarded attempt must not inflate it.
+    assert.equal(kernel.getActiveSegmentMeta(room.id).estimatedTokens, 100);
   } finally {
     Agent.prototype.prompt = originalPrompt;
     kernel?.dispose();

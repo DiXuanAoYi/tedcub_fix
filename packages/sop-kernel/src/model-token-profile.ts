@@ -931,9 +931,15 @@ export function aggregateTokenOptimizationSummary(
 
     // Tedcub actual effective billable input tokens (same 90% cache discount + honest 200K cliff check)
     // Cache-write tokens are billed at the provider-specific write weight (Anthropic 1.25x input, others 1x).
-    const cacheWriteWeight = resolveCacheWriteInputWeight(t.engineMode, t.model);
-    const tedcubNoCliff =
-      fresh + CACHE_READ_BILLABLE_WEIGHT * cache + cacheWriteWeight * cacheWrite;
+    const billableInputWeights = resolveUsageCostWeights(
+      t.engineMode,
+      t.model,
+      CACHE_READ_BILLABLE_WEIGHT,
+    );
+    const tedcubNoCliff = weightedInputTokens(
+      { input: fresh, cacheRead: cache, cacheWrite },
+      billableInputWeights,
+    );
     const tedcubHitCliff =
       benchmark.cliffThresholdTokens > 0 && tedcubDepth > benchmark.cliffThresholdTokens;
     if (tedcubHitCliff) tedcubCliffTurns += 1;
@@ -954,10 +960,10 @@ export function aggregateTokenOptimizationSummary(
       baselineDepthCount += 1;
     }
 
-    const baseNoCliff =
-      simFresh +
-      CACHE_READ_BILLABLE_WEIGHT * simCache +
-      cacheWriteWeight * cacheWrite;
+    const baseNoCliff = weightedInputTokens(
+      { input: simFresh, cacheRead: simCache, cacheWrite },
+      billableInputWeights,
+    );
     const baseHitCliff =
       benchmark.cliffThresholdTokens > 0 && simDepth > benchmark.cliffThresholdTokens;
     if (baseHitCliff) baselineCliffTurns += 1;
@@ -992,14 +998,22 @@ export function aggregateTokenOptimizationSummary(
     const turnNetSaved = Math.max(0, baseTurnBillable - tedcubTurnBillable);
 
     const profile = resolveModelTokenProfile(t.engineMode, t.model);
-    const cacheWeight = profile.referenceCacheReadMultiplier;
+    const rawApiInputWeights = resolveUsageCostWeights(
+      t.engineMode,
+      t.model,
+      profile.referenceCacheReadMultiplier,
+    );
     const turnSavedUsd = (turnNetSaved / 1_000_000) * profile.referenceInputUsdPer1M;
     const turnRawTokens = fresh + cache + cacheWrite + out;
     // Per-model 4-bucket accurate API billing formula (ccusage / tokscale / LiteLLM standard):
-    // (freshInput * P_in + cacheRead * P_in * cacheWeight + cacheWrite * P_in * cacheWriteWeight
-    //  + output * P_out) * cliffMult
+    // (weightedInputTokens(input, cacheRead, cacheWrite) * P_in + output * P_out) * cliffMult
+    // where the weights come from the unified cost-weight helper.
     const turnRawApiUsd =
-      ((fresh + cache * cacheWeight + cacheWrite * cacheWriteWeight) / 1_000_000) *
+      (weightedInputTokens(
+        { input: fresh, cacheRead: cache, cacheWrite },
+        rawApiInputWeights,
+      ) /
+        1_000_000) *
         profile.referenceInputUsdPer1M *
         tedcubMult +
       (out / 1_000_000) * profile.referenceOutputUsdPer1M * tedcubMult;

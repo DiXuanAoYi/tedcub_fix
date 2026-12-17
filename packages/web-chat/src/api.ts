@@ -395,6 +395,7 @@ export interface TokenOptimizationDailyPoint {
   turns: number;
   freshInputTokens: number;
   cacheReadTokens: number;
+  cacheWriteTokens: number;
   outputTokens: number;
   rawTotalTokens: number;
   rawApiEquivalentUsd: number;
@@ -413,6 +414,7 @@ export interface TokenRawModelBreakdown {
   toolCalls: number;
   freshInputTokens: number;
   cacheReadTokens: number;
+  cacheWriteTokens: number;
   outputTokens: number;
   totalTokens: number;
   apiEquivalentUsd: number;
@@ -426,6 +428,7 @@ export interface TokenRawUsageSummary {
   toolCalls: number;
   freshInputTokens: number;
   cacheReadTokens: number;
+  cacheWriteTokens: number;
   outputTokens: number;
   totalTokens: number;
   apiEquivalentUsd: number;
@@ -449,6 +452,7 @@ export interface TokenOptimizationMechanisms {
   sopPrefixLock: {
     cacheHitRate: number;
     cacheReadTokens: number;
+    cacheWriteTokens: number;
     avgSystemPromptChars: number;
     uniqueSegments: number;
   };
@@ -464,6 +468,7 @@ export interface TokenOptimizationSummaryResponse {
       turns: number;
       freshInputTokens: number;
       cacheReadTokens: number;
+      cacheWriteTokens: number;
       outputTokens: number;
       totalPromptTokens: number;
       cacheHitRate: number;

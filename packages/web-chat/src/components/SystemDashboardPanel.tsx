@@ -270,7 +270,11 @@ export function SystemDashboardPanel({
                   (sum, tr) => sum + (tr.contextStats.cacheReadTokens || 0),
                   0,
                 );
-                const cacheDenom = totalInput + totalCacheRead;
+                const totalCacheWrite = traces.reduce(
+                  (sum, tr) => sum + (tr.contextStats.cacheWriteTokens || 0),
+                  0,
+                );
+                const cacheDenom = totalInput + totalCacheRead + totalCacheWrite;
                 const cacheHitPct =
                   cacheDenom > 0 && totalCacheRead > 0
                     ? `${((totalCacheRead / cacheDenom) * 100).toFixed(1)}%`
@@ -483,6 +487,9 @@ export function SystemDashboardPanel({
                       <div className="truncate text-[10.5px] text-slate-400">
                         「{tr.userPreview}」 · in:{tr.contextStats.inputTokens} out:
                         {tr.contextStats.outputTokens}
+                        {tr.contextStats.cacheWriteTokens
+                          ? ` · write:${tr.contextStats.cacheWriteTokens}`
+                          : ""}
                       </div>
                     </div>
                   );

@@ -27,6 +27,7 @@ import {
 import { isPlanToolName, normalizePlanPayload, planSignature } from "./plan-parser.js";
 import { TurnProgressMonitor } from "./turn-progress-monitor.js";
 import { InTurnWatermark, payloadChars } from "./turn-watermark.js";
+import { extractCacheWriteTokens } from "./usage-accounting.js";
 
 interface PendingRpc {
   method: string;
@@ -963,6 +964,7 @@ export async function runAgyAcpTurn(
         inputTokens: 0,
         outputTokens: 0,
         cacheReadTokens: 0,
+        cacheWriteTokens: 0,
         steps: [],
         error: "用户已停止生成",
       },
@@ -981,6 +983,7 @@ export async function runAgyAcpTurn(
   let inputTokens = 0;
   let outputTokens = 0;
   let cacheReadTokens = 0;
+  let cacheWriteTokens = 0;
   let thinkSegmentIdx = 0;
   let activeThinkStepId: string | null = null;
   let abortedByUser = false;
@@ -1244,6 +1247,7 @@ export async function runAgyAcpTurn(
           inputTokens: 0,
           outputTokens: 0,
           cacheReadTokens: 0,
+          cacheWriteTokens: 0,
           steps: [],
           error: `ACP 初始化失败: ${(bootErr as Error).message}`,
         },
@@ -1264,6 +1268,7 @@ export async function runAgyAcpTurn(
           inputTokens: 0,
           outputTokens: 0,
           cacheReadTokens: 0,
+          cacheWriteTokens: 0,
           steps: finalizeSteps(false),
           error: "用户已停止生成",
         },
@@ -1311,6 +1316,7 @@ export async function runAgyAcpTurn(
             inputTokens: 0,
             outputTokens: 0,
             cacheReadTokens: 0,
+            cacheWriteTokens: 0,
             steps: finalizeSteps(false),
             error: `ACP 续接会话失败: ${(resumeErr as Error).message}`,
           },
@@ -1564,9 +1570,11 @@ export async function runAgyAcpTurn(
           usageObj.cache_read_input_tokens ??
           0,
       );
+      const cacheWriteTok = extractCacheWriteTokens(usageObj);
       if (inTok > 0) inputTokens = Math.max(inputTokens, inTok);
       if (outTok > 0) outputTokens = Math.max(outputTokens, outTok);
       if (cacheTok > 0) cacheReadTokens = Math.max(cacheReadTokens, cacheTok);
+      if (cacheWriteTok > 0) cacheWriteTokens = Math.max(cacheWriteTokens, cacheWriteTok);
     };
 
     unregisterHandler = daemon.registerSessionHandler(conversationId, (u) => {
@@ -2045,6 +2053,7 @@ export async function runAgyAcpTurn(
           inputTokens,
           outputTokens,
           cacheReadTokens,
+          cacheWriteTokens,
           steps: finalizeSteps(false),
           error: "用户已停止生成",
         },
@@ -2088,6 +2097,7 @@ export async function runAgyAcpTurn(
           inputTokens,
           outputTokens,
           cacheReadTokens,
+          cacheWriteTokens,
           steps: finalizeSteps(false),
           error: errMsg,
         },
@@ -2213,6 +2223,7 @@ export async function runAgyAcpTurn(
         inputTokens,
         outputTokens,
         cacheReadTokens,
+        cacheWriteTokens,
         steps: finalSteps,
         rawToolCalls: capturedRawToolCalls,
         ...(capturedInteractivePrompt ? { interactivePrompt: capturedInteractivePrompt } : {}),
@@ -2243,6 +2254,7 @@ export async function runAgyAcpTurn(
         inputTokens,
         outputTokens,
         cacheReadTokens,
+        cacheWriteTokens,
         steps: finalizeSteps(false),
         error: `agy ACP 执行失败: ${(err as Error).message}`,
       },

@@ -368,13 +368,19 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
     (mech?.cliffShield.baselineCliffTurns ?? 0) - (mech?.cliffShield.tedcubCliffTurns ?? 0),
   );
 
-  // Raw usage & unified 3-number bill math:
+  // Raw usage & unified bill math (fresh input + cache read + cache write + output):
   // Official Estimated Cost = Tedcub Actual Cost + Net Saved Cost
   const rawTotalTokens =
     rawUsage?.totalTokens ??
-    (totals ? totals.freshInputTokens + totals.cacheReadTokens + totals.outputTokens : 0);
+    (totals
+      ? totals.freshInputTokens +
+        totals.cacheReadTokens +
+        (totals.cacheWriteTokens ?? 0) +
+        totals.outputTokens
+      : 0);
   const rawFreshInput = rawUsage?.freshInputTokens ?? totals?.freshInputTokens ?? 0;
   const rawCacheRead = rawUsage?.cacheReadTokens ?? totals?.cacheReadTokens ?? 0;
+  const rawCacheWrite = rawUsage?.cacheWriteTokens ?? totals?.cacheWriteTokens ?? 0;
   const rawOutput = rawUsage?.outputTokens ?? totals?.outputTokens ?? 0;
   const rawApiUsd = Math.max(0, rawUsage?.apiEquivalentUsd ?? 0);
   const savedUsd = Math.max(0, totals?.estimatedSavedUsd ?? 0);
@@ -385,6 +391,7 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
 
   const freshSharePct = rawTotalTokens > 0 ? ((rawFreshInput / rawTotalTokens) * 100).toFixed(1) : "0.0";
   const cacheSharePct = rawTotalTokens > 0 ? ((rawCacheRead / rawTotalTokens) * 100).toFixed(1) : "0.0";
+  const cacheWriteSharePct = rawTotalTokens > 0 ? ((rawCacheWrite / rawTotalTokens) * 100).toFixed(1) : "0.0";
   const outputSharePct = rawTotalTokens > 0 ? ((rawOutput / rawTotalTokens) * 100).toFixed(1) : "0.0";
 
   // Depth bar ratio for "Why Tedcub vs Official Client"
@@ -1254,8 +1261,8 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
               </span>
             </div>
 
-            {/* 3-Part Token Composition */}
-            <div className="mt-3 grid grid-cols-3 gap-3 max-md:grid-cols-1 max-md:gap-2.5">
+            {/* 4-Part Token Composition (fresh + cache read + cache write + output = total) */}
+            <div className="mt-3 grid grid-cols-4 gap-3 max-lg:grid-cols-2 max-md:grid-cols-1 max-md:gap-2.5">
               <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 px-4 py-3">
                 <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
                   <span>{isZh ? "新发内容（全价）" : "New Input (Full Price)"}</span>
@@ -1298,6 +1305,23 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
                 </div>
                 <div className="mt-1 text-[10.5px] text-slate-500">
                   {isZh ? "AI 写出的回答和调用工具产生的内容" : "Generated answers and tool call arguments"}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 px-4 py-3">
+                <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
+                  <span>{isZh ? "缓存写入（按写入价）" : "Cache Write (Provider Write Rate)"}</span>
+                  <span className="text-[10.5px] font-medium text-amber-600 tabular-nums">
+                    {cacheWriteSharePct}%
+                  </span>
+                </div>
+                <div className="mt-1.5 text-[20px] font-semibold tracking-tight text-slate-900 tabular-nums">
+                  {formatCompactTokens(rawCacheWrite)}
+                </div>
+                <div className="mt-1 text-[10.5px] text-slate-500">
+                  {isZh
+                    ? "首次写入缓存的前缀，Anthropic 约 1.25× 输入价，其他协议按 1×"
+                    : "Prefix written into prompt cache; Anthropic ~1.25x input rate, others 1x"}
                 </div>
               </div>
             </div>
@@ -1350,8 +1374,8 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
                         <div className="mt-1 flex items-center justify-between gap-3 text-[10.5px] text-slate-400 tabular-nums">
                           <span>
                             {isZh
-                              ? `${item.turns} 轮 · 新发 ${formatCompactTokens(item.freshInputTokens)} · 缓存 ${formatCompactTokens(item.cacheReadTokens)} · 回复 ${formatCompactTokens(item.outputTokens)}`
-                              : `${item.turns}t · New ${formatCompactTokens(item.freshInputTokens)} · Cache ${formatCompactTokens(item.cacheReadTokens)} · Out ${formatCompactTokens(item.outputTokens)}`}
+                              ? `${item.turns} 轮 · 新发 ${formatCompactTokens(item.freshInputTokens)} · 缓存 ${formatCompactTokens(item.cacheReadTokens)} · 写入 ${formatCompactTokens(item.cacheWriteTokens ?? 0)} · 回复 ${formatCompactTokens(item.outputTokens)}`
+                              : `${item.turns}t · New ${formatCompactTokens(item.freshInputTokens)} · Cache ${formatCompactTokens(item.cacheReadTokens)} · Write ${formatCompactTokens(item.cacheWriteTokens ?? 0)} · Out ${formatCompactTokens(item.outputTokens)}`}
                           </span>
                         </div>
 
