@@ -215,6 +215,20 @@ export type {
   ReasoningLevel,
 };
 
+// Runtime descriptors shared with the server/harness so the four wire protocols are described
+// in exactly one place (labels, default base URLs, default API versions, canDiscover).
+export {
+  API_PROTOCOL_DESCRIPTORS,
+  API_VERSION_TOKEN_RE,
+  CLIENT_COMPATIBILITY_PROFILES,
+  REASONING_LEVELS,
+  getApiProtocolDescriptor,
+  isApiProtocol,
+  isClientCompatibilityProfile,
+  isReasoningLevel,
+  isValidApiVersion,
+} from "@chat-sop/provider-plugins";
+
 /** Optional standalone Model API connection fields shared by config + discovery requests. */
 export interface ModelConnectionFields {
   apiProtocol?: ApiProtocol;
@@ -224,6 +238,38 @@ export interface ModelConnectionFields {
   headers?: Record<string, string>;
   reasoningLevel?: ReasoningLevel;
   modelMetadata?: Record<string, ModelMetadataEntry>;
+}
+
+/** PATCH `/api/config/llm/modules/:id` payload for the standalone Model API slot. */
+export interface UpdateProviderModulePayload extends ModelConnectionFields {
+  enabled?: boolean;
+  defaultModel?: string;
+  baseUrl?: string;
+  apiKey?: string;
+  models?: string[];
+  /** Explicit key removal; leave apiKey empty/omitted to keep the stored key. */
+  clearApiKey?: boolean;
+}
+
+/** Explicit per-model token override accepted by `POST /api/config/context`. */
+export interface ContextTokenOverrideInput {
+  key?: string;
+  provider?: string;
+  model?: string;
+  softTokenLimit: number | null;
+  source?: "calibrated" | "manual";
+  note?: string;
+}
+
+export type UpdateContextConfigPayload = Partial<ContextStrategyConfig> & {
+  modelTokenOverride?: ContextTokenOverrideInput;
+};
+
+export interface UpdateContextConfigResponse {
+  context: ContextStrategyConfig;
+  tokenOptimization?: ActiveTokenOptimizationState;
+  hub?: SopHubSnapshot;
+  defaultWorkDir?: string;
 }
 
 export interface DiscoveredLlmModel {
@@ -2147,18 +2193,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  updateProviderModule: (
-    id: LlmProviderMode,
-    payload: ModelConnectionFields & {
-      enabled?: boolean;
-      defaultModel?: string;
-      baseUrl?: string;
-      apiKey?: string;
-      models?: string[];
-      /** Explicit key removal; leave apiKey empty/omitted to keep the stored key. */
-      clearApiKey?: boolean;
-    },
-  ) =>
+  updateProviderModule: (id: LlmProviderMode, payload: UpdateProviderModulePayload) =>
     jsonFetch<{
       ok: boolean;
       applied: boolean;
@@ -2271,24 +2306,8 @@ export const api = {
       `/api/token-optimization/summary?days=${encodeURIComponent(String(days))}&baseline=${encodeURIComponent(baseline)}`,
     ),
 
-  updateContextConfig: (
-    payload: Partial<ContextStrategyConfig> & {
-      modelTokenOverride?: {
-        key?: string;
-        provider?: string;
-        model?: string;
-        softTokenLimit: number | null;
-        source?: "calibrated" | "manual";
-        note?: string;
-      };
-    },
-  ) =>
-    jsonFetch<{
-      context: ContextStrategyConfig;
-      tokenOptimization?: ActiveTokenOptimizationState;
-      hub?: SopHubSnapshot;
-      defaultWorkDir?: string;
-    }>(
+  updateContextConfig: (payload: UpdateContextConfigPayload) =>
+    jsonFetch<UpdateContextConfigResponse>(
       "/api/config/context",
       {
         method: "POST",

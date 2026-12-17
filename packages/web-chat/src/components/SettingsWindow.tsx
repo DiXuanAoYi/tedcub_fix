@@ -14,7 +14,6 @@ import {
 import type {
   HealthInfo,
   IosSimulatorPluginStatus,
-  LlmProviderMode,
   Persona,
   SopHubSnapshot,
   TrailEntry,
@@ -31,6 +30,11 @@ import { ArchiveManagerDialog } from "./ArchiveManagerDialog";
 import { GeneralSettingsPanel } from "./GeneralSettingsPanel";
 import { LanSettingsSection } from "./LanSettingsSection";
 import { LlmSettingsDialog } from "./LlmSettingsDialog";
+import type {
+  ContextSaveResult,
+  LlmHealthMutationPatch,
+  LlmSettingsSavePayload,
+} from "./llm-settings-form";
 import { PermissionsSettingsPanel } from "./PermissionsSettingsPanel";
 import { PluginsDialog } from "./PluginsDialog";
 import { SystemDashboardPanel, type DashboardSubTab } from "./SystemDashboardPanel";
@@ -152,6 +156,7 @@ export function SettingsWindow({
   onOpenIosSimulatorTab,
   onStartAiGuide,
   onSaveLlmAndContext,
+  onRefreshHealth,
   onAuthPolicyUpdated,
   onRoomUpdated,
   onRestoredFromTrash,
@@ -184,19 +189,12 @@ export function SettingsWindow({
   onIosSimulatorStatusChange?: (status: IosSimulatorPluginStatus) => void;
   onOpenIosSimulatorTab?: () => void;
   onStartAiGuide?: (prompt: string, title?: string) => void;
-  onSaveLlmAndContext: (payload: {
-    mode: LlmProviderMode;
-    baseUrl?: string;
-    apiKey?: string;
-    model?: string;
-    context?: {
-      rolloverSoftTokenLimit: number;
-      autoRolloverBaton: boolean;
-      rolloverCarryoverTurns: number;
-      sopHubDir?: string | null;
-      workspaceRootDir?: string | null;
-    };
-  }) => Promise<void>;
+  onSaveLlmAndContext: (payload: LlmSettingsSavePayload) => Promise<ContextSaveResult | void>;
+  /**
+   * Health-only refresh (no rooms/traces). When given a mutation response patch, applies it
+   * directly instead of re-fetching.
+   */
+  onRefreshHealth?: (patch?: LlmHealthMutationPatch) => Promise<void> | void;
   onAuthPolicyUpdated: () => void;
   onRoomUpdated?: (room: VirtualRoom) => void;
   onRestoredFromTrash: (
@@ -420,16 +418,17 @@ export function SettingsWindow({
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
               {activeTab === "general" && <GeneralSettingsPanel />}
 
-              {activeTab === "model" && (
+              {/* Kept mounted across tab switches so unsaved model/context drafts survive. */}
+              <div className={activeTab === "model" ? "contents" : "hidden"}>
                 <LlmSettingsDialog
                   open={open}
                   onOpenChange={onOpenChange}
                   health={health}
                   onSave={onSaveLlmAndContext}
-                  onRefreshHealth={onRefreshAll}
+                  onRefreshHealth={onRefreshHealth ?? onRefreshAll}
                   embedded
                 />
-              )}
+              </div>
 
               {activeTab === "capabilities" && (
                 <PluginsDialog

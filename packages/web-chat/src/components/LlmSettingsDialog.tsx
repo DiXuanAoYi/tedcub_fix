@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   Check,
@@ -29,6 +29,27 @@ import {
   extractLlmSettingsFormSnapshot,
   shouldSeedLlmSettingsForm,
 } from "./llmSettingsFormSync";
+import {
+  buildContextSavePayload,
+  buildCustomApiSavePayload,
+  buildModelDiscoveryPayload,
+  contextTokenStateFromHealth,
+  createInitialLlmSettingsFormState,
+  createLlmSettingsFormState,
+  extractSavedCustomApiState,
+  parseModelIds,
+  rebaseCustomApiFormAfterSave,
+  resolveContextEffectiveLimit,
+  withMetadataDraft,
+  type ContextSaveResult,
+  type LlmFormFieldErrors,
+  type LlmHealthMutationPatch,
+  type LlmSettingsFormState,
+  type LlmSettingsSavePayload,
+  type ModelDiscoveryUiState,
+  type ModelMetadataDraft,
+} from "./llm-settings-form";
+import { OpenAiApiSettingsFields } from "./openai-api-settings-fields";
 
 const MODULE_GROUPS: Array<{
   key: string;
@@ -195,6 +216,32 @@ function buildCustomExternalIntegrationPrompt(params: {
   ].join("\n");
 }
 
+/**
+ * Tracks concurrent async operations by key (e.g. `module:openai-compatible`, `discover:custom`,
+ * `context:save`) so an older operation finishing can never clear another module's busy state.
+ */
+function useOperationSet() {
+  const activeRef = useRef<Set<string>>(new Set());
+  const [active, setActive] = useState<readonly string[]>([]);
+  const begin = useCallback((key: string) => {
+    if (activeRef.current.has(key)) return;
+    activeRef.current.add(key);
+    setActive(Array.from(activeRef.current));
+  }, []);
+  const end = useCallback((key: string) => {
+    if (!activeRef.current.delete(key)) return;
+    setActive(Array.from(activeRef.current));
+  }, []);
+  const has = useCallback((key: string) => active.includes(key), [active]);
+  /** Synchronous (ref-backed) duplicate-start guard for event handlers. */
+  const busy = useCallback((key: string) => activeRef.current.has(key), []);
+  const any = useCallback(
+    (prefix: string) => active.some((key) => key.startsWith(prefix)),
+    [active],
+  );
+  return { active, begin, end, has, busy, any };
+}
+
 export function LlmSettingsDialog({
   open,
   onOpenChange,
@@ -206,20 +253,13 @@ export function LlmSettingsDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   health: HealthInfo | null;
-  onSave: (payload: {
-    mode: LlmProviderMode;
-    baseUrl?: string;
-    apiKey?: string;
-    model?: string;
-    context?: {
-      rolloverSoftTokenLimit: number;
-      autoRolloverBaton: boolean;
-      rolloverCarryoverTurns: number;
-      sopHubDir?: string | null;
-      workspaceRootDir?: string | null;
-    };
-  }) => Promise<void>;
-  onRefreshHealth?: () => Promise<void> | void;
+  /** Persists context settings only (must NOT call POST /api/config/llm). */
+  onSave: (payload: LlmSettingsSavePayload) => Promise<ContextSaveResult | void>;
+  /**
+   * Refreshes health. When called with a mutation response patch (`llm` / `modules` / `providers`)
+   * the host applies it directly (and invalidates older in-flight health polls).
+   */
+  onRefreshHealth?: (patch?: LlmHealthMutationPatch) => Promise<void> | void;
   embedded?: boolean;
 }) {
   const { language } = useAppPreferences();
@@ -231,10 +271,9 @@ export function LlmSettingsDialog({
   const [customBridgeTarget, setCustomBridgeTarget] = useState("");
 
   // Module interactive state
+  const ops = useOperationSet();
   const [expandedModuleId, setExpandedModuleId] = useState<LlmProviderMode | null>(null);
-  const [busyModuleId, setBusyModuleId] = useState<LlmProviderMode | null>(null);
   const [copiedCmdKey, setCopiedCmdKey] = useState<string | null>(null);
-  const [recheckingId, setRecheckingId] = useState<LlmProviderMode | null>(null);
   const [moduleNotice, setModuleNotice] = useState<{
     id: LlmProviderMode;
     kind: "warn" | "ok";
@@ -257,10 +296,15 @@ export function LlmSettingsDialog({
     };
   }, []);
 
-  // Custom OpenAI-compatible inline editor state
-  const [customBaseUrl, setCustomBaseUrl] = useState("");
-  const [customApiKey, setCustomApiKey] = useState("");
-  const [customModelsText, setCustomModelsText] = useState("gpt-4.1");
+  // Custom OpenAI-compatible inline editor state (draft survives background health refreshes)
+  const [customForm, setCustomForm] = useState<LlmSettingsFormState>(() =>
+    createInitialLlmSettingsFormState(),
+  );
+  const [customErrors, setCustomErrors] = useState<LlmFormFieldErrors>({});
+  const [discovery, setDiscovery] = useState<ModelDiscoveryUiState>({
+    status: "idle",
+    models: [],
+  });
 
   // Context & workspace settings state
   const [softTokenLimit, setSoftTokenLimit] = useState(60000);
@@ -269,20 +313,31 @@ export function LlmSettingsDialog({
   const [sopHubDir, setSopHubDir] = useState("");
   const [workspaceRootDir, setWorkspaceRootDir] = useState("");
   const [dirPickNotice, setDirPickNotice] = useState<string | null>(null);
-  const [savingContext, setSavingContext] = useState(false);
+  const [contextError, setContextError] = useState<string | null>(null);
+  const [contextEffectiveLimit, setContextEffectiveLimit] = useState<number | null>(null);
   const [contextSavedFlash, setContextSavedFlash] = useState(false);
-  const [evaluatingChannels, setEvaluatingChannels] = useState(false);
   const [lastEvaluatedAt, setLastEvaluatedAt] = useState<string | null>(null);
   const seededForOpenRef = useRef(false);
+  const savingContext = ops.has("context:save");
+  const evaluatingChannels = ops.has("channels:evaluate");
 
   const handleEvaluateChannels = async () => {
-    setEvaluatingChannels(true);
+    const key = "channels:evaluate";
+    if (ops.busy(key)) return;
+    ops.begin(key);
     try {
       const res = await api.evaluateLlmChannels();
       setLastEvaluatedAt(res.evaluatedAt);
-      await onRefreshHealth?.();
+      // Use the mutation response directly instead of a full refreshAll (rooms/traces etc.).
+      await onRefreshHealth?.({ llm: res.llm, modules: res.modules });
+    } catch (err) {
+      setModuleNotice({
+        id: "ninerouter",
+        kind: "warn",
+        text: (err as Error)?.message || (isZh ? "通道体检失败" : "Channel check failed"),
+      });
     } finally {
-      setEvaluatingChannels(false);
+      ops.end(key);
     }
   };
 
@@ -307,16 +362,65 @@ export function LlmSettingsDialog({
     seededForOpenRef.current = decision.nextSeeded;
     if (!decision.shouldSeed || !health) return;
     const snap = extractLlmSettingsFormSnapshot(health);
-    setCustomBaseUrl(snap.customBaseUrl);
-    setCustomApiKey(snap.customApiKey);
-    setCustomModelsText(snap.customModelsText);
+    setCustomForm(createLlmSettingsFormState(snap));
+    setCustomErrors({});
+    setDiscovery({ status: "idle", models: [] });
     setSoftTokenLimit(snap.softTokenLimit);
     setAutoRolloverBaton(snap.autoRolloverBaton);
     setCarryoverTurns(snap.carryoverTurns);
     setSopHubDir(snap.sopHubDir);
     setWorkspaceRootDir(snap.workspaceRootDir);
     setDirPickNotice(null);
+    setContextError(null);
+    setContextEffectiveLimit(null);
   }, [open, health]);
+
+  /** Saved (persisted) baseline for the standalone API slot; drives key/header/default checks. */
+  const savedCustom = useMemo(
+    () => (health ? extractSavedCustomApiState(health) : null),
+    [health],
+  );
+
+  const clearCustomFieldErrors = useCallback((keys: Array<keyof LlmFormFieldErrors>) => {
+    setCustomErrors((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const key of keys) {
+        if (next[key] !== undefined) {
+          delete next[key];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+
+  const handleCustomFormChange = useCallback(
+    (patch: Partial<LlmSettingsFormState>) => {
+      setCustomForm((prev) => ({ ...prev, ...patch }));
+      const toClear: Array<keyof LlmFormFieldErrors> = [];
+      // The key requirement depends on base URL origin + protocol, so editing those clears it too.
+      if ("baseUrl" in patch) toClear.push("baseUrl", "apiKey");
+      if ("apiKey" in patch || "clearApiKey" in patch || "apiProtocol" in patch) {
+        toClear.push("apiKey");
+      }
+      if ("apiVersion" in patch) toClear.push("apiVersion");
+      if ("modelsText" in patch) toClear.push("models", "defaultModel");
+      if ("defaultModel" in patch) toClear.push("defaultModel");
+      if ("headersText" in patch || "headersCleared" in patch) toClear.push("headers");
+      if ("modelMetadataDrafts" in patch) toClear.push("metadata");
+      if (toClear.length > 0) clearCustomFieldErrors(toClear);
+    },
+    [clearCustomFieldErrors],
+  );
+
+  const handleMetadataDraftChange = useCallback(
+    (modelId: string, patch: Partial<ModelMetadataDraft>) => {
+      setCustomForm((prev) => withMetadataDraft(prev, modelId, patch));
+      clearCustomFieldErrors(["metadata"]);
+    },
+    [clearCustomFieldErrors],
+  );
 
   const handlePickContextDir = async (target: "sopHub" | "workspaceRoot") => {
     setDirPickNotice(null);
@@ -360,7 +464,7 @@ export function LlmSettingsDialog({
     setModuleNotice(null);
     if (nextEnabled && id === "openai-compatible") {
       const mod = modulesById.get(id);
-      if (!mod?.available && !customBaseUrl.trim()) {
+      if (!mod?.available && !customForm.baseUrl.trim()) {
         setExpandedModuleId(id);
         setModuleNotice({
           id,
@@ -372,10 +476,13 @@ export function LlmSettingsDialog({
         return;
       }
     }
-    setBusyModuleId(id);
+    const key = `module:${id}`;
+    if (ops.busy(key)) return;
+    ops.begin(key);
     try {
       const res = await api.updateProviderModule(id, { enabled: nextEnabled });
-      await onRefreshHealth?.();
+      // Consume the mutation response directly; no full refreshAll (rooms/traces etc.).
+      await onRefreshHealth?.({ llm: res.llm, modules: res.modules, providers: res.providers });
       if (!res.applied && res.warning) {
         const latestMod = res.modules?.find((m) => m.id === id) || modulesById.get(id);
         if (!latestMod?.available || id === "openai-compatible") {
@@ -400,34 +507,41 @@ export function LlmSettingsDialog({
     } catch (err) {
       setModuleNotice({ id, kind: "warn", text: (err as Error).message });
     } finally {
-      setBusyModuleId(null);
+      ops.end(key);
     }
   };
 
   const handleChangeModuleDefaultModel = async (id: LlmProviderMode, nextModel: string) => {
     const trimmed = nextModel.trim();
     if (!trimmed) return;
-    setBusyModuleId(id);
+    const key = `module:${id}`;
+    if (ops.busy(key)) return;
+    ops.begin(key);
     setModuleNotice(null);
     try {
-      await api.updateProviderModule(id, { defaultModel: trimmed });
-      await onRefreshHealth?.();
+      const res = await api.updateProviderModule(id, { defaultModel: trimmed });
+      await onRefreshHealth?.({ llm: res.llm, modules: res.modules, providers: res.providers });
+      if (!res.applied && res.warning) {
+        setModuleNotice({ id, kind: "warn", text: res.warning });
+      }
     } catch (err) {
       setModuleNotice({ id, kind: "warn", text: (err as Error).message });
     } finally {
-      setBusyModuleId(null);
+      ops.end(key);
     }
   };
 
   const handleSetAsDefaultModule = async (id: LlmProviderMode, defaultModel?: string) => {
-    setBusyModuleId(id);
+    const key = `module:${id}`;
+    if (ops.busy(key)) return;
+    ops.begin(key);
     setModuleNotice(null);
     try {
       const res = await api.updateLlmConfig({
         mode: id,
         model: defaultModel,
       });
-      await onRefreshHealth?.();
+      await onRefreshHealth?.({ llm: res.llm, modules: res.modules, providers: res.providers });
       if (res.warning) {
         setModuleNotice({ id, kind: "warn", text: res.warning });
       } else {
@@ -440,17 +554,19 @@ export function LlmSettingsDialog({
     } catch (err) {
       setModuleNotice({ id, kind: "warn", text: (err as Error).message });
     } finally {
-      setBusyModuleId(null);
+      ops.end(key);
     }
   };
 
   const handleSetFallbackModule = async (id: LlmProviderMode | null) => {
     const busyTarget = id || (health?.llm.fallback?.configuredModuleId as LlmProviderMode) || "ninerouter";
-    setBusyModuleId(busyTarget);
+    const key = `module:${busyTarget}`;
+    if (ops.busy(key)) return;
+    ops.begin(key);
     setModuleNotice(null);
     try {
       const res = await api.setFallbackModule(id);
-      await onRefreshHealth?.();
+      await onRefreshHealth?.({ llm: res.llm, modules: res.modules, providers: res.providers });
       if (!res.applied && res.warning) {
         if (id) setExpandedModuleId(id);
         setModuleNotice({ id: busyTarget, kind: "warn", text: res.warning });
@@ -466,7 +582,7 @@ export function LlmSettingsDialog({
     } catch (err) {
       setModuleNotice({ id: busyTarget, kind: "warn", text: (err as Error).message });
     } finally {
-      setBusyModuleId(null);
+      ops.end(key);
     }
   };
 
@@ -486,12 +602,16 @@ export function LlmSettingsDialog({
   };
 
   const handleRecheckModule = async (id: LlmProviderMode) => {
-    setRecheckingId(id);
+    const key = `module:${id}:recheck`;
+    if (ops.busy(key)) return;
+    ops.begin(key);
     setModuleNotice(null);
     try {
       await onRefreshHealth?.();
+    } catch (err) {
+      setModuleNotice({ id, kind: "warn", text: (err as Error).message });
     } finally {
-      setRecheckingId(null);
+      ops.end(key);
     }
   };
 
@@ -508,6 +628,7 @@ export function LlmSettingsDialog({
       percent: 1,
     });
     let completedModel: string | null = null;
+    let completedHealth: LlmHealthMutationPatch | null = null;
     try {
       await api.pullOllamaModelStream(
         { model: modelName, autoSelect: true },
@@ -523,6 +644,7 @@ export function LlmSettingsDialog({
           },
           onDone: (ev) => {
             completedModel = ev.model;
+            completedHealth = { llm: ev.llm, modules: ev.modules };
           },
           onError: (msg) => {
             setOllamaPullState((prev) => ({
@@ -538,7 +660,8 @@ export function LlmSettingsDialog({
       if (!controller.signal.aborted && completedModel) {
         setOllamaPullState(null);
         setOllamaCustomModel("");
-        await onRefreshHealth?.();
+        const done = completedHealth as LlmHealthMutationPatch | null;
+        if (done) await onRefreshHealth?.(done);
         setModuleNotice({
           id: "ollama",
           kind: "ok",
@@ -566,68 +689,183 @@ export function LlmSettingsDialog({
   };
 
   const handleSaveCustomApiModule = async (enableAfterSave: boolean) => {
-    const parsedModels = Array.from(
-      new Set(
-        customModelsText
-          .split(/[,\n]+/)
-          .map((s) => s.trim())
-          .filter(Boolean),
-      ),
-    );
-    const defaultModel = parsedModels[0] || "gpt-4.1";
-    setBusyModuleId("openai-compatible");
+    if (!savedCustom) return;
+    // Validate first: any field error blocks the PATCH entirely.
+    const built = buildCustomApiSavePayload(customForm, {
+      enableAfterSave,
+      hasSavedApiKey: savedCustom.apiKeySaved,
+      savedBaseUrl: savedCustom.baseUrl,
+      savedApiProtocol: savedCustom.apiProtocol,
+      savedDefaultModel: savedCustom.defaultModel,
+    });
+    if (!built.payload) {
+      setCustomErrors(built.errors);
+      setModuleNotice(null);
+      return;
+    }
+    const key = "module:openai-compatible";
+    if (ops.busy(key)) return;
+    ops.begin(key);
+    setCustomErrors({});
     setModuleNotice(null);
+    const payload = built.payload;
     try {
-      const res = await api.updateProviderModule("openai-compatible", {
-        enabled: enableAfterSave,
-        baseUrl: customBaseUrl.trim(),
-        ...(customApiKey.trim() ? { apiKey: customApiKey.trim() } : {}),
-        defaultModel,
-        models: parsedModels.length > 0 ? parsedModels : [defaultModel],
-      });
-      await onRefreshHealth?.();
+      const res = await api.updateProviderModule("openai-compatible", payload);
+      await onRefreshHealth?.({ llm: res.llm, modules: res.modules, providers: res.providers });
+      const keyWasCleared = Boolean(payload.clearApiKey) && !res.module?.hasApiKey;
       if (!res.applied && res.warning) {
-        setModuleNotice({ id: "openai-compatible", kind: "warn", text: res.warning });
+        if (keyWasCleared) {
+          // Clearing the only key of a remote endpoint disables the slot by design; reflect the
+          // persisted (keyless, disabled) state instead of leaving a stale "pending clear" draft.
+          setCustomForm((prev) => rebaseCustomApiFormAfterSave(prev, res.module));
+          setModuleNotice({
+            id: "openai-compatible",
+            kind: "ok",
+            text: isZh
+              ? "已清除保存的 API Key；远端独立 API 已停用，重新填写 Key 后可再次开启。"
+              : "Saved API key cleared; the remote slot was disabled. Enter a new key to enable it again.",
+          });
+        } else {
+          setModuleNotice({ id: "openai-compatible", kind: "warn", text: res.warning });
+        }
       } else {
-        setCustomApiKey("");
+        setCustomForm((prev) => rebaseCustomApiFormAfterSave(prev, res.module));
         setModuleNotice({
           id: "openai-compatible",
           kind: "ok",
-          text: isZh
-            ? `独立 API 已保存（${parsedModels.length || 1} 个模型）`
-            : `Custom API saved (${parsedModels.length || 1} models)`,
+          text:
+            res.notice ||
+            (isZh
+              ? `独立 API 已保存（${payload.models?.length ?? 0} 个模型，默认 ${payload.defaultModel}）`
+              : `Custom API saved (${payload.models?.length ?? 0} models, default ${payload.defaultModel})`),
         });
       }
     } catch (err) {
       setModuleNotice({ id: "openai-compatible", kind: "warn", text: (err as Error).message });
     } finally {
-      setBusyModuleId(null);
+      ops.end(key);
     }
+  };
+
+  const handleDiscoverCustomModels = async () => {
+    if (!health || !savedCustom) return;
+    const built = buildModelDiscoveryPayload(customForm, {
+      hasSavedApiKey: savedCustom.apiKeySaved,
+      savedBaseUrl: savedCustom.baseUrl,
+      savedApiProtocol: savedCustom.apiProtocol,
+      hasSavedHeaders: savedCustom.headerNames.length > 0,
+    });
+    if (!built.payload) {
+      // Field errors only: never update the discovered list or change defaultModel.
+      setCustomErrors((prev) => ({ ...prev, ...built.errors }));
+      return;
+    }
+    const key = "discover:custom";
+    if (ops.busy(key)) return;
+    ops.begin(key);
+    setCustomErrors((prev) => {
+      const next = { ...prev };
+      delete next.baseUrl;
+      delete next.apiKey;
+      delete next.apiVersion;
+      delete next.headers;
+      return next;
+    });
+    // Retain the previous candidate list while loading / after errors.
+    setDiscovery((prev) => ({
+      status: "loading",
+      models: prev.models,
+      warnings: undefined,
+      error: undefined,
+    }));
+    try {
+      const res = await api.discoverLlmModels(built.payload);
+      if (res.ok) {
+        const models = Array.isArray(res.models) ? res.models : [];
+        setDiscovery({
+          status: models.length > 0 ? "success" : "empty",
+          models,
+          warnings: res.warnings,
+          endpoint: res.endpoint,
+        });
+      } else {
+        setDiscovery((prev) => ({
+          status: "error",
+          models: prev.models,
+          error: res.error || (isZh ? "获取模型失败" : "Failed to fetch models"),
+          warnings: res.warnings,
+          endpoint: res.endpoint,
+        }));
+      }
+    } catch (err) {
+      setDiscovery((prev) => ({
+        status: "error",
+        models: prev.models,
+        error: (err as Error)?.message || (isZh ? "获取模型失败" : "Failed to fetch models"),
+      }));
+    } finally {
+      ops.end(key);
+    }
+  };
+
+  const handleAddDiscoveredModel = (modelId: string) => {
+    setCustomForm((prev) => {
+      const existing = parseModelIds(prev.modelsText);
+      if (existing.includes(modelId)) return prev;
+      // Only appends to the candidate list; defaultModel is never changed implicitly.
+      return { ...prev, modelsText: [...existing, modelId].join(", ") };
+    });
+    setCustomErrors((prev) => {
+      if (prev.models === undefined && prev.defaultModel === undefined) return prev;
+      const next = { ...prev };
+      delete next.models;
+      delete next.defaultModel;
+      return next;
+    });
   };
 
   const handleSaveContext = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!health) return;
-    setSavingContext(true);
+    const key = "context:save";
+    if (ops.busy(key)) return;
+    ops.begin(key);
+    setContextError(null);
     try {
-      await onSave({
-        mode: health.llm.mode,
-        model: health.llm.model,
-        context: {
-          rolloverSoftTokenLimit: softTokenLimit,
+      const payload = buildContextSavePayload(
+        {
+          softTokenLimit,
           autoRolloverBaton,
-          rolloverCarryoverTurns: carryoverTurns,
-          sopHubDir: sopHubDir.trim() || null,
-          workspaceRootDir: workspaceRootDir.trim() || null,
+          carryoverTurns,
+          sopHubDir,
+          workspaceRootDir,
         },
-      });
+        contextTokenStateFromHealth(health),
+      );
+      // Context saving only: api.updateContextConfig is called by the host, never POST /api/config/llm.
+      const result = await onSave({ context: payload });
+      if (result?.context) {
+        const context = result.context;
+        const effective = resolveContextEffectiveLimit(result, softTokenLimit);
+        // Write the server response back so the form shows what is actually in effect.
+        setSoftTokenLimit(effective);
+        setContextEffectiveLimit(result.tokenOptimization?.effectiveLimit ?? effective);
+        setAutoRolloverBaton(context.autoRolloverBaton !== false);
+        setCarryoverTurns(context.rolloverCarryoverTurns ?? 2);
+        setSopHubDir(context.sopHubDir || "");
+        setWorkspaceRootDir(context.workspaceRootDir || "");
+      }
       setContextSavedFlash(true);
       setTimeout(() => setContextSavedFlash(false), 1800);
       if (!embedded) {
         onOpenChange(false);
       }
+    } catch (err) {
+      setContextError(
+        (err as Error)?.message || (isZh ? "保存上下文设置失败" : "Failed to save context settings"),
+      );
     } finally {
-      setSavingContext(false);
+      ops.end(key);
     }
   };
 
@@ -650,8 +888,8 @@ export function LlmSettingsDialog({
     const isFallback = Boolean(mod?.isFallback || health?.llm.fallback?.configuredModuleId === id);
     const channelStatus = health?.llm.channelHealth?.[id];
     const isExpanded = expandedModuleId === id;
-    const isBusy = busyModuleId === id;
-    const isRechecking = recheckingId === id;
+    const isBusy = ops.has(`module:${id}`);
+    const isRechecking = ops.has(`module:${id}:recheck`);
     const title = isZh
       ? meta?.nameZh || meta?.shortNameZh || id
       : meta?.name || meta?.shortName || id;
@@ -828,6 +1066,8 @@ export function LlmSettingsDialog({
 
         {noticeForThis && (
           <div
+            role={noticeForThis.kind === "warn" ? "alert" : "status"}
+            aria-live={noticeForThis.kind === "warn" ? "assertive" : "polite"}
             className={`mx-3 mb-2 rounded-lg px-2.5 py-1.5 text-[11px] ${
               noticeForThis.kind === "warn"
                 ? "bg-amber-50 text-amber-800"
@@ -841,87 +1081,25 @@ export function LlmSettingsDialog({
         {isExpanded && (
           <div className="space-y-2.5 border-t border-slate-100 px-3 py-2.5 text-[11.5px]">
             {id === "openai-compatible" ? (
-              <div className="space-y-2">
-                <div>
-                  <label className="mb-1 block text-[11px] font-medium text-slate-600">
-                    Base URL
-                  </label>
-                  <input
-                    value={customBaseUrl}
-                    onChange={(e) => setCustomBaseUrl(e.target.value)}
-                    placeholder={
-                      isZh
-                        ? "https://api.openai.com/v1 或 http://127.0.0.1:11434/v1"
-                        : "https://api.openai.com/v1 or http://127.0.0.1:11434/v1"
-                    }
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-blue-500"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] font-medium text-slate-600">
-                    API Key{" "}
-                    {mod?.hasApiKey && (
-                      <span className="font-normal text-emerald-600">
-                        {isZh ? "（已保存，留空不修改）" : "(saved, leave blank to keep)"}
-                      </span>
-                    )}
-                  </label>
-                  <input
-                    type="password"
-                    value={customApiKey}
-                    onChange={(e) => setCustomApiKey(e.target.value)}
-                    placeholder={
-                      isZh
-                        ? "远端端点必填；本机 127.0.0.1 可留空"
-                        : "Required for remote; optional for localhost"
-                    }
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-blue-500"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] font-medium text-slate-600">
-                    {isZh ? "可用模型 ID（多个用逗号分隔）" : "Model IDs (comma-separated)"}
-                  </label>
-                  <input
-                    value={customModelsText}
-                    onChange={(e) => setCustomModelsText(e.target.value)}
-                    placeholder="gpt-4.1, deepseek-chat, qwen-max"
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-blue-500"
-                  />
-                </div>
-                <div className="flex items-center justify-between gap-2 pt-1">
-                  {available ? (
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void handleSetFallbackModule(isFallback ? null : id)}
-                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition disabled:opacity-50 ${
-                        isFallback
-                          ? "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100"
-                          : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
-                      }`}
-                    >
-                      {isFallback
-                        ? isZh
-                          ? "取消保底"
-                          : "Unpin Fallback"
-                        : isZh
-                          ? "设为保底"
-                          : "Pin Fallback"}
-                    </button>
-                  ) : (
-                    <span />
-                  )}
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => void handleSaveCustomApiModule(true)}
-                    className="rounded-lg bg-slate-900 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-                  >
-                    {isZh ? "保存并开启模块" : "Save & Enable"}
-                  </button>
-                </div>
-              </div>
+              <OpenAiApiSettingsFields
+                isZh={isZh}
+                state={customForm}
+                errors={customErrors}
+                discovery={discovery}
+                hasSavedApiKey={Boolean(savedCustom?.apiKeySaved)}
+                savedHeaderNames={savedCustom?.headerNames ?? []}
+                savedDefaultModel={savedCustom?.defaultModel ?? ""}
+                available={available}
+                isFallback={isFallback}
+                isBusy={isBusy}
+                isDiscovering={ops.has("discover:custom")}
+                onChange={handleCustomFormChange}
+                onMetadataChange={handleMetadataDraftChange}
+                onSave={() => void handleSaveCustomApiModule(true)}
+                onToggleFallback={() => void handleSetFallbackModule(isFallback ? null : id)}
+                onDiscover={() => void handleDiscoverCustomModels()}
+                onAddDiscoveredModel={handleAddDiscoveredModel}
+              />
             ) : !available ? (
               <div className="space-y-2 rounded-xl border border-amber-200/80 bg-amber-50/60 p-2.5">
                 <div className="text-[11px] leading-relaxed text-amber-900">
@@ -1310,7 +1488,7 @@ export function LlmSettingsDialog({
                   {isPinned && (
                     <button
                       type="button"
-                      disabled={busyModuleId !== null}
+                      disabled={ops.any("module:")}
                       onClick={() => void handleSetFallbackModule(null)}
                       className="shrink-0 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-50"
                     >
@@ -1451,6 +1629,8 @@ export function LlmSettingsDialog({
           <div className="rounded-xl border border-slate-200/80 bg-slate-50/60">
             <button
               type="button"
+              aria-expanded={showAdvancedContext}
+              aria-controls="llm-context-advanced"
               onClick={() => setShowAdvancedContext((v) => !v)}
               className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition hover:bg-slate-100/60"
             >
@@ -1470,30 +1650,51 @@ export function LlmSettingsDialog({
             </button>
 
             {showAdvancedContext && (
-          <form onSubmit={handleSaveContext} className="space-y-3 border-t border-slate-200/70 p-3">
+          <form
+            id="llm-context-advanced"
+            onSubmit={handleSaveContext}
+            className="space-y-3 border-t border-slate-200/70 p-3"
+          >
             <div className="space-y-2.5">
               <div className="font-medium text-slate-700">
                 {isZh ? "上下文分段" : "Segmented Context"}
               </div>
 
               <div>
-                <div className="mb-1 flex items-center justify-between text-[11px] text-slate-500">
-                  <label>
-                    {isZh ? "单段上限" : "Soft segment token limit"}
-                  </label>
-                  {health?.tokenOptimization?.profile.matched && (
-                    <span className="text-[10.5px] text-emerald-600">
-                      {health.tokenOptimization.mode === "auto"
-                        ? isZh
-                          ? `自动匹配 ${Math.round((health.tokenOptimization.profile.recommendedSoftTokenLimit ?? 60000) / 1000)}K`
-                          : `Auto ${Math.round((health.tokenOptimization.profile.recommendedSoftTokenLimit ?? 60000) / 1000)}K`
-                        : isZh
-                          ? "手动固定"
-                          : "Manual"}
-                    </span>
-                  )}
-                </div>
-                <div className="grid grid-cols-5 gap-1">
+                {(() => {
+                  const effectiveLimit =
+                    typeof health?.tokenOptimization?.effectiveLimit === "number"
+                      ? health.tokenOptimization.effectiveLimit
+                      : contextEffectiveLimit;
+                  const mode = health?.tokenOptimization?.mode;
+                  return (
+                    <div className="mb-1 flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-500">
+                      <span id="llm-context-soft-limit-label">
+                        {isZh ? "单段上限" : "Soft segment token limit"}
+                      </span>
+                      {effectiveLimit !== null && (
+                        <span className="text-[10.5px] text-slate-600" aria-live="polite">
+                          {isZh
+                            ? `当前实际生效 ${Math.round(effectiveLimit / 1000)}K · ${
+                                mode === "manual"
+                                  ? "手动固定"
+                                  : health?.tokenOptimization?.profile?.matched
+                                    ? "自动匹配"
+                                    : "按配置"
+                              }`
+                            : `Currently effective ${Math.round(effectiveLimit / 1000)}K · ${
+                                mode === "manual"
+                                  ? "Manual"
+                                  : health?.tokenOptimization?.profile?.matched
+                                    ? "Auto-matched"
+                                    : "Configured"
+                              }`}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })()}
+                <div className="grid grid-cols-5 gap-1" role="group" aria-labelledby="llm-context-soft-limit-label">
                   {[
                     { value: 16000, label: "16K" },
                     { value: 32000, label: "32K" },
@@ -1508,6 +1709,7 @@ export function LlmSettingsDialog({
                       <button
                         key={opt.value}
                         type="button"
+                        aria-pressed={softTokenLimit === opt.value}
                         onClick={() => setSoftTokenLimit(opt.value)}
                         className={`rounded-lg border px-1.5 py-1.5 text-[11px] font-medium transition ${
                           softTokenLimit === opt.value
@@ -1520,6 +1722,13 @@ export function LlmSettingsDialog({
                     );
                   })}
                 </div>
+                {health?.tokenOptimization?.mode === "auto" && (
+                  <p className="mt-1 text-[10.5px] leading-relaxed text-slate-500">
+                    {isZh
+                      ? "自动模式下若选择与当前生效值不同的档位，保存时会切换为手动固定，确保所选阈值真正生效。"
+                      : "In auto mode, picking a limit that differs from the currently effective value saves as manual so the chosen threshold actually applies."}
+                  </p>
+                )}
               </div>
 
               <div className="flex items-center justify-between gap-2 pt-0.5">
@@ -1532,6 +1741,7 @@ export function LlmSettingsDialog({
                   type="button"
                   role="switch"
                   aria-checked={autoRolloverBaton}
+                  aria-label={isZh ? "切段自动生成接力摘要 (Baton)" : "Auto-generate Rollover Baton Summary"}
                   onClick={() => setAutoRolloverBaton((v) => !v)}
                   className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition ${
                     autoRolloverBaton ? "bg-emerald-600" : "bg-slate-300"
@@ -1546,12 +1756,13 @@ export function LlmSettingsDialog({
               </div>
 
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] text-slate-500">
+                <label htmlFor="llm-context-carryover-turns" className="text-[11px] text-slate-500">
                   {isZh
                     ? "切段衔接原话"
                     : "Carryover turns"}
-                </span>
+                </label>
                 <select
+                  id="llm-context-carryover-turns"
                   value={carryoverTurns}
                   onChange={(e) => setCarryoverTurns(Number(e.target.value))}
                   className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] outline-none focus:border-blue-500"
@@ -1567,11 +1778,15 @@ export function LlmSettingsDialog({
 
               <div className="space-y-2 border-t border-slate-200/70 pt-2.5">
                 <div>
-                  <label className="mb-1 block text-[11px] font-medium text-slate-600">
+                  <label
+                    htmlFor="llm-context-sop-hub-dir"
+                    className="mb-1 block text-[11px] font-medium text-slate-600"
+                  >
                     {isZh ? "SOP 个人中枢目录" : "SOP Hub Directory"}
                   </label>
                   <div className="flex gap-1.5">
                     <input
+                      id="llm-context-sop-hub-dir"
                       type="text"
                       value={sopHubDir}
                       onChange={(e) => setSopHubDir(e.target.value)}
@@ -1582,6 +1797,7 @@ export function LlmSettingsDialog({
                       type="button"
                       onClick={() => void handlePickContextDir("sopHub")}
                       title={isZh ? "选择目录" : "Choose folder"}
+                      aria-label={isZh ? "选择 SOP 个人中枢目录" : "Choose SOP Hub directory"}
                       className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-100"
                     >
                       <FolderOpen className="h-3.5 w-3.5" />
@@ -1589,11 +1805,15 @@ export function LlmSettingsDialog({
                   </div>
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11px] font-medium text-slate-600">
+                  <label
+                    htmlFor="llm-context-workspace-root-dir"
+                    className="mb-1 block text-[11px] font-medium text-slate-600"
+                  >
                     {isZh ? "默认工作大本营目录" : "Default Workspace Root"}
                   </label>
                   <div className="flex gap-1.5">
                     <input
+                      id="llm-context-workspace-root-dir"
                       type="text"
                       value={workspaceRootDir}
                       onChange={(e) => setWorkspaceRootDir(e.target.value)}
@@ -1604,6 +1824,7 @@ export function LlmSettingsDialog({
                       type="button"
                       onClick={() => void handlePickContextDir("workspaceRoot")}
                       title={isZh ? "选择目录" : "Choose folder"}
+                      aria-label={isZh ? "选择默认工作大本营目录" : "Choose default workspace root directory"}
                       className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-100"
                     >
                       <FolderOpen className="h-3.5 w-3.5" />
@@ -1611,14 +1832,27 @@ export function LlmSettingsDialog({
                   </div>
                 </div>
                 {dirPickNotice && (
-                  <p className="text-[11px] text-amber-600">{dirPickNotice}</p>
+                  <p role="alert" className="text-[11px] text-amber-600">{dirPickNotice}</p>
                 )}
               </div>
             </div>
 
+            {contextError && (
+              <p
+                role="alert"
+                className="rounded-lg border border-rose-200 bg-rose-50/80 px-2.5 py-1.5 text-[11px] leading-relaxed text-rose-700"
+              >
+                {contextError}
+              </p>
+            )}
+
             <div className="flex items-center justify-end gap-2 pt-1">
               {contextSavedFlash && (
-                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600">
+                <span
+                  role="status"
+                  aria-live="polite"
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600"
+                >
                   <Check className="h-3.5 w-3.5" />
                   {isZh ? "上下文设置已保存" : "Saved"}
                 </span>
@@ -1636,6 +1870,7 @@ export function LlmSettingsDialog({
               <button
                 type="submit"
                 disabled={savingContext}
+                aria-busy={savingContext}
                 className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
               >
                 {savingContext

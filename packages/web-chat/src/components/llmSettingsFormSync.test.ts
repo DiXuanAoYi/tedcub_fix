@@ -9,6 +9,7 @@ import {
   extractLlmSettingsFormSnapshot,
   shouldSeedLlmSettingsForm,
 } from "./llmSettingsFormSync";
+import { createLlmSettingsFormState } from "./llm-settings-form";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROTOTYPE_DIR = path.resolve(__dirname, "../../../..");
@@ -226,4 +227,125 @@ test("extractLlmSettingsFormSnapshot maps kernelConfig directories and custom AP
   assert.equal(snap.carryoverTurns, 4);
   assert.equal(snap.sopHubDir, "C:\\Users\\demo\\sop-hub");
   assert.equal(snap.workspaceRootDir, "C:\\Users\\demo\\projects");
+});
+
+test("extractLlmSettingsFormSnapshot reads protocol, compat, metadata and saved header names from the module", () => {
+  const fakeHealth = {
+    llm: {
+      mode: "openai-compatible",
+      apiProtocol: "anthropic-messages",
+      apiVersion: "2023-06-01",
+      baseUrl: "https://api.anthropic.com",
+      model: "claude-sonnet-4-5",
+      hasApiKey: true,
+      headerNames: ["X-Trace"],
+    },
+    modules: [
+      {
+        id: "openai-compatible",
+        enabled: true,
+        available: true,
+        defaultModel: "claude-sonnet-4-5",
+        baseUrl: "https://api.anthropic.com",
+        models: ["claude-sonnet-4-5", "claude-haiku-4-5"],
+        apiProtocol: "anthropic-messages",
+        apiVersion: "2023-06-01",
+        clientCompatibility: "claude-code",
+        headerNames: ["X-Trace", "X-Title"],
+        reasoningLevel: "high",
+        modelMetadata: {
+          "claude-sonnet-4-5": { contextWindow: 200000, maxTokens: 16000, reasoning: true },
+        },
+        hasApiKey: true,
+      },
+    ],
+    kernelConfig: {
+      rolloverSoftTokenLimit: 60000,
+      autoRolloverBaton: true,
+      rolloverCarryoverTurns: 2,
+    },
+    tokenOptimization: { mode: "auto", effectiveLimit: 90000 },
+  } as unknown as HealthInfo;
+
+  const snap = extractLlmSettingsFormSnapshot(fakeHealth);
+  assert.equal(snap.customApiProtocol, "anthropic-messages");
+  assert.equal(snap.customApiVersion, "2023-06-01");
+  assert.equal(snap.customDefaultModel, "claude-sonnet-4-5");
+  assert.equal(snap.customClientCompatibility, "claude-code");
+  assert.equal(snap.customReasoningLevel, "high");
+  assert.equal(snap.customContextWindow, 200000);
+  assert.equal(snap.customMaxOutputTokens, 16000);
+  assert.deepEqual(snap.customModelMetadata, {
+    "claude-sonnet-4-5": { contextWindow: 200000, maxTokens: 16000, reasoning: true },
+  });
+  assert.equal(snap.hasSavedCustomHeaders, true);
+  assert.deepEqual(snap.savedCustomHeaderNames, ["X-Trace", "X-Title"]);
+  // The dialog shows the actually effective limit (runtime token optimization).
+  assert.equal(snap.softTokenLimit, 90000);
+
+  // Round-trip snapshot -> editable form state.
+  const state = createLlmSettingsFormState(snap);
+  assert.equal(state.apiProtocol, "anthropic-messages");
+  assert.equal(state.apiVersion, "2023-06-01");
+  assert.equal(state.baseUrl, "https://api.anthropic.com");
+  assert.equal(state.defaultModel, "claude-sonnet-4-5");
+  assert.equal(state.modelsText, "claude-sonnet-4-5, claude-haiku-4-5");
+  assert.equal(state.clientCompatibility, "claude-code");
+  assert.equal(state.reasoningLevel, "high");
+  assert.deepEqual(state.modelMetadataDrafts["claude-sonnet-4-5"], {
+    contextWindow: "200000",
+    maxTokens: "16000",
+    reasoning: "true",
+  });
+  // Write-only fields never round-trip from health.
+  assert.equal(state.apiKey, "");
+  assert.equal(state.headersText, "");
+  assert.equal(state.clearApiKey, false);
+  assert.equal(state.headersCleared, false);
+});
+
+test("extractLlmSettingsFormSnapshot prefers customMod.defaultModel and never falls back to hardcoded gpt-4.1", () => {
+  const withModule = {
+    llm: { mode: "openai-compatible", apiProtocol: "openai-completions", baseUrl: "https://x/v1", model: "llm-model", hasApiKey: true },
+    modules: [
+      {
+        id: "openai-compatible",
+        enabled: true,
+        available: true,
+        defaultModel: "module-default",
+        baseUrl: "https://x/v1",
+        models: ["module-default", "other"],
+        apiProtocol: "openai-completions",
+      },
+    ],
+    kernelConfig: { rolloverSoftTokenLimit: 60000 },
+  } as unknown as HealthInfo;
+  const snap = extractLlmSettingsFormSnapshot(withModule);
+  assert.equal(snap.customDefaultModel, "module-default");
+  assert.equal(snap.customModelsText, "module-default, other");
+  assert.equal(snap.hasSavedCustomHeaders, false);
+  assert.deepEqual(snap.customModelMetadata, {});
+  assert.equal(snap.customClientCompatibility, "default");
+  assert.equal(snap.customReasoningLevel, "");
+
+  const nonCustomNoModule = {
+    llm: { mode: "demo", apiProtocol: "openai-completions", baseUrl: "", model: "demo-local", hasApiKey: false },
+    modules: [],
+    kernelConfig: { rolloverSoftTokenLimit: 60000 },
+  } as unknown as HealthInfo;
+  const emptySnap = extractLlmSettingsFormSnapshot(nonCustomNoModule);
+  assert.equal(emptySnap.customModelsText, "");
+  assert.equal(emptySnap.customDefaultModel, "");
+  assert.equal(JSON.stringify(emptySnap).includes("gpt-4.1"), false);
+
+  // Only without a module slot does the live custom runtime model become the default model text.
+  const liveCustomNoModule = {
+    llm: { mode: "openai-compatible", apiProtocol: "openai-responses", baseUrl: "https://live/v1", model: "live-model", hasApiKey: true },
+    modules: [],
+    kernelConfig: { rolloverSoftTokenLimit: 60000 },
+  } as unknown as HealthInfo;
+  const liveSnap = extractLlmSettingsFormSnapshot(liveCustomNoModule);
+  assert.equal(liveSnap.customDefaultModel, "live-model");
+  assert.equal(liveSnap.customModelsText, "live-model");
+  assert.equal(liveSnap.customApiProtocol, "openai-responses");
 });
