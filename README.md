@@ -312,7 +312,7 @@ vendor/
 
 ## Build From Source
 
-Requires **Node.js 22+**.
+Requires **Node.js 22.19+**.
 
 ```bash
 npm install

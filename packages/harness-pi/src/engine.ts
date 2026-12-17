@@ -5692,7 +5692,12 @@ export class ChatSopEngine {
           });
         }
       } else {
-        runError = cliRes.error || `${cliProviderMode} 执行失败`;
+        // CLI/provider stderr can contain echoed credentials; scrub before it enters
+        // assistantText/history below (and before any later persistence).
+        runError =
+          sanitizeErrorMessage(cliRes.error || `${cliProviderMode} 执行失败`, [
+            turnLlmConfig.apiKey,
+          ]) || `${cliProviderMode} 执行失败`;
         turnPermissionDenied = Boolean(cliRes.permissionDenied);
         turnResourceDeferred = Boolean(cliRes.resourceDeferred);
         turnResourceDeferredKind = cliRes.resourceDeferredKind;
@@ -6278,7 +6283,9 @@ export class ChatSopEngine {
           } else if (turnSignal.aborted) {
             wasAborted = true;
           } else {
-            runError = (err as Error).message;
+            // Scrub the active API key (and generic token shapes) at the point the raw
+            // provider/network error is read, BEFORE runError can feed any text/history.
+            runError = sanitizeErrorMessage((err as Error).message, [turnLlmConfig.apiKey]);
           }
         } finally {
           for (const rel of activePiLeases.values()) {
@@ -6405,8 +6412,14 @@ export class ChatSopEngine {
         assistantText = (fromMsg || streamedRawText).trim();
       } else if (lastAssistant) {
         if (lastAssistant.errorMessage) {
-          runError = lastAssistant.errorMessage;
-          assistantText = `⚠️ 模型接口返回错误：${lastAssistant.errorMessage}\n\n（可在左下角「设置 → 运行诊断与权限体检」查看详情，或切换模型引擎。）`;
+          // pi-ai surfaces Provider/network errors (including fetch TypeErrors that echo an
+          // invalid API-key header) via AssistantMessage.errorMessage. Sanitize immediately
+          // because THIS string becomes returned/persisted assistantText, not only runError.
+          const safeAssistantError =
+            sanitizeErrorMessage(lastAssistant.errorMessage, [turnLlmConfig.apiKey]) ||
+            "模型接口返回错误";
+          runError = safeAssistantError;
+          assistantText = `⚠️ 模型接口返回错误：${safeAssistantError}\n\n（可在左下角「设置 → 运行诊断与权限体检」查看详情，或切换模型引擎。）`;
         } else if (lastAssistant.stopReason === "length") {
           // Truncated output is NOT a normal success: keep the partial body, mark the run as
           // failed with an explicit max_tokens truncation error and append a visible warning.
@@ -7989,7 +8002,10 @@ export class ChatSopEngine {
             } else if (cliRes.ok) {
               text = cliRes.text.trim();
             } else {
-              errMsg = cliRes.error || `${reviewCliMode} 会审调用失败`;
+              errMsg =
+                sanitizeErrorMessage(cliRes.error || `${reviewCliMode} 会审调用失败`, [
+                  reviewLlmConfig.apiKey,
+                ]) || `${reviewCliMode} 会审调用失败`;
               text = `⚠️ 评审生成失败：${errMsg}`;
             }
             }
@@ -8078,7 +8094,11 @@ export class ChatSopEngine {
               );
               const last = assistantMessages[assistantMessages.length - 1];
               if (last?.errorMessage) {
-                errMsg = last.errorMessage;
+                // Sanitize before this raw provider error reaches persisted review opinion
+                // content or the review_member_done event.
+                errMsg =
+                  sanitizeErrorMessage(last.errorMessage, [reviewLlmConfig.apiKey]) ||
+                  "评审生成失败";
                 text = `⚠️ 评审生成失败：${errMsg}`;
               } else if (last) {
                 text = last.content
@@ -8094,7 +8114,9 @@ export class ChatSopEngine {
             memberAborted = true;
             text = streamedText.trim();
           } else {
-            errMsg = (err as Error).message;
+            errMsg =
+              sanitizeErrorMessage((err as Error).message, [reviewLlmConfig.apiKey]) ||
+              "评审生成异常";
             text = `⚠️ 评审生成异常：${errMsg}`;
           }
         }
@@ -8252,7 +8274,9 @@ export class ChatSopEngine {
               updatedGroup;
           }
         } catch (err) {
-          leadErr = (err as Error).message || "主控汇总失败";
+          leadErr =
+            sanitizeErrorMessage((err as Error).message, [reviewLlmConfig.apiKey]) ||
+            "主控汇总失败";
         }
 
         onEvent?.({

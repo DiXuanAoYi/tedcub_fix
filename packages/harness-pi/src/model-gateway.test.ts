@@ -2275,3 +2275,97 @@ test("api-key safety: fetch TypeErrors echoing a key are redacted before channel
   assert.equal((statusWithoutSecret.lastErrorMessage || "").includes("sk-leak-secret-789"), false);
   assert.equal(JSON.stringify(statusWithoutSecret).includes("sk-leak-secret-789"), false);
 });
+
+test("engine: live Agent error carrying a CR/LF API key is redacted from returned and persisted main-turn content", async () => {
+  const tmp = makeTempDataDir("tedcub-gw-redact-main-");
+  const server = await startMockServer((_req, res) => {
+    sendJson(res, 500, { error: { message: "unexpected live endpoint response" } });
+  });
+  const malformedKey = "sk-leak-secret-789\r\nX-Injected: 1";
+  const leaks = (value: unknown): boolean => {
+    const text = typeof value === "string" ? value : JSON.stringify(value);
+    return text.includes("sk-leak-secret-789") || text.includes("X-Injected");
+  };
+  try {
+    const kernel = makeKernel(tmp);
+    const engine = makeEngine(kernel);
+    const applied = await engine.updateProviderModule("openai-compatible", {
+      enabled: true,
+      defaultModel: "test-model",
+      baseUrl: `${server.baseUrl}/v1`,
+      apiKey: malformedKey,
+      apiProtocol: "openai-completions",
+    });
+    assert.equal(applied.applied, true);
+    const room = kernel.createRoom({ name: "MainLeakRoom", kind: "direct" });
+
+    // Real pi-agent-core Agent -> real pi-ai fetch with the stored key. fetch rejects the
+    // CR/LF Authorization header locally with a TypeError that echoes the key.
+    const result = await engine.sendMessage(room.id, "hello");
+    assert.equal(server.requests.length, 0, "malformed Authorization header never reaches the local endpoint");
+    assert.equal(leaks(result.assistantMessage.content), false, "returned assistant content must not contain key or injected line");
+    assert.match(result.assistantMessage.content, /模型接口返回错误/);
+    assert.match(result.assistantMessage.content, /\[REDACTED\]/);
+    assert.equal(leaks(result.error || ""), false, "result.error must not contain key");
+    assert.equal(leaks(JSON.stringify(result)), false, "whole sendMessage result (steps/trace/room) must not contain key");
+
+    const persisted = kernel.getSegmentMessages(room.id).messages;
+    const persistedAssistant = persisted.find((m) => m.id === result.assistantMessage.id);
+    assert.ok(persistedAssistant, "assistant failure message is persisted in room history");
+    assert.equal(leaks(persistedAssistant.content), false, "persisted assistant content must not contain key");
+    assert.equal(leaks(JSON.stringify(persisted)), false, "persisted room history must not contain key");
+    assert.equal(leaks(JSON.stringify(engine.channelHealth.getStatus("openai-compatible", true))), false);
+  } finally {
+    await server.close();
+    cleanupDir(tmp);
+  }
+});
+
+test("group review: live Agent error carrying a CR/LF API key is redacted from returned, emitted and persisted opinions", async () => {
+  const tmp = makeTempDataDir("tedcub-gw-redact-review-");
+  const server = await startMockServer((_req, res) => {
+    sendJson(res, 500, { error: { message: "unexpected live endpoint response" } });
+  });
+  const malformedKey = "sk-leak-secret-789\r\nX-Injected: 1";
+  const leaks = (value: unknown): boolean => {
+    const text = typeof value === "string" ? value : JSON.stringify(value);
+    return text.includes("sk-leak-secret-789") || text.includes("X-Injected");
+  };
+  try {
+    const kernel = makeKernel(tmp);
+    const engine = makeEngine(kernel);
+    const applied = await engine.updateProviderModule("openai-compatible", {
+      enabled: true,
+      defaultModel: "test-model",
+      baseUrl: `${server.baseUrl}/v1`,
+      apiKey: malformedKey,
+      apiProtocol: "openai-completions",
+    });
+    assert.equal(applied.applied, true);
+    const group = kernel.createRoom({ name: "ReviewLeakGroup", kind: "group" });
+    const events: unknown[] = [];
+    const result = await engine.runGroupReview(group.id, "Review the launch plan", (ev) => {
+      events.push(ev);
+    });
+    assert.equal(server.requests.length, 0, "malformed Authorization header never reaches the local endpoint");
+    assert.ok(result.opinions.length > 0, "review should still persist error opinions");
+    for (const opinion of result.opinions) {
+      assert.equal(leaks(opinion.content), false, "returned opinion content must not contain key");
+      assert.match(opinion.content, /评审生成失败/);
+      assert.match(opinion.content, /\[REDACTED\]/);
+    }
+    assert.equal(leaks(events), false, "review_member_done error/message events must not contain key");
+    assert.ok((events as Array<{ type?: string }>).some((ev) => ev.type === "review_member_done"));
+    assert.equal(leaks(JSON.stringify(result)), false, "whole runGroupReview result must not contain key");
+
+    const persisted = kernel.getSegmentMessages(group.id).messages;
+    const opinionIds = new Set(result.opinions.map((m) => m.id));
+    const persistedOpinions = persisted.filter((m) => opinionIds.has(m.id));
+    assert.equal(persistedOpinions.length, result.opinions.length, "review opinions are persisted in group history");
+    assert.equal(leaks(JSON.stringify(persisted)), false, "persisted group history must not contain key");
+    assert.equal(leaks(JSON.stringify(engine.channelHealth.getStatus("openai-compatible", true))), false);
+  } finally {
+    await server.close();
+    cleanupDir(tmp);
+  }
+});
