@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { Agent } from "@mariozechner/pi-agent-core";
-import type { AssistantMessage, Message, Model } from "@mariozechner/pi-ai";
+import type { AssistantMessage, Message } from "@mariozechner/pi-ai";
 import {
   buildPersonaInitInstruction,
   classifyBottleneck,
@@ -49,11 +49,34 @@ import {
 } from "./room-auth.js";
 import {
   createDefaultProviderRegistry,
+  isApiProtocol,
+  isClientCompatibilityProfile,
+  isReasoningLevel,
+  type ApiProtocol,
+  type ClientCompatibilityProfile,
+  type ModelMetadataEntry,
   type ProviderModuleConfig,
   type ProviderModulePublicState,
   type ProviderPluginDescriptor,
   type ProviderPluginRegistry,
+  type ReasoningLevel,
 } from "@chat-sop/provider-plugins";
+import {
+  baseUrlOriginChanged,
+  buildPiModel,
+  isLiveModelApiConfig,
+  normalizeBaseUrlForProtocol,
+  normalizeModelMetadata,
+  sanitizeCustomHeaders,
+  toPiProtocolBinding,
+  type ModelGatewayConfig,
+} from "./model-gateway.js";
+import {
+  ModelDiscoveryError,
+  discoverModels as discoverRemoteModels,
+  type DiscoveredModel,
+  type DiscoverModelsResult,
+} from "./model-discovery.js";
 import {
   buildBuiltinSkillsCatalogPrompt,
   createDefaultTurnContextRegistry,
@@ -152,7 +175,7 @@ import {
 } from "./channel-health.js";
 
 export type EngineMode = ProviderPluginId;
-export type ApiProtocol = "anthropic-messages" | "openai-completions";
+export type { ApiProtocol, ClientCompatibilityProfile, ReasoningLevel, ModelMetadataEntry };
 
 export interface FallbackPolicyStatus {
   configuredModuleId: ProviderPluginId | null;
@@ -167,27 +190,57 @@ export interface FallbackPolicyStatus {
   lastWorking: { mode: EngineMode; model: string; updatedAt: string } | null;
 }
 
-export interface LlmRuntimeConfig {
+export interface LlmRuntimeConfig extends ModelGatewayConfig {
   mode: EngineMode;
-  apiProtocol: ApiProtocol;
-  baseUrl: string;
   apiKey: string;
-  model: string;
   nineRouterRunning?: boolean;
   zenGateRunning?: boolean;
   ollamaRunning?: boolean;
   availableModels?: ZenGateModelInfo[];
 }
 
-function isLiveModelApiConfig(config: LlmRuntimeConfig): boolean {
-  return (
-    (config.mode === "ninerouter" ||
-      config.mode === "zengate" ||
-      config.mode === "ollama" ||
-      config.mode === "openai-compatible") &&
-    Boolean(config.baseUrl) &&
-    Boolean(config.apiKey)
-  );
+/** Patch accepted by `updateLlmConfig`; `clearApiKey` is a command, never persisted as config. */
+export type LlmConfigUpdatePatch = Partial<LlmRuntimeConfig> & { clearApiKey?: boolean };
+
+/** Patch accepted by `updateProviderModule`; `clearApiKey` is a command, never persisted as config. */
+export type ProviderModuleUpdatePatch = Partial<ProviderModuleConfig> & { clearApiKey?: boolean };
+
+export interface EngineModelDiscoveryRequest {
+  apiProtocol?: ApiProtocol;
+  baseUrl?: string;
+  apiKey?: string;
+  apiVersion?: string;
+  headers?: Record<string, string>;
+  clientCompatibility?: ClientCompatibilityProfile;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+}
+
+/** Copies only the well-known model-connection fields, cloning mutable maps. */
+function pickConnectionFields(source: {
+  apiProtocol?: unknown;
+  apiVersion?: unknown;
+  clientCompatibility?: unknown;
+  headers?: unknown;
+  reasoningLevel?: unknown;
+  modelMetadata?: unknown;
+}): Partial<ProviderModuleConfig> {
+  const out: Partial<ProviderModuleConfig> = {};
+  if (isApiProtocol(source.apiProtocol)) out.apiProtocol = source.apiProtocol;
+  if (typeof source.apiVersion === "string" && source.apiVersion.trim()) {
+    out.apiVersion = source.apiVersion.trim();
+  }
+  if (isClientCompatibilityProfile(source.clientCompatibility)) {
+    out.clientCompatibility = source.clientCompatibility;
+  }
+  if (source.headers && typeof source.headers === "object" && !Array.isArray(source.headers)) {
+    const sanitized = sanitizeCustomHeaders(source.headers);
+    if (Object.keys(sanitized.headers).length > 0) out.headers = sanitized.headers;
+  }
+  if (isReasoningLevel(source.reasoningLevel)) out.reasoningLevel = source.reasoningLevel;
+  const metadata = normalizeModelMetadata(source.modelMetadata);
+  if (metadata) out.modelMetadata = metadata;
+  return out;
 }
 
 export type StreamTurnEvent =
@@ -338,6 +391,7 @@ function toPiHistory(
   resolveUploadPath?: (storageName: string) => string | null,
 ): Message[] {
   const history: Message[] = [];
+  const binding = toPiProtocolBinding(apiProtocol);
   for (const msg of windowMessages) {
     if (msg.id === currentUserMsgId) continue;
     if (msg.role === "user") {
@@ -350,8 +404,8 @@ function toPiHistory(
       history.push({
         role: "assistant",
         content: [{ type: "text", text: msg.content }],
-        api: apiProtocol,
-        provider: apiProtocol === "anthropic-messages" ? "anthropic" : "openai",
+        api: binding.api,
+        provider: binding.provider,
         model: "history",
         usage: {
           input: 0,
@@ -367,35 +421,6 @@ function toPiHistory(
     }
   }
   return history;
-}
-
-function buildPiModel(config: LlmRuntimeConfig): Model<any> {
-  if (config.apiProtocol === "anthropic-messages") {
-    return {
-      id: config.model || "scaledown/toolcall:free",
-      name: config.model || "scaledown/toolcall:free",
-      api: "anthropic-messages",
-      provider: "anthropic",
-      baseUrl: config.baseUrl.replace(/\/v1\/?$/, "") || "http://127.0.0.1:8787",
-      reasoning: false,
-      input: ["text"],
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      contextWindow: 200000,
-      maxTokens: 4096,
-    };
-  }
-  return {
-    id: config.model || "gpt-4o-mini",
-    name: config.model || "gpt-4o-mini",
-    api: "openai-completions",
-    provider: "openai",
-    baseUrl: config.baseUrl || "https://api.openai.com/v1",
-    reasoning: false,
-    input: ["text"],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: 128000,
-    maxTokens: 4096,
-  };
 }
 
 function buildPromptTextWithAttachments(
@@ -503,7 +528,7 @@ export class ChatSopEngine {
   private moduleConfigs: Partial<Record<ProviderPluginId, ProviderModuleConfig>> = {};
   private fallbackModuleId: ProviderPluginId | null = null;
   private lastWorkingRoute: { mode: EngineMode; model: string; updatedAt: string } | null = null;
-  private onLastWorkingChanged?: (route: { mode: EngineMode; model: string; updatedAt: string }) => void;
+  private onLastWorkingChanged?: (route: { mode: EngineMode; model: string; updatedAt: string } | null) => void;
   private onActiveLlmChanged?: () => void;
   private nineRouterState: {
     running: boolean;
@@ -577,11 +602,15 @@ export class ChatSopEngine {
       (isLoopbackUrl(normalizedBaseUrl) ? "local-no-key" : "");
     const hasCustom = Boolean(normalizedBaseUrl && resolvedApiKey);
     const resolvedMode = initialLlmConfig.mode || (hasCustom ? "openai-compatible" : "demo");
+    const initialConnection = pickConnectionFields(initialLlmConfig);
     this.llmConfig = {
+      ...initialConnection,
       mode: resolvedMode,
-      apiProtocol:
-        initialLlmConfig.apiProtocol ||
-        (resolvedMode === "openai-compatible" ? "openai-completions" : "anthropic-messages"),
+      apiProtocol: isApiProtocol(initialLlmConfig.apiProtocol)
+        ? initialLlmConfig.apiProtocol
+        : resolvedMode === "openai-compatible"
+          ? "openai-completions"
+          : "anthropic-messages",
       baseUrl: normalizedBaseUrl,
       apiKey: resolvedApiKey,
       model: initialLlmConfig.model || "oc/muse-ember-1.1-free",
@@ -655,6 +684,7 @@ export class ChatSopEngine {
         ? {
             baseUrl: this.llmConfig.baseUrl || prev?.baseUrl || "",
             apiKey: this.llmConfig.apiKey || prev?.apiKey || "",
+            ...pickConnectionFields(this.llmConfig),
             models: Array.from(
               new Set(
                 [...(prev?.models || []), this.llmConfig.model]
@@ -874,9 +904,46 @@ export class ChatSopEngine {
   }
 
   setOnLastWorkingChanged(
-    cb?: (route: { mode: EngineMode; model: string; updatedAt: string }) => void,
+    cb?: (route: { mode: EngineMode; model: string; updatedAt: string } | null) => void,
   ): void {
     this.onLastWorkingChanged = cb;
+  }
+
+  /** Clears the remembered last-working route and notifies the persistence callback (null). */
+  private clearLastWorkingRoute(): void {
+    if (!this.lastWorkingRoute) return;
+    this.lastWorkingRoute = null;
+    try {
+      this.onLastWorkingChanged?.(null);
+    } catch {
+      // ignore persistence callback errors
+    }
+  }
+
+  /**
+   * Removes any fallback / last-working reference to a module that was disabled, cleared or
+   * found unusable so neither the in-memory router nor a restarted process can call it again.
+   */
+  private clearFallbackStateForModule(id: ProviderPluginId): void {
+    if (this.fallbackModuleId === id) this.fallbackModuleId = null;
+    if (this.lastWorkingRoute?.mode === id) this.clearLastWorkingRoute();
+  }
+
+  /**
+   * Switches the active runtime to the next enabled & available module (excluding one being
+   * retired), or falls back to offline demo when none is usable.
+   */
+  private activateNextEnabledOrDefault(excludeId?: ProviderPluginId): void {
+    for (const candidate of this.getModulesPublicState()) {
+      if (excludeId && candidate.id === excludeId) continue;
+      if (!candidate.enabled || !candidate.available) continue;
+      const cfg = this.buildRuntimeConfigForMode(candidate.id, candidate.defaultModel);
+      if (cfg) {
+        this.llmConfig = cfg;
+        return;
+      }
+    }
+    this.activateModuleAsDefault("demo");
   }
 
   setOnActiveLlmChanged(cb?: () => void): void {
@@ -1081,7 +1148,23 @@ export class ChatSopEngine {
           models: Array.isArray(rawCfg.models)
             ? Array.from(new Set(rawCfg.models.map((m) => String(m).trim()).filter(Boolean)))
             : undefined,
+          ...pickConnectionFields(rawCfg),
         };
+      }
+      // Fail closed: a persisted fallback / lastWorking route must refer to an enabled module.
+      if (this.fallbackModuleId && !this.moduleConfigs[this.fallbackModuleId]?.enabled) {
+        this.fallbackModuleId = null;
+        changed = true;
+      }
+      if (this.lastWorkingRoute && !this.moduleConfigs[this.lastWorkingRoute.mode]?.enabled) {
+        this.clearLastWorkingRoute();
+        changed = true;
+      }
+      // Rehydrate the active standalone Model API runtime from its persisted slot (protocol,
+      // API version, client compatibility, headers, reasoning, metadata) so every field survives restart.
+      if (this.llmConfig.mode === "openai-compatible") {
+        const rebuilt = this.buildRuntimeConfigForMode("openai-compatible", this.llmConfig.model);
+        if (rebuilt) this.llmConfig = rebuilt;
       }
       // Guarantee current active non-demo mode is actually installed/enabled, else promote a healthy module
       if (this.llmConfig.mode !== "demo") {
@@ -1089,8 +1172,27 @@ export class ChatSopEngine {
           changed = true;
           this.activateModuleAsDefault("demo");
         } else if (!this.moduleConfigs[this.llmConfig.mode]?.enabled) {
-          this.seedInitialModuleFromLlmConfig();
           changed = true;
+          if (this.moduleConfigs[this.llmConfig.mode]) {
+            // A persisted slot that is explicitly disabled must never be resurrected by seeding.
+            this.clearFallbackStateForModule(this.llmConfig.mode);
+            this.activateNextEnabledOrDefault(this.llmConfig.mode);
+          } else {
+            this.seedInitialModuleFromLlmConfig();
+          }
+        } else if (
+          this.llmConfig.mode === "openai-compatible" &&
+          !this.buildRuntimeConfigForMode("openai-compatible", this.llmConfig.model)
+        ) {
+          // An enabled custom slot without usable URL/key must never keep calling an old endpoint
+          // after restart: demote it to disabled and promote another enabled channel or demo.
+          this.moduleConfigs["openai-compatible"] = {
+            ...this.moduleConfigs["openai-compatible"],
+            enabled: false,
+          };
+          this.clearFallbackStateForModule("openai-compatible");
+          changed = true;
+          this.activateNextEnabledOrDefault("openai-compatible");
         }
       }
       // Warm enabled gateway modules (and fallback gateway if configured) in parallel
@@ -1437,20 +1539,27 @@ export class ChatSopEngine {
         apiKey = "local-no-key";
       }
       if (!baseUrl || !apiKey) return null;
+      const connection = slot
+        ? pickConnectionFields(slot)
+        : pickConnectionFields(this.llmConfig.mode === "openai-compatible" ? this.llmConfig : {});
       const models = slot?.models?.length
         ? slot.models
         : desiredModel
           ? [desiredModel]
           : ["gpt-4.1"];
       return {
+        ...connection,
         mode: "openai-compatible",
-        apiProtocol: "openai-completions",
+        apiProtocol: connection.apiProtocol ?? "openai-completions",
         baseUrl,
         apiKey,
         model: desiredModel || models[0] || "gpt-4.1",
         nineRouterRunning: this.nineRouterState.running,
         zenGateRunning: this.zenGateState.running,
-        availableModels: models.map((id) => ({ id, contextWindow: 128000, state: "ready" })),
+        availableModels: models.map((id) => {
+          const meta = connection.modelMetadata?.[id];
+          return { id, contextWindow: meta?.contextWindow ?? 128000, state: "ready" as const };
+        }),
       };
     }
 
@@ -1461,12 +1570,14 @@ export class ChatSopEngine {
     const out: Partial<Record<ProviderPluginId, ProviderModuleConfig>> = {};
     for (const [id, cfg] of Object.entries(this.moduleConfigs)) {
       if (!cfg) continue;
+      const connection = pickConnectionFields(cfg);
       out[id as ProviderPluginId] = {
         enabled: Boolean(cfg.enabled),
         ...(cfg.defaultModel ? { defaultModel: cfg.defaultModel } : {}),
         ...(cfg.baseUrl ? { baseUrl: cfg.baseUrl } : {}),
         ...(cfg.apiKey ? { apiKey: cfg.apiKey } : {}),
         ...(cfg.models && cfg.models.length > 0 ? { models: [...cfg.models] } : {}),
+        ...connection,
       };
     }
     return out;
@@ -1511,6 +1622,7 @@ export class ChatSopEngine {
           baseUrl: this.nineRouterState.baseUrl || "http://127.0.0.1:20128/v1",
           hasApiKey: Boolean(this.nineRouterState.apiKey),
           models,
+          apiProtocol: "openai-completions",
           statusHint: running
             ? managed
               ? `Running · ${models.length} free models · Stops daemon when off`
@@ -1551,6 +1663,7 @@ export class ChatSopEngine {
           baseUrl: this.zenGateState.baseUrl || "http://127.0.0.1:8787",
           hasApiKey: Boolean(this.zenGateState.apiKey),
           models,
+          apiProtocol: "anthropic-messages",
           statusHint: running
             ? managed
               ? `Running · ${models.length} fallback models · Stops daemon when off`
@@ -1611,6 +1724,7 @@ export class ChatSopEngine {
           baseUrl: this.ollamaState.baseUrl || "http://127.0.0.1:11434/v1",
           hasApiKey: true,
           models,
+          apiProtocol: "openai-completions",
           statusHint: ready
             ? managed
               ? `Running · ${modelSummaryEn} · Auto-stops when idle`
@@ -1660,6 +1774,7 @@ export class ChatSopEngine {
           isFallback: this.fallbackModuleId === id,
           defaultModel: slot?.defaultModel || descriptor.defaultModel,
           models,
+          apiProtocol: "anthropic-messages",
           statusHint: installed
             ? "Local CLI ready · On-demand, zero background daemon"
             : `CLI \`${descriptor.requiresBinary}\` not found`,
@@ -1686,6 +1801,10 @@ export class ChatSopEngine {
           ),
         );
         const models = customModels.length > 0 ? customModels : [descriptor.defaultModel];
+        const connection = slot
+          ? pickConnectionFields(slot)
+          : pickConnectionFields(this.llmConfig.mode === "openai-compatible" ? this.llmConfig : {});
+        const apiProtocol: ApiProtocol = connection.apiProtocol ?? "openai-completions";
         results.push({
           id,
           enabled,
@@ -1695,8 +1814,18 @@ export class ChatSopEngine {
           isFallback: this.fallbackModuleId === id,
           defaultModel: slot?.defaultModel || models[0] || descriptor.defaultModel,
           baseUrl,
-          hasApiKey: Boolean(slot?.apiKey?.trim()),
+          hasApiKey: Boolean(
+            slot?.apiKey?.trim() && slot.apiKey.trim() !== "local-no-key",
+          ),
           models,
+          apiProtocol,
+          ...(connection.apiVersion ? { apiVersion: connection.apiVersion } : {}),
+          ...(connection.clientCompatibility
+            ? { clientCompatibility: connection.clientCompatibility }
+            : {}),
+          headerNames: Object.keys(connection.headers ?? {}),
+          ...(connection.reasoningLevel ? { reasoningLevel: connection.reasoningLevel } : {}),
+          ...(connection.modelMetadata ? { modelMetadata: connection.modelMetadata } : {}),
           statusHint: configured
             ? `${models.length} model${models.length > 1 ? "s" : ""} configured · Stateless API`
             : "Configure Base URL & API Key",
@@ -1739,7 +1868,7 @@ export class ChatSopEngine {
    */
   async updateProviderModule(
     id: ProviderPluginId,
-    patch: Partial<ProviderModuleConfig>,
+    patch: ProviderModuleUpdatePatch,
   ): Promise<{
     applied: boolean;
     warning?: string;
@@ -1754,13 +1883,117 @@ export class ChatSopEngine {
     const prev = this.moduleConfigs[id] || { enabled: false };
     const nextEnabled = patch.enabled !== undefined ? Boolean(patch.enabled) : prev.enabled;
     const nextBaseUrl = patch.baseUrl !== undefined ? patch.baseUrl.trim() : prev.baseUrl;
-    let nextApiKey =
-      patch.apiKey !== undefined && patch.apiKey.trim() !== ""
-        ? patch.apiKey.trim()
-        : prev.apiKey;
-    if (id === "openai-compatible" && !nextApiKey && this.isLoopbackUrl(nextBaseUrl)) {
+    const prevProtocol: ApiProtocol = isApiProtocol(prev.apiProtocol)
+      ? prev.apiProtocol
+      : "openai-completions";
+    const nextProtocol: ApiProtocol = isApiProtocol(patch.apiProtocol)
+      ? patch.apiProtocol
+      : prevProtocol;
+
+    // Validate the new model-connection fields up-front for the standalone Model API slot.
+    if (id === "openai-compatible") {
+      if (patch.apiProtocol !== undefined && !isApiProtocol(patch.apiProtocol)) {
+        return {
+          applied: false,
+          warning: `不支持的 API 协议：${String(patch.apiProtocol)}`,
+          module: this.getModulesPublicState().find((m) => m.id === id),
+        };
+      }
+      if (
+        patch.clientCompatibility !== undefined &&
+        !isClientCompatibilityProfile(patch.clientCompatibility)
+      ) {
+        return {
+          applied: false,
+          warning: `不支持的客户端兼容标识：${String(patch.clientCompatibility)}`,
+          module: this.getModulesPublicState().find((m) => m.id === id),
+        };
+      }
+      if (patch.reasoningLevel !== undefined && !isReasoningLevel(patch.reasoningLevel)) {
+        return {
+          applied: false,
+          warning: `不支持的推理等级：${String(patch.reasoningLevel)}`,
+          module: this.getModulesPublicState().find((m) => m.id === id),
+        };
+      }
+      if (patch.headers !== undefined) {
+        const sanitizedHeaders = sanitizeCustomHeaders(patch.headers);
+        if (sanitizedHeaders.errors.length > 0) {
+          return {
+            applied: false,
+            warning: sanitizedHeaders.errors.join("; "),
+            module: this.getModulesPublicState().find((m) => m.id === id),
+          };
+        }
+      }
+      if (nextBaseUrl) {
+        try {
+          normalizeBaseUrlForProtocol(
+            nextBaseUrl,
+            nextProtocol,
+            patch.apiVersion !== undefined ? patch.apiVersion : prev.apiVersion,
+          );
+        } catch (err) {
+          return {
+            applied: false,
+            warning: err instanceof Error ? err.message : "Base URL 无效",
+            module: this.getModulesPublicState().find((m) => m.id === id),
+          };
+        }
+      }
+    }
+
+    const providedNewApiKey = patch.apiKey !== undefined && patch.apiKey.trim() !== "";
+    let nextApiKey = prev.apiKey;
+    if (providedNewApiKey) nextApiKey = patch.apiKey!.trim();
+    if (patch.clearApiKey === true && !providedNewApiKey) nextApiKey = "";
+    // Key lifecycle: never reuse the stored key on a different protocol or URL origin.
+    // (Same-origin path changes are allowed to keep the key.)
+    const connectionChanged =
+      id === "openai-compatible" &&
+      (nextProtocol !== prevProtocol || baseUrlOriginChanged(prev.baseUrl, nextBaseUrl));
+    if (connectionChanged && !providedNewApiKey) nextApiKey = "";
+    if (
+      id === "openai-compatible" &&
+      !nextApiKey &&
+      this.isLoopbackUrl(nextBaseUrl) &&
+      patch.clearApiKey !== true
+    ) {
       nextApiKey = "local-no-key";
     }
+    const prevConnection = id === "openai-compatible" ? pickConnectionFields(prev) : {};
+    const nextApiVersion =
+      patch.apiVersion !== undefined
+        ? patch.apiVersion.trim() || undefined
+        : prevConnection.apiVersion;
+    const nextClientCompatibility =
+      patch.clientCompatibility !== undefined
+        ? patch.clientCompatibility
+        : prevConnection.clientCompatibility;
+    const nextReasoningLevel =
+      patch.reasoningLevel !== undefined ? patch.reasoningLevel : prevConnection.reasoningLevel;
+    const nextHeaders =
+      patch.headers !== undefined
+        ? (() => {
+            const sanitized = sanitizeCustomHeaders(patch.headers).headers;
+            return Object.keys(sanitized).length > 0 ? sanitized : undefined;
+          })()
+        : prevConnection.headers;
+    const nextModelMetadata =
+      patch.modelMetadata !== undefined
+        ? normalizeModelMetadata(patch.modelMetadata)
+        : prevConnection.modelMetadata;
+    const nextConnection: Partial<ProviderModuleConfig> =
+      id === "openai-compatible"
+        ? {
+            apiProtocol: nextProtocol,
+            ...(nextApiVersion ? { apiVersion: nextApiVersion } : {}),
+            ...(nextClientCompatibility ? { clientCompatibility: nextClientCompatibility } : {}),
+            ...(nextHeaders && Object.keys(nextHeaders).length > 0 ? { headers: nextHeaders } : {}),
+            ...(nextReasoningLevel ? { reasoningLevel: nextReasoningLevel } : {}),
+            ...(nextModelMetadata ? { modelMetadata: nextModelMetadata } : {}),
+          }
+        : {};
     const nextModels =
       patch.models !== undefined
         ? Array.from(new Set(patch.models.map((m) => m.trim()).filter(Boolean)))
@@ -1920,24 +2153,39 @@ export class ChatSopEngine {
       }
     }
 
-    if (nextEnabled && id === "openai-compatible" && (!nextBaseUrl || !nextApiKey)) {
-      // Save partial draft fields but keep module disabled until required fields are filled
+    if (
+      nextEnabled &&
+      id === "openai-compatible" &&
+      (!nextBaseUrl || (!nextApiKey && !this.isLoopbackUrl(nextBaseUrl)))
+    ) {
+      // Save partial draft fields as DISABLED until required fields are filled. If this slot was
+      // the active route, it must stop being called immediately (and must not resurrect on restart):
+      // promote the next enabled module or demo, and purge fallback / last-working references.
       this.moduleConfigs[id] = {
+        ...nextConnection,
         enabled: false,
         defaultModel: nextDefaultModel,
         baseUrl: nextBaseUrl,
         apiKey: nextApiKey,
         models: nextModels,
       };
+      this.clearFallbackStateForModule(id);
+      if (this.llmConfig.mode === id) {
+        this.activateNextEnabledOrDefault(id);
+        this.notifyActiveLlmChanged();
+      }
       return {
         applied: false,
         warning:
-          "启用独立模型 API 需要填写 Base URL 和 API Key（本机 Ollama 等 127.0.0.1/localhost 端点可免填 API Key）。",
+          connectionChanged && !providedNewApiKey
+            ? "Base URL 或 API 协议已变更，请重新输入 API Key 后再启用独立模型 API。"
+            : "启用独立模型 API 需要填写 Base URL 和 API Key（本机 Ollama 等 127.0.0.1/localhost 端点可免填 API Key）。",
         module: this.getModulesPublicState().find((m) => m.id === id),
       };
     }
 
     this.moduleConfigs[id] = {
+      ...nextConnection,
       enabled: nextEnabled,
       defaultModel: nextDefaultModel,
       ...(nextBaseUrl !== undefined ? { baseUrl: nextBaseUrl } : {}),
@@ -1949,8 +2197,10 @@ export class ChatSopEngine {
         : {}),
     };
 
-    if (!nextEnabled && this.fallbackModuleId === id) {
-      this.fallbackModuleId = null;
+    if (!nextEnabled) {
+      // Normal disable: also forget the last-working route for this module so it can never be
+      // used as an automatic fallback nor survive a restart.
+      this.clearFallbackStateForModule(id);
     }
 
     // Keep global default aligned smoothly
@@ -2040,64 +2290,73 @@ export class ChatSopEngine {
     const modules = this.getModulesPublicState();
     const byId = new Map(modules.map((m) => [m.id, m]));
 
-    if (this.fallbackModuleId) {
-      const pinned = byId.get(this.fallbackModuleId);
-      if (pinned?.available) {
+    // Fail closed: report and select only enabled modules. A disabled pinned fallback or
+    // last-working route is neither effective nor reported.
+    const reportedConfigured =
+      this.fallbackModuleId && byId.get(this.fallbackModuleId)?.enabled
+        ? this.fallbackModuleId
+        : null;
+    const reportedLastWorking =
+      this.lastWorkingRoute && byId.get(this.lastWorkingRoute.mode)?.enabled
+        ? { ...this.lastWorkingRoute }
+        : null;
+
+    if (reportedConfigured) {
+      const pinned = byId.get(reportedConfigured);
+      if (pinned?.enabled && pinned.available) {
         return {
-          configuredModuleId: this.fallbackModuleId,
+          configuredModuleId: reportedConfigured,
           effectiveModuleId: pinned.id,
           effectiveModel: pinned.defaultModel,
           effectiveReason: "configured",
-          lastWorking: this.lastWorkingRoute ? { ...this.lastWorkingRoute } : null,
+          lastWorking: reportedLastWorking,
         };
       }
     }
 
-    if (this.lastWorkingRoute && this.lastWorkingRoute.mode !== "ollama") {
-      const lwMod = byId.get(this.lastWorkingRoute.mode);
-      if (lwMod?.available) {
+    if (reportedLastWorking && reportedLastWorking.mode !== "ollama") {
+      const lwMod = byId.get(reportedLastWorking.mode);
+      if (lwMod?.enabled && lwMod.available) {
         return {
-          configuredModuleId: this.fallbackModuleId,
-          effectiveModuleId: this.lastWorkingRoute.mode,
-          effectiveModel: this.lastWorkingRoute.model || lwMod.defaultModel,
+          configuredModuleId: reportedConfigured,
+          effectiveModuleId: reportedLastWorking.mode,
+          effectiveModel: reportedLastWorking.model || lwMod.defaultModel,
           effectiveReason: "last_working",
-          lastWorking: { ...this.lastWorkingRoute },
+          lastWorking: reportedLastWorking,
         };
       }
     }
 
     for (const gwId of ["ninerouter", "zengate"] as const) {
       const gw = byId.get(gwId);
-      if (gw?.available) {
+      if (gw?.enabled && gw.available) {
         return {
-          configuredModuleId: this.fallbackModuleId,
+          configuredModuleId: reportedConfigured,
           effectiveModuleId: gw.id,
           effectiveModel: gw.defaultModel,
           effectiveReason: "free_gateway",
-          lastWorking: this.lastWorkingRoute ? { ...this.lastWorkingRoute } : null,
+          lastWorking: reportedLastWorking,
         };
       }
     }
 
-    const anyReady =
-      modules.find((m) => m.id !== "ollama" && m.enabled && m.available) ||
-      modules.find((m) => m.id !== "ollama" && m.available);
+    const anyReady = modules.find((m) => m.id !== "ollama" && m.enabled && m.available);
     if (anyReady) {
       return {
-        configuredModuleId: this.fallbackModuleId,
+        configuredModuleId: reportedConfigured,
         effectiveModuleId: anyReady.id,
         effectiveModel: anyReady.defaultModel,
         effectiveReason: "available_module",
-        lastWorking: this.lastWorkingRoute ? { ...this.lastWorkingRoute } : null,
+        lastWorking: reportedLastWorking,
       };
     }
 
     return {
-      configuredModuleId: this.fallbackModuleId,
+      configuredModuleId: reportedConfigured,
       effectiveModuleId: null,
       effectiveModel: null,
       effectiveReason: "none",
-      lastWorking: this.lastWorkingRoute ? { ...this.lastWorkingRoute } : null,
+      lastWorking: reportedLastWorking,
     };
   }
 
@@ -2332,6 +2591,9 @@ export class ChatSopEngine {
       model?: string,
     ) => {
       if (!mode || mode === "demo" || excludeModes.has(mode) || queued.has(mode)) return;
+      // Fail closed: only enabled modules may be used as fallback — a configured pin,
+      // a last-working route or a free gateway must all still be explicitly enabled.
+      if (!this.moduleConfigs[mode]?.enabled) return;
       // Generic external CLIs may not run in non-full-auto rooms, even as a fallback.
       if (
         isExternalCliMode(mode) &&
@@ -2351,18 +2613,11 @@ export class ChatSopEngine {
     if (this.lastWorkingRoute && this.lastWorkingRoute.mode !== "ollama") {
       enqueue(this.lastWorkingRoute.mode, "last_working", this.lastWorkingRoute.model);
     }
-    // 3) Zero-cost local gateways (#1 9Router -> #2 ZenGate)
+    // 3) Zero-cost local gateways (#1 9Router -> #2 ZenGate), only when enabled
     enqueue("ninerouter", "free_gateway");
     enqueue("zengate", "free_gateway");
-    // 4) Other configured/available online modules (custom API -> installed external CLIs)
-    if (this.moduleConfigs["openai-compatible"]?.enabled) {
-      enqueue("openai-compatible", "available_module");
-    }
-    for (const cliId of ["gemini-cli", "claude-cli", "codex-cli", "opencode-cli"] as const) {
-      if (this.moduleConfigs[cliId]?.enabled) {
-        enqueue(cliId, "available_module");
-      }
-    }
+    // 4) Other enabled online modules (custom API -> installed external CLIs)
+    enqueue("openai-compatible", "available_module");
     for (const cliId of ["gemini-cli", "claude-cli", "codex-cli", "opencode-cli"] as const) {
       enqueue(cliId, "available_module");
     }
@@ -2685,7 +2940,16 @@ export class ChatSopEngine {
       apiProtocol: this.llmConfig.apiProtocol,
       baseUrl: this.llmConfig.baseUrl,
       model: this.llmConfig.model,
-      hasApiKey: Boolean(this.llmConfig.apiKey),
+      apiVersion: this.llmConfig.apiVersion,
+      clientCompatibility: this.llmConfig.clientCompatibility,
+      reasoningLevel: this.llmConfig.reasoningLevel,
+      modelMetadata: this.llmConfig.modelMetadata,
+      // Only header names are public — header values and the API key are never echoed.
+      headerNames: Object.keys(this.llmConfig.headers ?? {}),
+      // The loopback-only "local-no-key" placeholder is not a real configured credential.
+      hasApiKey: Boolean(
+        this.llmConfig.apiKey && this.llmConfig.apiKey !== "local-no-key",
+      ),
       nineRouterRunning: Boolean(this.nineRouterState.running || this.llmConfig.nineRouterRunning),
       zenGateRunning: Boolean(this.zenGateState.running || this.llmConfig.zenGateRunning),
       ollamaRunning: Boolean(this.ollamaState.running || this.llmConfig.ollamaRunning),
@@ -2697,7 +2961,7 @@ export class ChatSopEngine {
   }
 
   async updateLlmConfig(
-    patch: Partial<LlmRuntimeConfig>,
+    patch: LlmConfigUpdatePatch,
   ): Promise<{ applied: boolean; warning?: string }> {
     const isLoopbackUrl = (url?: string) => this.isLoopbackUrl(url);
     if (patch.mode && patch.mode !== "demo") {
@@ -2799,73 +3063,315 @@ export class ChatSopEngine {
     }
 
     const customSlot = this.moduleConfigs["openai-compatible"];
+    const nextMode = patch.mode ?? this.llmConfig.mode;
+    const currentlyCustom = this.llmConfig.mode === "openai-compatible";
+    const savedCustomBaseUrl = (
+      customSlot?.baseUrl || (currentlyCustom ? this.llmConfig.baseUrl : "")
+    ).trim();
+    const prevCustomProtocol: ApiProtocol = isApiProtocol(customSlot?.apiProtocol)
+      ? customSlot!.apiProtocol!
+      : currentlyCustom && isApiProtocol(this.llmConfig.apiProtocol)
+        ? this.llmConfig.apiProtocol
+        : "openai-completions";
+
+    if (patch.apiProtocol !== undefined && !isApiProtocol(patch.apiProtocol)) {
+      return { applied: false, warning: `不支持的 API 协议：${String(patch.apiProtocol)}` };
+    }
+    if (
+      patch.clientCompatibility !== undefined &&
+      !isClientCompatibilityProfile(patch.clientCompatibility)
+    ) {
+      return {
+        applied: false,
+        warning: `不支持的客户端兼容标识：${String(patch.clientCompatibility)}`,
+      };
+    }
+    if (patch.reasoningLevel !== undefined && !isReasoningLevel(patch.reasoningLevel)) {
+      return { applied: false, warning: `不支持的推理等级：${String(patch.reasoningLevel)}` };
+    }
+    let sanitizedHeaders: Record<string, string> | undefined;
+    if (patch.headers !== undefined) {
+      const sanitized = sanitizeCustomHeaders(patch.headers);
+      if (sanitized.errors.length > 0) {
+        return { applied: false, warning: sanitized.errors.join("; ") };
+      }
+      sanitizedHeaders = sanitized.headers;
+    }
+
+    const nextProtocol: ApiProtocol = isApiProtocol(patch.apiProtocol)
+      ? patch.apiProtocol
+      : prevCustomProtocol;
     const nextBaseUrl =
       patch.baseUrl !== undefined
         ? patch.baseUrl.trim()
-        : patch.mode === "openai-compatible"
-          ? customSlot?.baseUrl || this.llmConfig.baseUrl
+        : nextMode === "openai-compatible"
+          ? savedCustomBaseUrl
           : this.llmConfig.baseUrl;
-    let nextApiKey =
-      patch.apiKey !== undefined && patch.apiKey.trim() !== ""
-        ? patch.apiKey.trim()
-        : patch.mode === "openai-compatible"
-          ? customSlot?.apiKey || this.llmConfig.apiKey
-          : this.llmConfig.apiKey;
-    if (patch.mode === "openai-compatible" && !nextApiKey && isLoopbackUrl(nextBaseUrl)) {
+    if (nextMode === "openai-compatible" && nextBaseUrl) {
+      try {
+        normalizeBaseUrlForProtocol(
+          nextBaseUrl,
+          nextProtocol,
+          patch.apiVersion !== undefined ? patch.apiVersion : customSlot?.apiVersion,
+        );
+      } catch (err) {
+        return { applied: false, warning: err instanceof Error ? err.message : "Base URL 无效" };
+      }
+    }
+
+    const savedCustomKey = (
+      customSlot?.apiKey || (currentlyCustom ? this.llmConfig.apiKey : "")
+    ).trim();
+    let nextApiKey = patch.clearApiKey === true ? "" : savedCustomKey;
+    const providedNewApiKey = patch.apiKey !== undefined && patch.apiKey.trim() !== "";
+    if (providedNewApiKey) nextApiKey = patch.apiKey!.trim();
+    // Key lifecycle: never reuse the stored key on a different protocol or URL origin.
+    const connectionChanged =
+      nextProtocol !== prevCustomProtocol ||
+      baseUrlOriginChanged(savedCustomBaseUrl, nextBaseUrl);
+    if (connectionChanged && !providedNewApiKey) nextApiKey = "";
+    if (
+      nextMode === "openai-compatible" &&
+      !nextApiKey &&
+      isLoopbackUrl(nextBaseUrl) &&
+      patch.clearApiKey !== true
+    ) {
       nextApiKey = "local-no-key";
     }
 
-    const nextMode = patch.mode ?? this.llmConfig.mode;
     const nextModel =
       patch.model?.trim() ||
       (nextMode === "openai-compatible" ? customSlot?.defaultModel : undefined) ||
       this.llmConfig.model;
+    const prevConnection =
+      customSlot ? pickConnectionFields(customSlot) : pickConnectionFields(currentlyCustom ? this.llmConfig : {});
+    const resolvedApiVersion =
+      patch.apiVersion !== undefined
+        ? patch.apiVersion.trim() || undefined
+        : prevConnection.apiVersion;
+    const resolvedClientCompatibility =
+      patch.clientCompatibility !== undefined
+        ? patch.clientCompatibility
+        : prevConnection.clientCompatibility;
+    const resolvedReasoningLevel =
+      patch.reasoningLevel !== undefined ? patch.reasoningLevel : prevConnection.reasoningLevel;
+    const resolvedHeaders =
+      patch.headers !== undefined ? sanitizedHeaders : prevConnection.headers;
+    const resolvedMetadata =
+      patch.modelMetadata !== undefined
+        ? normalizeModelMetadata(patch.modelMetadata)
+        : prevConnection.modelMetadata;
+
+    // Explicit key removal on a remote endpoint is a valid command that must clear the stored
+    // credential. Since a remote endpoint cannot run without a key, the slot is saved DISABLED,
+    // fallback/lastWorking references are purged and the active route moves to a usable channel
+    // (or demo) so nothing keeps calling the old endpoint.
+    const explicitClear = patch.clearApiKey === true && !providedNewApiKey;
+    if (
+      explicitClear &&
+      nextMode === "openai-compatible" &&
+      nextBaseUrl &&
+      !nextApiKey &&
+      !isLoopbackUrl(nextBaseUrl)
+    ) {
+      this.moduleConfigs["openai-compatible"] = {
+        enabled: false,
+        defaultModel: nextModel,
+        baseUrl: nextBaseUrl,
+        apiKey: "",
+        ...(customSlot?.models && customSlot.models.length > 0
+          ? { models: [...customSlot.models] }
+          : {}),
+        apiProtocol: nextProtocol,
+        ...(resolvedApiVersion ? { apiVersion: resolvedApiVersion } : {}),
+        ...(resolvedClientCompatibility
+          ? { clientCompatibility: resolvedClientCompatibility }
+          : {}),
+        ...(resolvedHeaders && Object.keys(resolvedHeaders).length > 0
+          ? { headers: resolvedHeaders }
+          : {}),
+        ...(resolvedReasoningLevel ? { reasoningLevel: resolvedReasoningLevel } : {}),
+        ...(resolvedMetadata ? { modelMetadata: resolvedMetadata } : {}),
+      };
+      this.clearFallbackStateForModule("openai-compatible");
+      if (this.llmConfig.mode === "openai-compatible") {
+        this.activateNextEnabledOrDefault("openai-compatible");
+        this.notifyActiveLlmChanged();
+      }
+      return {
+        applied: true,
+        warning: "API Key 已清除；远程独立模型 API 已停用，重新填入新 Key 后可再次启用。",
+      };
+    }
 
     if (
       (nextMode === "openai-compatible" ||
         nextMode === "zengate" ||
         nextMode === "ninerouter" ||
         nextMode === "ollama") &&
-      (!nextBaseUrl || !nextApiKey)
+      (!nextBaseUrl ||
+        (!nextApiKey && !(nextMode === "openai-compatible" && isLoopbackUrl(nextBaseUrl))))
     ) {
       return {
         applied: false,
         warning:
-          "Both baseUrl and apiKey are required for remote OpenAI-compatible endpoints (local loopback endpoints such as Ollama on 127.0.0.1/localhost do not require an apiKey).",
+          connectionChanged && !providedNewApiKey && nextMode === "openai-compatible"
+            ? "Base URL 或 API 协议已变更，请重新输入 API Key 后再保存独立模型 API 配置。"
+            : "Both baseUrl and apiKey are required for remote OpenAI-compatible endpoints (local loopback endpoints such as Ollama on 127.0.0.1/localhost do not require an apiKey).",
       };
     }
 
-    this.llmConfig = {
+    const nextConfig: LlmRuntimeConfig = {
       ...this.llmConfig,
-      ...patch,
       mode: nextMode,
       model: nextModel,
       baseUrl: nextBaseUrl,
       apiKey: nextApiKey,
     };
     if (nextMode === "openai-compatible") {
-      this.llmConfig.apiProtocol = "openai-completions";
+      nextConfig.apiProtocol = nextProtocol;
+      nextConfig.apiVersion = resolvedApiVersion;
+      nextConfig.clientCompatibility = resolvedClientCompatibility;
+      nextConfig.reasoningLevel = resolvedReasoningLevel;
+      nextConfig.headers = resolvedHeaders;
+      nextConfig.modelMetadata = resolvedMetadata;
       const mergedModels = Array.from(
         new Set([...(customSlot?.models || []), nextModel].filter(Boolean)),
       );
       this.moduleConfigs["openai-compatible"] = {
-        ...customSlot,
         enabled: true,
+        defaultModel: nextModel,
         baseUrl: nextBaseUrl,
         apiKey: nextApiKey,
-        defaultModel: nextModel,
         models: mergedModels,
+        apiProtocol: nextProtocol,
+        ...(resolvedApiVersion ? { apiVersion: resolvedApiVersion } : {}),
+        ...(resolvedClientCompatibility ? { clientCompatibility: resolvedClientCompatibility } : {}),
+        ...(resolvedHeaders && Object.keys(resolvedHeaders).length > 0
+          ? { headers: resolvedHeaders }
+          : {}),
+        ...(resolvedReasoningLevel ? { reasoningLevel: resolvedReasoningLevel } : {}),
+        ...(resolvedMetadata ? { modelMetadata: resolvedMetadata } : {}),
       };
-      this.llmConfig.availableModels = mergedModels.map((id) => ({
+      nextConfig.availableModels = mergedModels.map((id) => ({
         id,
-        contextWindow: 128000,
-        state: "ready",
+        contextWindow: resolvedMetadata?.[id]?.contextWindow ?? 128000,
+        state: "ready" as const,
       }));
+      this.llmConfig = nextConfig;
+    } else {
+      this.llmConfig = {
+        ...nextConfig,
+        ...(isApiProtocol(patch.apiProtocol) ? { apiProtocol: patch.apiProtocol } : {}),
+      };
+      // These fields only belong to the standalone Model API slot; don't leak stale values
+      // into the active runtime projection after switching to another module.
+      delete this.llmConfig.apiVersion;
+      delete this.llmConfig.clientCompatibility;
+      delete this.llmConfig.reasoningLevel;
+      delete this.llmConfig.modelMetadata;
+      delete this.llmConfig.headers;
     }
     if (nextMode !== "ollama") {
       await this.maybeStopIdleManagedOllama();
     }
     return { applied: true };
+  }
+
+  /**
+   * Discovers candidate models for the standalone Model API slot using the protocol-native
+   * list endpoint. Credentials are resolved from the request or from saved state; reusing a
+   * saved key after the base URL / protocol changed is refused (the user must re-enter it).
+   * Errors are thrown as `ModelDiscoveryError` with a sanitized message (never the key/headers).
+   */
+  async discoverModels(
+    input: EngineModelDiscoveryRequest = {},
+  ): Promise<DiscoverModelsResult> {
+    const slot = this.moduleConfigs["openai-compatible"];
+    const currentlyCustom = this.llmConfig.mode === "openai-compatible";
+    const savedProtocol: ApiProtocol = isApiProtocol(slot?.apiProtocol)
+      ? slot!.apiProtocol!
+      : currentlyCustom && isApiProtocol(this.llmConfig.apiProtocol)
+        ? this.llmConfig.apiProtocol
+        : "openai-completions";
+    const savedBaseUrl = (
+      slot?.baseUrl || (currentlyCustom ? this.llmConfig.baseUrl : "")
+    ).trim();
+    const savedApiKey = (
+      slot?.apiKey || (currentlyCustom ? this.llmConfig.apiKey : "")
+    ).trim();
+    const savedConnection = slot ? pickConnectionFields(slot) : pickConnectionFields(currentlyCustom ? this.llmConfig : {});
+
+    if (input.apiProtocol !== undefined && !isApiProtocol(input.apiProtocol)) {
+      throw new ModelDiscoveryError("unsupported", `不支持的 API 协议：${String(input.apiProtocol)}`);
+    }
+    const protocol: ApiProtocol = isApiProtocol(input.apiProtocol)
+      ? input.apiProtocol
+      : savedProtocol;
+    const baseUrl = input.baseUrl !== undefined ? input.baseUrl.trim() : savedBaseUrl;
+    if (!baseUrl) {
+      throw new ModelDiscoveryError("invalid_response", "Model discovery requires a Base URL.");
+    }
+    let normalizedNext: string;
+    let normalizedSaved: string;
+    try {
+      normalizedNext = normalizeBaseUrlForProtocol(baseUrl, protocol, input.apiVersion ?? savedConnection.apiVersion);
+      normalizedSaved = savedBaseUrl
+        ? normalizeBaseUrlForProtocol(savedBaseUrl, savedProtocol, savedConnection.apiVersion)
+        : "";
+    } catch (err) {
+      throw new ModelDiscoveryError(
+        "invalid_response",
+        err instanceof Error ? err.message : "Base URL 无效",
+      );
+    }
+    const connectionChanged =
+      protocol !== savedProtocol || normalizedNext.replace(/\/+$/, "") !== normalizedSaved.replace(/\/+$/, "");
+    const providedKey = typeof input.apiKey === "string" ? input.apiKey.trim() : "";
+    let apiKey = providedKey;
+    if (!apiKey) {
+      if (connectionChanged && savedApiKey) {
+        throw new ModelDiscoveryError(
+          "unauthorized",
+          "Base URL 或 API 协议已相对已保存的配置发生变化，请重新输入 API Key 后再发现模型。",
+        );
+      }
+      apiKey = connectionChanged ? "" : savedApiKey;
+    }
+    if (!apiKey && !this.isLoopbackUrl(baseUrl)) {
+      throw new ModelDiscoveryError("unauthorized", "API Key is required to discover models from this endpoint.");
+    }
+    if (input.headers !== undefined) {
+      const sanitized = sanitizeCustomHeaders(input.headers);
+      if (sanitized.errors.length > 0) {
+        throw new ModelDiscoveryError("invalid_response", sanitized.errors.join("; "));
+      }
+    }
+    if (
+      input.clientCompatibility !== undefined &&
+      !isClientCompatibilityProfile(input.clientCompatibility)
+    ) {
+      throw new ModelDiscoveryError("invalid_response", "不支持的客户端兼容标识");
+    }
+    try {
+      return await discoverRemoteModels({
+        apiProtocol: protocol,
+        baseUrl,
+        apiKey,
+        apiVersion: input.apiVersion !== undefined ? input.apiVersion : savedConnection.apiVersion,
+        headers: input.headers !== undefined ? input.headers : savedConnection.headers,
+        clientCompatibility:
+          input.clientCompatibility !== undefined
+            ? input.clientCompatibility
+            : savedConnection.clientCompatibility,
+        timeoutMs: input.timeoutMs,
+        fetchImpl: input.fetchImpl,
+      });
+    } catch (err) {
+      if (err instanceof ModelDiscoveryError) throw err;
+      // Never surface raw exception text (it could include URLs/headers) for unexpected failures.
+      throw new ModelDiscoveryError("invalid_response", "Model discovery failed unexpectedly.");
+    }
   }
 
   /**
@@ -3900,6 +4406,7 @@ export class ChatSopEngine {
     let watermarkCacheReadTokens = 0;
     let watermarkOutputTokens = 0;
     let runError: string | undefined;
+    let outputTruncated = false;
     let turnTimedOut = false;
     let turnTimeoutReason: "idle" | "tool_idle" | "max_wall_clock" | "loop_detected" | "context_rollover" | undefined;
     let turnPermissionDenied = false;
@@ -4044,6 +4551,7 @@ export class ChatSopEngine {
       triedFallbackModes.add(turnLlmConfig.mode);
       if (turnAttempt > 0) {
         runError = undefined;
+        outputTruncated = false;
         turnTimedOut = false;
         turnTimeoutReason = undefined;
         turnPermissionDenied = false;
@@ -5126,7 +5634,8 @@ export class ChatSopEngine {
         initialState: {
           systemPrompt: piSystemPrompt,
           model,
-          thinkingLevel: "off",
+          // Reasoning defaults to off unless the connection explicitly opts in.
+          thinkingLevel: turnLlmConfig.reasoningLevel ?? "off",
           tools: createNativeSopTools(this.kernel, roomId, {
             onPlanUpdate: emitPlan,
             onInteractivePrompt: emitInteractivePrompt,
@@ -5720,6 +6229,19 @@ export class ChatSopEngine {
         if (lastAssistant.errorMessage) {
           runError = lastAssistant.errorMessage;
           assistantText = `⚠️ 模型接口返回错误：${lastAssistant.errorMessage}\n\n（可在左下角「设置 → 运行诊断与权限体检」查看详情，或切换模型引擎。）`;
+        } else if (lastAssistant.stopReason === "length") {
+          // Truncated output is NOT a normal success: keep the partial body, mark the run as
+          // failed with an explicit max_tokens truncation error and append a visible warning.
+          outputTruncated = true;
+          const truncatedBody = (
+            lastAssistant.content
+              .filter((c): c is { type: "text"; text: string } => c.type === "text")
+              .map((c) => c.text)
+              .join("\n") || streamedRawText
+          ).trim();
+          runError =
+            "模型回复达到 max_tokens 输出上限被截断（stopReason=length），内容不完整；请提高模型最大输出（maxTokens）或继续对话。";
+          assistantText = truncatedBody ? `${truncatedBody}\n\n---\n⚠️ ${runError}` : `⚠️ ${runError}`;
         } else {
           assistantText = lastAssistant.content
             .filter((c): c is { type: "text"; text: string } => c.type === "text")
@@ -5779,6 +6301,7 @@ export class ChatSopEngine {
         executedToolsCount: toolTraces.length,
         sameChannelRetried: sameChannelRetryCount > 0,
         sameChannelRetryCount,
+        truncated: outputTruncated,
       });
 
       let confirmedOutageByProbes = false;
@@ -5890,6 +6413,7 @@ export class ChatSopEngine {
       // 2) Record channel health failure ONLY when it's an actual channel/model issue (not policy block / abort / active-tool timeout)
       if (
         runError &&
+        !outputTruncated &&
         effectiveFailureKind !== "policy_denied" &&
         effectiveFailureKind !== "user_abort" &&
         !(effectiveFailureKind === "turn_timeout" && toolTraces.length > 0)
@@ -7276,7 +7800,7 @@ export class ChatSopEngine {
               initialState: {
                 systemPrompt: ctx.systemPrompt,
                 model,
-                thinkingLevel: "off",
+                thinkingLevel: reviewLlmConfig.reasoningLevel ?? "off",
                 tools: createNativeSopTools(this.kernel, ctx.room.id),
                 messages: toPiHistory(ctx.windowMessages.slice(-4), "", reviewLlmConfig.apiProtocol),
               },

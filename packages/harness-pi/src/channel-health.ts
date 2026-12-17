@@ -516,6 +516,8 @@ export class ChannelHealthMonitor {
     executedToolsCount: number;
     sameChannelRetried: boolean;
     sameChannelRetryCount?: number;
+    /** True when the model stopped because it hit its max_tokens output limit. */
+    truncated?: boolean;
   }): AutoFallbackDecision {
     const kind = classifyTurnFailure({
       error: input.error,
@@ -564,13 +566,27 @@ export class ChannelHealthMonitor {
       };
     }
 
-    if (kind === "turn_timeout" && input.executedToolsCount > 0) {
+    // Truncated output is a max_tokens limit, not a channel outage: never probe/retry or
+    // transparently replay the turn on another channel.
+    if (input.truncated) {
       return {
         kind,
         retrySameChannelFirst: false,
         allowFallback: false,
         temporaryOnly: false,
-        reason: "timeout_after_tools",
+        reason: "output_truncated",
+      };
+    }
+
+    // Fail closed: once any tool has executed in this turn, transparent cross-model fallback
+    // would replay side effects. Never fall back (regardless of failure kind).
+    if (input.executedToolsCount > 0) {
+      return {
+        kind,
+        retrySameChannelFirst: false,
+        allowFallback: false,
+        temporaryOnly: false,
+        reason: "tools_executed",
       };
     }
 

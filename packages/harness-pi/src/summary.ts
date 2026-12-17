@@ -1,5 +1,5 @@
 import { Agent } from "@mariozechner/pi-agent-core";
-import type { AssistantMessage, Model } from "@mariozechner/pi-ai";
+import type { AssistantMessage } from "@mariozechner/pi-ai";
 import {
   inferProjectRoot,
   isPlaceholderHotDecision,
@@ -13,6 +13,7 @@ import { runAgyCliTurn } from "./gemini-cli.js";
 import { runExternalCliTurn } from "./external-cli.js";
 import { createPresetPolicy, type HarnessAuthPolicy } from "@chat-sop/harness-auth";
 import type { ProviderPluginId } from "@chat-sop/provider-plugins";
+import { buildPiModel, isLiveModelApiConfig, type ModelGatewayConfig } from "./model-gateway.js";
 import {
   canUseProviderInRoom,
   isGenericExternalCliProvider,
@@ -63,12 +64,9 @@ export interface GenerateSummaryOptions {
   signal?: AbortSignal;
 }
 
-export interface SummaryLlmContext {
+export interface SummaryLlmContext extends ModelGatewayConfig {
   mode: ProviderPluginId;
-  apiProtocol: "anthropic-messages" | "openai-completions";
-  baseUrl: string;
   apiKey: string;
-  model: string;
 }
 
 interface SourceBundle {
@@ -143,35 +141,6 @@ function loadChronologicalMessages(
     includeDeleted: false,
   });
   return rows.filter((m) => m.role !== "system").reverse();
-}
-
-function buildPiModelForSummary(config: SummaryLlmContext): Model<any> {
-  if (config.apiProtocol === "anthropic-messages") {
-    return {
-      id: config.model || "scaledown/toolcall:free",
-      name: config.model || "scaledown/toolcall:free",
-      api: "anthropic-messages",
-      provider: "anthropic",
-      baseUrl: config.baseUrl.replace(/\/v1\/?$/, "") || "http://127.0.0.1:8787",
-      reasoning: false,
-      input: ["text"],
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      contextWindow: 200000,
-      maxTokens: 2048,
-    };
-  }
-  return {
-    id: config.model || "gpt-4o-mini",
-    name: config.model || "gpt-4o-mini",
-    api: "openai-completions",
-    provider: "openai",
-    baseUrl: config.baseUrl || "https://api.openai.com/v1",
-    reasoning: false,
-    input: ["text"],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: 128000,
-    maxTokens: 2048,
-  };
 }
 
 function collectUniqueAssetLines(room: VirtualRoom, bundles: SourceBundle[], maxItems = 12): string[] {
@@ -549,16 +518,12 @@ async function runLlmSynthesis(
     return null;
   }
 
-  const useLive =
-    (llmConfig.mode === "ninerouter" ||
-      llmConfig.mode === "zengate" ||
-      llmConfig.mode === "ollama" ||
-      llmConfig.mode === "openai-compatible") &&
-    Boolean(llmConfig.baseUrl) &&
-    Boolean(llmConfig.apiKey);
+  const useLive = isLiveModelApiConfig(llmConfig);
   if (!useLive) return null;
 
-  const model = buildPiModelForSummary(llmConfig);
+  // Same shared model factory as the main turn loop: four-protocol mapping, metadata
+  // overrides, normalized base URL and resolved client headers (incl. reasoning metadata).
+  const model = buildPiModel(llmConfig);
   const agent = new Agent({
     sessionId: `summary:${Date.now()}`,
     initialState: {

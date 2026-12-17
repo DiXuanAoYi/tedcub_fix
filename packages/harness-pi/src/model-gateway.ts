@@ -1,0 +1,354 @@
+import type { Model } from "@mariozechner/pi-ai";
+import {
+  getApiProtocolDescriptor,
+  isApiProtocol,
+  type ApiProtocol,
+  type ClientCompatibilityProfile,
+  type ModelMetadataEntry,
+  type ReasoningLevel,
+} from "@chat-sop/provider-plugins";
+
+/**
+ * App version used in the default Tedcub User-Agent. Kept in sync with the root
+ * package.json; intentionally a plain constant so the gateway has no file-system
+ * dependency and can be bundled safely.
+ */
+export const TEDCUB_GATEWAY_VERSION = "0.1.35";
+
+export const DEFAULT_CONTEXT_WINDOW = 128_000;
+export const DEFAULT_MAX_TOKENS = 8_192;
+
+export const CLIENT_USER_AGENTS: Readonly<Record<ClientCompatibilityProfile, string>> = {
+  default: `Tedcub/${TEDCUB_GATEWAY_VERSION}`,
+  "claude-code": "claude-cli/2.1.0 (external, cli)",
+  "codex-cli": "codex_cli_rs/0.98.0",
+  "gemini-cli": "GeminiCLI/0.1.0",
+};
+
+const MAX_CUSTOM_HEADER_COUNT = 32;
+const MAX_CUSTOM_HEADER_NAME_LENGTH = 128;
+const MAX_CUSTOM_HEADER_VALUE_LENGTH = 8_192;
+const MAX_CUSTOM_HEADER_TOTAL_BYTES = 16_384;
+
+const RFC_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+// CR, LF, NUL and every other control character except horizontal tab are rejected.
+// Non ISO-8859-1 characters are rejected as well because Fetch header values are ByteStrings.
+const INVALID_HEADER_VALUE_RE = /[\u0000-\u0008\u000a-\u001f\u007f]|[^\u0000-\u00ff]/;
+
+/** Headers owned by the transport layer or by the wire protocol's authentication scheme. */
+export const RESERVED_CUSTOM_HEADERS: ReadonlySet<string> = new Set([
+  "host",
+  "content-length",
+  "transfer-encoding",
+  "connection",
+  "keep-alive",
+  "proxy-connection",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "upgrade",
+  "te",
+  "trailer",
+  "cookie",
+  "set-cookie",
+  "authorization",
+  "x-api-key",
+  "api-key",
+  "x-goog-api-key",
+  "anthropic-version",
+  "content-type",
+  "accept-encoding",
+]);
+
+export interface SanitizeCustomHeadersResult {
+  headers: Record<string, string>;
+  errors: string[];
+}
+
+/**
+ * Validates user supplied extra request headers: names must be RFC tokens, values must
+ * not contain CR/LF/control characters, transport/auth-managed headers are rejected, and
+ * duplicates are de-duplicated case-insensitively (last one wins). Error messages never
+ * include the header value so secrets cannot leak into API responses or logs.
+ */
+export function sanitizeCustomHeaders(input: unknown): SanitizeCustomHeadersResult {
+  const headers: Record<string, string> = {};
+  const errors: string[] = [];
+  if (input === undefined || input === null) return { headers, errors };
+  if (typeof input !== "object" || Array.isArray(input)) {
+    errors.push("自定义请求头必须是以名称为键、字符串为值的对象");
+    return { headers, errors };
+  }
+  const entries = Object.entries(input as Record<string, unknown>);
+  const deduped = new Map<string, { name: string; value: string }>();
+  let totalBytes = 0;
+  for (const [rawName, rawValue] of entries) {
+    const name = String(rawName);
+    const lower = name.toLowerCase();
+    if (
+      !name ||
+      name.length > MAX_CUSTOM_HEADER_NAME_LENGTH ||
+      !RFC_TOKEN_RE.test(name) ||
+      lower === "__proto__"
+    ) {
+      errors.push(`请求头名称不合法：「${name.slice(0, 40)}」`);
+      continue;
+    }
+    if (RESERVED_CUSTOM_HEADERS.has(lower)) {
+      errors.push(`请求头「${name}」由传输层或协议管理，不允许自定义覆盖`);
+      continue;
+    }
+    if (typeof rawValue !== "string") {
+      errors.push(`请求头「${name}」的值必须是字符串`);
+      continue;
+    }
+    if (rawValue.length > MAX_CUSTOM_HEADER_VALUE_LENGTH) {
+      errors.push(`请求头「${name}」的值过长（上限 ${MAX_CUSTOM_HEADER_VALUE_LENGTH} 字符）`);
+      continue;
+    }
+    if (INVALID_HEADER_VALUE_RE.test(rawValue)) {
+      errors.push(`请求头「${name}」的值包含换行或非法控制字符`);
+      continue;
+    }
+    const size = Buffer.byteLength(name, "utf8") + Buffer.byteLength(rawValue, "utf8") + 4;
+    if (deduped.size >= MAX_CUSTOM_HEADER_COUNT && !deduped.has(lower)) {
+      errors.push(`自定义请求头数量超过上限（${MAX_CUSTOM_HEADER_COUNT} 个）`);
+      continue;
+    }
+    const previous = deduped.get(lower);
+    if (previous) {
+      totalBytes -= Buffer.byteLength(previous.name, "utf8") + Buffer.byteLength(previous.value, "utf8");
+      deduped.delete(lower);
+    }
+    if (totalBytes + size > MAX_CUSTOM_HEADER_TOTAL_BYTES) {
+      errors.push(`自定义请求头总长度超过上限（${MAX_CUSTOM_HEADER_TOTAL_BYTES} 字节）`);
+      continue;
+    }
+    totalBytes += Buffer.byteLength(name, "utf8") + Buffer.byteLength(rawValue, "utf8");
+    deduped.set(lower, { name, value: rawValue });
+  }
+  for (const { name, value } of deduped.values()) headers[name] = value;
+  return { headers, errors };
+}
+
+export interface ClientHeaderOptions {
+  clientCompatibility?: ClientCompatibilityProfile;
+  headers?: Record<string, string>;
+}
+
+/**
+ * Resolves the outbound request headers for a client compatibility preset.
+ *
+ * - `default`: `User-Agent: Tedcub/<version>`
+ * - `claude-code`: `claude-cli/2.1.0 (external, cli)`
+ * - `codex-cli`: `codex_cli_rs/0.98.0`
+ * - `gemini-cli`: `GeminiCLI/0.1.0`
+ *
+ * Only request headers change; these presets are NOT OAuth logins. Allowed custom
+ * `provider.headers` are merged last, so an explicit `User-Agent` custom header overrides
+ * the preset. Reserved/invalid headers are dropped (they are rejected when persisted).
+ */
+export function resolveClientHeaders(
+  profile?: ClientCompatibilityProfile | ClientHeaderOptions | null,
+  customHeaders?: Record<string, string> | null,
+): Record<string, string> {
+  const compat =
+    typeof profile === "string" ? profile : profile && typeof profile === "object" ? profile.clientCompatibility : undefined;
+  const rawHeaders =
+    customHeaders !== undefined
+      ? customHeaders
+      : profile && typeof profile === "object"
+        ? profile.headers
+        : undefined;
+  const presetUa =
+    compat && Object.prototype.hasOwnProperty.call(CLIENT_USER_AGENTS, compat)
+      ? CLIENT_USER_AGENTS[compat]
+      : CLIENT_USER_AGENTS.default;
+  const headers: Record<string, string> = { "User-Agent": presetUa };
+  const { headers: clean } = sanitizeCustomHeaders(rawHeaders ?? {});
+  for (const [name, value] of Object.entries(clean)) {
+    if (name.toLowerCase() === "user-agent") {
+      headers["User-Agent"] = value;
+    } else {
+      headers[name] = value;
+    }
+  }
+  return headers;
+}
+
+function originOfUrl(raw: string): string {
+  try {
+    return new URL(raw.trim()).origin;
+  } catch {
+    return "";
+  }
+}
+
+/** True when both URLs are valid http(s) URLs with different origins (scheme/host/port). */
+export function baseUrlOriginChanged(previousBaseUrl?: string, nextBaseUrl?: string): boolean {
+  const previous = originOfUrl(previousBaseUrl || "");
+  const next = originOfUrl(nextBaseUrl || "");
+  if (!previous && !next) return false;
+  return previous !== next;
+}
+
+/**
+ * Normalizes a base URL for the given wire protocol:
+ * - only http/https URLs are accepted (otherwise throws);
+ * - trailing slashes are removed;
+ * - OpenAI protocols keep `/v1` and add it for host-only URLs;
+ * - Anthropic strips a trailing `/v1` because the SDK appends it itself;
+ * - Gemini adds `/v1beta` (or the explicit API version) for host-only URLs.
+ */
+export function normalizeBaseUrlForProtocol(
+  baseUrl: string,
+  protocol: ApiProtocol,
+  apiVersion?: string,
+): string {
+  const trimmed = String(baseUrl || "").trim();
+  if (!trimmed) return "";
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    throw new Error("Base URL 必须是有效的 http(s) 地址");
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new Error("Base URL 仅支持 http:// 或 https:// 协议");
+  }
+  let pathname = url.pathname.replace(/\/+$/, "");
+  if (protocol === "openai-completions" || protocol === "openai-responses") {
+    if (!pathname) pathname = "/v1";
+  } else if (protocol === "anthropic-messages") {
+    if (pathname === "/v1" || pathname.endsWith("/v1")) {
+      pathname = pathname.slice(0, -3);
+    }
+  } else if (protocol === "google-generative-ai") {
+    if (!pathname) {
+      const version = (apiVersion || "").trim().replace(/^\/+|\/+$/g, "") || "v1beta";
+      pathname = `/${version}`;
+    }
+  }
+  return `${url.protocol}//${url.host}${pathname}`;
+}
+
+/** Shape consumed by pi-ai (`Model`), satisfied by the engine's runtime config. */
+export interface ModelGatewayConfig {
+  apiProtocol: ApiProtocol;
+  baseUrl: string;
+  model: string;
+  apiVersion?: string;
+  clientCompatibility?: ClientCompatibilityProfile;
+  headers?: Record<string, string>;
+  reasoningLevel?: ReasoningLevel;
+  modelMetadata?: Record<string, ModelMetadataEntry>;
+}
+
+/** Maps a wire protocol to the `api` / `provider` pair pi-ai expects. */
+export function toPiProtocolBinding(protocol: ApiProtocol): {
+  api: ApiProtocol;
+  provider: "openai" | "anthropic" | "google";
+} {
+  switch (protocol) {
+    case "anthropic-messages":
+      return { api: protocol, provider: "anthropic" };
+    case "google-generative-ai":
+      return { api: protocol, provider: "google" };
+    case "openai-responses":
+    case "openai-completions":
+    default:
+      return { api: protocol, provider: "openai" };
+  }
+}
+
+function positiveInt(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : undefined;
+}
+
+/** Normalizes persisted/user supplied per-model capability overrides. */
+export function normalizeModelMetadata(
+  input: unknown,
+): Record<string, ModelMetadataEntry> | undefined {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return undefined;
+  const entries: Array<[string, ModelMetadataEntry]> = [];
+  for (const [rawId, rawMeta] of Object.entries(input as Record<string, unknown>)) {
+    const id = rawId.trim();
+    if (!id || id === "__proto__" || id === "constructor" || id === "prototype") continue;
+    if (!rawMeta || typeof rawMeta !== "object" || Array.isArray(rawMeta)) continue;
+    const meta = rawMeta as Record<string, unknown>;
+    const entry: ModelMetadataEntry = {};
+    const contextWindow = positiveInt(meta.contextWindow);
+    const maxTokens = positiveInt(meta.maxTokens);
+    if (contextWindow !== undefined) entry.contextWindow = contextWindow;
+    if (maxTokens !== undefined) entry.maxTokens = maxTokens;
+    if (typeof meta.reasoning === "boolean") entry.reasoning = meta.reasoning;
+    if (Object.keys(entry).length > 0) entries.push([id, entry]);
+  }
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+}
+
+/** True when a runtime config resolves to a live, callable model API endpoint. */
+export function isLiveModelApiConfig(config: {
+  mode: string;
+  baseUrl?: string;
+  apiKey?: string;
+}): boolean {
+  return (
+    (config.mode === "ninerouter" ||
+      config.mode === "zengate" ||
+      config.mode === "ollama" ||
+      config.mode === "openai-compatible") &&
+    Boolean(config.baseUrl) &&
+    Boolean(config.apiKey)
+  );
+}
+
+/**
+ * Builds the pi-ai `Model` descriptor for any of the four wire protocols.
+ * The per-model metadata override (when present) controls contextWindow, maxTokens and
+ * reasoning; otherwise safe defaults (128k context, 8192 max output, reasoning off) apply.
+ */
+export function buildPiModel(config: ModelGatewayConfig): Model<any> {
+  const protocol: ApiProtocol = isApiProtocol(config.apiProtocol)
+    ? config.apiProtocol
+    : "openai-completions";
+  const descriptor = getApiProtocolDescriptor(protocol);
+  const binding = toPiProtocolBinding(protocol);
+  const defaultModel =
+    protocol === "anthropic-messages"
+      ? "claude-sonnet-4-5"
+      : protocol === "google-generative-ai"
+        ? "gemini-2.5-flash"
+        : "gpt-4o-mini";
+  const modelId = (config.model || "").trim() || defaultModel;
+  const metadata = config.modelMetadata?.[modelId];
+  let baseUrl: string;
+  try {
+    baseUrl =
+      normalizeBaseUrlForProtocol(config.baseUrl || "", protocol, config.apiVersion) ||
+      descriptor.defaultBaseUrl;
+  } catch {
+    baseUrl = descriptor.defaultBaseUrl;
+  }
+  const headers = resolveClientHeaders(
+    config.clientCompatibility ?? "default",
+    config.headers,
+  );
+  if (protocol === "anthropic-messages" && config.apiVersion && config.apiVersion.trim()) {
+    headers["anthropic-version"] = config.apiVersion.trim();
+  }
+  return {
+    id: modelId,
+    name: modelId,
+    api: binding.api,
+    provider: binding.provider,
+    baseUrl,
+    reasoning: metadata?.reasoning === true,
+    input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: positiveInt(metadata?.contextWindow) ?? DEFAULT_CONTEXT_WINDOW,
+    maxTokens: positiveInt(metadata?.maxTokens) ?? DEFAULT_MAX_TOKENS,
+    headers,
+  };
+}

@@ -190,6 +190,12 @@ test("engine fallback eligibility: resolveFallbackCandidate(roomId, ...) skips a
     // Never start/consult real gateway services in this unit test.
     (engine as unknown as { ensureGatewayModuleReady: () => Promise<boolean> }).ensureGatewayModuleReady =
       async () => false;
+    // Fallback is fail-closed: only explicitly enabled modules are eligible candidates.
+    (
+      engine as unknown as {
+        moduleConfigs: Record<string, { enabled: boolean; defaultModel?: string }>;
+      }
+    ).moduleConfigs["claude-cli"] = { enabled: true, defaultModel: "claude-sonnet-4-5" };
 
     const resolve = (roomId: string): Promise<{ config: { mode: string } } | null> =>
       (

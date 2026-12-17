@@ -78,8 +78,12 @@ import type {
   WorkspaceGovernanceConfig,
 } from "@chat-sop/harness-auth";
 import type {
+  ApiProtocol,
+  ClientCompatibilityProfile,
+  ModelMetadataEntry,
   ProviderModulePublicState,
   ProviderPluginDescriptor,
+  ReasoningLevel,
 } from "@chat-sop/provider-plugins";
 import type { TrafficLightSnapshot } from "@chat-sop/harness-pi";
 
@@ -198,14 +202,47 @@ export interface EnhancedSummaryBaton extends ConversationSummaryBaton {
 }
 
 export type {
+  ApiProtocol,
   ApprovalDecision,
   AuthAuditEntry,
+  ClientCompatibilityProfile,
   HarnessAuthPolicy,
+  ModelMetadataEntry,
   PendingApprovalRequest,
   PermissionProfilePreset,
   ProviderModulePublicState,
   ProviderPluginDescriptor,
+  ReasoningLevel,
 };
+
+/** Optional standalone Model API connection fields shared by config + discovery requests. */
+export interface ModelConnectionFields {
+  apiProtocol?: ApiProtocol;
+  apiVersion?: string;
+  clientCompatibility?: ClientCompatibilityProfile;
+  /** Extra request headers. Values are write-only: public state exposes only headerNames. */
+  headers?: Record<string, string>;
+  reasoningLevel?: ReasoningLevel;
+  modelMetadata?: Record<string, ModelMetadataEntry>;
+}
+
+export interface DiscoveredLlmModel {
+  id: string;
+  name?: string;
+  contextWindow?: number;
+  maxTokens?: number;
+  reasoning?: boolean;
+}
+
+export interface LlmModelDiscoveryResponse {
+  ok: boolean;
+  endpoint?: string;
+  models?: DiscoveredLlmModel[];
+  warnings?: string[];
+  error?: string;
+  code?: string;
+  status?: number | null;
+}
 
 export interface DetectedCliRuntime {
   id: "gemini-cli" | "claude-cli" | "codex-cli" | "opencode-cli" | "ninerouter" | "zengate" | "ollama";
@@ -466,7 +503,13 @@ export interface HealthInfo {
   tokenOptimization?: ActiveTokenOptimizationState;
   llm: {
     mode: LlmProviderMode;
-    apiProtocol: "anthropic-messages" | "openai-completions";
+    apiProtocol: ApiProtocol;
+    apiVersion?: string;
+    clientCompatibility?: ClientCompatibilityProfile;
+    reasoningLevel?: ReasoningLevel;
+    modelMetadata?: Record<string, ModelMetadataEntry>;
+    /** Names only (never values) of configured extra request headers. */
+    headerNames?: string[];
     baseUrl: string;
     model: string;
     hasApiKey: boolean;
@@ -2076,12 +2119,14 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  updateLlmConfig: (payload: {
+  updateLlmConfig: (payload: ModelConnectionFields & {
     mode: LlmProviderMode;
     baseUrl?: string;
     apiKey?: string;
     model?: string;
     roomId?: string;
+    /** Explicit key removal; leave apiKey empty/omitted to keep the stored key. */
+    clearApiKey?: boolean;
   }) =>
     jsonFetch<{
       ok?: boolean;
@@ -2099,12 +2144,14 @@ export const api = {
 
   updateProviderModule: (
     id: LlmProviderMode,
-    payload: {
+    payload: ModelConnectionFields & {
       enabled?: boolean;
       defaultModel?: string;
       baseUrl?: string;
       apiKey?: string;
       models?: string[];
+      /** Explicit key removal; leave apiKey empty/omitted to keep the stored key. */
+      clearApiKey?: boolean;
     },
   ) =>
     jsonFetch<{
@@ -2182,6 +2229,24 @@ export const api = {
     }>("/api/config/llm/fallback", {
       method: "PUT",
       body: JSON.stringify({ moduleId }),
+    }),
+
+  /**
+   * Discovers candidate models for the standalone Model API via its native /models endpoint.
+   * Never changes the saved selection. When baseUrl/apiProtocol differ from the saved slot and
+   * apiKey is omitted/empty, the backend refuses to reuse the old key (re-enter it explicitly).
+   * Errors come back as `{ ok: false, error, code, status }` and never include key/header values.
+   */
+  discoverLlmModels: (
+    payload: ModelConnectionFields & {
+      baseUrl?: string;
+      apiKey?: string;
+      timeoutMs?: number;
+    },
+  ) =>
+    jsonFetch<LlmModelDiscoveryResponse>("/api/config/llm/models/discover", {
+      method: "POST",
+      body: JSON.stringify(payload),
     }),
 
   evaluateLlmChannels: (timeoutMs?: number) =>

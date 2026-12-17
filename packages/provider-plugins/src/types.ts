@@ -1,3 +1,17 @@
+import type {
+  ApiProtocol,
+  ClientCompatibilityProfile,
+  ModelMetadataEntry,
+  ReasoningLevel,
+} from "./api-protocols.js";
+
+export type {
+  ApiProtocol,
+  ClientCompatibilityProfile,
+  ModelMetadataEntry,
+  ReasoningLevel,
+} from "./api-protocols.js";
+
 export type ExternalCliPluginId =
   | "gemini-cli"
   | "claude-cli"
@@ -75,6 +89,18 @@ export interface ProviderModuleConfig {
   apiKey?: string;
   /** Optional custom model IDs (e.g. for openai-compatible endpoints). */
   models?: string[];
+  /** Wire protocol used by the standalone Model API slot (defaults to openai-completions). */
+  apiProtocol?: ApiProtocol;
+  /** Optional API version override (e.g. Anthropic `anthropic-version`). */
+  apiVersion?: string;
+  /** Request-header compatibility preset; only changes User-Agent. Never grants CLI entitlements. */
+  clientCompatibility?: ClientCompatibilityProfile;
+  /** Extra request headers (validated; never echoed back in public state). */
+  headers?: Record<string, string>;
+  /** Reasoning effort passed to the agent loop. Defaults to off. */
+  reasoningLevel?: ReasoningLevel;
+  /** Per-model capability overrides, keyed by model id. */
+  modelMetadata?: Record<string, ModelMetadataEntry>;
 }
 
 export type ProviderLifecycleKind = "resident-service" | "on-demand-cli" | "remote-api";
@@ -98,6 +124,14 @@ export interface ProviderModulePublicState {
   baseUrl?: string;
   hasApiKey?: boolean;
   models: string[];
+  /** Effective wire protocol of this module. */
+  apiProtocol: ApiProtocol;
+  apiVersion?: string;
+  clientCompatibility?: ClientCompatibilityProfile;
+  /** Names (never values) of configured extra request headers. */
+  headerNames?: string[];
+  reasoningLevel?: ReasoningLevel;
+  modelMetadata?: Record<string, ModelMetadataEntry>;
   statusHint?: string;
   statusHintZh?: string;
   installCommand?: string;

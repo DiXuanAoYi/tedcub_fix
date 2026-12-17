@@ -46,7 +46,17 @@ import {
   type CoreCapabilityId,
   type EngineMode,
 } from "@chat-sop/harness-pi";
-import { isExternalCliMode, type ProviderModuleConfig } from "@chat-sop/provider-plugins";
+import {
+  isApiProtocol,
+  isClientCompatibilityProfile,
+  isExternalCliMode,
+  isReasoningLevel,
+  type ApiProtocol,
+  type ClientCompatibilityProfile,
+  type ModelMetadataEntry,
+  type ProviderModuleConfig,
+  type ReasoningLevel,
+} from "@chat-sop/provider-plugins";
 import { ActiveTurnHub, type ActiveTurnRun } from "./active-turns.js";
 import {
   createInflightTurnHooks,
@@ -204,6 +214,8 @@ const llmConfigFilePath = path.join(defaultDataDir, "tedcub-llm-config.json");
 
 interface PersistedLlmConfig {
   mode?: EngineMode;
+  apiProtocol?: ApiProtocol;
+  apiVersion?: string;
   baseUrl?: string;
   apiKey?: string;
   model?: string;
@@ -228,6 +240,56 @@ function normalizeEngineMode(raw: unknown): EngineMode {
     return raw;
   }
   return "demo";
+}
+
+interface ParsedModelConnectionFields {
+  apiProtocol?: ApiProtocol;
+  apiVersion?: string;
+  clientCompatibility?: ClientCompatibilityProfile;
+  headers?: Record<string, string>;
+  reasoningLevel?: ReasoningLevel;
+  modelMetadata?: Record<string, ModelMetadataEntry>;
+}
+
+/**
+ * Parses the optional model-connection fields shared by POST /api/config/llm,
+ * PATCH /api/config/llm/modules/:id and POST /api/config/llm/models/discover.
+ * Header names/values and model metadata are validated/sanitized by the engine
+ * (sanitizeCustomHeaders / normalizeModelMetadata) so errors never echo values.
+ */
+function parseModelConnectionFields(
+  body: Record<string, unknown>,
+): { fields: ParsedModelConnectionFields; error?: string } {
+  const fields: ParsedModelConnectionFields = {};
+  if (body.apiProtocol !== undefined) {
+    if (!isApiProtocol(body.apiProtocol)) {
+      return { fields, error: `不支持的 apiProtocol：${String(body.apiProtocol).slice(0, 60)}` };
+    }
+    fields.apiProtocol = body.apiProtocol;
+  }
+  if (body.apiVersion !== undefined) {
+    if (typeof body.apiVersion !== "string") return { fields, error: "apiVersion 必须是字符串" };
+    fields.apiVersion = body.apiVersion;
+  }
+  if (body.clientCompatibility !== undefined) {
+    if (!isClientCompatibilityProfile(body.clientCompatibility)) {
+      return { fields, error: "不支持的 clientCompatibility" };
+    }
+    fields.clientCompatibility = body.clientCompatibility;
+  }
+  if (body.headers !== undefined) {
+    fields.headers = body.headers as Record<string, string>;
+  }
+  if (body.reasoningLevel !== undefined) {
+    if (!isReasoningLevel(body.reasoningLevel)) {
+      return { fields, error: "不支持的 reasoningLevel" };
+    }
+    fields.reasoningLevel = body.reasoningLevel;
+  }
+  if (body.modelMetadata !== undefined) {
+    fields.modelMetadata = body.modelMetadata as Record<string, ModelMetadataEntry>;
+  }
+  return { fields };
 }
 
 function loadPersistedLlmConfig(): PersistedLlmConfig | null {
@@ -270,6 +332,8 @@ const initialLlmModel =
 
 const engine = new ChatSopEngine(kernel, {
   mode: initialLlmMode,
+  apiProtocol: isApiProtocol(persistedLlm?.apiProtocol) ? persistedLlm.apiProtocol : undefined,
+  apiVersion: typeof persistedLlm?.apiVersion === "string" ? persistedLlm.apiVersion : undefined,
   baseUrl: initialLlmBaseUrl,
   apiKey: initialLlmApiKey,
   model: initialLlmModel,
@@ -282,11 +346,17 @@ engine.setOnLastWorkingChanged((route) => {
 engine.setOnActiveLlmChanged(() => {
   const cfg = engine.getLlmPublicConfig();
   const fbCfg = engine.getPersistedFallbackConfig();
+  const snapshot = engine.getPersistedModulesSnapshot();
   savePersistedLlmConfig({
     mode: cfg.mode,
+    apiProtocol: cfg.apiProtocol,
+    ...(cfg.apiVersion ? { apiVersion: cfg.apiVersion } : {}),
     ...(cfg.baseUrl ? { baseUrl: cfg.baseUrl } : {}),
     model: cfg.model,
-    modules: engine.getPersistedModulesSnapshot(),
+    // Keep the top-level key in lockstep with the active Model API slot so a cleared or
+    // rotated key can never survive in tedcub-llm-config.json and be reused on restart.
+    apiKey: cfg.mode === "openai-compatible" ? (snapshot["openai-compatible"]?.apiKey ?? "") : "",
+    modules: snapshot,
     fallbackModule: fbCfg.fallbackModule,
     lastWorking: fbCfg.lastWorking,
   });
@@ -308,11 +378,15 @@ engine
       .map((m) => m.id)
       .join(", ");
     if (changed) {
+      const snapshot = engine.getPersistedModulesSnapshot();
       savePersistedLlmConfig({
         mode: cfg.mode,
+        apiProtocol: cfg.apiProtocol,
+        ...(cfg.apiVersion ? { apiVersion: cfg.apiVersion } : {}),
         baseUrl: cfg.baseUrl || persistedLlm?.baseUrl,
         model: cfg.model,
-        modules: engine.getPersistedModulesSnapshot(),
+        apiKey: cfg.mode === "openai-compatible" ? (snapshot["openai-compatible"]?.apiKey ?? "") : "",
+        modules: snapshot,
         fallbackModule: fbCfg.fallbackModule,
         lastWorking: fbCfg.lastWorking,
       });
@@ -3808,28 +3882,38 @@ app.get("/api/providers", (c) => {
 
 app.patch("/api/config/llm/modules/:id", async (c) => {
   const id = normalizeEngineMode(c.req.param("id"));
-  const body = (await c.req.json().catch(() => ({}))) as {
-    enabled?: boolean;
-    defaultModel?: string;
-    baseUrl?: string;
-    apiKey?: string;
-    models?: string[];
-  };
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const parsedFields = parseModelConnectionFields(body);
+  if (parsedFields.error) {
+    return c.json(
+      { ok: false, applied: false, error: parsedFields.error, warning: parsedFields.error, code: "invalid_request" },
+      400,
+    );
+  }
+  const clearApiKey = body.clearApiKey === true;
   const result = await engine.updateProviderModule(id, {
     enabled: typeof body.enabled === "boolean" ? body.enabled : undefined,
     defaultModel: typeof body.defaultModel === "string" ? body.defaultModel : undefined,
     baseUrl: typeof body.baseUrl === "string" ? body.baseUrl : undefined,
     apiKey: typeof body.apiKey === "string" ? body.apiKey : undefined,
     models: Array.isArray(body.models) ? body.models.map(String) : undefined,
+    ...parsedFields.fields,
+    clearApiKey,
   });
   const effective = engine.getLlmPublicConfig();
   const fbCfg = engine.getPersistedFallbackConfig();
+  const snapshot = engine.getPersistedModulesSnapshot();
   savePersistedLlmConfig({
     mode: effective.mode,
+    apiProtocol: effective.apiProtocol,
+    ...(effective.apiVersion ? { apiVersion: effective.apiVersion } : {}),
     baseUrl: effective.baseUrl || undefined,
     model: effective.model,
-    modules: engine.getPersistedModulesSnapshot(),
+    apiKey:
+      effective.mode === "openai-compatible" ? (snapshot["openai-compatible"]?.apiKey ?? "") : "",
+    modules: snapshot,
     fallbackModule: fbCfg.fallbackModule,
+    lastWorking: fbCfg.lastWorking,
   });
   return c.json({
     ok: result.applied,
@@ -3890,6 +3974,54 @@ app.post("/api/config/llm/evaluate", async (c) => {
     providers: engine.listProviderPlugins(),
     detectedClis: detectInstalledExternalClis(),
   });
+});
+
+app.post("/api/config/llm/models/discover", async (c) => {
+  const rawBody = await c.req.json().catch(() => ({}));
+  const body = (
+    rawBody && typeof rawBody === "object" && !Array.isArray(rawBody) ? rawBody : {}
+  ) as Record<string, unknown>;
+  const parsedFields = parseModelConnectionFields(body);
+  if (parsedFields.error) {
+    return c.json({ ok: false, error: parsedFields.error, code: "invalid_request", status: null });
+  }
+  const timeoutMs =
+    typeof body.timeoutMs === "number" && Number.isFinite(body.timeoutMs) && body.timeoutMs > 0
+      ? body.timeoutMs
+      : undefined;
+  try {
+    const result = await engine.discoverModels({
+      apiProtocol: parsedFields.fields.apiProtocol,
+      baseUrl: typeof body.baseUrl === "string" ? body.baseUrl.trim() : undefined,
+      apiKey: typeof body.apiKey === "string" ? body.apiKey : undefined,
+      apiVersion: parsedFields.fields.apiVersion,
+      headers: parsedFields.fields.headers,
+      clientCompatibility: parsedFields.fields.clientCompatibility,
+      timeoutMs,
+    });
+    return c.json({
+      ok: true,
+      endpoint: result.endpoint,
+      models: result.models,
+      ...(result.warnings && result.warnings.length > 0 ? { warnings: result.warnings } : {}),
+    });
+  } catch (err) {
+    const code =
+      typeof (err as { code?: unknown })?.code === "string"
+        ? (err as { code: string }).code
+        : "invalid_response";
+    const status =
+      typeof (err as { status?: unknown })?.status === "number"
+        ? (err as { status: number }).status
+        : null;
+    // Deliberately only the sanitized error message: never echo apiKey/header values.
+    return c.json({
+      ok: false,
+      error: err instanceof Error ? err.message : "Model discovery failed",
+      code,
+      status,
+    });
+  }
 });
 
 app.get("/api/setup/diagnostics", (c) => {
@@ -4092,27 +4224,46 @@ app.post("/api/setup/auto-bootstrap", async (c) => {
 });
 
 app.post("/api/config/llm", async (c) => {
-  const body = await c.req.json();
+  const rawBody = await c.req.json().catch(() => ({}));
+  const body = (
+    rawBody && typeof rawBody === "object" && !Array.isArray(rawBody) ? rawBody : {}
+  ) as Record<string, unknown>;
   const mode = normalizeEngineMode(body.mode);
   const baseUrl = typeof body.baseUrl === "string" ? body.baseUrl.trim() : undefined;
   const apiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : undefined;
   const model = typeof body.model === "string" ? body.model.trim() : undefined;
   const roomId = typeof body.roomId === "string" ? body.roomId.trim() : "";
+  const clearApiKey = body.clearApiKey === true;
+  const parsedFields = parseModelConnectionFields(body);
+  if (parsedFields.error) {
+    return c.json(
+      { ok: false, applied: false, error: parsedFields.error, warning: parsedFields.error, code: "invalid_request" },
+      400,
+    );
+  }
   const result = await engine.updateLlmConfig({
     mode,
     baseUrl,
     apiKey,
     model,
+    ...parsedFields.fields,
+    clearApiKey,
   });
   const effective = engine.getLlmPublicConfig();
   let updatedRoom = null;
   if (result.applied) {
+    const snapshot = engine.getPersistedModulesSnapshot();
     savePersistedLlmConfig({
       mode: effective.mode,
+      apiProtocol: effective.apiProtocol,
+      ...(effective.apiVersion ? { apiVersion: effective.apiVersion } : {}),
       baseUrl: effective.baseUrl || baseUrl,
-      ...(apiKey ? { apiKey } : {}),
+      // Derive the top-level key from the active slot (and clear it when not on the Model API)
+      // so cleared/rotated keys never linger in tedcub-llm-config.json.
+      apiKey:
+        effective.mode === "openai-compatible" ? (snapshot["openai-compatible"]?.apiKey ?? "") : "",
       model: effective.model,
-      modules: engine.getPersistedModulesSnapshot(),
+      modules: snapshot,
     });
     if (roomId && kernel.getRoom(roomId)) {
       updatedRoom = kernel.updateRoom(roomId, {
