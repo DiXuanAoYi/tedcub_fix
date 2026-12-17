@@ -3885,6 +3885,8 @@ export class SopKernel {
       outputTokens?: number;
       /** Real model-reported prefix KV cache read token count */
       cacheReadTokens?: number;
+      /** Real model-reported prefix KV cache write token count (part of the input window) */
+      cacheWriteTokens?: number;
       /** Provider usage semantics: "per-step" (Model API) vs "turn-cumulative" (external black-box CLI). */
       usageSemantics?: UsageSemantics;
       /** Number of tool calls executed inside this turn (used to normalize cumulative black-box traffic). */
@@ -3956,7 +3958,10 @@ export class SopKernel {
       (typeof options?.inputTokens === "number" && Number.isFinite(options.inputTokens) && options.inputTokens > 0) ||
       (typeof options?.cacheReadTokens === "number" &&
         Number.isFinite(options.cacheReadTokens) &&
-        options.cacheReadTokens > 0);
+        options.cacheReadTokens > 0) ||
+      (typeof options?.cacheWriteTokens === "number" &&
+        Number.isFinite(options.cacheWriteTokens) &&
+        options.cacheWriteTokens > 0);
     if (hasUsageSignal) {
       const effectiveToolCount =
         typeof options?.toolCount === "number" && options.toolCount >= 0
@@ -3965,6 +3970,7 @@ export class SopKernel {
       const effectiveWindow = computeEffectiveWindowWatermark({
         inputTokens: options?.inputTokens,
         cacheReadTokens: options?.cacheReadTokens,
+        cacheWriteTokens: options?.cacheWriteTokens,
         outputTokens: options?.outputTokens,
         toolCount: effectiveToolCount,
         usageSemantics: options?.usageSemantics,

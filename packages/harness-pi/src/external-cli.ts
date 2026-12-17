@@ -12,6 +12,7 @@ import {
 } from "./gemini-cli.js";
 import { extractRawPathsFromToolInput } from "./agy-acp-client.js";
 import { InTurnWatermark } from "./turn-watermark.js";
+import { normalizeCodexUsage } from "./usage-accounting.js";
 import {
   killProcessTree,
   probeProcessTreeActivity,
@@ -777,9 +778,16 @@ export async function runExternalCliTurn(
       }
       if (evType === "turn.completed" && obj.usage && typeof obj.usage === "object") {
         const usage = obj.usage as Record<string, unknown>;
-        inputTokens = Number(usage.input_tokens || 0) || inputTokens;
+        const rawInputTokens = Number(usage.input_tokens || 0) || 0;
+        const rawCachedInputTokens = Number(usage.cached_input_tokens || 0) || 0;
+        // Codex reports `input_tokens` inclusive of `cached_input_tokens`; normalize so the fresh
+        // input ledger excludes cached tokens instead of double counting them in turn totals.
+        if (rawInputTokens > 0 || rawCachedInputTokens > 0) {
+          const normalized = normalizeCodexUsage(rawInputTokens, rawCachedInputTokens);
+          inputTokens = normalized.input;
+          cacheReadTokens = normalized.cacheRead;
+        }
         outputTokens = Number(usage.output_tokens || 0) || outputTokens;
-        cacheReadTokens = Number(usage.cached_input_tokens || 0) || cacheReadTokens;
       }
       return;
     }

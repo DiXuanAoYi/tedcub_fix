@@ -1,0 +1,477 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { Agent } from "@mariozechner/pi-agent-core";
+import {
+  SopKernel,
+  aggregateTokenOptimizationSummary,
+  computeEffectiveWindowWatermark,
+  resolveCacheWriteInputWeight,
+  resolveUsageCostWeights,
+  shouldTriggerRollover,
+  summarizeModelTraceTelemetry,
+  type TurnTrace,
+} from "@chat-sop/sop-kernel";
+import {
+  ANTHROPIC_CACHE_WRITE_INPUT_WEIGHT,
+  DEFAULT_CACHE_WRITE_INPUT_WEIGHT,
+  normalizeCodexUsage,
+  sumTurnUsage,
+  weightedInputTokens,
+  windowInputTokens,
+  type StepUsage,
+} from "./usage-accounting.js";
+import { ChatSopEngine } from "./engine.js";
+
+// ---------------------------------------------------------------------------
+// Codex cached-input normalization
+// ---------------------------------------------------------------------------
+
+test("normalizeCodexUsage: cached_input_tokens is a subset of input_tokens (210 total, 100 cached -> 110 fresh)", () => {
+  const usage = normalizeCodexUsage(210, 100);
+  assert.equal(usage.fresh, 110);
+  assert.equal(usage.cache, 100);
+  assert.equal(usage.input, 110);
+  assert.equal(usage.cacheRead, 100);
+  assert.equal(usage.cacheWrite, 0);
+  assert.equal(usage.output, 0);
+  // The normalized StepUsage shape is what gets serialized/compared.
+  assert.deepEqual(usage, { input: 110, output: 0, cacheRead: 100, cacheWrite: 0 });
+});
+
+test("normalizeCodexUsage: accepts the raw turn.completed usage frame and clamps invalid subsets", () => {
+  const fromFrame = normalizeCodexUsage({
+    input_tokens: 210,
+    cached_input_tokens: 100,
+    output_tokens: 60,
+  });
+  assert.deepEqual(fromFrame, { input: 110, output: 60, cacheRead: 100, cacheWrite: 0 });
+  assert.equal(fromFrame.fresh, 110);
+  assert.equal(fromFrame.cache, 100);
+
+  // A cached count larger than the reported input can never produce negative fresh input.
+  const clamped = normalizeCodexUsage(80, 120);
+  assert.equal(clamped.input, 0);
+  assert.equal(clamped.fresh, 0);
+  assert.equal(clamped.cacheRead, 120);
+  // Missing / invalid values degrade to zero instead of NaN.
+  assert.deepEqual(normalizeCodexUsage(undefined), {
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+  });
+  assert.deepEqual(normalizeCodexUsage({ input_tokens: -50, cached_input_tokens: 20 }), {
+    input: 0,
+    output: 0,
+    cacheRead: 20,
+    cacheWrite: 0,
+  });
+});
+
+test("Codex normalization does not double-count cached tokens in turn totals", () => {
+  const usage = normalizeCodexUsage({ input_tokens: 210, cached_input_tokens: 100, output_tokens: 60 });
+  const summary = sumTurnUsage([usage]);
+  // Real prompt size is 110 fresh + 100 cached = 210 (the provider's input_tokens), not 310.
+  assert.equal(windowInputTokens(summary.total), 210);
+  assert.equal(summary.total.input, 110);
+  assert.equal(summary.total.cacheRead, 100);
+  assert.equal(summary.total.output, 60);
+});
+
+// ---------------------------------------------------------------------------
+// sumTurnUsage: totals accumulate over all steps, peak window includes cacheWrite
+// ---------------------------------------------------------------------------
+
+test("sumTurnUsage: totals sum across all steps and peak window picks max input+cacheRead+cacheWrite", () => {
+  const steps: StepUsage[] = [
+    { input: 100, output: 20, cacheRead: 50, cacheWrite: 200 }, // window 350
+    { input: 30, output: 400, cacheRead: 10, cacheWrite: 5 }, // window 45, max output
+    { input: 10, output: 5, cacheRead: 120, cacheWrite: 30 }, // window 160
+  ];
+  const { total, peakWindow } = sumTurnUsage(steps);
+
+  assert.deepEqual(total, {
+    input: 140,
+    output: 425,
+    cacheRead: 180,
+    cacheWrite: 235,
+  });
+  // Peak is step 1 because cacheWrite is part of the input window.
+  assert.equal(peakWindow.input, 100);
+  assert.equal(peakWindow.cacheRead, 50);
+  assert.equal(peakWindow.cacheWrite, 200);
+  assert.equal(windowInputTokens(peakWindow), 350);
+  // Output peak is the maximum output across steps.
+  assert.equal(peakWindow.output, 400);
+});
+
+test("sumTurnUsage: cacheWrite alone can define the peak window; empty/missing steps are zero-safe", () => {
+  const summary = sumTurnUsage([
+    { input: 10, output: 1, cacheRead: 0, cacheWrite: 0 },
+    { input: 0, output: 2, cacheRead: 0, cacheWrite: 900 },
+    null,
+    undefined,
+    {},
+  ]);
+  assert.deepEqual(summary.total, { input: 10, output: 3, cacheRead: 0, cacheWrite: 900 });
+  assert.equal(windowInputTokens(summary.peakWindow), 900);
+  assert.equal(summary.peakWindow.cacheWrite, 900);
+  assert.equal(summary.peakWindow.output, 2);
+
+  assert.deepEqual(sumTurnUsage([]), {
+    total: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    peakWindow: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  });
+});
+
+test("sumTurnUsage: negative / non-finite fields are ignored", () => {
+  const summary = sumTurnUsage([
+    { input: -10, output: Number.NaN, cacheRead: 20, cacheWrite: Number.POSITIVE_INFINITY },
+    { input: 5, output: 3, cacheRead: 2, cacheWrite: 1 },
+  ]);
+  assert.deepEqual(summary.total, { input: 5, output: 3, cacheRead: 22, cacheWrite: 1 });
+  // Peak is the first step: its valid cacheRead (20) beats the second step's 5 + 2 + 1 = 8.
+  assert.equal(windowInputTokens(summary.peakWindow), 20);
+});
+
+// ---------------------------------------------------------------------------
+// Usage cost weights (Anthropic cache write >= 1.25x input)
+// ---------------------------------------------------------------------------
+
+test("usage cost weights: Anthropic cacheWrite is 1.25x input, other protocols stay at 1x", () => {
+  assert.equal(ANTHROPIC_CACHE_WRITE_INPUT_WEIGHT, 1.25);
+  assert.equal(DEFAULT_CACHE_WRITE_INPUT_WEIGHT, 1);
+  assert.equal(resolveCacheWriteInputWeight("claude-cli", "claude-sonnet-4-5"), 1.25);
+  assert.equal(resolveCacheWriteInputWeight("anthropic-messages", "some-model"), 1.25);
+  assert.equal(resolveCacheWriteInputWeight("openai-compatible", "claude-sonnet-4-5"), 1.25);
+  assert.equal(resolveCacheWriteInputWeight("openai-compatible", "gpt-5"), 1);
+  assert.equal(resolveCacheWriteInputWeight("gemini-cli", "gemini-2.5-pro"), 1);
+  assert.equal(resolveCacheWriteInputWeight("ollama", "qwen3"), 1);
+
+  const claudeWeights = resolveUsageCostWeights("claude-cli", "claude-sonnet-4-5", 0.1);
+  assert.deepEqual(claudeWeights, { input: 1, cacheRead: 0.1, cacheWrite: 1.25 });
+  assert.equal(
+    weightedInputTokens({ input: 100, cacheRead: 50, cacheWrite: 200 }, claudeWeights),
+    100 + 5 + 250,
+  );
+  const otherWeights = resolveUsageCostWeights("openai-compatible", "gpt-5", 0.1);
+  assert.equal(
+    weightedInputTokens({ input: 100, cacheRead: 50, cacheWrite: 200 }, otherWeights),
+    100 + 5 + 200,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Watermark / rollover: cacheWrite occupies the input window
+// ---------------------------------------------------------------------------
+
+test("computeEffectiveWindowWatermark: per-step window includes cacheWrite", () => {
+  assert.equal(
+    computeEffectiveWindowWatermark({
+      inputTokens: 1_000,
+      cacheReadTokens: 500,
+      cacheWriteTokens: 2_000,
+      outputTokens: 300,
+      usageSemantics: "per-step",
+    }),
+    3_800,
+  );
+  // cacheWrite alone is still a real usage signal (previously returned 0).
+  assert.equal(
+    computeEffectiveWindowWatermark({
+      cacheWriteTokens: 2_000,
+      usageSemantics: "per-step",
+    }),
+    2_000,
+  );
+  // Legacy callers without cacheWrite keep the old arithmetic.
+  assert.equal(
+    computeEffectiveWindowWatermark({
+      inputTokens: 1_000,
+      cacheReadTokens: 500,
+      outputTokens: 300,
+      usageSemantics: "per-step",
+    }),
+    1_800,
+  );
+});
+
+test("computeEffectiveWindowWatermark: turn-cumulative normalization also counts cacheWrite", () => {
+  // steps = tools + 1 = 2; avgAll = (1200 + 300 + 500) / 2 = 1000; avgCached = (300 + 500) / 1 = 800.
+  assert.equal(
+    computeEffectiveWindowWatermark({
+      inputTokens: 1_200,
+      cacheReadTokens: 300,
+      cacheWriteTokens: 500,
+      outputTokens: 100,
+      toolCount: 1,
+      usageSemantics: "turn-cumulative",
+    }),
+    1_000,
+  );
+  // cacheWrite-only cumulative traffic still yields a normalized watermark.
+  assert.equal(
+    computeEffectiveWindowWatermark({
+      cacheWriteTokens: 600,
+      toolCount: 2,
+      usageSemantics: "turn-cumulative",
+    }),
+    300,
+  );
+});
+
+function makeTempDataDir(prefix: string): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+test("kernel.postTurn: forwards cacheWriteTokens into the segment watermark and triggers rollover", () => {
+  const dataDir = makeTempDataDir("tedcub-usage-rollover-");
+  const kernel = new SopKernel({
+    dataDir,
+    rolloverSoftTokenLimit: 4000,
+    rolloverWindowTurns: 12,
+    sopHubDir: null,
+    workspaceRootDir: path.join(dataDir, "..", "workspaces"),
+    fallbackWorkspaceDir: path.join(dataDir, "..", "fallback"),
+  });
+  try {
+    // Control room: real usage without cacheWrite stays under the hard limit (6000).
+    const control = kernel.createRoom({ name: "UsageControl", kind: "direct" });
+    kernel.recordRoomMessage(control.id, { role: "user", content: "hello" });
+    const controlRes = kernel.postTurn(control.id, "short reply", {
+      inputTokens: 100,
+      cacheReadTokens: 0,
+      outputTokens: 50,
+      usageSemantics: "per-step",
+      toolCount: 0,
+    });
+    assert.equal(controlRes.rollover.triggered, false);
+    const controlSeg = kernel.getActiveSegmentMeta(control.id);
+    assert.ok(controlSeg.estimatedTokens < 6000);
+
+    // Cache-write room: cacheWrite alone pushes the window over the hard limit -> rollover.
+    const room = kernel.createRoom({ name: "UsageCacheWrite", kind: "direct" });
+    kernel.recordRoomMessage(room.id, { role: "user", content: "hello" });
+    const res = kernel.postTurn(room.id, "short reply", {
+      inputTokens: 100,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 9_900,
+      outputTokens: 50,
+      usageSemantics: "per-step",
+      toolCount: 0,
+    });
+    assert.equal(res.rollover.triggered, true);
+    assert.equal(res.room.segments.length, 2);
+    const closed = res.room.segments[0];
+    // Watermark = input 100 + cacheRead 0 + cacheWrite 9900 + output 50 = 10050.
+    assert.equal(closed.estimatedTokens, 10_050);
+    assert.equal(
+      shouldTriggerRollover(closed, { rolloverSoftTokenLimit: 4000 } as never, true).trigger,
+      true,
+    );
+  } finally {
+    kernel.dispose();
+    try {
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch {
+      // Windows may keep the SQLite handle briefly; best-effort cleanup.
+    }
+  }
+});
+
+// ---------------------------------------------------------------------------
+// model-token-profile: cacheWrite is real input and is cost weighted
+// ---------------------------------------------------------------------------
+
+function makeTrace(overrides: {
+  engineMode: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+}): TurnTrace {
+  return {
+    traceId: `trace-${Math.random().toString(36).slice(2)}`,
+    timestamp: new Date().toISOString(),
+    roomId: "room-1",
+    roomName: "Usage Room",
+    segmentId: "seg_001",
+    personaName: "Partner",
+    engineMode: overrides.engineMode,
+    model: overrides.model,
+    status: "ok",
+    userPreview: "hello",
+    timings: { preTurnMs: 1, ttftMs: 1, llmTotalMs: 1, postTurnMs: 1, totalMs: 4 },
+    contextStats: {
+      systemPromptChars: 100,
+      windowMessagesCount: 2,
+      inputTokens: overrides.inputTokens,
+      outputTokens: overrides.outputTokens,
+      cacheReadTokens: overrides.cacheReadTokens ?? 0,
+      cacheWriteTokens: overrides.cacheWriteTokens ?? 0,
+    },
+    toolEvents: [],
+    rolloverTriggered: false,
+    bottleneckHint: "ok",
+  };
+}
+
+test("model-token-profile: cacheWrite is included in real prompt totals and billable cost", () => {
+  const anthropicTrace = makeTrace({
+    engineMode: "claude-cli",
+    model: "claude-sonnet-4-5",
+    inputTokens: 100,
+    cacheReadTokens: 50,
+    cacheWriteTokens: 200,
+    outputTokens: 10,
+  });
+  const summary = aggregateTokenOptimizationSummary([anthropicTrace], { days: 0 });
+  assert.equal(summary.totals.freshInputTokens, 100);
+  assert.equal(summary.totals.cacheReadTokens, 50);
+  assert.equal(summary.totals.cacheWriteTokens, 200);
+  assert.equal(summary.totals.totalPromptTokens, 350);
+  assert.equal(summary.rawUsage.cacheWriteTokens, 200);
+  assert.equal(summary.rawUsage.totalTokens, 360);
+  // Billable input = fresh 100 + 0.10 * cacheRead 50 + 1.25 * cacheWrite 200 = 355 (no cliff).
+  assert.equal(summary.totals.tedcubBillableTokens, 355);
+  assert.equal(summary.rawUsage.byModel[0].cacheWriteTokens, 200);
+  assert.equal(summary.dailySeries[0].cacheWriteTokens, 200);
+
+  // Same usage on a non-Anthropic protocol: cacheWrite weight stays 1x -> 305 billable.
+  const otherTrace = makeTrace({
+    engineMode: "openai-compatible",
+    model: "gpt-5",
+    inputTokens: 100,
+    cacheReadTokens: 50,
+    cacheWriteTokens: 200,
+    outputTokens: 10,
+  });
+  const otherSummary = aggregateTokenOptimizationSummary([otherTrace], { days: 0 });
+  assert.equal(otherSummary.totals.cacheWriteTokens, 200);
+  assert.equal(otherSummary.totals.totalPromptTokens, 350);
+  assert.equal(otherSummary.totals.tedcubBillableTokens, 305);
+});
+
+test("model-token-profile: legacy traces without cacheWrite are unchanged", () => {
+  const legacy = makeTrace({
+    engineMode: "claude-cli",
+    model: "claude-sonnet-4-5",
+    inputTokens: 100,
+    cacheReadTokens: 50,
+    outputTokens: 10,
+  });
+  delete (legacy.contextStats as { cacheWriteTokens?: number }).cacheWriteTokens;
+  const summary = aggregateTokenOptimizationSummary([legacy], { days: 0 });
+  assert.equal(summary.totals.cacheWriteTokens, 0);
+  assert.equal(summary.totals.totalPromptTokens, 150);
+  assert.equal(summary.rawUsage.totalTokens, 160);
+  assert.equal(summary.totals.tedcubBillableTokens, 105);
+});
+
+test("model-token-profile telemetry: prompt depth and hit rate include cacheWrite", () => {
+  const trace = makeTrace({
+    engineMode: "openai-compatible",
+    model: "claude-sonnet-4-5",
+    inputTokens: 100,
+    cacheReadTokens: 50,
+    cacheWriteTokens: 200,
+    outputTokens: 10,
+  });
+  const telemetry = summarizeModelTraceTelemetry([trace], "openai-compatible", "claude-sonnet-4-5");
+  assert.equal(telemetry.sampleTurns, 1);
+  assert.equal(telemetry.medianDepthTokens, 350);
+  assert.equal(telemetry.cacheHitRate, Number((50 / 350).toFixed(4)));
+});
+
+// ---------------------------------------------------------------------------
+// Engine Agent loop: multi-step totals + cacheWrite-aware per-step peak watermark
+// ---------------------------------------------------------------------------
+
+test("engine Agent loop: sums every step, records cacheWrite, and uses cacheWrite in the peak watermark", async () => {
+  const dataDir = makeTempDataDir("tedcub-usage-engine-");
+  const originalPrompt = Agent.prototype.prompt;
+  (Agent.prototype as unknown as { prompt: (...args: unknown[]) => Promise<void> }).prompt =
+    async function (this: Agent) {
+      const base = {
+        role: "assistant",
+        content: [{ type: "text", text: "ok" }],
+        api: "openai-completions",
+        provider: "openai",
+        model: "test-model",
+        stopReason: "stop",
+        timestamp: Date.now(),
+      };
+      const step1 = {
+        ...base,
+        usage: {
+          input: 100,
+          output: 10,
+          cacheRead: 20,
+          cacheWrite: 300,
+          totalTokens: 430,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+      };
+      const step2 = {
+        ...base,
+        usage: {
+          input: 50,
+          output: 200,
+          cacheRead: 10,
+          cacheWrite: 20,
+          totalTokens: 280,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+      };
+      this.state.messages = [...this.state.messages, step1 as never, step2 as never];
+    };
+
+  let kernel: SopKernel | null = null;
+  try {
+    kernel = new SopKernel({
+      dataDir,
+      rolloverSoftTokenLimit: 32000,
+      rolloverWindowTurns: 12,
+      sopHubDir: null,
+      workspaceRootDir: path.join(dataDir, "..", "workspaces"),
+      fallbackWorkspaceDir: path.join(dataDir, "..", "fallback"),
+    });
+    const engine = new ChatSopEngine(kernel, { mode: "demo" });
+    (
+      engine as unknown as { ensureGatewayModuleReady: () => Promise<boolean> }
+    ).ensureGatewayModuleReady = async () => false;
+    const updated = await engine.updateProviderModule("openai-compatible", {
+      enabled: true,
+      defaultModel: "test-model",
+      baseUrl: "https://api.usage.example/v1",
+      apiKey: "sk-usage-test",
+      apiProtocol: "openai-completions",
+    });
+    assert.equal(updated.applied, true);
+
+    const room = kernel.createRoom({ name: "UsageEngine", kind: "direct" });
+    const result = await engine.sendMessage(room.id, "hello");
+    const cs = result.trace.contextStats;
+    // Totals sum all steps.
+    assert.equal(cs.inputTokens, 150);
+    assert.equal(cs.outputTokens, 210);
+    assert.equal(cs.cacheReadTokens, 30);
+    assert.equal(cs.cacheWriteTokens, 320);
+    assert.equal(cs.failedAttempts, undefined);
+    // Peak window = step 1 input 100 + cacheRead 20 + cacheWrite 300 = 420,
+    // and the peak window's output is the max output across steps (200).
+    assert.equal(kernel.getActiveSegmentMeta(room.id).estimatedTokens, 420 + 200);
+  } finally {
+    Agent.prototype.prompt = originalPrompt;
+    kernel?.dispose();
+    try {
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch {
+      // Windows may keep the SQLite handle briefly; best-effort cleanup.
+    }
+  }
+});

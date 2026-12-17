@@ -42,6 +42,15 @@ export interface TurnTrace {
     inputTokens: number;
     outputTokens: number;
     cacheReadTokens?: number;
+    /** Prompt-cache write tokens (part of the real input window, kept as its own ledger). */
+    cacheWriteTokens?: number;
+    /** Number of earlier failed/fallback attempts whose usage was discarded from the final totals. */
+    failedAttempts?: number;
+    /** Real usage consumed by earlier failed attempts (preserved separately, not double counted). */
+    failedInputTokens?: number;
+    failedOutputTokens?: number;
+    failedCacheReadTokens?: number;
+    failedCacheWriteTokens?: number;
   };
   toolEvents: ToolTraceEvent[];
   sopActivation?: SopActivationSummary;

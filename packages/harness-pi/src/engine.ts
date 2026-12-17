@@ -148,6 +148,7 @@ import {
   buildFinalRecoveryExhaustedWrapUp,
   classifyAutoRecoveryDecision,
 } from "./turn-recovery.js";
+import { sumTurnUsage, type StepUsage } from "./usage-accounting.js";
 import { grantHolderRoomId, grantRoomRead, tierOfRoom } from "./room-access.js";
 import { canUseProviderInRoom, launchGenericExternalCliInRoom } from "./provider-access.js";
 import { createNativeSopTools, resolveToolProfile } from "./tools.js";
@@ -4562,8 +4563,10 @@ export class ChatSopEngine {
     let inputTokens = 0;
     let outputTokens = 0;
     let cacheReadTokens = 0;
+    let cacheWriteTokens = 0;
     let watermarkInputTokens = 0;
     let watermarkCacheReadTokens = 0;
+    let watermarkCacheWriteTokens = 0;
     let watermarkOutputTokens = 0;
     let runError: string | undefined;
     let outputTruncated = false;
@@ -4578,6 +4581,35 @@ export class ChatSopEngine {
     let wasAborted = false;
     const triedFallbackModes = new Set<EngineMode>();
     const failedRouteLabels: string[] = [];
+    // Usage burned by earlier attempts that were discarded when the turn retried/fell back to
+    // another route. Kept in a separate ledger and echoed into the final trace so failed-attempt
+    // spend is never silently lost, while final totals still describe only the final attempt.
+    const discardedUsage = {
+      failedAttempts: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+    };
+    const buildUsageTraceFields = (): {
+      cacheWriteTokens: number;
+      failedAttempts?: number;
+      failedInputTokens?: number;
+      failedOutputTokens?: number;
+      failedCacheReadTokens?: number;
+      failedCacheWriteTokens?: number;
+    } => ({
+      cacheWriteTokens,
+      ...(discardedUsage.failedAttempts > 0
+        ? {
+            failedAttempts: discardedUsage.failedAttempts,
+            failedInputTokens: discardedUsage.inputTokens,
+            failedOutputTokens: discardedUsage.outputTokens,
+            failedCacheReadTokens: discardedUsage.cacheReadTokens,
+            failedCacheWriteTokens: discardedUsage.cacheWriteTokens,
+          }
+        : {}),
+    });
     const MAX_FALLBACK_SWITCHES = 4;
     const MAX_TOTAL_TURN_LOOPS = 10;
     const initialRequestedMode = turnLlmConfig.mode;
@@ -4714,6 +4746,13 @@ export class ChatSopEngine {
       const attemptStartAt = Date.now();
       triedFallbackModes.add(turnLlmConfig.mode);
       if (turnAttempt > 0) {
+        // Preserve whatever the failed previous attempt consumed before zeroing the per-attempt
+        // counters for the retry / fallback route.
+        discardedUsage.failedAttempts += 1;
+        discardedUsage.inputTokens += inputTokens;
+        discardedUsage.outputTokens += outputTokens;
+        discardedUsage.cacheReadTokens += cacheReadTokens;
+        discardedUsage.cacheWriteTokens += cacheWriteTokens;
         runError = undefined;
         outputTruncated = false;
         turnTimedOut = false;
@@ -4727,8 +4766,10 @@ export class ChatSopEngine {
         inputTokens = 0;
         outputTokens = 0;
         cacheReadTokens = 0;
+        cacheWriteTokens = 0;
         watermarkInputTokens = 0;
         watermarkCacheReadTokens = 0;
+        watermarkCacheWriteTokens = 0;
         watermarkOutputTokens = 0;
       }
 
@@ -6338,20 +6379,32 @@ export class ChatSopEngine {
         .slice(priorAssistantCount);
       const lastAssistant = assistantMessages[assistantMessages.length - 1];
 
-      for (const am of assistantMessages) {
-        const stepIn = am.usage?.input || 0;
-        const stepOut = am.usage?.output || 0;
-        const stepCache = am.usage?.cacheRead || 0;
-        inputTokens += stepIn;
-        outputTokens += stepOut;
-        cacheReadTokens += stepCache;
-        // Branch B uses "per-step" watermark semantics: track the single-step peak window,
-        // NOT the cumulative sum across all tool rounds (prevents 700k+ false rollover spikes).
-        if (stepIn + stepCache >= watermarkInputTokens + watermarkCacheReadTokens) {
-          watermarkInputTokens = stepIn;
-          watermarkCacheReadTokens = stepCache;
-          watermarkOutputTokens = stepOut;
-        }
+      const stepUsages: StepUsage[] = assistantMessages.map((am) => ({
+        input: am.usage?.input || 0,
+        output: am.usage?.output || 0,
+        cacheRead: am.usage?.cacheRead || 0,
+        cacheWrite: am.usage?.cacheWrite || 0,
+      }));
+      // Sum all steps for the turn totals; the watermark tracks only the single-step peak window.
+      const turnUsage = sumTurnUsage(stepUsages);
+      inputTokens += turnUsage.total.input;
+      outputTokens += turnUsage.total.output;
+      cacheReadTokens += turnUsage.total.cacheRead;
+      cacheWriteTokens += turnUsage.total.cacheWrite;
+      // Branch B uses "per-step" watermark semantics: track the single-step peak window,
+      // NOT the cumulative sum across all tool rounds (prevents 700k+ false rollover spikes).
+      // The window is input + cacheRead + cacheWrite; cache writes occupy the input window too.
+      const peakWindowTokens =
+        turnUsage.peakWindow.input +
+        turnUsage.peakWindow.cacheRead +
+        turnUsage.peakWindow.cacheWrite;
+      const watermarkWindowTokens =
+        watermarkInputTokens + watermarkCacheReadTokens + watermarkCacheWriteTokens;
+      if (stepUsages.length > 0 && peakWindowTokens >= watermarkWindowTokens) {
+        watermarkInputTokens = turnUsage.peakWindow.input;
+        watermarkCacheReadTokens = turnUsage.peakWindow.cacheRead;
+        watermarkCacheWriteTokens = turnUsage.peakWindow.cacheWrite;
+        watermarkOutputTokens = turnUsage.peakWindow.output;
       }
 
       if (piTimedOut) {
@@ -6759,6 +6812,7 @@ export class ChatSopEngine {
             windowMessagesCount: context.windowMessages.length,
             inputTokens,
             outputTokens,
+            ...buildUsageTraceFields(),
           },
           toolEvents: toolTraces,
           sopActivation,
@@ -6898,7 +6952,11 @@ export class ChatSopEngine {
           model: turnModelInfo.model,
           provider: turnModelInfo.provider,
         });
-        const hasRealUsageOnAbort = inputTokens > 0 || cacheReadTokens > 0 || outputTokens > 0;
+        const hasRealUsageOnAbort =
+          inputTokens > 0 ||
+          cacheReadTokens > 0 ||
+          cacheWriteTokens > 0 ||
+          outputTokens > 0;
         if (!hasRealUsageOnAbort && assistantText.trim().length > 0) {
           const promptChars =
             context.systemPrompt.length +
@@ -6926,6 +6984,7 @@ export class ChatSopEngine {
             inputTokens,
             outputTokens,
             cacheReadTokens,
+            ...buildUsageTraceFields(),
           },
           toolEvents: toolTraces,
           sopActivation,
@@ -7009,6 +7068,7 @@ export class ChatSopEngine {
               windowMessagesCount: context.windowMessages.length,
               inputTokens,
               outputTokens,
+              ...buildUsageTraceFields(),
             },
             toolEvents: toolTraces,
             sopActivation,
@@ -7074,6 +7134,7 @@ export class ChatSopEngine {
             windowMessagesCount: context.windowMessages.length,
             inputTokens,
             outputTokens,
+            ...buildUsageTraceFields(),
           },
           toolEvents: toolTraces,
           sopActivation,
@@ -7280,6 +7341,7 @@ export class ChatSopEngine {
     if (
       inputTokens === 0 &&
       cacheReadTokens === 0 &&
+      cacheWriteTokens === 0 &&
       outputTokens === 0 &&
       !runError &&
       assistantText.trim().length > 0
@@ -7312,6 +7374,7 @@ export class ChatSopEngine {
       inputTokens: watermarkInputTokens || inputTokens,
       outputTokens: usePerStepWatermark ? (watermarkOutputTokens || outputTokens) : outputTokens,
       cacheReadTokens: usePerStepWatermark ? (watermarkCacheReadTokens || cacheReadTokens) : cacheReadTokens,
+      cacheWriteTokens: usePerStepWatermark ? watermarkCacheWriteTokens : cacheWriteTokens,
       usageSemantics: providerUsageSemantics,
       toolCount: effectiveTurnToolCount,
       harvestedPaths: harvestedPaths.size > 0 ? Array.from(harvestedPaths) : undefined,
@@ -7351,6 +7414,7 @@ export class ChatSopEngine {
         inputTokens,
         outputTokens,
         cacheReadTokens,
+        ...buildUsageTraceFields(),
       },
       toolEvents: toolTraces,
       sopActivation,
