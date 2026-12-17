@@ -55,7 +55,6 @@ import {
   type ApiProtocol,
   type ClientCompatibilityProfile,
   type ModelMetadataEntry,
-  type ProviderModuleConfig,
   type ReasoningLevel,
 } from "@chat-sop/provider-plugins";
 import { ActiveTurnHub, type ActiveTurnRun } from "./active-turns.js";
@@ -85,6 +84,7 @@ import {
   TRUSTED_PROXY_IPS_ENV,
 } from "./lan-access.js";
 import { StaticCompressionCache } from "./static-compression.js";
+import { createLlmConfigStore } from "./llm-config.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const prototypeRoot = path.resolve(__dirname, "../../..");
@@ -211,20 +211,8 @@ const kernel = new SopKernel({
   sopCoreDir,
 });
 
-const llmConfigFilePath = path.join(defaultDataDir, "tedcub-llm-config.json");
-
-interface PersistedLlmConfig {
-  mode?: EngineMode;
-  apiProtocol?: ApiProtocol;
-  apiVersion?: string;
-  baseUrl?: string;
-  apiKey?: string;
-  model?: string;
-  modules?: Partial<Record<EngineMode, ProviderModuleConfig>>;
-  fallbackModule?: EngineMode | null;
-  lastWorking?: { mode: EngineMode; model: string; updatedAt: string } | null;
-  updatedAt?: string;
-}
+const llmConfigStore = createLlmConfigStore(path.join(defaultDataDir, "tedcub-llm-config.json"));
+const llmConfigFilePath = llmConfigStore.filePath;
 
 function normalizeEngineMode(raw: unknown): EngineMode {
   if (
@@ -305,36 +293,7 @@ function parseModelConnectionFields(
   return { fields };
 }
 
-function loadPersistedLlmConfig(): PersistedLlmConfig | null {
-  try {
-    if (!fs.existsSync(llmConfigFilePath)) return null;
-    const raw = JSON.parse(fs.readFileSync(llmConfigFilePath, "utf8")) as PersistedLlmConfig;
-    if (!raw || typeof raw !== "object") return null;
-    return raw;
-  } catch {
-    return null;
-  }
-}
-
-function savePersistedLlmConfig(patch: PersistedLlmConfig): void {
-  try {
-    fs.mkdirSync(path.dirname(llmConfigFilePath), { recursive: true });
-    const prev = loadPersistedLlmConfig() || {};
-    const next: PersistedLlmConfig = {
-      ...prev,
-      ...patch,
-      updatedAt: new Date().toISOString(),
-    };
-    fs.writeFileSync(llmConfigFilePath, `${JSON.stringify(next, null, 2)}\n`, {
-      encoding: "utf8",
-      mode: 0o600,
-    });
-  } catch (err) {
-    console.warn("[Config] failed to persist tedcub-llm-config.json:", err);
-  }
-}
-
-const persistedLlm = loadPersistedLlmConfig();
+const persistedLlm = llmConfigStore.load();
 const initialLlmMode =
   (persistedLlm?.mode as EngineMode | undefined) ||
   (process.env.LLM_MODE as EngineMode | undefined);
@@ -353,14 +312,14 @@ const engine = new ChatSopEngine(kernel, {
 });
 
 engine.setOnLastWorkingChanged((route) => {
-  savePersistedLlmConfig({ lastWorking: route });
+  llmConfigStore.save({ lastWorking: route });
 });
 
 engine.setOnActiveLlmChanged(() => {
   const cfg = engine.getLlmPublicConfig();
   const fbCfg = engine.getPersistedFallbackConfig();
   const snapshot = engine.getPersistedModulesSnapshot();
-  savePersistedLlmConfig({
+  llmConfigStore.save({
     mode: cfg.mode,
     apiProtocol: cfg.apiProtocol,
     apiVersion: cfg.apiVersion || undefined,
@@ -392,7 +351,7 @@ engine
       .join(", ");
     if (changed) {
       const snapshot = engine.getPersistedModulesSnapshot();
-      savePersistedLlmConfig({
+      llmConfigStore.save({
         mode: cfg.mode,
         apiProtocol: cfg.apiProtocol,
         apiVersion: cfg.apiVersion || undefined,
@@ -3916,7 +3875,7 @@ app.patch("/api/config/llm/modules/:id", async (c) => {
   const effective = engine.getLlmPublicConfig();
   const fbCfg = engine.getPersistedFallbackConfig();
   const snapshot = engine.getPersistedModulesSnapshot();
-  savePersistedLlmConfig({
+  llmConfigStore.save({
     mode: effective.mode,
     apiProtocol: effective.apiProtocol,
     apiVersion: effective.apiVersion || undefined,
@@ -3957,7 +3916,7 @@ app.put("/api/config/llm/fallback", async (c) => {
   const effective = engine.getLlmPublicConfig();
   const fbCfg = engine.getPersistedFallbackConfig();
   if (result.applied) {
-    savePersistedLlmConfig({
+    llmConfigStore.save({
       mode: effective.mode,
       baseUrl: effective.baseUrl || undefined,
       model: effective.model,
@@ -4145,7 +4104,7 @@ app.post("/api/ollama/pull", async (c) => {
       );
 
       const fbCfg = engine.getPersistedFallbackConfig();
-      savePersistedLlmConfig({
+      llmConfigStore.save({
         mode: result.llm.mode,
         baseUrl: result.llm.baseUrl || undefined,
         model: result.llm.model,
@@ -4221,7 +4180,7 @@ app.post("/api/setup/auto-bootstrap", async (c) => {
       if (summary.ready) {
         const effective = engine.getLlmPublicConfig();
         const fbCfg = engine.getPersistedFallbackConfig();
-        savePersistedLlmConfig({
+        llmConfigStore.save({
           mode: effective.mode,
           baseUrl: effective.baseUrl || undefined,
           model: effective.model,
@@ -4282,7 +4241,7 @@ app.post("/api/config/llm", async (c) => {
   // was rejected (e.g. CLI not installed): persist the cleared slot/key so it cannot resurrect.
   if (result.applied || clearApiKey) {
     const snapshot = engine.getPersistedModulesSnapshot();
-    savePersistedLlmConfig({
+    llmConfigStore.save({
       mode: effective.mode,
       apiProtocol: effective.apiProtocol,
       apiVersion: effective.apiVersion || undefined,

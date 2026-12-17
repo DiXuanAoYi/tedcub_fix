@@ -175,22 +175,18 @@ import {
   ChannelHealthMonitor,
   type ChannelHealthStatus,
 } from "./channel-health.js";
+import {
+  collectFallbackCandidates,
+  rankFallbackCandidates,
+  resolveEffectiveFallback,
+  type FallbackRouteStatus,
+} from "./provider-routing.js";
 
 export type EngineMode = ProviderPluginId;
 export type { ApiProtocol, ClientCompatibilityProfile, ReasoningLevel, ModelMetadataEntry };
 
-export interface FallbackPolicyStatus {
-  configuredModuleId: ProviderPluginId | null;
-  effectiveModuleId: ProviderPluginId | null;
-  effectiveModel: string | null;
-  effectiveReason:
-    | "configured"
-    | "last_working"
-    | "free_gateway"
-    | "available_module"
-    | "none";
-  lastWorking: { mode: EngineMode; model: string; updatedAt: string } | null;
-}
+/** Public name kept for existing imports; the shape + pure resolver live in provider-routing.ts. */
+export type FallbackPolicyStatus = FallbackRouteStatus;
 
 export interface LlmRuntimeConfig extends ModelGatewayConfig {
   mode: EngineMode;
@@ -2436,77 +2432,10 @@ export class ChatSopEngine {
    * 4) Any other enabled & available module
    */
   getFallbackStatus(): FallbackPolicyStatus {
-    const modules = this.getModulesPublicState();
-    const byId = new Map(modules.map((m) => [m.id, m]));
-
-    // Fail closed: report and select only enabled modules. A disabled pinned fallback or
-    // last-working route is neither effective nor reported.
-    const reportedConfigured =
-      this.fallbackModuleId && byId.get(this.fallbackModuleId)?.enabled
-        ? this.fallbackModuleId
-        : null;
-    const reportedLastWorking =
-      this.lastWorkingRoute && byId.get(this.lastWorkingRoute.mode)?.enabled
-        ? { ...this.lastWorkingRoute }
-        : null;
-
-    if (reportedConfigured) {
-      const pinned = byId.get(reportedConfigured);
-      if (pinned?.enabled && pinned.available) {
-        return {
-          configuredModuleId: reportedConfigured,
-          effectiveModuleId: pinned.id,
-          effectiveModel: pinned.defaultModel,
-          effectiveReason: "configured",
-          lastWorking: reportedLastWorking,
-        };
-      }
-    }
-
-    if (reportedLastWorking && reportedLastWorking.mode !== "ollama") {
-      const lwMod = byId.get(reportedLastWorking.mode);
-      if (lwMod?.enabled && lwMod.available) {
-        return {
-          configuredModuleId: reportedConfigured,
-          effectiveModuleId: reportedLastWorking.mode,
-          effectiveModel: reportedLastWorking.model || lwMod.defaultModel,
-          effectiveReason: "last_working",
-          lastWorking: reportedLastWorking,
-        };
-      }
-    }
-
-    for (const gwId of ["ninerouter", "zengate"] as const) {
-      const gw = byId.get(gwId);
-      if (gw?.enabled && gw.available) {
-        return {
-          configuredModuleId: reportedConfigured,
-          effectiveModuleId: gw.id,
-          effectiveModel: gw.defaultModel,
-          effectiveReason: "free_gateway",
-          lastWorking: reportedLastWorking,
-        };
-      }
-    }
-
-    const anyReady = modules.find((m) => m.id !== "ollama" && m.enabled && m.available);
-    if (anyReady) {
-      return {
-        configuredModuleId: reportedConfigured,
-        effectiveModuleId: anyReady.id,
-        effectiveModel: anyReady.defaultModel,
-        effectiveReason: "available_module",
-        lastWorking: reportedLastWorking,
-      };
-    }
-
-    return {
-      configuredModuleId: reportedConfigured,
-      effectiveModuleId: null,
-      effectiveModel: null,
-      effectiveReason: "none",
-      lastWorking: reportedLastWorking,
-    };
+    return resolveEffectiveFallback(this.getModulesPublicState(), {
+      fallbackModuleId: this.fallbackModuleId,
+      lastWorkingRoute: this.lastWorkingRoute,
+    });
   }
 
   /**
@@ -2728,73 +2657,27 @@ export class ChatSopEngine {
     roomId: string,
     excludeModes: Set<EngineMode>,
   ): Promise<{ config: LlmRuntimeConfig; reason: FallbackPolicyStatus["effectiveReason"] } | null> {
-    const candidates: Array<{
-      mode: EngineMode;
-      model?: string;
-      reason: FallbackPolicyStatus["effectiveReason"];
-    }> = [];
-    const queued = new Set<EngineMode>();
-    const enqueue = (
-      mode: EngineMode | null | undefined,
-      reason: FallbackPolicyStatus["effectiveReason"],
-      model?: string,
-    ) => {
-      if (!mode || mode === "demo" || excludeModes.has(mode) || queued.has(mode)) return;
-      // Fail closed: only enabled modules may be used as fallback — a configured pin,
-      // a last-working route or a free gateway must all still be explicitly enabled.
-      if (!this.moduleConfigs[mode]?.enabled) return;
-      // Generic external CLIs may not run in non-full-auto rooms, even as a fallback.
-      if (
-        isExternalCliMode(mode) &&
-        !canUseProviderInRoom(this.kernel, this.authManager.getPolicy(), roomId, mode).allowed
-      ) {
-        return;
-      }
-      queued.add(mode);
-      candidates.push({ mode, model, reason });
-    };
-
-    // 1) Explicit user-pinned fallback module (never auto-fallback to offline Ollama)
-    if (this.fallbackModuleId && this.fallbackModuleId !== "ollama") {
-      enqueue(this.fallbackModuleId, "configured");
-    }
-    // 2) Last verified working online route (preserving its verified model)
-    if (this.lastWorkingRoute && this.lastWorkingRoute.mode !== "ollama") {
-      enqueue(this.lastWorkingRoute.mode, "last_working", this.lastWorkingRoute.model);
-    }
-    // 3) Zero-cost local gateways (#1 9Router -> #2 ZenGate), only when enabled
-    enqueue("ninerouter", "free_gateway");
-    enqueue("zengate", "free_gateway");
-    // 4) Other enabled online modules (custom API -> installed external CLIs)
-    enqueue("openai-compatible", "available_module");
-    for (const cliId of ["gemini-cli", "claude-cli", "codex-cli", "opencode-cli"] as const) {
-      enqueue(cliId, "available_module");
-    }
-
-    // Prefer non-cooling candidates first (preserving tier priority; higher fluencyScore breaks ties within tier)
-    const tierOrder: Record<FallbackPolicyStatus["effectiveReason"], number> = {
-      configured: 0,
-      last_working: 1,
-      free_gateway: 2,
-      available_module: 3,
-      none: 4,
-    };
+    // Pure routing policy lives in provider-routing.ts: collect the enabled/authorized candidates
+    // in priority order (configured pin -> last working -> free gateways -> other online modules),
+    // then rank them by live cooling state + fluency within each reason tier.
+    const rawCandidates = collectFallbackCandidates(
+      { fallbackModuleId: this.fallbackModuleId, lastWorkingRoute: this.lastWorkingRoute },
+      {
+        excludedModes: excludeModes,
+        // Fail closed: only enabled modules may be used as fallback — a configured pin,
+        // a last-working route or a free gateway must all still be explicitly enabled.
+        isEnabled: (mode) => Boolean(this.moduleConfigs[mode]?.enabled),
+        // Generic external CLIs may not run in non-full-auto rooms, even as a fallback.
+        canUseModeInRoom: (mode) =>
+          !isExternalCliMode(mode) ||
+          canUseProviderInRoom(this.kernel, this.authManager.getPolicy(), roomId, mode).allowed,
+      },
+    );
     const availableById = new Map(this.getModulesPublicState().map((m) => [m.id, m.available]));
-    candidates.sort((a, b) => {
-      const aCooling = this.channelHealth.isCooling(a.mode) ? 1 : 0;
-      const bCooling = this.channelHealth.isCooling(b.mode) ? 1 : 0;
-      if (aCooling !== bCooling) return aCooling - bCooling;
-      const tierDiff = tierOrder[a.reason] - tierOrder[b.reason];
-      if (tierDiff !== 0) return tierDiff;
-      const aScore = this.channelHealth.getStatus(
-        a.mode,
-        Boolean(availableById.get(a.mode)),
-      ).fluencyScore;
-      const bScore = this.channelHealth.getStatus(
-        b.mode,
-        Boolean(availableById.get(b.mode)),
-      ).fluencyScore;
-      return bScore - aScore;
+    const candidates = rankFallbackCandidates(rawCandidates, {
+      isCooling: (mode) => this.channelHealth.isCooling(mode),
+      fluencyScore: (mode) =>
+        this.channelHealth.getStatus(mode, Boolean(availableById.get(mode))).fluencyScore,
     });
 
     for (const cand of candidates) {
