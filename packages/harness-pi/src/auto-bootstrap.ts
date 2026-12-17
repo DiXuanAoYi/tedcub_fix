@@ -72,6 +72,7 @@ const CLI_SCAN_ORDER: Array<{ id: ExternalCliPluginId; label: string; bin: strin
   { id: "claude-cli", label: "Claude Code CLI", bin: "claude" },
   { id: "codex-cli", label: "Codex CLI", bin: "codex" },
   { id: "opencode-cli", label: "OpenCode CLI", bin: "opencode" },
+  { id: "deepseek-harness", label: "DeepSeek Harness", bin: "dsh" },
 ];
 
 async function runStreamingCliInstall(options: {

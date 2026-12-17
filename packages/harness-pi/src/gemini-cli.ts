@@ -55,6 +55,9 @@ export type AcpMcpServerConfig =
       env?: AcpMcpServerEnvVar[];
     };
 
+/** Which official ACP stdio server family the shared ACP bridge is driving. */
+export type AcpCliFlavor = "agy" | "deepseek-harness";
+
 export interface RawAgyToolCallEvent {
   callId: string;
   toolName: string;
@@ -90,6 +93,8 @@ export interface AgyCliRunOptions {
   mcpServers?: AcpMcpServerConfig[];
   effort?: "low" | "medium" | "high" | "xhigh" | "max";
   transport?: "acp" | "stream-json";
+  /** Internal: selects `agy acp` (default) or `dsh --profile acp`. */
+  acpFlavor?: AcpCliFlavor;
   /** Legacy hard wall-clock timeout override (kept for short jobs like summary/tests). */
   timeoutMs?: number;
   /** Inactivity watchdog timeout while waiting on LLM/thinking with no active tool (resets on every live event; paused during user approval). Default 180s. */

@@ -62,6 +62,8 @@ function getProviderShortLabelForMode(
   switch (mode) {
     case "gemini-cli":
       return "Antigravity";
+    case "deepseek-harness":
+      return "DeepSeek Harness";
     case "claude-cli":
       return "Claude";
     case "codex-cli":
@@ -119,7 +121,12 @@ function getAvailableModelsForMode(
       "claude-sonnet-5-5-medium",
       "claude-sonnet-5-5-low",
     ];
-  } else if (mode === "claude-cli" || mode === "codex-cli" || mode === "opencode-cli") {
+  } else if (
+    mode === "claude-cli" ||
+    mode === "codex-cli" ||
+    mode === "opencode-cli" ||
+    mode === "deepseek-harness"
+  ) {
     const matched = health.providers?.find((p) => p.id === mode);
     list = matched?.presetModels || [];
   } else if (mode === "ollama") {

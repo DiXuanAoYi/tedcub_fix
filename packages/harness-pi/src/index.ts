@@ -19,6 +19,7 @@ export * from "./resource-gate.js";
 export * from "./turn-progress-monitor.js";
 export { disposeIdleAgyAcpDaemons } from "./agy-acp-client.js";
 export * from "./gemini-cli.js";
+export * from "./deepseek-harness.js";
 export * from "./external-cli.js";
 export * from "./summary.js";
 export * from "./room-auth.js";

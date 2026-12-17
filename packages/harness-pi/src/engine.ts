@@ -183,9 +183,18 @@ import {
   resolveEffectiveFallback,
   type FallbackRouteStatus,
 } from "./provider-routing.js";
+import {
+  DEEPSEEK_HARNESS_DEFAULT_MODEL,
+  runDeepSeekHarnessTurn,
+} from "./deepseek-harness.js";
 
 export type EngineMode = ProviderPluginId;
 export type { ApiProtocol, ClientCompatibilityProfile, ReasoningLevel, ModelMetadataEntry };
+
+/** External CLI engines that speak the shared Agent Client Protocol stdio bridge. */
+function isAcpCliMode(mode: string | undefined | null): mode is "gemini-cli" | "deepseek-harness" {
+  return mode === "gemini-cli" || mode === "deepseek-harness";
+}
 
 /** Public name kept for existing imports; the shape + pure resolver live in provider-routing.ts. */
 export type FallbackPolicyStatus = FallbackRouteStatus;
@@ -729,6 +738,8 @@ export class ChatSopEngine {
     switch (mode) {
       case "gemini-cli":
         return "gemini-4-hydrogen-high";
+      case "deepseek-harness":
+        return DEEPSEEK_HARNESS_DEFAULT_MODEL;
       case "claude-cli":
         return "claude-sonnet-4-5";
       case "codex-cli":
@@ -1429,9 +1440,9 @@ export class ChatSopEngine {
         } else if (this.moduleConfigs.zengate?.enabled && this.zenGateState.running && this.zenGateState.apiKey) {
           this.activateModuleAsDefault("zengate", this.moduleConfigs.zengate.defaultModel);
         } else {
-          const cliFallback = (["gemini-cli", "claude-cli", "codex-cli", "opencode-cli"] as const).find(
-            (id) => this.moduleConfigs[id]?.enabled,
-          );
+          const cliFallback = (
+            ["gemini-cli", "claude-cli", "codex-cli", "opencode-cli", "deepseek-harness"] as const
+          ).find((id) => this.moduleConfigs[id]?.enabled);
           if (cliFallback) {
             this.activateModuleAsDefault(cliFallback, this.moduleConfigs[cliFallback]?.defaultModel);
           } else if (
@@ -1705,6 +1716,7 @@ export class ChatSopEngine {
       "claude-cli",
       "codex-cli",
       "opencode-cli",
+      "deepseek-harness",
       "openai-compatible",
       "ollama",
     ];
@@ -3092,6 +3104,33 @@ export class ChatSopEngine {
       this.clearCustomRuntimeProjection();
       this.moduleConfigs["gemini-cli"] = {
         ...this.moduleConfigs["gemini-cli"],
+        enabled: true,
+        defaultModel: nextModel,
+      };
+      await this.maybeStopIdleManagedOllama();
+      return { applied: true };
+    }
+
+    if (patch.mode === "deepseek-harness") {
+      const probe = await probeExternalCliHealth("deepseek-harness");
+      if (!probe.ok) {
+        return {
+          applied: false,
+          warning:
+            probe.warningZh ||
+            probe.warningEn ||
+            "DeepSeek Harness CLI (dsh) is not installed.",
+        };
+      }
+      const nextModel =
+        patch.model?.trim() ||
+        this.moduleConfigs["deepseek-harness"]?.defaultModel ||
+        DEEPSEEK_HARNESS_DEFAULT_MODEL;
+      this.llmConfig.mode = "deepseek-harness";
+      this.llmConfig.model = nextModel;
+      this.clearCustomRuntimeProjection();
+      this.moduleConfigs["deepseek-harness"] = {
+        ...this.moduleConfigs["deepseek-harness"],
         enabled: true,
         defaultModel: nextModel,
       };
@@ -5231,20 +5270,28 @@ export class ChatSopEngine {
         const effectiveMidTurnLimit =
           midTurnRolloverOverride !== undefined ? midTurnRolloverOverride : midTurnRolloverTokens;
         try {
-          return cliProviderMode === "gemini-cli"
-            ? await runAgyCliTurn({
-                model: turnLlmConfig.model || "gemini-4-hydrogen-high",
-                prompt: promptStr,
-                roomId,
-                existingSessionId: sessionIdOverride,
-                cwd: resolvedTurnCwd,
-                mcpServers: acpMcpServers,
-                locale: turnLocale,
-                signal: turnSignal,
-                midTurnRolloverTokens: effectiveMidTurnLimit,
-                ...cliCallbacks,
-              })
-            : await launchGenericExternalCliInRoom(
+          if (isAcpCliMode(cliProviderMode)) {
+            const acpOptions: AgyCliRunOptions = {
+              model:
+                turnLlmConfig.model ||
+                (cliProviderMode === "gemini-cli"
+                  ? "gemini-4-hydrogen-high"
+                  : DEEPSEEK_HARNESS_DEFAULT_MODEL),
+              prompt: promptStr,
+              roomId,
+              existingSessionId: sessionIdOverride,
+              cwd: resolvedTurnCwd,
+              mcpServers: acpMcpServers,
+              locale: turnLocale,
+              signal: turnSignal,
+              midTurnRolloverTokens: effectiveMidTurnLimit,
+              ...cliCallbacks,
+            };
+            return cliProviderMode === "gemini-cli"
+              ? await runAgyCliTurn(acpOptions)
+              : await runDeepSeekHarnessTurn(acpOptions);
+          }
+          return await launchGenericExternalCliInRoom(
                 this.kernel,
                 this.authManager.getPolicy(),
                 roomId,
@@ -7011,7 +7058,7 @@ export class ChatSopEngine {
         // Case 1: Model already streamed partial content -> persist cleanly with `aborted: true`
         const abortedMutations = collectTurnFileMutations(
           isExternalCliMode(turnModelInfo.provider)
-            ? turnModelInfo.provider === "gemini-cli"
+            ? isAcpCliMode(turnModelInfo.provider)
               ? "agy-acp"
               : "external-cli"
             : undefined,
@@ -7408,7 +7455,7 @@ export class ChatSopEngine {
     const usePerStepWatermark = providerUsageSemantics === "per-step";
     const turnMutationsFinal = collectTurnFileMutations(
       isExternalCliMode(turnModelInfo.provider)
-        ? turnModelInfo.provider === "gemini-cli"
+        ? isAcpCliMode(turnModelInfo.provider)
           ? "agy-acp"
           : "external-cli"
         : undefined,
@@ -7999,7 +8046,11 @@ export class ChatSopEngine {
             const reviewOpts: AgyCliRunOptions = {
               model:
                 reviewLlmConfig.model ||
-                (reviewCliMode === "gemini-cli" ? "gemini-4-hydrogen-high" : ""),
+                (reviewCliMode === "gemini-cli"
+                  ? "gemini-4-hydrogen-high"
+                  : reviewCliMode === "deepseek-harness"
+                    ? DEEPSEEK_HARNESS_DEFAULT_MODEL
+                    : ""),
               prompt: cliPrompt,
               roomId: groupId,
               daemonScopeKey: `${groupId}::${persona.id}`,
@@ -8051,6 +8102,8 @@ export class ChatSopEngine {
             let cliRes =
               reviewCliMode === "gemini-cli"
                 ? await runAgyCliTurn(reviewOpts)
+                : reviewCliMode === "deepseek-harness"
+                  ? await runDeepSeekHarnessTurn(reviewOpts)
                 : await launchGenericExternalCliInRoom(
                     this.kernel,
                     this.authManager.getPolicy(),
@@ -8078,6 +8131,8 @@ export class ChatSopEngine {
               const nextRes =
                 reviewCliMode === "gemini-cli"
                   ? await runAgyCliTurn(continueOpts)
+                  : reviewCliMode === "deepseek-harness"
+                    ? await runDeepSeekHarnessTurn(continueOpts)
                   : await launchGenericExternalCliInRoom(
                       this.kernel,
                       this.authManager.getPolicy(),

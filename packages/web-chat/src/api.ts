@@ -292,7 +292,15 @@ export interface LlmModelDiscoveryResponse {
 }
 
 export interface DetectedCliRuntime {
-  id: "gemini-cli" | "claude-cli" | "codex-cli" | "opencode-cli" | "ninerouter" | "zengate" | "ollama";
+  id:
+    | "gemini-cli"
+    | "deepseek-harness"
+    | "claude-cli"
+    | "codex-cli"
+    | "opencode-cli"
+    | "ninerouter"
+    | "zengate"
+    | "ollama";
   binary: string;
   installed: boolean;
   resolvedPath: string | null;
@@ -300,6 +308,7 @@ export interface DetectedCliRuntime {
 
 export type LlmProviderMode =
   | "gemini-cli"
+  | "deepseek-harness"
   | "claude-cli"
   | "codex-cli"
   | "opencode-cli"

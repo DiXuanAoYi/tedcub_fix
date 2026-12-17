@@ -45,6 +45,7 @@ export type RawPersistedLlmConfig = Record<string, unknown>;
 
 const PROVIDER_PLUGIN_IDS: readonly ProviderPluginId[] = [
   "gemini-cli",
+  "deepseek-harness",
   "claude-cli",
   "codex-cli",
   "opencode-cli",

@@ -6,6 +6,8 @@ import { SopKernel } from "@chat-sop/sop-kernel";
 import {
   ChatSopEngine,
   detectInstalledExternalClis,
+  disposeAgyAcpDaemons,
+  runDeepSeekHarnessTurn,
   runExternalCliTurn,
 } from "./index.js";
 
@@ -90,13 +92,23 @@ const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
 out({ type: "tool_use", sessionID: sid, part: { type: "tool", callID: "oc_1", tool: "grep", state: { status: "completed" } } });
 out({ type: "text", sessionID: sid, part: { type: "text", text: sessIdx >= 0 ? "OpenCode resumed ok" : "OpenCode fresh ok" } });
 out({ type: "step_finish", sessionID: sid, part: { tokens: { input: 95, output: 30, cache: { read: 40 } } } });
-`,
+    `,
+  );
+
+  // 4. Mock DeepSeek Harness ACP server (`dsh --profile acp`).
+  // Exercises the real shared ACP transport: initialize, session/new, config tuple,
+  // committed thought/message chunks, usage_update, permission prompt, and active-session resume.
+  const mockDeepSeek = writeMockScript(
+    tmpDir,
+    "mock-dsh.mjs",
+    fs.readFileSync(new URL("./fixtures/mock-dsh-acp.mjs", import.meta.url), "utf8"),
   );
 
   const prevEnv = {
     CLAUDE_CLI_BIN: process.env.CLAUDE_CLI_BIN,
     CODEX_CLI_BIN: process.env.CODEX_CLI_BIN,
     OPENCODE_CLI_BIN: process.env.OPENCODE_CLI_BIN,
+    DSH_CLI_BIN: process.env.DSH_CLI_BIN,
   };
 
   try {
@@ -155,6 +167,52 @@ out({ type: "step_finish", sessionID: sid, part: { tokens: { input: 95, output: 
     assert.equal(o2.resumed, true);
     assert.equal(o2.text, "OpenCode resumed ok");
 
+    // DeepSeek Harness ACP: fresh prompt -> active-session reuse -> permission-gated tool call.
+    process.env.DSH_CLI_BIN = mockDeepSeek;
+    const dsh1 = await runDeepSeekHarnessTurn({
+      model: "deepseek-account/deepseek-flash",
+      prompt: "hello dsh",
+      effort: "low",
+      cwd: tmpDir,
+    });
+    assert.equal(dsh1.ok, true, `dsh fresh failed: ${dsh1.error}`);
+    assert.equal(dsh1.text, "DSH hello");
+    assert.equal(dsh1.sessionId, "dsh_mock_sess_001");
+    assert.equal(dsh1.inputTokens, 1800);
+    assert.equal(dsh1.resumed, false);
+    const dsh2 = await runDeepSeekHarnessTurn({
+      model: "deepseek-account/deepseek-flash",
+      prompt: "second dsh",
+      effort: "low",
+      cwd: tmpDir,
+      existingSessionId: dsh1.sessionId,
+    });
+    assert.equal(dsh2.ok, true, `dsh resume failed: ${dsh2.error}`);
+    assert.equal(dsh2.resumed, true);
+    assert.equal(dsh2.text, "DSH resumed ok");
+    const dshPermissions: Array<{ toolName: string; targetPaths: string[] }> = [];
+    const dsh3 = await runDeepSeekHarnessTurn({
+      model: "deepseek-account/deepseek-flash",
+      prompt: "TOOL_STEP",
+      effort: "low",
+      cwd: tmpDir,
+      existingSessionId: dsh1.sessionId,
+      onPermissionRequest: async (req) => {
+        dshPermissions.push({ toolName: req.toolName, targetPaths: req.targetPaths || [] });
+        return { allowed: true, decision: "allow_once", reason: "test allow", capability: "edit" };
+      },
+    });
+    assert.equal(dsh3.ok, true, `dsh tool turn failed: ${dsh3.error}`);
+    assert.equal(dsh3.text, "DSH tool ok");
+    assert.equal(dshPermissions.length, 1);
+    assert.equal(dshPermissions[0].toolName, "write_file");
+    assert.ok(dshPermissions[0].targetPaths.includes(path.resolve(tmpDir, "mock-dsh.txt")));
+    assert.equal(fs.readFileSync(path.join(tmpDir, "mock-dsh.txt"), "utf8"), "hello");
+    assert.ok(dsh3.steps.some((s) => s.kind === "tool" && s.title === "写入文件" && s.state === "done"));
+    disposeAgyAcpDaemons(true);
+    if (prevEnv.DSH_CLI_BIN === undefined) delete process.env.DSH_CLI_BIN;
+    else process.env.DSH_CLI_BIN = prevEnv.DSH_CLI_BIN;
+
     // B. End-to-end ChatSopEngine integration with segment session persistence
     const dataDir = path.join(tmpDir, "data");
     kernel = new SopKernel({
@@ -182,11 +240,11 @@ out({ type: "step_finish", sessionID: sid, part: { tokens: { input: 95, output: 
 
     // C. Live CLI detector check
     const detected = detectInstalledExternalClis();
-    assert.equal(detected.length, 7);
+    assert.equal(detected.length, 8);
     assert.ok(detected.every((d) => typeof d.installed === "boolean"));
 
     console.log(
-      "PASS: External CLI suite (claude-cli + codex-cli + opencode-cli streaming, tool steps, resume, cross-CLI isolation & engine E2E)",
+      "PASS: External CLI suite (claude-cli + codex-cli + opencode-cli + deepseek-harness ACP streaming, tool steps, permission bridge, resume, cross-CLI isolation & engine E2E)",
     );
   } finally {
     if (prevEnv.CLAUDE_CLI_BIN === undefined) delete process.env.CLAUDE_CLI_BIN;
@@ -195,6 +253,9 @@ out({ type: "step_finish", sessionID: sid, part: { tokens: { input: 95, output: 
     else process.env.CODEX_CLI_BIN = prevEnv.CODEX_CLI_BIN;
     if (prevEnv.OPENCODE_CLI_BIN === undefined) delete process.env.OPENCODE_CLI_BIN;
     else process.env.OPENCODE_CLI_BIN = prevEnv.OPENCODE_CLI_BIN;
+    if (prevEnv.DSH_CLI_BIN === undefined) delete process.env.DSH_CLI_BIN;
+    else process.env.DSH_CLI_BIN = prevEnv.DSH_CLI_BIN;
+    disposeAgyAcpDaemons(true);
     // Windows cannot delete the SQLite file (or a `.cmd` shim still being released by
     // cmd.exe) while handles remain open, so dispose the kernel first and retry briefly.
     kernel?.dispose();

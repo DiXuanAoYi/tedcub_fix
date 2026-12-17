@@ -222,6 +222,7 @@ const asrConfigStore = new AsrConfigStore(path.join(defaultDataDir, "tedcub-asr-
 function normalizeEngineMode(raw: unknown): EngineMode {
   if (
     raw === "gemini-cli" ||
+    raw === "deepseek-harness" ||
     raw === "claude-cli" ||
     raw === "codex-cli" ||
     raw === "opencode-cli" ||
