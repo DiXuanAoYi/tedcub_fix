@@ -1,0 +1,214 @@
+name: Build & Attach Linux x64 Portable Tarball
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and attach Tedcub-Linux-x64.tar.gz (e.g. v0.1.38)"
+        required: true
+        type: string
+      source_ref:
+        description: "Optional git ref to build (defaults to the tag). Use main only to backfill an existing tag with CI-only build fixes."
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Resolve target ref
+        id: target
+        env:
+          INPUT_TAG: ${{ inputs.tag || '' }}
+          INPUT_SOURCE_REF: ${{ inputs.source_ref || '' }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG}"
+          if [[ -z "$tag" && "${GITHUB_REF}" == refs/tags/* ]]; then
+            tag="${GITHUB_REF_NAME}"
+          fi
+          if [[ -z "$tag" ]]; then
+            echo "A release tag is required (push a v* tag or pass the tag input)." >&2
+            exit 1
+          fi
+          echo "tag=$tag" | tee -a "$GITHUB_OUTPUT"
+          source_ref="${INPUT_SOURCE_REF:-$tag}"
+          echo "ref=$source_ref" | tee -a "$GITHUB_OUTPUT"
+          echo "Linux x64 portable target: tag=$tag ref=$source_ref"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.target.outputs.ref }}
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build Linux x64 portable tarball
+        run: bash shells/linux/build-tarball.sh
+
+      - name: Verify extracted archive contents and version parity
+        run: |
+          set -euo pipefail
+          ARCHIVE="dist/linux/Tedcub-Linux-x64.tar.gz"
+          EXTRACT="$RUNNER_TEMP/tedcub-linux-check"
+          rm -rf "$EXTRACT"
+          mkdir -p "$EXTRACT"
+          tar -xzf "$ARCHIVE" -C "$EXTRACT"
+          ROOT="$EXTRACT/Tedcub-Linux-x64"
+          APP="$ROOT/app"
+
+          test -x "$ROOT/Start-Tedcub.sh"
+          test -x "$ROOT/Install-Desktop-Shortcut.sh"
+          test -s "$ROOT/README.txt"
+          test -f "$ROOT/tedcub.png"
+          test -f "$APP/packages/server/dist/server.mjs"
+          test -f "$APP/packages/web-chat/dist/index.html"
+          test -f "$APP/node_modules/ws/package.json"
+          test -f "$APP/vendor/sop-md/sop_md/core/engine.py"
+          test -f "$APP/scripts/detach.mjs"
+
+          version="$(node -p "require('./package.json').version")"
+          build="$(node -p "require('./package.json').tedcubBuild")"
+          node -e '
+            const fs = require("node:fs");
+            const p = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            console.log("embedded", p.version, p.tedcubBuild, "ws=" + p.dependencies.ws, "deps=" + Object.keys(p.dependencies).join(","));
+            if (p.version !== process.argv[2] || p.tedcubBuild !== process.argv[3] || !p.dependencies.ws) process.exit(1);
+            if (Object.keys(p.dependencies).some((k) => k.startsWith("@chat-sop/") || k === "typescript" || k === "vite")) process.exit(1);
+          ' "$APP/package.json" "$version" "$build"
+          node -e '
+            const fs = require("node:fs");
+            const p = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            if (!p.dependencies?.ws) process.exit(1);
+            console.log("embedded ws version:", p.version);
+          ' "$APP/node_modules/ws/package.json"
+
+          bad="$(find "$APP/node_modules" -type f \( -name '*.exe' -o -name '*.dll' \) -print | head -n 5)"
+          if [[ -n "$bad" ]]; then
+            echo "Unexpected Windows binaries inside Linux runtime:" >&2
+            echo "$bad" >&2
+            exit 1
+          fi
+
+          echo "--- archive top-level ---"
+          tar -tzf "$ARCHIVE" | sed -n '1,20p'
+          echo "--- extracted size ---"
+          du -sh "$ROOT"
+
+      - name: Smoke test extracted portable launcher on an isolated port
+        run: |
+          set -euo pipefail
+          ARCHIVE="dist/linux/Tedcub-Linux-x64.tar.gz"
+          EXTRACT="$RUNNER_TEMP/tedcub-linux-smoke"
+          DATA_DIR="$(mktemp -d)"
+          HEALTH="$RUNNER_TEMP/tedcub-linux-health.json"
+          LOG="$RUNNER_TEMP/tedcub-linux-server.log"
+          rm -rf "$EXTRACT"
+          mkdir -p "$EXTRACT"
+          tar -xzf "$ARCHIVE" -C "$EXTRACT"
+          ROOT="$EXTRACT/Tedcub-Linux-x64"
+
+          TEDCUB_NO_OPEN=1 PORT=38572 TEDCUB_DATA_DIR="$DATA_DIR" "$ROOT/Start-Tedcub.sh" > "$LOG" 2>&1 &
+          SERVER_PID=$!
+          cleanup() {
+            pkill -P "$SERVER_PID" 2>/dev/null || true
+            kill "$SERVER_PID" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          ready=0
+          for i in $(seq 1 80); do
+            if curl -fsS "http://127.0.0.1:38572/api/health" -o "$HEALTH"; then ready=1; break; fi
+            if ! kill -0 "$SERVER_PID" 2>/dev/null; then break; fi
+            sleep 0.5
+          done
+          if [[ "$ready" != "1" ]]; then
+            cat "$LOG" >&2
+            exit 1
+          fi
+          node -e '
+            const fs = require("node:fs");
+            const h = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            console.log("health keys:", Object.keys(h).join(","));
+            if (!h || typeof h !== "object") process.exit(1);
+          ' "$HEALTH"
+          curl -fsS "http://127.0.0.1:38572/api/config/llm/standalone"
+          echo
+          curl -fsS "http://127.0.0.1:38572/api/settings/asr" | node -e '
+            let raw = "";
+            process.stdin.on("data", (c) => raw += c);
+            process.stdin.on("end", () => {
+              const j = JSON.parse(raw);
+              console.log("asr default provider:", j.activeProvider);
+              if (j.activeProvider !== "browser") process.exit(1);
+            });
+          '
+          echo "--- launcher log ---"
+          cat "$LOG"
+          cleanup
+          wait "$SERVER_PID" 2>/dev/null || true
+          trap - EXIT
+
+      - name: Record archive size and SHA-256
+        id: artifact
+        run: |
+          set -euo pipefail
+          ARCHIVE="dist/linux/Tedcub-Linux-x64.tar.gz"
+          size="$(stat -c%s "$ARCHIVE")"
+          sha="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
+          echo "size=$size" >> "$GITHUB_OUTPUT"
+          echo "sha256=$sha" >> "$GITHUB_OUTPUT"
+          echo "### Linux x64 portable tarball" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "- File: \`Tedcub-Linux-x64.tar.gz\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Size: $size bytes" >> "$GITHUB_STEP_SUMMARY"
+          echo "- SHA-256: \`$sha\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Browser-mode launcher: \`./Start-Tedcub.sh\`; requires Node.js 22.19+" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Tedcub-Linux-x64
+          path: dist/linux/Tedcub-Linux-x64.tar.gz
+          if-no-files-found: error
+
+      - name: Attach Tedcub-Linux-x64.tar.gz to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${{ steps.target.outputs.tag }}"
+          archive="dist/linux/Tedcub-Linux-x64.tar.gz"
+          attached=false
+          for i in 1 2 3 4 5 6; do
+            if gh release view "$tag" >/dev/null 2>&1; then
+              if gh release upload "$tag" "$archive" --clobber; then
+                attached=true
+                break
+              fi
+            fi
+            echo "Waiting for release $tag (attempt $i/6)..."
+            sleep 10
+          done
+          if [[ "$attached" != "true" ]]; then
+            echo "Release $tag not found or upload failed after retries" >&2
+            exit 1
+          fi

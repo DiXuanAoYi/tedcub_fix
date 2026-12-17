@@ -29,6 +29,7 @@
     "build:windows:app": "powershell -NoProfile -ExecutionPolicy Bypass -File shells/windows/build-app.ps1",
     "desktop:windows": "powershell -NoProfile -ExecutionPolicy Bypass -File shells/windows/build-app.ps1 -Launch",
     "package:windows:zip": "powershell -NoProfile -ExecutionPolicy Bypass -File shells/windows/build-zip.ps1",
+    "package:linux:tarball": "bash shells/linux/build-tarball.sh",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
