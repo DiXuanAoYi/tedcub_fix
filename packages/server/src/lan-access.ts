@@ -51,6 +51,26 @@ export const LAN_HTTP_HEADERS_TIMEOUT_MS = 30_000;
 const VITE_DEV_SERVER_PORT = 5178;
 /** Env var holding a comma-separated allowlist of reverse-proxy IPs trusted for XFF. */
 export const TRUSTED_PROXY_IPS_ENV = "TEDCUB_TRUSTED_PROXY_IPS";
+/**
+ * Optional env var selecting the single client-IP header a trusted proxy sets.
+ * Default: x-forwarded-for. Supported: x-forwarded-for, cf-connecting-ip,
+ * true-client-ip, x-real-ip. Other headers (e.g. CF-Connecting-IP from a generic
+ * nginx that does not overwrite it) are never read unless explicitly selected here.
+ */
+export const TRUSTED_PROXY_CLIENT_HEADER_ENV = "TEDCUB_TRUSTED_PROXY_CLIENT_HEADER";
+const TRUSTED_PROXY_CLIENT_HEADERS = [
+  "x-forwarded-for",
+  "cf-connecting-ip",
+  "true-client-ip",
+  "x-real-ip",
+] as const;
+
+function resolveTrustedProxyClientHeader(raw: string | null | undefined): string {
+  const normalized = (raw ?? "").trim().toLowerCase();
+  return (TRUSTED_PROXY_CLIENT_HEADERS as readonly string[]).includes(normalized)
+    ? normalized
+    : "x-forwarded-for";
+}
 
 const REVERSE_PROXY_HEADER_NAMES = [
   "x-forwarded-for",
@@ -419,6 +439,12 @@ export function extractClientKeyForRateLimit(params: {
   trustedProxies?: string | readonly string[] | null;
   /** Optional env bag, e.g. `process.env`, read for TEDCUB_TRUSTED_PROXY_IPS. */
   env?: Record<string, string | undefined> | null;
+  /**
+   * Exact single client-IP header to read from a trusted proxy. When omitted,
+   * `env[TRUSTED_PROXY_CLIENT_HEADER_ENV]` is used; when that is unset/unsupported the
+   * default is `x-forwarded-for`. Only this header is ever consulted.
+   */
+  clientHeader?: string | null;
 }): string {
   // Only the socket peer address is trustworthy by default. Client-supplied
   // X-Forwarded-For / CF-Connecting-IP / X-Real-IP headers can be rotated freely and
@@ -436,15 +462,19 @@ export function extractClientKeyForRateLimit(params: {
   const getHeader = params.getHeader;
   if (!getHeader) return remote;
 
-  // The immediate peer is an explicitly trusted reverse proxy. Single-value headers set
-  // by well-known proxies take precedence; their value must be a valid IP literal.
-  for (const name of ["cf-connecting-ip", "true-client-ip", "x-real-ip"]) {
-    const value = sanitizeForwardedIp(getHeader(name));
-    if (value && !trusted.includes(value)) return value;
-  }
-  const forwardedFor = getHeader("x-forwarded-for");
-  if (typeof forwardedFor === "string" && forwardedFor.trim()) {
-    const hops = forwardedFor
+  // The immediate peer is an explicitly trusted reverse proxy. By default only
+  // X-Forwarded-For is consumed; other forwarding headers (CF-Connecting-IP,
+  // True-Client-IP, X-Real-IP) are ignored because a generic proxy may pass attacker
+  // supplied values straight through. An operator who knows their proxy sets one of
+  // those headers must opt in explicitly via clientHeader / TEDCUB_TRUSTED_PROXY_CLIENT_HEADER.
+  const clientHeader = resolveTrustedProxyClientHeader(
+    params.clientHeader !== undefined
+      ? params.clientHeader
+      : params.env?.[TRUSTED_PROXY_CLIENT_HEADER_ENV],
+  );
+  const rawClientIdentity = getHeader(clientHeader);
+  if (typeof rawClientIdentity === "string" && rawClientIdentity.trim()) {
+    const hops = rawClientIdentity
       .split(",")
       .map((hop) => sanitizeForwardedIp(hop))
       .filter((hop): hop is string => hop !== null);

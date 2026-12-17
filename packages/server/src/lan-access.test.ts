@@ -14,6 +14,7 @@ import {
   LanAccessManager,
   LanLoginRateLimiter,
   parseTrustedProxyIps,
+  TRUSTED_PROXY_CLIENT_HEADER_ENV,
   TRUSTED_PROXY_IPS_ENV,
 } from "./lan-access.js";
 
@@ -313,11 +314,59 @@ test("extractClientKeyForRateLimit uses forwarded identity only from trusted pro
     "198.51.100.7",
   );
 
-  // Single-value proxy headers take precedence when valid.
+  // Regression: a trusted peer's CF-Connecting-IP (and True-Client-IP / X-Real-IP) is
+  // NOT trusted by default. A generic nginx that passes attacker-supplied CF headers
+  // through cannot steer the bucket; the proxy-appended X-Forwarded-For hop is used.
   assert.equal(
     extractClientKeyForRateLimit({
       remoteAddress: "127.0.0.1",
       trustedProxies: ["127.0.0.1"],
+      getHeader: headers({ "cf-connecting-ip": "198.51.100.20", "x-forwarded-for": "203.0.113.9" }),
+    }),
+    "203.0.113.9",
+  );
+  assert.equal(
+    extractClientKeyForRateLimit({
+      remoteAddress: "127.0.0.1",
+      env: { [TRUSTED_PROXY_IPS_ENV]: "127.0.0.1" },
+      getHeader: headers({ "x-forwarded-for": "203.0.113.9", "cf-connecting-ip": "1.2.3.4" }),
+    }),
+    "203.0.113.9",
+  );
+  // Without XFF, spoofed single-value headers are ignored entirely -> socket peer.
+  assert.equal(
+    extractClientKeyForRateLimit({
+      remoteAddress: "127.0.0.1",
+      trustedProxies: ["127.0.0.1"],
+      getHeader: headers({
+        "cf-connecting-ip": "1.2.3.4",
+        "true-client-ip": "1.2.3.5",
+        "x-real-ip": "1.2.3.6",
+      }),
+    }),
+    "127.0.0.1",
+  );
+  // Untrusted peers still ignore every forwarded header (XFF included).
+  assert.equal(
+    extractClientKeyForRateLimit({
+      remoteAddress: "10.0.0.5",
+      trustedProxies: ["127.0.0.1"],
+      getHeader: headers({
+        "x-forwarded-for": "203.0.113.9",
+        "cf-connecting-ip": "1.2.3.4",
+        "x-real-ip": "1.2.3.6",
+      }),
+    }),
+    "10.0.0.5",
+  );
+
+  // Opt-in: a cloudflare-style single client-IP header via explicit param or env. Only
+  // the selected header is read; other headers cannot override it.
+  assert.equal(
+    extractClientKeyForRateLimit({
+      remoteAddress: "127.0.0.1",
+      trustedProxies: ["127.0.0.1"],
+      clientHeader: "CF-Connecting-IP",
       getHeader: headers({ "cf-connecting-ip": "198.51.100.20", "x-forwarded-for": "203.0.113.9" }),
     }),
     "198.51.100.20",
@@ -326,9 +375,39 @@ test("extractClientKeyForRateLimit uses forwarded identity only from trusted pro
     extractClientKeyForRateLimit({
       remoteAddress: "127.0.0.1",
       trustedProxies: ["127.0.0.1"],
-      getHeader: headers({ "x-real-ip": "198.51.100.21" }),
+      env: { [TRUSTED_PROXY_CLIENT_HEADER_ENV]: "x-real-ip" },
+      getHeader: headers({ "x-real-ip": "198.51.100.21", "cf-connecting-ip": "1.2.3.4" }),
     }),
     "198.51.100.21",
+  );
+  // Selected header missing or invalid -> socket peer; no fallback to another header.
+  assert.equal(
+    extractClientKeyForRateLimit({
+      remoteAddress: "127.0.0.1",
+      trustedProxies: ["127.0.0.1"],
+      clientHeader: "cf-connecting-ip",
+      getHeader: headers({ "x-forwarded-for": "203.0.113.9", "x-real-ip": "198.51.100.21" }),
+    }),
+    "127.0.0.1",
+  );
+  assert.equal(
+    extractClientKeyForRateLimit({
+      remoteAddress: "127.0.0.1",
+      trustedProxies: ["127.0.0.1"],
+      clientHeader: "cf-connecting-ip",
+      getHeader: headers({ "cf-connecting-ip": "not-an-ip", "x-forwarded-for": "203.0.113.9" }),
+    }),
+    "127.0.0.1",
+  );
+  // Unsupported configured header falls back to the safe default (X-Forwarded-For).
+  assert.equal(
+    extractClientKeyForRateLimit({
+      remoteAddress: "127.0.0.1",
+      trustedProxies: ["127.0.0.1"],
+      clientHeader: "x-evil-header",
+      getHeader: headers({ "x-evil-header": "1.2.3.4", "x-forwarded-for": "203.0.113.9" }),
+    }),
+    "203.0.113.9",
   );
 
   // Sanitization: malformed values never become keys; IP:port and quoted forms normalize.

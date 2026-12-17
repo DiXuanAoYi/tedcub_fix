@@ -70,6 +70,7 @@ import {
   LanLoginRateLimiter,
   normalizeCustomRemoteUrl,
   parseTrustedProxyIps,
+  TRUSTED_PROXY_CLIENT_HEADER_ENV,
   TRUSTED_PROXY_IPS_ENV,
 } from "./lan-access.js";
 import { StaticCompressionCache } from "./static-compression.js";
@@ -367,6 +368,9 @@ const lanLoginLimiter = new LanLoginRateLimiter();
 // so client-supplied X-Forwarded-For / CF-Connecting-IP headers are ignored unless the
 // immediate peer is listed here.
 const trustedProxyIps = parseTrustedProxyIps(process.env[TRUSTED_PROXY_IPS_ENV]);
+// Optional explicit opt-in for a proxy that sets exactly one client-IP header
+// (e.g. cf-connecting-ip). Unset = trusted proxies only contribute X-Forwarded-For.
+const trustedProxyClientHeader = process.env[TRUSTED_PROXY_CLIENT_HEADER_ENV];
 const staticCompression = new StaticCompressionCache();
 
 const sleepGuard = new SleepGuard({
@@ -4629,6 +4633,7 @@ app.post("/api/lan/login", async (c) => {
     remoteAddress: getRemoteAddressFromContext(c),
     getHeader: (name) => c.req.header(name),
     trustedProxies: trustedProxyIps,
+    clientHeader: trustedProxyClientHeader,
   });
   if (!isLoopback) {
     const gate = lanLoginLimiter.check(clientKey);
