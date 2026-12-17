@@ -1,0 +1,234 @@
+name: Build & Attach macOS Universal DMG
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and attach Tedcub-macOS.dmg (e.g. v0.1.38)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Resolve target ref
+        id: target
+        env:
+          INPUT_TAG: ${{ inputs.tag || '' }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG}"
+          if [[ -z "$tag" && "${GITHUB_REF}" == refs/tags/* ]]; then
+            tag="${GITHUB_REF_NAME}"
+          fi
+          if [[ -z "$tag" ]]; then
+            echo "A release tag is required (push a v* tag or pass the tag input)." >&2
+            exit 1
+          fi
+          echo "tag=$tag" | tee -a "$GITHUB_OUTPUT"
+          echo "ref=$tag" | tee -a "$GITHUB_OUTPUT"
+          echo "macOS Universal DMG target: $tag"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.target.outputs.ref }}
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build web and server bundles
+        run: |
+          set -euo pipefail
+          npm run build:web
+          npm run build:server
+
+      # This fork has no Apple Developer ID certificate / notary credentials configured, so the
+      # CI artifact is ad-hoc signed instead of Developer ID signed + notarized. The app itself
+      # is still a Universal arm64 + x86_64 bundle targeting macOS 13.0+.
+      - name: Build Universal Tedcub.app (ad-hoc signed)
+        env:
+          TEDCUB_EMBED_SERVER: "1"
+          TEDCUB_STRIP_LOCAL_PATH: "1"
+          TEDCUB_ADHOC_SIGN: "1"
+          TEDCUB_SKIP_WEB_BUILD: "1"
+          TEDCUB_SKIP_SERVER_BUILD: "1"
+        run: bash shells/macos/build-app.sh
+
+      - name: Verify app bundle, embedded runtime and native self-check
+        run: |
+          set -euo pipefail
+          APP="dist/macos/Tedcub.app"
+          BIN="$APP/Contents/MacOS/Tedcub"
+          EMBED="$APP/Contents/Resources/prototype"
+
+          echo "--- Universal binary ---"
+          archs="$(lipo -archs "$BIN")"
+          echo "archs=$archs"
+          [[ "$archs" == *arm64* && "$archs" == *x86_64* ]]
+          for arch in arm64 x86_64; do
+            minos="$(vtool -arch "$arch" -show-build "$BIN" | awk '/minos/ {print $2; exit}')"
+            echo "$arch minos=$minos"
+            [[ -n "$minos" ]]
+          done
+
+          echo "--- Version parity ---"
+          version="$(node -p "require('./package.json').version")"
+          build="$(node -p "require('./package.json').tedcubBuild")"
+          plist_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
+          plist_build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Contents/Info.plist")"
+          echo "package=$version ($build) bundle=$plist_version ($plist_build)"
+          [[ "$version" == "$plist_version" && "$build" == "$plist_build" ]]
+          [[ -z "$(/usr/libexec/PlistBuddy -c 'Print :TedcubPrototypePath' "$APP/Contents/Info.plist" 2>/dev/null || true)" ]]
+
+          echo "--- Ad-hoc code signature ---"
+          codesign --verify --deep --strict "$APP"
+          codesign -dv --verbose=4 "$APP" 2>&1 | grep -E 'Identifier=|Signature=|TeamIdentifier='
+
+          echo "--- Embedded server / web / ws runtime ---"
+          test -f "$EMBED/packages/server/dist/server.mjs"
+          test -f "$EMBED/packages/web-chat/dist/index.html"
+          test -f "$EMBED/node_modules/ws/package.json"
+          node -e '
+            const fs = require("node:fs");
+            const p = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            console.log("embedded", p.version, p.tedcubBuild, "ws=" + p.dependencies.ws);
+            if (p.version !== process.argv[2] || p.tedcubBuild !== process.argv[3] || !p.dependencies.ws) process.exit(1);
+          ' "$EMBED/package.json" "$version" "$build"
+
+          echo "--- No single-arch Mach-O binaries in embedded node_modules ---"
+          bad="$(find "$EMBED/node_modules" -type f \( -name '*.node' -o -name '*.dylib' -o -name '*.so' -o -perm +111 \) -print0 | while IFS= read -r -d '' f; do
+            ft="$(file -b "$f")"
+            if echo "$ft" | grep -q 'Mach-O' && ! echo "$ft" | grep -q 'universal binary'; then
+              echo "$f ($ft)"
+            fi
+          done)"
+          if [[ -n "$bad" ]]; then
+            echo "$bad" >&2
+            exit 1
+          fi
+
+          echo "--- Native --self-check ---"
+          TEDCUB_NODE_BIN="$(command -v node)" "$BIN" --self-check | tee self-check.json
+          node -e '
+            const fs = require("node:fs");
+            const j = JSON.parse(fs.readFileSync("self-check.json", "utf8"));
+            console.log(j);
+            if (!j.ok || !j.isEmbeddedRoot || j.bundleVersion !== process.argv[1] || j.bundleBuild !== process.argv[2]) process.exit(1);
+          ' "$version" "$build"
+
+      - name: Smoke test embedded server on an isolated port
+        run: |
+          set -euo pipefail
+          EMBED="$PWD/dist/macos/Tedcub.app/Contents/Resources/prototype"
+          DATA_DIR="$(mktemp -d)"
+          HEALTH="$RUNNER_TEMP/tedcub-macos-health.json"
+          LOG="$RUNNER_TEMP/tedcub-macos-server.log"
+          PORT=38571 TEDCUB_DATA_DIR="$DATA_DIR" node "$EMBED/packages/server/dist/server.mjs" > "$LOG" 2>&1 &
+          SERVER_PID=$!
+          cleanup() {
+            pkill -P "$SERVER_PID" 2>/dev/null || true
+            kill "$SERVER_PID" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          ready=0
+          for i in $(seq 1 80); do
+            if curl -fsS "http://127.0.0.1:38571/api/health" -o "$HEALTH"; then ready=1; break; fi
+            sleep 0.5
+          done
+          if [[ "$ready" != "1" ]]; then
+            cat "$LOG" >&2
+            exit 1
+          fi
+          node -e '
+            const fs = require("node:fs");
+            const h = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            console.log("health keys:", Object.keys(h).join(","));
+          ' "$HEALTH"
+          curl -fsS "http://127.0.0.1:38571/api/config/llm/standalone"
+          echo
+          curl -fsS "http://127.0.0.1:38571/api/settings/asr" | node -e '
+            let raw = "";
+            process.stdin.on("data", (c) => raw += c);
+            process.stdin.on("end", () => {
+              const j = JSON.parse(raw);
+              console.log("asr default provider:", j.activeProvider);
+              if (j.activeProvider !== "browser") process.exit(1);
+            });
+          '
+          cleanup
+          wait "$SERVER_PID" 2>/dev/null || true
+          trap - EXIT
+
+      - name: Create DMG and compute checksum
+        id: dmg
+        run: |
+          set -euo pipefail
+          APP="dist/macos/Tedcub.app"
+          STAGE="$RUNNER_TEMP/tedcub-dmg-stage"
+          DMG="dist/macos/Tedcub-macOS.dmg"
+          rm -rf "$STAGE" "$DMG"
+          mkdir -p "$STAGE"
+          cp -R "$APP" "$STAGE/Tedcub.app"
+          ln -s /Applications "$STAGE/Applications"
+          hdiutil create -volname Tedcub -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+          codesign --force --sign - "$DMG"
+          hdiutil verify "$DMG"
+          sha="$(shasum -a 256 "$DMG" | awk '{print $1}')"
+          size="$(stat -f%z "$DMG")"
+          echo "sha256=$sha" >> "$GITHUB_OUTPUT"
+          echo "size=$size" >> "$GITHUB_OUTPUT"
+          echo "### macOS Universal DMG (ad-hoc signed, NOT Apple notarized)" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "- File: \`Tedcub-macOS.dmg\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Size: $size bytes" >> "$GITHUB_STEP_SUMMARY"
+          echo "- SHA-256: \`$sha\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Architectures: Universal arm64 + x86_64, minimum macOS 13.0" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Tedcub-macOS-Universal
+          path: dist/macos/Tedcub-macOS.dmg
+          if-no-files-found: error
+
+      - name: Attach Tedcub-macOS.dmg to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${{ steps.target.outputs.tag }}"
+          dmg="dist/macos/Tedcub-macOS.dmg"
+          attached=false
+          for i in 1 2 3 4 5 6; do
+            if gh release view "$tag" >/dev/null 2>&1; then
+              if gh release upload "$tag" "$dmg" --clobber; then
+                attached=true
+                break
+              fi
+            fi
+            echo "Waiting for release $tag (attempt $i/6)..."
+            sleep 10
+          done
+          if [[ "$attached" != "true" ]]; then
+            echo "Release $tag not found or upload failed after retries" >&2
+            exit 1
+          fi
