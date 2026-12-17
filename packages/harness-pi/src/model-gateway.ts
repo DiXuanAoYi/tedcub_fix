@@ -14,7 +14,7 @@ import {
  * package.json; intentionally a plain constant so the gateway has no file-system
  * dependency and can be bundled safely.
  */
-export const TEDCUB_GATEWAY_VERSION = "0.1.37";
+export const TEDCUB_GATEWAY_VERSION = "0.1.38";
 
 export const DEFAULT_CONTEXT_WINDOW = 128_000;
 export const DEFAULT_MAX_TOKENS = 8_192;
@@ -222,9 +222,14 @@ export function normalizeBaseUrlForProtocol(
     throw new Error("Base URL 仅支持 http:// 或 https:// 协议");
   }
   let pathname = url.pathname.replace(/\/+$/, "");
-  if (protocol === "openai-completions" || protocol === "openai-responses") {
+  if (protocol === "openai-completions") {
+    pathname = pathname.replace(/\/chat\/completions$/i, "");
+    if (!pathname) pathname = "/v1";
+  } else if (protocol === "openai-responses") {
+    pathname = pathname.replace(/\/responses$/i, "");
     if (!pathname) pathname = "/v1";
   } else if (protocol === "anthropic-messages") {
+    pathname = pathname.replace(/\/v1\/messages$/i, "").replace(/\/messages$/i, "");
     if (pathname === "/v1" || pathname.endsWith("/v1")) {
       pathname = pathname.slice(0, -3);
     }
@@ -289,25 +294,46 @@ export function normalizeModelMetadata(
     if (contextWindow !== undefined) entry.contextWindow = contextWindow;
     if (maxTokens !== undefined) entry.maxTokens = maxTokens;
     if (typeof meta.reasoning === "boolean") entry.reasoning = meta.reasoning;
+    if (Array.isArray(meta.input)) {
+      const validInput = meta.input.filter(
+        (item): item is "text" | "image" => item === "text" || item === "image",
+      );
+      if (validInput.length > 0) entry.input = Array.from(new Set(validInput));
+    }
     if (Object.keys(entry).length > 0) entries.push([id, entry]);
   }
   return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 
 /** True when a runtime config resolves to a live, callable model API endpoint. */
+function isLoopbackBaseUrl(raw?: string): boolean {
+  if (!raw) return false;
+  try {
+    const host = new URL(raw.trim()).hostname.toLowerCase();
+    return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
 export function isLiveModelApiConfig(config: {
   mode: string;
   baseUrl?: string;
   apiKey?: string;
 }): boolean {
-  return (
-    (config.mode === "ninerouter" ||
-      config.mode === "zengate" ||
-      config.mode === "ollama" ||
-      config.mode === "openai-compatible") &&
-    Boolean(config.baseUrl) &&
-    Boolean(config.apiKey)
-  );
+  if (
+    config.mode !== "ninerouter" &&
+    config.mode !== "zengate" &&
+    config.mode !== "ollama" &&
+    config.mode !== "openai-compatible"
+  ) {
+    return false;
+  }
+  if (!config.baseUrl) return false;
+  if (config.mode === "ollama" || isLoopbackBaseUrl(config.baseUrl)) {
+    return true;
+  }
+  return Boolean(config.apiKey);
 }
 
 /**
@@ -329,6 +355,11 @@ export function buildPiModel(config: ModelGatewayConfig): Model<any> {
         : "gpt-4o-mini";
   const modelId = (config.model || "").trim() || defaultModel;
   const metadata = config.modelMetadata?.[modelId];
+  if (config.apiVersion !== undefined && config.apiVersion !== "") {
+    if (!isValidApiVersion(String(config.apiVersion).trim())) {
+      throw new Error("API Version 格式不合法（仅允许 1-32 位字母、数字、点、下划线、连字符）");
+    }
+  }
   const rawBaseUrl = String(config.baseUrl ?? "").trim();
   // Only an ABSENT base URL may use the vendor default. A non-empty invalid URL must fail
   // closed (throw) — falling back to api.openai.com/anthropic.com would send the stored key
@@ -350,7 +381,7 @@ export function buildPiModel(config: ModelGatewayConfig): Model<any> {
     provider: binding.provider,
     baseUrl,
     reasoning: metadata?.reasoning === true,
-    input: ["text"],
+    input: metadata?.input && metadata.input.length > 0 ? metadata.input : ["text", "image"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: positiveInt(metadata?.contextWindow) ?? DEFAULT_CONTEXT_WINDOW,
     maxTokens: positiveInt(metadata?.maxTokens) ?? DEFAULT_MAX_TOKENS,

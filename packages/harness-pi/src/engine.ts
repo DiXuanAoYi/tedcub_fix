@@ -578,7 +578,16 @@ export class ChatSopEngine {
   private activeControllers = new Map<string, AbortController>();
   private abortOptionsByRoom = new Map<string, { reason?: string; keepUserMessage?: boolean }>();
   private delegatedDirectRoomByGroupRoom = new Map<string, string>();
-  private steerCheckpointsByRoom = new Map<string, { timestamp: number; summary: string }>();
+  private steerCheckpointsByRoom = new Map<
+    string,
+    {
+      timestamp: number;
+      originalGoal: string;
+      summary: string;
+      planSnapshot?: TaskPlanStep[];
+      partialOutputTail?: string;
+    }
+  >();
   private summaryService = new ConversationSummaryService();
   private localMcpEndpoint: { url: string; authToken?: string } | null = null;
   /** Process-local, unguessable MCP bearer tokens → frozen room/persona binding. Never persisted. */
@@ -4036,6 +4045,7 @@ export class ChatSopEngine {
       disabledContextPlugins?: string[];
       skipPersistUserMessage?: boolean;
       steerContinuation?: boolean;
+      steerMode?: "steer_and_continue" | "pause_and_answer";
       llmOverride?: { mode?: EngineMode; model?: string };
       initialAuthPreset?: PermissionProfilePreset;
       preserveRestoreOnAbort?: boolean;
@@ -4210,6 +4220,11 @@ export class ChatSopEngine {
           });
           persistedEarlyUser = preRes.userMessage;
           currentRoom = preRes.context.room;
+          this.steerCheckpointsByRoom.set(roomId, {
+            timestamp: Date.now(),
+            originalGoal: userText.slice(0, 600),
+            summary: "",
+          });
         } catch {
           // ignore if room became unavailable
         }
@@ -4394,23 +4409,65 @@ export class ChatSopEngine {
     if (recentSteerCheckpoint) {
       this.steerCheckpointsByRoom.delete(roomId);
     }
+    const activeSteerCheckpoint =
+      recentSteerCheckpoint && Date.now() - recentSteerCheckpoint.timestamp < 180_000
+        ? recentSteerCheckpoint
+        : undefined;
     if (options?.steerContinuation) {
-      const checkpointDetail =
-        recentSteerCheckpoint && Date.now() - recentSteerCheckpoint.timestamp < 120_000
-          ? recentSteerCheckpoint.summary
-          : "";
+      const checkpointDetail = activeSteerCheckpoint?.summary ?? "";
+      const unfinishedPlanLines = (activeSteerCheckpoint?.planSnapshot ?? [])
+        .filter((s) => s.status !== "done")
+        .map((s, idx) => `  ${idx + 1}. [${s.status}] ${s.title}`);
+      const isPauseOnly = options?.steerMode === "pause_and_answer";
       steerCueBlock = isZhTurn
         ? [
-            "=== 运行中追加指令 · 断点续传协调提示 ===",
-            "用户在上一步执行中途直接追加了本条新消息（前序用户消息与已落盘的部分内容/文件变更均已完整保留）。请将前序未完成目标与本条新增需求自然合并为一个整体，从当前断点无缝继续推进；已完成的操作不要重复做。",
-            ...(checkpointDetail ? [`上一段中断前已完成的操作：${checkpointDetail}`] : []),
-            "=== 提示结束 ===",
+            isPauseOnly
+              ? "=== 运行中插话 · 暂停并回应 ==="
+              : "=== 运行中插话（Steer）· 方案调整与自动续跑协议 ===",
+            ...(isPauseOnly
+              ? [
+                  "用户在执行中途插话并要求先暂停回应。请先直接回答用户的问题，暂不继续执行后续修改类工具，等待用户下一步指示。",
+                ]
+              : [
+                  "用户在上一步执行中途进行了插话（前序目标与已完成的文件变更均完整保留）。请严格遵守以下三步协议：",
+                  "1. 先用 1~2 句话简短回应用户的插话或确认新的限制/情况；",
+                  "2. 立即结合最新情况调整剩余执行方案（作废或改写不再适用的步骤，已完成操作切勿重复）；",
+                  "3. **严禁在回答完插话后停下来等用户催促**——除非用户明确要求「停止 / 暂停 / 先别做」，否则必须在本轮内直接调用工具继续推进剩余目标直至全部完成。",
+                ]),
+            ...(activeSteerCheckpoint?.originalGoal
+              ? [`原始总目标：${activeSteerCheckpoint.originalGoal}`]
+              : []),
+            ...(checkpointDetail ? [`中断前已完成的操作：${checkpointDetail}`] : []),
+            ...(unfinishedPlanLines.length > 0
+              ? ["中断前尚未完成的计划步骤：", ...unfinishedPlanLines]
+              : []),
+            ...(activeSteerCheckpoint?.partialOutputTail
+              ? [`中断前已输出片段（末尾）：${activeSteerCheckpoint.partialOutputTail}`]
+              : []),
+            "=== 协议结束 ===",
           ].join("\n")
         : [
-            "=== Mid-Flight Append · Checkpoint Continuation Cue ===",
-            "The user appended this follow-up while the previous turn was in flight (earlier user prompt and any saved partial output/file edits are preserved). Merge the prior unfinished goal with this new requirement seamlessly and continue from the checkpoint without redoing completed actions.",
+            isPauseOnly
+              ? "=== Mid-Flight Steer · Pause & Answer ==="
+              : "=== Mid-Flight Steer · Replan & Auto-Continue Protocol ===",
+            ...(isPauseOnly
+              ? [
+                  "The user interjected and requested to pause. Answer their question directly and wait for further instructions before running additional mutating tools.",
+                ]
+              : [
+                  "The user interjected while the previous turn was in flight (earlier goal and completed edits are preserved). Follow this 3-step protocol strictly:",
+                  "1. Briefly answer/acknowledge the user's interjection;",
+                  "2. Immediately adjust the remaining plan to fit the new context without redoing completed work;",
+                  "3. **Do NOT stop after answering** — unless the user explicitly asked to stop/pause, immediately invoke tools in this same turn to keep driving the task to completion.",
+                ]),
+            ...(activeSteerCheckpoint?.originalGoal
+              ? [`Original goal: ${activeSteerCheckpoint.originalGoal}`]
+              : []),
             ...(checkpointDetail ? [`Completed actions before checkpoint: ${checkpointDetail}`] : []),
-            "=== End Cue ===",
+            ...(unfinishedPlanLines.length > 0
+              ? ["Unfinished plan steps before checkpoint:", ...unfinishedPlanLines]
+              : []),
+            "=== End Protocol ===",
           ].join("\n");
       emitStep({
         id: "steer_checkpoint_merge",
@@ -6271,6 +6328,39 @@ export class ChatSopEngine {
         }, piMaxTimeoutMs);
         try {
           await agent.prompt(piTurnPrompt);
+          // Steer Continuity Guard: if the model answered the mid-flight interjection with plain text
+          // and stopped without executing tools even though an unfinished goal/plan remains, nudge once.
+          const STOP_INTENT_RE =
+            /^(?:停|停止|暂停|先别做|先停一下|别做了|只回答|先回答|不用继续|stop|pause|hold on|just answer)/i;
+          const hadUnfinishedPlan =
+            (activeSteerCheckpoint?.planSnapshot?.some((s) => s.status !== "done") ?? false) ||
+            latestPlan.some((s) => s.status !== "done");
+          const hadOriginalGoal = Boolean(activeSteerCheckpoint?.originalGoal);
+          if (
+            options?.steerContinuation &&
+            options?.steerMode !== "pause_and_answer" &&
+            !turnSignal.aborted &&
+            !piTimedOut &&
+            toolAudit.length === 0 &&
+            (hadUnfinishedPlan || hadOriginalGoal) &&
+            !STOP_INTENT_RE.test(userText.trim())
+          ) {
+            emitStep({
+              id: "steer_auto_continue",
+              kind: "sop",
+              title: isZhTurn ? "插话已回应 · 自动调整方案并继续推进" : "Interjection answered · continuing adjusted plan",
+              detail: isZhTurn
+                ? "检测到原任务尚未收尾，已触发自动续跑守卫"
+                : "Detected remaining unfinished task; nudging agent to continue execution",
+              state: "done",
+            });
+            touchPiActivity();
+            await agent.prompt(
+              isZhTurn
+                ? "你已简短回应了用户的插话。现在请不要停下，请立即根据最新情况调整原方案，并直接调用所需工具继续推进剩余未完成任务，直到全部目标达成。"
+                : "You have answered the user's interjection. Do not stop here — immediately adjust the plan based on the new information and invoke tools to execute all remaining unfinished steps until the goal is complete.",
+            );
+          }
         } catch (err) {
           if (piTimedOut) {
             const secs = Math.round(
@@ -6887,21 +6977,29 @@ export class ChatSopEngine {
           .slice(-6)
           .map((t) => `${t.name}(${t.summary.slice(0, 48)})`)
           .join("; ");
-        const priorCheckpointSummary =
-          !assistantText.length &&
+        const priorCheckpoint =
           recentSteerCheckpoint &&
-          Date.now() - recentSteerCheckpoint.timestamp < 120_000
-            ? recentSteerCheckpoint.summary
-            : "";
-        const mergedCheckpointSummary = [priorCheckpointSummary, currentCompletedSummary]
+          Date.now() - recentSteerCheckpoint.timestamp < 180_000
+            ? recentSteerCheckpoint
+            : undefined;
+        const mergedCheckpointSummary = [
+          priorCheckpoint?.summary || "",
+          currentCompletedSummary,
+        ]
           .filter(Boolean)
           .join("; ");
-        if (mergedCheckpointSummary) {
-          this.steerCheckpointsByRoom.set(roomId, {
-            timestamp: Date.now(),
-            summary: mergedCheckpointSummary.slice(-420),
-          });
-        }
+        this.steerCheckpointsByRoom.set(roomId, {
+          timestamp: Date.now(),
+          originalGoal: priorCheckpoint?.originalGoal || userText.slice(0, 600),
+          summary: mergedCheckpointSummary.slice(-420),
+          planSnapshot:
+            latestPlan.length > 0
+              ? latestPlan.map((s) => ({ ...s }))
+              : priorCheckpoint?.planSnapshot,
+          partialOutputTail: assistantText
+            ? assistantText.slice(-300)
+            : priorCheckpoint?.partialOutputTail,
+        });
       } else {
         this.steerCheckpointsByRoom.delete(roomId);
       }
@@ -7529,6 +7627,7 @@ export class ChatSopEngine {
       disabledContextPlugins?: string[];
       skipPersistUserMessage?: boolean;
       steerContinuation?: boolean;
+      steerMode?: "steer_and_continue" | "pause_and_answer";
       llmOverride?: { mode?: EngineMode; model?: string };
       initialAuthPreset?: PermissionProfilePreset;
       origin?: "user";
@@ -7688,6 +7787,7 @@ export class ChatSopEngine {
           disabledContextPlugins: options?.disabledContextPlugins,
           skipPersistUserMessage: options?.skipPersistUserMessage,
           steerContinuation: options?.steerContinuation,
+          steerMode: options?.steerMode,
           llmOverride: effectiveLlmOverride,
           initialAuthPreset: options?.initialAuthPreset,
           preserveRestoreOnAbort: true,

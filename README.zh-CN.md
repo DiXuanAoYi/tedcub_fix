@@ -51,8 +51,9 @@
 | **SOP.md 原生内核 & 沉浸阅读体验** | 原生内嵌 **[SOP.md](https://github.com/hooosberg/SOP.md)**（`sop-md`），搭配全宽对称正文、Markdown 内嵌图片与窄栏高清视频预览、内置零隐私 `app-screenshot-studio` 截屏技能及本机 SQLite 存档与回收站恢复。 |
 
 <details>
-<summary><strong>近期重要版本演进（v0.1.1 – v0.1.37）</strong></summary>
+<summary><strong>近期重要版本演进（v0.1.1 – v0.1.38）</strong></summary>
 
+- **v0.1.38 — 多实例独立模型 API、自定义回复智能识别选项、插话续跑守卫与腾讯 / 讯飞 / 豆包实时语音输入**：独立模型 API 管理升级为持久化 Master-Detail 双栏面板，内置一键预设、模型发现 / 过滤 / 手动添加 / 星标置顶、默认模型单选、密钥脱敏保留与主力通道切换，覆盖四种接口协议；模型网关默认传递图片输入、放行本地回环与 Ollama 无密钥接入、自动规范化误粘贴的接口后缀，并在 Base URL 为空时仍校验 API Version；交互询问支持在自定义输入中识别 A / B / C 引用并实时预览映射结果、自动附带选项对照表；运行中插话升级为携带原始目标 / 计划快照 / 已执行摘要的三步续跑协议与连续性守卫，并可在输入框切换「调整续跑」/「仅暂停问答」；新增腾讯云、科大讯飞、豆包大模型的本地 WebSocket 流式语音识别代理，同时支持免配置浏览器语音、静音自动结束、`Alt+V` 快捷键、双端原生壳麦克风权限与设置页实时搜索。
 - **v0.1.37 — 外接 CLI 提前退出稳定性补丁**：为外接 CLI 的 stdin 注册异步 `error` 监听，修复子进程未读取输入即退出时 `EPIPE` 未被 `try/catch` 捕获、可能导致主进程异常退出的问题；该修复同步纳入 Windows 便携包。
 - **v0.1.36 — 独立模型 API 四协议、模型网关加固与安全边界修复**：独立 API 新增 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Google Gemini 原生 generateContent 四协议，支持后端模型发现、兼容 UA 预设/自定义请求头、显式密钥清除与跨 origin 不复用、协议感知探活；加固 LAN 会话鉴权与 Origin/CORS、MCP 房间绑定令牌、外接 CLI 按房 full-auto 门槛及命令白名单；修复工具执行后回退重放、截断误判成功、禁用模块回退；补齐 cacheWrite 用量口径、设置页保存与并发状态修复、共享原生桥生成器、Windows 回归与 PR/push CI，并迁移 Pi 运行时至 `@earendil-works` 1.10.0。
 - **v0.1.35 — 三层结构化回合自愈、半截播报断尾盲区封堵、同房重编译串行宽限与有上限 3 次定时复查兜底**：在 `agy-acp-client.ts` / `gemini-cli.ts` / `harness-auth/types.ts` 新增 `textCharsSinceLastDenial`、`textCharsSinceLastToolError` 与一等 `resourceDeferred` 信号，彻底根治前半轮进度播报掩盖尾部算力/权限拦截或工具报错导致任务被误判 `ok: true` 原地烂尾的问题；在 `resource-gate.ts` 新增同房串行等待宽限 `sameRoomWaitTimeoutMs`（默认 `90s`），避免同一房间并行重编译在 `20s` 处自相拦截，并将算力让路从 SOP `[x]` 永久禁令中拆出优先回合内即时续接；新增服务端独立自愈模块 `turn-recovery.ts`（联动 `sop-kernel` 与 `scheduler-runner.ts`），任意可恢复异常即时续接仍未收口时跳过误切段并自动挂起最多 **3** 次递增退避 `self_check` 接力（算力延后槽空秒级提前唤醒；手动停止/交互选择/永久鉴权错误/死循环熔断/已自设复查严格豁免；用户插话接管自动撤销过期兜底；第 `3/3` 次强制产出确定性进度与卡点收尾单），并为回合自愈补充 `npm test` 回归覆盖（`BUG-20261217-02`）。

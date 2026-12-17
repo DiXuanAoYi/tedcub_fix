@@ -52,6 +52,7 @@ import {
   type ModelMetadataDraft,
 } from "./llm-settings-form";
 import { OpenAiApiSettingsFields } from "./openai-api-settings-fields";
+import { StandaloneApiManagerPanel } from "./StandaloneApiManagerPanel";
 
 const MODULE_GROUPS: Array<{
   key: string;
@@ -1196,25 +1197,9 @@ export function LlmSettingsDialog({
         {isExpanded && (
           <div className="space-y-2.5 border-t border-slate-100 px-3 py-2.5 text-[11.5px]">
             {id === "openai-compatible" ? (
-              <OpenAiApiSettingsFields
+              <StandaloneApiManagerPanel
                 isZh={isZh}
-                state={customForm}
-                errors={customErrors}
-                discovery={discovery}
-                hasSavedApiKey={Boolean(savedCustom?.apiKeySaved)}
-                savedHeaderNames={savedCustom?.headerNames ?? []}
-                savedDefaultModel={savedCustom?.defaultModel ?? ""}
-                available={available}
-                isFallback={isFallback}
-                isBusy={isBusy}
-                isDiscovering={ops.has("discover:custom")}
-                onChange={handleCustomFormChange}
-                onMetadataChange={handleMetadataDraftChange}
-                onClearMetadataDraft={handleClearMetadataDraft}
-                onSave={() => void handleSaveCustomApiModule(true)}
-                onToggleFallback={() => void handleSetFallbackModule(isFallback ? null : id)}
-                onDiscover={() => void handleDiscoverCustomModels()}
-                onAddDiscoveredModel={handleAddDiscoveredModel}
+                onSyncComplete={() => onRefreshHealth?.()}
               />
             ) : !available ? (
               <div className="space-y-2 rounded-xl border border-amber-200/80 bg-amber-50/60 p-2.5">

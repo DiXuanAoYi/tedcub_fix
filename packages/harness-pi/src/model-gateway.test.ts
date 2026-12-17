@@ -13,6 +13,7 @@ import {
 } from "@chat-sop/provider-plugins";
 import {
   buildPiModel,
+  isLiveModelApiConfig,
   normalizeBaseUrlForProtocol,
   resolveClientHeaders,
   sanitizeCustomHeaders,
@@ -296,9 +297,34 @@ test("normalizeBaseUrlForProtocol: OpenAI keeps/adds /v1, Anthropic strips /v1, 
     "https://generativelanguage.googleapis.com/v1",
   );
   assert.equal(normalizeBaseUrlForProtocol("", "openai-completions"), "");
+  // Pasted full endpoint URLs are normalized back to the API root before protocol adapters run.
+  assert.equal(
+    normalizeBaseUrlForProtocol("https://gateway.example/v1/chat/completions", "openai-completions"),
+    "https://gateway.example/v1",
+  );
+  assert.equal(
+    normalizeBaseUrlForProtocol("https://gateway.example/v1/responses/", "openai-responses"),
+    "https://gateway.example/v1",
+  );
+  assert.equal(
+    normalizeBaseUrlForProtocol("https://api.anthropic.com/v1/messages", "anthropic-messages"),
+    "https://api.anthropic.com",
+  );
   for (const bad of ["ftp://example.com/v1", "file:///etc/passwd", "javascript:alert(1)", "not a url"]) {
     assert.throws(() => normalizeBaseUrlForProtocol(bad, "openai-completions"), /Base URL/);
   }
+});
+
+test("isLiveModelApiConfig allows keyless local/ollama endpoints but requires keys remotely", () => {
+  assert.equal(isLiveModelApiConfig({ mode: "ollama", baseUrl: "https://ollama.example" }), true);
+  assert.equal(isLiveModelApiConfig({ mode: "openai-compatible", baseUrl: "http://127.0.0.1:8000/v1" }), true);
+  assert.equal(isLiveModelApiConfig({ mode: "openai-compatible", baseUrl: "http://localhost:8000/v1" }), true);
+  assert.equal(isLiveModelApiConfig({ mode: "openai-compatible", baseUrl: "http://[::1]:8000/v1" }), true);
+  assert.equal(isLiveModelApiConfig({ mode: "openai-compatible", baseUrl: "https://api.example.com/v1" }), false);
+  assert.equal(
+    isLiveModelApiConfig({ mode: "openai-compatible", baseUrl: "https://api.example.com/v1", apiKey: "k" }),
+    true,
+  );
 });
 
 test("buildPiModel: four protocols map api/provider/baseUrl, metadata overrides and resolved headers", () => {
@@ -315,7 +341,8 @@ test("buildPiModel: four protocols map api/provider/baseUrl, metadata overrides 
   assert.equal(chat.reasoning, false);
   assert.equal(chat.contextWindow, 128000);
   assert.equal(chat.maxTokens, 8192);
-  assert.deepEqual(chat.input, ["text"]);
+  // Standalone APIs default to vision-capable inputs so image attachments reach the model.
+  assert.deepEqual(chat.input, ["text", "image"]);
   assert.equal(chat.maxTokens === 4096, false, "must no longer hardcode 4096 output tokens");
   assert.match(chat.headers["User-Agent"], /^Tedcub\//);
   assert.equal(JSON.stringify(chat).includes(base.apiKey), false);
@@ -366,13 +393,14 @@ test("buildPiModel: four protocols map api/provider/baseUrl, metadata overrides 
     clientCompatibility: "codex-cli",
     headers: { "X-Title": "Tedcub", "User-Agent": "override-agent/2.0" },
     modelMetadata: {
-      "gpt-x": { contextWindow: 64000, maxTokens: 2048, reasoning: true },
+      "gpt-x": { contextWindow: 64000, maxTokens: 2048, reasoning: true, input: ["text"] },
       "other": { contextWindow: 999999 },
     },
   }) as any;
   assert.equal(withMeta.reasoning, true);
   assert.equal(withMeta.contextWindow, 64000);
   assert.equal(withMeta.maxTokens, 2048);
+  assert.deepEqual(withMeta.input, ["text"]);
   assert.equal(withMeta.headers["User-Agent"], "override-agent/2.0");
   assert.equal(withMeta.headers["X-Title"], "Tedcub");
   assert.equal(withMeta.id, "gpt-x");

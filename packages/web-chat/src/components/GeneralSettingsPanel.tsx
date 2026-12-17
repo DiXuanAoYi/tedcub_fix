@@ -20,6 +20,7 @@ import {
   type AppThemeMode,
 } from "../preferences";
 import { SoundSettingsSection } from "./SoundSettingsSection";
+import { AsrSettingsSection } from "./AsrSettingsSection";
 
 export function GeneralSettingsPanel() {
   const {
@@ -360,6 +361,11 @@ export function GeneralSettingsPanel() {
 
       {/* Notification Sounds & Chimes Section */}
       <SoundSettingsSection />
+
+      <div className="border-t border-slate-100" />
+
+      {/* Real-time Voice Input (Tencent / iFLYTEK / Doubao) */}
+      <AsrSettingsSection />
     </div>
   );
 }

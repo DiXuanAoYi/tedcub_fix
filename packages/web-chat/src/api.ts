@@ -1704,6 +1704,7 @@ export const api = {
       disabledContextPlugins?: string[];
       skipPersistUserMessage?: boolean;
       steerContinuation?: boolean;
+      steerMode?: "steer_and_continue" | "pause_and_answer";
     },
   ) =>
     consumeSseStream(
@@ -1719,6 +1720,7 @@ export const api = {
         disabledContextPlugins: options?.disabledContextPlugins,
         skipPersistUserMessage: options?.skipPersistUserMessage,
         steerContinuation: options?.steerContinuation,
+        steerMode: options?.steerMode,
       },
       handlers,
       options?.signal,

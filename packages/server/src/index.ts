@@ -85,6 +85,9 @@ import {
 } from "./lan-access.js";
 import { StaticCompressionCache } from "./static-compression.js";
 import { createLlmConfigStore } from "./llm-config.js";
+import { StandaloneProviderManager, toPublicStandaloneProvider } from "./standalone-providers.js";
+import { AsrConfigStore } from "./asr-config.js";
+import { attachAsrWebSocketProxy } from "./asr-proxy.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const prototypeRoot = path.resolve(__dirname, "../../..");
@@ -95,8 +98,8 @@ function readAppVersionMeta(): {
   build: string;
   displayVersion: string;
 } {
-  let version = "0.1.37";
-  let build = "045";
+  let version = "0.1.38";
+  let build = "046";
   try {
     const raw = JSON.parse(fs.readFileSync(path.join(prototypeRoot, "package.json"), "utf8")) as {
       version?: string;
@@ -213,6 +216,8 @@ const kernel = new SopKernel({
 
 const llmConfigStore = createLlmConfigStore(path.join(defaultDataDir, "tedcub-llm-config.json"));
 const llmConfigFilePath = llmConfigStore.filePath;
+const standaloneProviders = new StandaloneProviderManager(llmConfigStore);
+const asrConfigStore = new AsrConfigStore(path.join(defaultDataDir, "tedcub-asr-config.json"));
 
 function normalizeEngineMode(raw: unknown): EngineMode {
   if (
@@ -344,7 +349,7 @@ engine
     fallbackModule: persistedLlm?.fallbackModule ?? null,
     lastWorking: persistedLlm?.lastWorking ?? null,
   })
-  .then(({ changed, modules }) => {
+  .then(async ({ changed, modules }) => {
     const cfg = engine.getLlmPublicConfig();
     const fbCfg = engine.getPersistedFallbackConfig();
     const enabledNames = modules
@@ -364,6 +369,20 @@ engine
         fallbackModule: fbCfg.fallbackModule,
         lastWorking: fbCfg.lastWorking,
       });
+    }
+    // The multi-provider list is authoritative for the standalone API slot. Re-apply the
+    // active provider after bootstrap so a saved/edited provider survives every restart
+    // (and so a deleted one cannot be resurrected from a stale mirrored module slot).
+    try {
+      const { activeStandaloneProviderId } = standaloneProviders.list();
+      const activeProvider = activeStandaloneProviderId
+        ? standaloneProviders.getById(activeStandaloneProviderId)
+        : null;
+      if (activeProvider) {
+        await syncActiveStandaloneToEngine(activeProvider);
+      }
+    } catch (err) {
+      console.warn("[StandaloneAPI] startup restore warning:", err);
     }
     console.log(
       `[Modules] active=${cfg.mode} (${cfg.model}) | enabled=[${enabledNames || "demo"}] | fallback=${cfg.fallback?.effectiveModuleId || "none"} (${cfg.fallback?.effectiveReason || "none"})`,
@@ -2965,6 +2984,10 @@ app.post("/api/rooms/:id/messages/stream", async (c) => {
   const autoHostIfUnspecified = Boolean(body.autoHostIfUnspecified);
   const skipPersistUserMessage = Boolean(body.skipPersistUserMessage);
   const steerContinuation = Boolean(body.steerContinuation);
+  const steerMode: "steer_and_continue" | "pause_and_answer" | undefined =
+    body.steerMode === "pause_and_answer" || body.steerMode === "steer_and_continue"
+      ? body.steerMode
+      : undefined;
   if (!text) return c.json({ error: "Message text or attachment is required" }, 400);
 
   const existingRun = activeTurnHub.getRunningRun(roomId);
@@ -3017,6 +3040,7 @@ app.post("/api/rooms/:id/messages/stream", async (c) => {
           disabledContextPlugins,
           skipPersistUserMessage,
           steerContinuation,
+          steerMode,
           origin: "user",
           signal: run.abortController.signal,
         })
@@ -3875,20 +3899,7 @@ app.patch("/api/config/llm/modules/:id", async (c) => {
     clearApiKey,
   });
   const effective = engine.getLlmPublicConfig();
-  const fbCfg = engine.getPersistedFallbackConfig();
-  const snapshot = engine.getPersistedModulesSnapshot();
-  llmConfigStore.save({
-    mode: effective.mode,
-    apiProtocol: effective.apiProtocol,
-    apiVersion: effective.apiVersion || undefined,
-    baseUrl: effective.baseUrl || undefined,
-    model: effective.model,
-    apiKey:
-      effective.mode === "openai-compatible" ? (snapshot["openai-compatible"]?.apiKey ?? "") : "",
-    modules: snapshot,
-    fallbackModule: fbCfg.fallbackModule,
-    lastWorking: fbCfg.lastWorking,
-  });
+  persistEngineLlmSnapshot();
   // Model/module mutations can change the active model (e.g. enabling the custom slot while in
   // demo mode) — return the freshly resolved token rule so the client never keeps a stale
   // auto-matched soft limit until the next /api/health poll.
@@ -3908,6 +3919,130 @@ app.patch("/api/config/llm/modules/:id", async (c) => {
     kernelConfig: kernel.getContextConfig(),
     tokenOptimization,
   });
+});
+
+/** Persists the engine's active route and module snapshot (including mirrored standalone slot). */
+function persistEngineLlmSnapshot(): void {
+  const effective = engine.getLlmPublicConfig();
+  const fbCfg = engine.getPersistedFallbackConfig();
+  const snapshot = engine.getPersistedModulesSnapshot();
+  llmConfigStore.save({
+    mode: effective.mode,
+    apiProtocol: effective.apiProtocol,
+    apiVersion: effective.apiVersion || undefined,
+    baseUrl: effective.baseUrl || undefined,
+    model: effective.model,
+    apiKey:
+      effective.mode === "openai-compatible" ? (snapshot["openai-compatible"]?.apiKey ?? "") : "",
+    modules: snapshot,
+    fallbackModule: fbCfg.fallbackModule,
+    lastWorking: fbCfg.lastWorking,
+  });
+}
+
+async function syncActiveStandaloneToEngine(provider: ReturnType<StandaloneProviderManager["getById"]>) {
+  if (!provider) return;
+  const result = await engine.updateProviderModule("openai-compatible", {
+    enabled: provider.enabled,
+    apiProtocol: provider.apiProtocol,
+    apiVersion: provider.apiVersion,
+    baseUrl: provider.baseUrl,
+    ...(provider.apiKey !== undefined ? { apiKey: provider.apiKey } : {}),
+    defaultModel: provider.defaultModel,
+    models: provider.models,
+    clientCompatibility: provider.clientCompatibility,
+    headers: provider.headers,
+    reasoningLevel: provider.reasoningLevel,
+    modelMetadata: provider.modelMetadata,
+  });
+  persistEngineLlmSnapshot();
+  return result;
+}
+
+/** Removes every runtime trace of the standalone slot when the last provider is deleted. */
+async function clearStandaloneEngineSlot() {
+  await engine.updateProviderModule("openai-compatible", {
+    // Intentionally incomplete: updateProviderModule's validation demotes this slot to
+    // disabled and strips its credentials/connection fields without resurrecting a fallback.
+    enabled: true,
+    apiProtocol: "openai-completions",
+    apiVersion: "",
+    baseUrl: "",
+    apiKey: "",
+    clearApiKey: true,
+    defaultModel: "",
+    models: [],
+    clientCompatibility: "default",
+    reasoningLevel: "off",
+    headers: {},
+    modelMetadata: {},
+  });
+  persistEngineLlmSnapshot();
+}
+
+app.get("/api/config/llm/standalone", (c) => {
+  return c.json(standaloneProviders.listPublic());
+});
+
+app.post("/api/config/llm/standalone", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const res = standaloneProviders.upsert(body);
+  if (res.error) return c.json({ ok: false, error: res.error }, 400);
+  if (res.provider.id === res.activeStandaloneProviderId) {
+    await syncActiveStandaloneToEngine(res.provider);
+  }
+  return c.json(
+    {
+      ok: true,
+      provider: toPublicStandaloneProvider(res.provider, res.activeStandaloneProviderId),
+      ...standaloneProviders.listPublic(),
+    },
+    201,
+  );
+});
+
+app.put("/api/config/llm/standalone/:id", async (c) => {
+  const id = c.req.param("id");
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const res = standaloneProviders.upsert({ ...body, id });
+  if (res.error) return c.json({ ok: false, error: res.error }, 400);
+  let activeId = res.activeStandaloneProviderId;
+  if (body.activate === true) {
+    standaloneProviders.setActive(id);
+    activeId = id;
+  }
+  if (activeId === id) {
+    await syncActiveStandaloneToEngine(res.provider);
+  }
+  return c.json({
+    ok: true,
+    provider: toPublicStandaloneProvider(res.provider, activeId),
+    ...standaloneProviders.listPublic(),
+  });
+});
+
+app.delete("/api/config/llm/standalone/:id", async (c) => {
+  const id = c.req.param("id");
+  const res = standaloneProviders.remove(id);
+  if (!res.removed) return c.json({ ok: false, error: "Not found" }, 404);
+  if (res.activeStandaloneProviderId) {
+    const nextActive = standaloneProviders.getById(res.activeStandaloneProviderId);
+    if (nextActive) await syncActiveStandaloneToEngine(nextActive);
+    else await clearStandaloneEngineSlot();
+  } else {
+    await clearStandaloneEngineSlot();
+  }
+  return c.json({ ok: true, ...standaloneProviders.listPublic() });
+});
+
+app.get("/api/settings/asr", (c) => {
+  return c.json(asrConfigStore.getPublic());
+});
+
+app.put("/api/settings/asr", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const updated = asrConfigStore.save(body);
+  return c.json({ ok: true, config: updated });
 });
 
 app.put("/api/config/llm/fallback", async (c) => {
@@ -3975,10 +4110,20 @@ app.post("/api/config/llm/models/discover", async (c) => {
       ? body.timeoutMs
       : undefined;
   try {
+    const standaloneId =
+      typeof body.standaloneProviderId === "string" ? body.standaloneProviderId.trim() : "";
+    const savedStandalone = standaloneId ? standaloneProviders.getById(standaloneId) : null;
+    const effectiveDiscoverApiKey =
+      typeof body.apiKey === "string" && body.apiKey.trim()
+        ? body.apiKey
+        : savedStandalone?.apiKey;
     const result = await engine.discoverModels({
-      apiProtocol: parsedFields.fields.apiProtocol,
-      baseUrl: typeof body.baseUrl === "string" ? body.baseUrl.trim() : undefined,
-      apiKey: typeof body.apiKey === "string" ? body.apiKey : undefined,
+      apiProtocol: parsedFields.fields.apiProtocol ?? savedStandalone?.apiProtocol,
+      baseUrl:
+        typeof body.baseUrl === "string" && body.baseUrl.trim()
+          ? body.baseUrl.trim()
+          : savedStandalone?.baseUrl,
+      apiKey: effectiveDiscoverApiKey,
       apiVersion: parsedFields.fields.apiVersion,
       headers: parsedFields.fields.headers,
       clientCompatibility: parsedFields.fields.clientCompatibility,
@@ -4994,6 +5139,32 @@ app.get("*", (c) => {
 });
 
 const httpServer = serve({ fetch: app.fetch, port, hostname: bindHost }, (info) => {
+  attachAsrWebSocketProxy(httpServer, asrConfigStore, {
+    // WebSocket upgrades bypass Hono middleware, so apply the same trust boundary here:
+    // direct loopback requests need no login; LAN / proxied clients must be authenticated
+    // and (when a browser supplies Origin) come from an allowed local/LAN origin.
+    authorizeUpgrade: (req) => {
+      const getHeader = (name: string): string | undefined => {
+        const raw = req.headers[name.toLowerCase()];
+        return Array.isArray(raw) ? raw.join(", ") : raw;
+      };
+      const isLoopback = isDirectLoopbackRequest({
+        remoteAddress: req.socket.remoteAddress,
+        hostHeader: getHeader("host"),
+        originHeader: getHeader("origin"),
+        expectedPort: info.port,
+        getHeader,
+      });
+      if (isLoopback) return true;
+      const cfg = lanAccess.getConfig();
+      if (!cfg.enabled) return false;
+      const origin = getHeader("origin")?.trim();
+      if (origin && !isAllowedLocalOrLanOrigin(origin, cfg.enabled, cfg.customRemoteUrl, info.port)) {
+        return false;
+      }
+      return lanAccess.isRequestAuthenticated({ cookieHeader: getHeader("cookie") ?? null });
+    },
+  });
   engine.setLocalMcpEndpoint({
     url: `http://127.0.0.1:${info.port}/api/mcp`,
     authToken: mcpAuthToken,

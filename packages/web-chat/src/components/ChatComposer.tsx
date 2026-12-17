@@ -10,6 +10,8 @@ import {
   Folder,
   Image as ImageIcon,
   Loader2,
+  Mic,
+  MicOff,
   Plus,
   Settings2,
   Shield,
@@ -41,6 +43,7 @@ import { useAppPreferences } from "../preferences";
 import { shellBridge, type NativePickedLocalPathItem } from "../shell-bridge";
 import { computeScrollIntoContainerTop } from "../utils/room-status";
 import { PersonaAvatar } from "./PersonaAvatar";
+import { RealtimeAsrRecorder, type AsrProviderId } from "../audio/asr-recorder";
 
 const MAX_TEXTAREA_HEIGHT_PX = 180;
 
@@ -297,6 +300,138 @@ export function ChatComposer({
   } | null>(null);
   const [ollamaCustomModel, setOllamaCustomModel] = useState("");
   const ollamaPullAbortRef = useRef<AbortController | null>(null);
+  const [asrStatus, setAsrStatus] = useState<"idle" | "connecting" | "recording">("idle");
+  const [asrInterim, setAsrInterim] = useState("");
+  const [asrError, setAsrError] = useState<string | null>(null);
+  const asrRecorderRef = useRef<RealtimeAsrRecorder | null>(null);
+  const asrStartingRef = useRef(false);
+  const asrUnmountedRef = useRef(false);
+  const latestValueRef = useRef(value);
+  latestValueRef.current = value;
+  // Recorder callbacks outlive the render that created them; always read the newest
+  // onChange/onSubmit so finalized speech is appended and auto-sent from current state.
+  const latestOnChangeRef = useRef(onChange);
+  latestOnChangeRef.current = onChange;
+  const latestOnSubmitRef = useRef(onSubmit);
+  latestOnSubmitRef.current = onSubmit;
+  const [steerMode, setSteerMode] = useState<"steer_and_continue" | "pause_and_answer">(() =>
+    window.localStorage.getItem("tedcub_steer_mode") === "pause_and_answer"
+      ? "pause_and_answer"
+      : "steer_and_continue",
+  );
+
+  const toggleSteerMode = () => {
+    const next = steerMode === "steer_and_continue" ? "pause_and_answer" : "steer_and_continue";
+    setSteerMode(next);
+    try {
+      window.localStorage.setItem("tedcub_steer_mode", next);
+    } catch {
+      // ignore
+    }
+  };
+
+  const stopVoiceInput = () => {
+    asrRecorderRef.current?.stop();
+  };
+
+  const toggleVoiceInput = async () => {
+    if (asrRecorderRef.current) {
+      asrRecorderRef.current.stop();
+      return;
+    }
+    if (asrStartingRef.current) return;
+    asrStartingRef.current = true;
+    setAsrError(null);
+    setAsrStatus("connecting");
+    try {
+      let provider: AsrProviderId = "browser";
+      let autoStopSilenceSec = 5;
+      let autoSendOnFinish = false;
+      try {
+        const res = await fetch("/api/settings/asr");
+        if (res.ok) {
+          const cfg = await res.json();
+          provider = cfg.activeProvider || "browser";
+          autoStopSilenceSec = cfg.autoStopSilenceSec || 5;
+          autoSendOnFinish = Boolean(cfg.autoSendOnFinish);
+        }
+      } catch {
+        // fallback to browser speech
+      }
+      if (asrUnmountedRef.current) return;
+
+      const recorder = new RealtimeAsrRecorder(
+        { provider, autoStopSilenceSec, language: isZh ? "zh-CN" : "en-US" },
+        {
+          onStatus: (st) => {
+            if (asrRecorderRef.current !== recorder) return;
+            if (st === "stopped") {
+              asrRecorderRef.current = null;
+              setAsrStatus("idle");
+              setAsrInterim("");
+              // Final provider frames can land in the same tick as `stopped`; defer so
+              // the parent's draft state has committed before auto-submitting it.
+              if (autoSendOnFinish) {
+                window.setTimeout(() => {
+                  if (latestValueRef.current.trim()) latestOnSubmitRef.current();
+                }, 60);
+              }
+            } else {
+              setAsrStatus(st);
+            }
+          },
+          onInterim: (text) => {
+            if (asrRecorderRef.current === recorder) setAsrInterim(text);
+          },
+          onFinal: (text) => {
+            if (asrRecorderRef.current !== recorder) return;
+            const clean = text.trim();
+            if (!clean) return;
+            const cur = latestValueRef.current;
+            const sep = cur && !/[\s\n]$/.test(cur) ? " " : "";
+            const next = `${cur}${sep}${clean}`;
+            latestValueRef.current = next;
+            latestOnChangeRef.current(next);
+          },
+          onError: (msg) => {
+            if (asrRecorderRef.current === recorder) setAsrError(msg);
+          },
+        },
+      );
+      asrRecorderRef.current = recorder;
+      await recorder.start();
+    } catch (err) {
+      setAsrError((err as Error)?.message || "启动语音输入失败");
+      const recorder = asrRecorderRef.current;
+      if (recorder) recorder.stop();
+      else setAsrStatus("idle");
+    } finally {
+      asrStartingRef.current = false;
+    }
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey && (e.key === "v" || e.key === "V")) {
+        e.preventDefault();
+        void toggleVoiceInput();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [asrStatus, language]);
+
+  useEffect(() => {
+    asrUnmountedRef.current = false;
+    return () => {
+      asrUnmountedRef.current = true;
+      const recorder = asrRecorderRef.current;
+      asrRecorderRef.current = null;
+      recorder?.stop();
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -1056,6 +1191,35 @@ export function ChatComposer({
           </div>
         )}
 
+        {/* Live Voice Input Preview / Error Banner */}
+        {(asrStatus !== "idle" || asrInterim || asrError) && (
+          <div className="mx-3 mt-2 flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-1 text-[11.5px]">
+            {asrError ? (
+              <span className="text-rose-600">{asrError}</span>
+            ) : (
+              <span className="flex min-w-0 items-center gap-1.5 text-slate-600">
+                <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-rose-500" />
+                <span className="truncate underline decoration-slate-300 decoration-dashed underline-offset-4">
+                  {asrInterim ||
+                    (asrStatus === "connecting"
+                      ? isZh ? "正在连接实时语音识别…" : "Connecting ASR…"
+                      : isZh ? "正在聆听，请说话…（再点麦克风或静音自动结束）" : "Listening…")}
+                </span>
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setAsrError(null);
+                stopVoiceInput();
+              }}
+              className="shrink-0 text-[10.5px] text-slate-400 hover:text-slate-700"
+            >
+              {isZh ? "关闭" : "Close"}
+            </button>
+          </div>
+        )}
+
         {/* ZONE 2 (Middle): Adaptive Text Input Area (Auto-grows up to 180px, then scrolls) */}
         <div className="px-4 pt-3 pb-1.5">
           <textarea
@@ -1646,8 +1810,50 @@ export function ChatComposer({
             )}
           </div>
 
-          {/* Right: Send / Stop Button (morphs to Append-Send when typing mid-flight!) */}
+          {/* Right: Voice Mic + Steer Mode + Send / Stop Button */}
           <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void toggleVoiceInput()}
+              title={
+                asrStatus !== "idle"
+                  ? isZh ? "点击停止语音输入 (Alt+V)" : "Stop voice input (Alt+V)"
+                  : isZh ? "实时语音输入 (Alt+V)" : "Voice input (Alt+V)"
+              }
+              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full border transition ${
+                asrStatus !== "idle"
+                  ? "border-rose-300 bg-rose-50 text-rose-600 animate-pulse"
+                  : "border-slate-200 bg-white text-slate-500 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-800"
+              }`}
+            >
+              {asrStatus !== "idle" ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
+            </button>
+
+            {isMidFlightAppendReady && (
+              <button
+                type="button"
+                onClick={toggleSteerMode}
+                title={
+                  steerMode === "steer_and_continue"
+                    ? isZh
+                      ? "当前模式：插话后根据新情况调整方案并自动继续推进（点击切换为仅暂停问答）"
+                      : "Mode: Adjust plan & auto-continue (click to switch to Pause & Answer)"
+                    : isZh
+                      ? "当前模式：插话后先暂停并仅回答问题（点击切换为自动调整继续）"
+                      : "Mode: Pause & answer only (click to switch to Auto-Continue)"
+                }
+                className={`h-8 shrink-0 rounded-full border px-2.5 text-[11px] font-medium transition ${
+                  steerMode === "steer_and_continue"
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                    : "border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100"
+                }`}
+              >
+                {steerMode === "steer_and_continue"
+                  ? isZh ? "调整续跑" : "Steer & Go"
+                  : isZh ? "仅暂停问答" : "Pause Only"}
+              </button>
+            )}
+
             {isMidFlightAppendReady ? (
               <button
                 type="button"

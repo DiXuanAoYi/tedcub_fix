@@ -10,6 +10,7 @@ import {
   type ProviderModuleConfig,
   type ProviderPluginId,
   type ReasoningLevel,
+  type StandaloneApiProviderConfig,
 } from "@chat-sop/provider-plugins";
 
 /**
@@ -28,6 +29,8 @@ export interface PersistedLlmConfig {
   apiKey?: string;
   model?: string;
   modules?: Partial<Record<ProviderPluginId, ProviderModuleConfig>>;
+  standaloneProviders?: StandaloneApiProviderConfig[];
+  activeStandaloneProviderId?: string | null;
   fallbackModule?: ProviderPluginId | null;
   lastWorking?: { mode: ProviderPluginId; model: string; updatedAt: string } | null;
   updatedAt?: string;
@@ -80,6 +83,12 @@ function sanitizeModelMetadata(input: unknown): Record<string, ModelMetadataEntr
     if (contextWindow !== undefined) entry.contextWindow = contextWindow;
     if (maxTokens !== undefined) entry.maxTokens = maxTokens;
     if (typeof rawMeta.reasoning === "boolean") entry.reasoning = rawMeta.reasoning;
+    if (Array.isArray(rawMeta.input)) {
+      const validInput = rawMeta.input.filter(
+        (item): item is "text" | "image" => item === "text" || item === "image",
+      );
+      if (validInput.length > 0) entry.input = Array.from(new Set(validInput));
+    }
     if (Object.keys(entry).length > 0) entries.push([id, entry]);
   }
   return entries.length > 0 ? Object.fromEntries(entries) : undefined;
@@ -149,6 +158,102 @@ export function normalizePersistedLlmConfig(raw: unknown): PersistedLlmConfig | 
       if (isPlainRecord(slot)) modules[id] = normalizeModuleConfig(slot);
     }
     next.modules = modules;
+  }
+
+  if (Array.isArray(raw.standaloneProviders)) {
+    const providers: StandaloneApiProviderConfig[] = [];
+    const seenIds = new Set<string>();
+    for (const item of raw.standaloneProviders) {
+      if (!isPlainRecord(item)) continue;
+      const id = typeof item.id === "string" ? item.id.trim() : "";
+      if (!id || seenIds.has(id)) continue;
+      seenIds.add(id);
+      const base = normalizeModuleConfig(item);
+      providers.push({
+        id,
+        name:
+          typeof item.name === "string" && item.name.trim()
+            ? item.name.trim().slice(0, 64)
+            : id,
+        enabled: item.enabled !== false,
+        apiProtocol: base.apiProtocol ?? "openai-completions",
+        ...(base.apiVersion ? { apiVersion: base.apiVersion } : {}),
+        baseUrl: base.baseUrl ?? "",
+        ...(base.apiKey !== undefined ? { apiKey: base.apiKey } : {}),
+        ...(base.defaultModel ? { defaultModel: base.defaultModel } : {}),
+        ...(base.models ? { models: base.models } : {}),
+        ...(Array.isArray(item.pinnedModels)
+          ? {
+              pinnedModels: item.pinnedModels.filter(
+                (m): m is string => typeof m === "string" && m.trim().length > 0,
+              ),
+            }
+          : {}),
+        ...(base.clientCompatibility ? { clientCompatibility: base.clientCompatibility } : {}),
+        ...(base.headers ? { headers: base.headers } : {}),
+        ...(base.reasoningLevel ? { reasoningLevel: base.reasoningLevel } : {}),
+        ...(base.modelMetadata ? { modelMetadata: base.modelMetadata } : {}),
+      });
+    }
+    next.standaloneProviders = providers;
+  } else if (next.modules?.["openai-compatible"]) {
+    const legacy = next.modules["openai-compatible"];
+    if (legacy.baseUrl || legacy.apiKey || legacy.defaultModel || (legacy.models && legacy.models.length > 0)) {
+      next.standaloneProviders = [
+        {
+          id: "legacy-standalone",
+          name: "默认独立 API",
+          enabled: legacy.enabled,
+          apiProtocol: legacy.apiProtocol ?? "openai-completions",
+          ...(legacy.apiVersion ? { apiVersion: legacy.apiVersion } : {}),
+          baseUrl: legacy.baseUrl ?? "",
+          ...(legacy.apiKey !== undefined ? { apiKey: legacy.apiKey } : {}),
+          ...(legacy.defaultModel ? { defaultModel: legacy.defaultModel } : {}),
+          ...(legacy.models ? { models: legacy.models } : {}),
+          ...(legacy.clientCompatibility ? { clientCompatibility: legacy.clientCompatibility } : {}),
+          ...(legacy.headers ? { headers: legacy.headers } : {}),
+          ...(legacy.reasoningLevel ? { reasoningLevel: legacy.reasoningLevel } : {}),
+          ...(legacy.modelMetadata ? { modelMetadata: legacy.modelMetadata } : {}),
+        },
+      ];
+      next.activeStandaloneProviderId = "legacy-standalone";
+    }
+  }
+
+  if (raw.activeStandaloneProviderId === null) {
+    next.activeStandaloneProviderId = null;
+  } else if (typeof raw.activeStandaloneProviderId === "string" && raw.activeStandaloneProviderId.trim()) {
+    next.activeStandaloneProviderId = raw.activeStandaloneProviderId.trim();
+  }
+
+  // Once the multi-provider list exists it is the single source of truth for the standalone
+  // API slot. Rebuild the legacy `modules["openai-compatible"]` mirror from the resolved active
+  // provider (or remove it when there are none) so boot never resurrects a deleted/stale key.
+  if (Array.isArray(raw.standaloneProviders)) {
+    const providers = next.standaloneProviders ?? [];
+    const active =
+      providers.find((p) => p.id === next.activeStandaloneProviderId) ??
+      providers.find((p) => p.enabled) ??
+      providers[0];
+    if (active) {
+      next.activeStandaloneProviderId = active.id;
+      next.modules = next.modules ?? {};
+      next.modules["openai-compatible"] = {
+        enabled: active.enabled,
+        ...(active.apiProtocol ? { apiProtocol: active.apiProtocol } : {}),
+        ...(active.apiVersion ? { apiVersion: active.apiVersion } : {}),
+        ...(active.baseUrl ? { baseUrl: active.baseUrl } : {}),
+        ...(active.apiKey !== undefined ? { apiKey: active.apiKey } : {}),
+        ...(active.defaultModel ? { defaultModel: active.defaultModel } : {}),
+        ...(active.models ? { models: active.models } : {}),
+        ...(active.clientCompatibility ? { clientCompatibility: active.clientCompatibility } : {}),
+        ...(active.headers ? { headers: active.headers } : {}),
+        ...(active.reasoningLevel ? { reasoningLevel: active.reasoningLevel } : {}),
+        ...(active.modelMetadata ? { modelMetadata: active.modelMetadata } : {}),
+      };
+    } else if (next.modules) {
+      delete next.modules["openai-compatible"];
+    }
   }
 
   if (raw.fallbackModule === null) next.fallbackModule = null;

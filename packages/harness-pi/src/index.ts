@@ -28,3 +28,4 @@ export * from "./provider-routing.js";
 export * from "./engine.js";
 export * from "./room-access.js";
 export * from "./workspace-tool.js";
+export { normalizeBaseUrlForProtocol, sanitizeCustomHeaders } from "./model-gateway.js";

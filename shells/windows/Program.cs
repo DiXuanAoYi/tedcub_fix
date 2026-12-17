@@ -369,6 +369,13 @@ namespace TedcubWindowsShell
             core.NewWindowRequested += OnNewWindowRequested;
             core.WebMessageReceived += OnWebMessageReceived;
             core.NavigationCompleted += OnNavigationCompleted;
+            core.PermissionRequested += (_, permArgs) =>
+            {
+                if (permArgs.PermissionKind == CoreWebView2PermissionKind.Microphone)
+                {
+                    permArgs.State = CoreWebView2PermissionState.Allow;
+                }
+            };
             try
             {
                 string scriptId = await core.AddScriptToExecuteOnDocumentCreatedAsync(BuildBridgeInjectionScript());

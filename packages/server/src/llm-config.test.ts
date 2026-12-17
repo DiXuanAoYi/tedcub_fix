@@ -232,7 +232,21 @@ test("corrupt or damaged llm config files never throw and invalid fields are dro
     assert.equal(raw?.unknownTopLevel, "kept on disk, ignored by the normalized view");
     // The sanitized view keeps only valid known fields with safe types.
     const normalized = normalizePersistedLlmConfig(raw);
-    assert.deepEqual(normalized, { modules: { "openai-compatible": slot } });
+    assert.deepEqual(normalized, {
+      modules: { "openai-compatible": slot },
+      // Legacy single-slot config is migrated into the multi-provider list on read.
+      standaloneProviders: [
+        {
+          id: "legacy-standalone",
+          name: "默认独立 API",
+          enabled: true,
+          apiProtocol: "openai-completions",
+          baseUrl: "https://x/v1",
+          defaultModel: "slot-model",
+        },
+      ],
+      activeStandaloneProviderId: "legacy-standalone",
+    });
     assert.equal((normalized as unknown as Record<string, unknown>)["unknownTopLevel"], undefined);
     assert.equal((normalized as unknown as Record<string, unknown>)["polluted"], undefined);
 
@@ -460,6 +474,17 @@ test("damaged nested module fields are sanitized for boot without throwing, whil
         },
         "openai-compatible": { enabled: false, defaultModel: "custom-ok" },
       },
+      standaloneProviders: [
+        {
+          id: "legacy-standalone",
+          name: "默认独立 API",
+          enabled: false,
+          apiProtocol: "openai-completions",
+          baseUrl: "",
+          defaultModel: "custom-ok",
+        },
+      ],
+      activeStandaloneProviderId: "legacy-standalone",
       updatedAt: "raw-timestamp",
     });
     assert.equal((normalized as unknown as Record<string, unknown>)["legacyTopLevel"], undefined);

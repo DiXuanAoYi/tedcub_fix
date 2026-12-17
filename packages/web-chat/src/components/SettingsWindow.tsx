@@ -5,6 +5,7 @@ import {
   Cpu,
   Info,
   Puzzle,
+  Search,
   ShieldCheck,
   SlidersHorizontal,
   Smartphone,
@@ -215,6 +216,7 @@ export function SettingsWindow({
 }) {
   const { t, language } = useAppPreferences();
   const isZh = language === "zh-CN";
+  const [navSearch, setNavSearch] = React.useState("");
   const [internalDashboardSubTab, setInternalDashboardSubTab] =
     React.useState<DashboardSubTab>(subTabs?.dashboard ?? "overview");
   const dashboardSubTab = subTabs?.dashboard ?? internalDashboardSubTab;
@@ -231,9 +233,28 @@ export function SettingsWindow({
   const activeMeta =
     SETTINGS_NAV_ITEMS.find((item) => item.id === activeTab) || SETTINGS_NAV_ITEMS[0];
 
-  const generalItems = SETTINGS_NAV_ITEMS.filter((i) => i.group === "general");
-  const systemItems = SETTINGS_NAV_ITEMS.filter((i) => i.group === "system");
-  const infoItems = SETTINGS_NAV_ITEMS.filter((i) => i.group === "info");
+  const navKeywords: Record<SettingsTabId, string> = {
+    general: "通用 外观 字体 语言 音效 语音 识别 麦克风 腾讯 讯飞 豆包 asr voice sound theme language",
+    model: "模型 通道 独立 api openai anthropic gemini deepseek openrouter ollama fallback model",
+    capabilities: "能力 插件 扩展 mcp skills 定时 派单 ios plugins",
+    permissions: "权限 授权 安全 审批 只读 全自动 permissions auth",
+    remote: "远程 局域网 手机 伴侣 lan mobile remote",
+    archive: "归档 回收站 清理 聊天记录 archive trash",
+    dashboard: "监控 诊断 记忆 token 曲线 sop trails dashboard",
+    about: "关于 版本 更新 检查 about update",
+  };
+  const matchesNavSearch = (item: SettingsNavItem) => {
+    const q = navSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      t(item.labelKey).toLowerCase().includes(q) ||
+      t(item.subtitleKey).toLowerCase().includes(q) ||
+      (navKeywords[item.id] || "").toLowerCase().includes(q)
+    );
+  };
+  const generalItems = SETTINGS_NAV_ITEMS.filter((i) => i.group === "general" && matchesNavSearch(i));
+  const systemItems = SETTINGS_NAV_ITEMS.filter((i) => i.group === "system" && matchesNavSearch(i));
+  const infoItems = SETTINGS_NAV_ITEMS.filter((i) => i.group === "info" && matchesNavSearch(i));
 
   const hasAppUpdate =
     appUpdateState?.status === "available" ||
@@ -269,10 +290,20 @@ export function SettingsWindow({
         >
           {/* Left Navigation Sidebar */}
           <nav className="hidden w-[216px] shrink-0 flex-col border-r border-slate-200/80 bg-[#f5f7fa] py-3 md:flex">
-            <div className="mb-3 px-5 pt-0.5">
-              <Dialog.Title className="text-[14px] font-semibold tracking-tight text-slate-900">
+            <div className="mb-2.5 space-y-2 px-4 pt-0.5">
+              <Dialog.Title className="px-1 text-[14px] font-semibold tracking-tight text-slate-900">
                 {t("settings.title")}
               </Dialog.Title>
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={navSearch}
+                  onChange={(e) => setNavSearch(e.target.value)}
+                  placeholder={isZh ? "搜索设置（如：语音 / 独立 API）" : "Search settings…"}
+                  className="w-full rounded-lg border border-slate-200/90 bg-white py-1.5 pl-7 pr-2 text-[11.5px] text-slate-800 outline-none placeholder:text-slate-400 focus:border-slate-400"
+                />
+              </div>
             </div>
 
             <div className="flex-1 overflow-y-auto px-3 py-0.5">

@@ -69,6 +69,40 @@ function isQuestionAnswered(
   return false;
 }
 
+export function optionLetterAt(idx: number): string {
+  return String.fromCharCode(65 + idx);
+}
+
+export function resolveReferencedOptions(
+  q: InteractiveQuestion,
+  customText: string,
+): Array<{ letter: string; label: string }> {
+  if (!customText.trim() || q.options.length === 0) return [];
+  const maxLetterCode = 65 + Math.min(q.options.length, 26) - 1;
+  const found = new Map<string, string>();
+  const re = /(?:^|[\s,，、.;；:+/／(（【\[选项案和与及或])([A-Za-z])(?=$|[\s,，、.;；:+/／)）】\]方案选项和与及或，。！!？?])/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(customText)) !== null) {
+    const letter = m[1].toUpperCase();
+    const code = letter.charCodeAt(0);
+    if (code >= 65 && code <= maxLetterCode) {
+      const opt = q.options[code - 65];
+      if (opt && !found.has(letter)) {
+        found.set(letter, opt.label);
+      }
+    }
+  }
+  return Array.from(found.entries()).map(([letter, label]) => ({ letter, label }));
+}
+
+function buildOptionLegend(q: InteractiveQuestion, isEn: boolean): string {
+  if (!q.options.length) return "";
+  const pairs = q.options.map((opt, idx) => `${optionLetterAt(idx)}=${opt.label}`);
+  return isEn
+    ? `[Options reference: ${pairs.join("; ")}. If the custom reply mentions A/B/C..., map directly to the corresponding option(s) without asking the user to repeat.]`
+    : `（选项对照：${pairs.join("；")}。若自定义回复中提及 A/B/C 等字母，请直接按上方对应选项内容理解并执行，无需让用户复述。）`;
+}
+
 function summarizeQuestionAnswer(
   q: InteractiveQuestion,
   draft: QuestionAnswerDraft | undefined,
@@ -76,17 +110,38 @@ function summarizeQuestionAnswer(
 ): string {
   if (!draft) return isEn ? "(Unanswered)" : "（未填写）";
   const pickedLabels = draft.selectedIds
-    .map((id) => q.options.find((o) => o.id === id)?.label)
+    .map((id) => {
+      const idx = q.options.findIndex((o) => o.id === id);
+      if (idx < 0) return undefined;
+      return `${optionLetterAt(idx)}. ${q.options[idx].label}`;
+    })
     .filter((v): v is string => Boolean(v));
   const custom = draft.useCustom ? draft.customText.trim() : "";
 
+  const formatCustomWithContext = (rawCustom: string): string => {
+    const refs = resolveReferencedOptions(q, rawCustom);
+    const refHint =
+      refs.length > 0
+        ? isEn
+          ? ` (mapped: ${refs.map((r) => `${r.letter}=${r.label}`).join("; ")})`
+          : `（已识别对应选项：${refs.map((r) => `${r.letter}=${r.label}`).join("；")}）`
+        : "";
+    const legend = buildOptionLegend(q, isEn);
+    const base = isEn ? `Custom: ${rawCustom}${refHint}` : `自定义：${rawCustom}${refHint}`;
+    return legend ? `${base}
+${legend}` : base;
+  };
+
   if (q.kind === "multi") {
     const parts = [...pickedLabels];
-    if (custom) parts.push(isEn ? `Custom: ${custom}` : `自定义：${custom}`);
+    if (custom) parts.push(formatCustomWithContext(custom));
     return parts.join(isEn ? "; " : "；") || (isEn ? "(Unanswered)" : "（未填写）");
   }
   if (custom) {
-    return isEn ? `Custom: ${custom}` : `自定义：${custom}`;
+    if (pickedLabels.length > 0) {
+      return `${pickedLabels[0]}；${formatCustomWithContext(custom)}`;
+    }
+    return formatCustomWithContext(custom);
   }
   return pickedLabels[0] || (isEn ? "(Unanswered)" : "（未填写）");
 }
@@ -652,51 +707,95 @@ export function InteractivePromptTray({
                     </div>
                   )}
 
-                  {/* Dedicated Custom / Other Row */}
-                  {currentQuestion.allowCustom !== false && (
-                    <div
-                      onClick={() => {
-                        activateCustomMode(currentQuestion);
-                        customInputRef.current?.focus();
-                      }}
-                      className={`tedcub-prompt-custom mt-1.5 flex items-center gap-2.5 rounded-xl px-2.5 py-1.5 transition-colors ${
-                        currentDraft?.useCustom
-                          ? "tedcub-prompt-custom--active"
-                          : "cursor-pointer"
-                      }`}
-                    >
-                      <span
-                        className={`tedcub-prompt-badge flex h-5 w-5 shrink-0 items-center justify-center rounded-md transition-colors ${
-                          currentDraft?.useCustom ? "tedcub-prompt-badge--active" : ""
-                        }`}
-                      >
-                        <PenLine className="h-3 w-3" strokeWidth={1.8} />
-                      </span>
-                      <input
-                        ref={customInputRef}
-                        type="text"
-                        disabled={disabled || submitting}
-                        value={currentDraft?.customText ?? ""}
-                        onClick={(e) => e.stopPropagation()}
-                        onFocus={() => activateCustomMode(currentQuestion)}
-                        onBlur={() => handleCustomBlur(currentQuestion)}
-                        onChange={(e) => updateCustomText(currentQuestion, e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                            e.preventDefault();
-                            handlePrimaryAction();
-                          }
-                        }}
-                        placeholder={
-                          currentQuestion.customPlaceholder ||
-                          (isEn
-                            ? "Other / write your own answer…"
-                            : "其他 / 自定义填写（不满意以上选项时直接写这里）…")
-                        }
-                        className="w-full bg-transparent text-[12.5px] text-slate-900 outline-none placeholder:text-slate-400"
-                      />
-                    </div>
-                  )}
+                  {/* Dedicated Custom / Other Row with A/B/C quick reference & live resolution */}
+                  {currentQuestion.allowCustom !== false && (() => {
+                    const customVal = currentDraft?.customText ?? "";
+                    const matchedRefs = resolveReferencedOptions(currentQuestion, customVal);
+                    return (
+                      <div className="mt-1.5 space-y-1">
+                        {currentDraft?.useCustom && currentQuestion.options.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1 px-1 text-[10.5px] text-slate-500">
+                            <span>{isEn ? "Quick ref:" : "快捷引用:"}</span>
+                            {currentQuestion.options.map((opt, idx) => {
+                              const lt = optionLetterAt(idx);
+                              return (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    activateCustomMode(currentQuestion);
+                                    const next = customVal ? `${customVal} ${lt}` : lt;
+                                    updateCustomText(currentQuestion, next);
+                                    customInputRef.current?.focus();
+                                  }}
+                                  className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:border-slate-400 hover:bg-slate-50"
+                                  title={opt.label}
+                                >
+                                  {lt}
+                                </button>
+                              );
+                            })}
+                            <span className="text-[10px] text-slate-400">
+                              {isEn ? "(Type A/B/C directly — auto-mapped)" : "（可直接写 A/B/C，提交时自动附带选项内容）"}
+                            </span>
+                          </div>
+                        )}
+                        <div
+                          onClick={() => {
+                            activateCustomMode(currentQuestion);
+                            customInputRef.current?.focus();
+                          }}
+                          className={`tedcub-prompt-custom flex items-center gap-2.5 rounded-xl px-2.5 py-1.5 transition-colors ${
+                            currentDraft?.useCustom
+                              ? "tedcub-prompt-custom--active"
+                              : "cursor-pointer"
+                          }`}
+                        >
+                          <span
+                            className={`tedcub-prompt-badge flex h-5 w-5 shrink-0 items-center justify-center rounded-md transition-colors ${
+                              currentDraft?.useCustom ? "tedcub-prompt-badge--active" : ""
+                            }`}
+                          >
+                            <PenLine className="h-3 w-3" strokeWidth={1.8} />
+                          </span>
+                          <input
+                            ref={customInputRef}
+                            type="text"
+                            disabled={disabled || submitting}
+                            value={customVal}
+                            onClick={(e) => e.stopPropagation()}
+                            onFocus={() => activateCustomMode(currentQuestion)}
+                            onBlur={() => handleCustomBlur(currentQuestion)}
+                            onChange={(e) => updateCustomText(currentQuestion, e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                                e.preventDefault();
+                                handlePrimaryAction();
+                              }
+                            }}
+                            placeholder={
+                              currentQuestion.customPlaceholder ||
+                              (isEn
+                                ? "Other / type A, B, C or your own instructions…"
+                                : "其他 / 自定义（可直接写 A、B、C 或补充修改意见）…")
+                            }
+                            className="w-full bg-transparent text-[12.5px] text-slate-900 outline-none placeholder:text-slate-400"
+                          />
+                        </div>
+                        {matchedRefs.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1 px-1.5 text-[10.5px] text-emerald-700">
+                            <span>{isEn ? "Mapped:" : "自动识别选项："}</span>
+                            {matchedRefs.map((r) => (
+                              <span key={r.letter} className="rounded bg-emerald-50 px-1.5 py-0.5 font-medium">
+                                {r.letter} = {r.label}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               ) : null}
 

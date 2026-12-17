@@ -103,6 +103,30 @@ export interface ProviderModuleConfig {
   modelMetadata?: Record<string, ModelMetadataEntry>;
 }
 
+export interface StandaloneApiProviderConfig {
+  id: string;
+  name: string;
+  enabled: boolean;
+  apiProtocol: ApiProtocol;
+  apiVersion?: string;
+  baseUrl: string;
+  apiKey?: string;
+  defaultModel?: string;
+  models?: string[];
+  pinnedModels?: string[];
+  clientCompatibility?: ClientCompatibilityProfile;
+  headers?: Record<string, string>;
+  reasoningLevel?: ReasoningLevel;
+  modelMetadata?: Record<string, ModelMetadataEntry>;
+}
+
+export interface StandaloneApiProviderPublicState
+  extends Omit<StandaloneApiProviderConfig, "apiKey" | "headers"> {
+  hasApiKey: boolean;
+  headerNames: string[];
+  isActive: boolean;
+}
+
 export type ProviderLifecycleKind = "resident-service" | "on-demand-cli" | "remote-api";
 
 /**

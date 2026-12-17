@@ -21,6 +21,7 @@ export interface ModelMetadataEntry {
   contextWindow?: number;
   maxTokens?: number;
   reasoning?: boolean;
+  input?: Array<"text" | "image">;
 }
 
 export interface ApiProtocolDescriptor {

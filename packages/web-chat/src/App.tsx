@@ -4627,6 +4627,10 @@ export default function App() {
           attachments: outgoingAttachments,
           autoHostIfUnspecified: shouldAutoHostGroup,
           steerContinuation,
+          steerMode:
+            window.localStorage.getItem("tedcub_steer_mode") === "pause_and_answer"
+              ? "pause_and_answer"
+              : "steer_and_continue",
           signal: streamController.signal,
           locale: language,
           runId: clientRunId,
