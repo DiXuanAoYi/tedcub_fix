@@ -206,6 +206,17 @@ else
   rm -rf "${EMBED_DIR}"
 fi
 
+# npm workspaces / .bin entries can leave symlinks whose destinations live outside the bundle.
+# codesign rejects those ("invalid destination for symbolic link in bundle") even for ad-hoc
+# signing, and the standalone server never executes node_modules/.bin shims, so remove every
+# symlink from the embedded runtime before signing. This keeps Universal DMG builds reproducible.
+if [[ -d "${EMBED_DIR}" ]]; then
+  while IFS= read -r -d '' link_file; do
+    echo "[Tedcub macOS] Removing embedded runtime symlink: ${link_file} -> $(readlink "${link_file}" || true)"
+    rm -f "${link_file}"
+  done < <(find "${EMBED_DIR}" -type l -print0)
+fi
+
 # Dual-track macOS code signing:
 # - Public/standalone DMG builds (TEDCUB_SIGN_MODE=developer-id, or embedded builds unless TEDCUB_ADHOC_SIGN=1)
 #   use "Developer ID Application" with Hardened Runtime & timestamp so users can open cleanly after Apple notarization.

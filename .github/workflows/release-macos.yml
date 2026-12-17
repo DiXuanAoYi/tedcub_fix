@@ -10,16 +10,21 @@ on:
         description: "Release tag to build and attach Tedcub-macOS.dmg (e.g. v0.1.38)"
         required: true
         type: string
+      source_ref:
+        description: "Optional git ref to build (defaults to the tag). Use main only to backfill an existing tag with CI-only build fixes."
+        required: false
+        type: string
 
 permissions:
   contents: write
 
 jobs:
   build-macos:
-    # GitHub's public macOS arm64 pool is frequently capacity-constrained. macos-15-intel is a
-    # standard free public runner and its Xcode toolchain cross-compiles both slices; the app
-    # is still lipo-verified as Universal arm64 + x86_64. Override with a repo variable if needed.
-    runs-on: ${{ vars.TEDCUB_MACOS_RUNNER || 'macos-15-intel' }}
+    # GitHub's public macOS arm64 pool is frequently capacity-constrained. macos-26-intel is a
+    # standard free public runner whose macOS 26 SDK provides NSGlassEffectView and can
+    # cross-compile both slices; the app is still lipo-verified as Universal arm64 + x86_64.
+    # Override with the TEDCUB_MACOS_RUNNER repository variable if GitHub rotates runner images.
+    runs-on: ${{ vars.TEDCUB_MACOS_RUNNER || 'macos-26-intel' }}
     defaults:
       run:
         shell: bash
@@ -28,6 +33,7 @@ jobs:
         id: target
         env:
           INPUT_TAG: ${{ inputs.tag || '' }}
+          INPUT_SOURCE_REF: ${{ inputs.source_ref || '' }}
         run: |
           set -euo pipefail
           tag="${INPUT_TAG}"
@@ -39,8 +45,9 @@ jobs:
             exit 1
           fi
           echo "tag=$tag" | tee -a "$GITHUB_OUTPUT"
-          echo "ref=$tag" | tee -a "$GITHUB_OUTPUT"
-          echo "macOS Universal DMG target: $tag"
+          source_ref="${INPUT_SOURCE_REF:-$tag}"
+          echo "ref=$source_ref" | tee -a "$GITHUB_OUTPUT"
+          echo "macOS Universal DMG target: tag=$tag ref=$source_ref"
 
       - name: Checkout repository
         uses: actions/checkout@v4
