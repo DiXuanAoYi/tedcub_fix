@@ -1,8 +1,9 @@
 import crypto from "node:crypto";
 import os from "node:os";
 import path from "node:path";
-import { Agent } from "@mariozechner/pi-agent-core";
-import type { AssistantMessage, Message } from "@mariozechner/pi-ai";
+import { Agent } from "@earendil-works/pi-agent-core";
+import { streamSimple } from "@earendil-works/pi-ai/compat";
+import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 import {
   buildPersonaInitInstruction,
   classifyBottleneck,
@@ -93,6 +94,7 @@ import type { IosSimulatorPluginManager } from "./ios-simulator-plugin.js";
 import type { CoreCapabilitiesManager } from "./core-capabilities.js";
 import { resolveBuiltinSkillsDir } from "./capabilities.js";
 import { createDemoStreamFn } from "./demo-stream.js";
+import { sanitizeErrorMessage } from "./error-redaction.js";
 import {
   disposeAgyAcpDaemonForRoom,
   disposeAgyAcpDaemons,
@@ -5819,7 +5821,8 @@ export class ChatSopEngine {
           ),
         },
         getApiKey: useLive ? () => turnLlmConfig.apiKey : undefined,
-        streamFn: useLive ? undefined : createDemoStreamFn(context),
+        // pi-agent-core 1.x no longer defaults to pi-ai's `streamSimple`; pass it explicitly.
+        streamFn: useLive ? streamSimple : createDemoStreamFn(context),
         // In-turn watermark gate (model-API actuator): fold the oldest tool outputs out of the outgoing
         // payload once a long tool loop crosses the kernel's emergency line. Transcript stays lossless.
         transformContext: async (messages) => {
@@ -6590,6 +6593,11 @@ export class ChatSopEngine {
       }
 
       // 2) Record channel health failure ONLY when it's an actual channel/model issue (not policy block / abort / active-tool timeout)
+      // Scrub secrets from provider/network error text before it is recorded publicly, shown
+      // in a fallback banner or used to build the final assistant failure message.
+      if (runError) {
+        runError = sanitizeErrorMessage(runError, [turnLlmConfig.apiKey]) || "模型调用失败";
+      }
       if (
         runError &&
         !outputTruncated &&
@@ -6602,7 +6610,7 @@ export class ChatSopEngine {
           effectiveFailureKind,
           runError,
           attemptLatencyMs,
-          { confirmedOutage: confirmedOutageByProbes },
+          { confirmedOutage: confirmedOutageByProbes, secrets: [turnLlmConfig.apiKey] },
         );
       }
 
@@ -7999,7 +8007,7 @@ export class ChatSopEngine {
                 messages: toPiHistory(ctx.windowMessages.slice(-4), "", reviewLlmConfig.apiProtocol),
               },
               getApiKey: useLive ? () => reviewLlmConfig.apiKey : undefined,
-              streamFn: useLive ? undefined : createDemoStreamFn(ctx),
+              streamFn: useLive ? streamSimple : createDemoStreamFn(ctx),
               beforeToolCall: async ({ toolCall, args }) => {
                 const safeArgs = (args ?? {}) as Record<string, unknown>;
                 const decision = this.kernel.guardToolCall(ctx.room.id, toolCall.name, safeArgs);

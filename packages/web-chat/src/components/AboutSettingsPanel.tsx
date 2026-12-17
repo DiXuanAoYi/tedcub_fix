@@ -68,7 +68,7 @@ const ABOUT_LINKS = {
 } as const;
 
 const THIRD_PARTY_NOTICES = [
-  { name: "@mariozechner/pi-ai & pi-agent-core", license: "MIT", role: "Agent Runtime Core" },
+  { name: "@earendil-works/pi-ai & pi-agent-core", license: "MIT", role: "Agent Runtime Core" },
   { name: "SOP.md Core (sop-md)", license: "MIT", role: "Procedural Memory & Trails Protocol" },
   { name: "@dicebear/core & @dicebear/pixel-art", license: "MIT / CC0-1.0", role: "Deterministic Pixel Avatar Generation" },
   { name: "Hono & @hono/node-server", license: "MIT", role: "Local Core HTTP & SSE Server" },

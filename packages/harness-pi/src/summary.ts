@@ -1,5 +1,6 @@
-import { Agent } from "@mariozechner/pi-agent-core";
-import type { AssistantMessage } from "@mariozechner/pi-ai";
+import { Agent } from "@earendil-works/pi-agent-core";
+import { streamSimple } from "@earendil-works/pi-ai/compat";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import {
   inferProjectRoot,
   isPlaceholderHotDecision,
@@ -535,6 +536,8 @@ async function runLlmSynthesis(
       messages: [],
     },
     getApiKey: () => llmConfig.apiKey,
+    // pi-agent-core 1.x no longer defaults to pi-ai's `streamSimple`; pass it explicitly.
+    streamFn: streamSimple,
   });
 
   const timeoutController = new AbortController();

@@ -1,4 +1,4 @@
-﻿param(
+param(
   [switch]$SkipBuild
 )
 
@@ -118,7 +118,7 @@ if (Test-Path (Join-Path $RootDir "scripts\detach.mjs")) {
 
 # Create lean production-only package.json for server.mjs external runtime dependencies
 $RuntimeDeps = [ordered]@{}
-foreach ($depName in @("@mariozechner/pi-agent-core", "@mariozechner/pi-ai", "@sinclair/typebox")) {
+foreach ($depName in @("@earendil-works/pi-agent-core", "@earendil-works/pi-ai", "typebox")) {
   if ($PkgJson.dependencies.$depName) {
     $RuntimeDeps[$depName] = [string]$PkgJson.dependencies.$depName
   }

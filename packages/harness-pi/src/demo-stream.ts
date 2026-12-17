@@ -2,10 +2,12 @@ import {
   createAssistantMessageEventStream,
   type AssistantMessage,
   type Context,
+  type JsonObject,
   type Model,
+  type ToolCall,
   type ToolResultMessage,
-} from "@mariozechner/pi-ai";
-import type { StreamFn } from "@mariozechner/pi-agent-core";
+} from "@earendil-works/pi-ai";
+import type { StreamFn } from "@earendil-works/pi-agent-core";
 import { inferSubstantivePersonaMeta, type WorkingContext } from "@chat-sop/sop-kernel";
 
 function makeBaseAssistant(model: Model<any>): AssistantMessage {
@@ -127,11 +129,13 @@ export function createDemoStreamFn(workingContext: WorkingContext): StreamFn {
       // Demo trigger 1.5: test interactive multi-step choice + multi-select + Yes/No confirmation drawer
       if (/测试选择题|测试交互确认|测试确认|只测确认|是否确认测试|ask_question|计划确认|测试空正文提问/i.test(userText)) {
         const isConfirmOnly = /是否确认|只测确认/.test(userText);
-        const call = {
-          type: "toolCall" as const,
+        const call: ToolCall = {
+          type: "toolCall",
           id: `call_ask_${Date.now()}`,
           name: "ask_user_question",
-          arguments: isConfirmOnly
+          // The nested optional fixture fields carry `undefined`, which the newer
+          // pi-ai JsonObject type (JSON.stringify-equivalent) intentionally excludes.
+          arguments: (isConfirmOnly
             ? {
                 title: "执行前确认",
                 questions: [
@@ -179,7 +183,7 @@ export function createDemoStreamFn(workingContext: WorkingContext): StreamFn {
                     ],
                   },
                 ],
-              },
+              }) as unknown as JsonObject,
         };
         msg.content = [call];
         msg.stopReason = "toolUse";

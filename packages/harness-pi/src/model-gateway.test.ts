@@ -4,7 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { Agent } from "@mariozechner/pi-agent-core";
+import { Agent } from "@earendil-works/pi-agent-core";
 import { SopKernel } from "@chat-sop/sop-kernel";
 import {
   API_PROTOCOL_DESCRIPTORS,
@@ -24,6 +24,7 @@ import {
   type DiscoverModelsInput,
 } from "./model-discovery.js";
 import { ChannelHealthMonitor } from "./channel-health.js";
+import { sanitizeErrorMessage } from "./error-redaction.js";
 import { classifyAutoRecoveryDecision } from "./turn-recovery.js";
 import {
   ChatSopEngine,
@@ -2176,3 +2177,101 @@ const _persisted: ProviderModuleConfig = { enabled: false, apiProtocol: "google-
 void _patch;
 void _clearReasoning;
 void _persisted;
+
+test("api-key safety: CR/LF keys are rejected before fetch and never echoed by discovery or probe", async () => {
+  const malformedKey = "sk-smoke-secret-123\r\nX-Injected: 1";
+  let fetchCalls = 0;
+  const injectedFetch = (async () => {
+    fetchCalls += 1;
+    throw new TypeError("discovery fetch must not be reached with an invalid API key");
+  }) as unknown as typeof fetch;
+
+  const discoveryErr = await expectDiscoveryError(
+    discoverModels({
+      apiProtocol: "openai-completions",
+      baseUrl: "https://api.example/v1",
+      apiKey: malformedKey,
+      fetchImpl: injectedFetch,
+    }),
+    "invalid_response",
+  );
+  assert.equal(fetchCalls, 0, "invalid key must be rejected before any HTTP request");
+  assert.equal(discoveryErr.message.includes("sk-smoke-secret-123"), false);
+  assert.equal(discoveryErr.message.includes("X-Injected"), false);
+
+  const monitor = new ChannelHealthMonitor();
+  const base = { mode: "openai-compatible" as const, enabled: true, available: true };
+  const probe = await monitor.probeChannel({
+    ...base,
+    baseUrl: "https://api.example/v1",
+    apiKey: malformedKey,
+    apiProtocol: "openai-completions",
+  });
+  assert.equal(probe.ok, false);
+  assert.equal(probe.reachable, false);
+  assert.equal(probe.stage, "auth");
+  assert.equal(probe.retryable, false);
+  assert.equal((probe.error || "").includes("sk-smoke-secret-123"), false);
+  assert.equal((probe.error || "").includes("X-Injected"), false);
+
+  // Built-in gateway modes put the raw key into legacy headers as well; same guard applies.
+  for (const mode of ["zengate", "ninerouter"] as const) {
+    const legacyProbe = await monitor.probeChannel({
+      mode,
+      enabled: true,
+      available: true,
+      baseUrl: "https://api.example/v1",
+      apiKey: malformedKey,
+    });
+    assert.equal(legacyProbe.ok, false);
+    assert.equal(legacyProbe.stage, "auth");
+    assert.equal((legacyProbe.error || "").includes("sk-smoke-secret-123"), false);
+  }
+});
+
+test("api-key safety: fetch TypeErrors echoing a key are redacted before channel-health stores/returns them", async () => {
+  const malformedKey = "sk-leak-secret-789\r\nX-Injected: 1";
+  // Actual Node/undici message shape observed for an invalid Authorization header value.
+  const fetchMessage = `Headers.append: "Bearer ${malformedKey}" is an invalid header value.`;
+
+  const sanitized = sanitizeErrorMessage(fetchMessage, [malformedKey]);
+  assert.equal(sanitized.includes("sk-leak-secret-789"), false);
+  assert.equal(sanitized.includes("X-Injected"), false);
+  assert.match(sanitized, /Bearer \[REDACTED\]/);
+  assert.match(sanitized, /invalid header value/);
+  assert.equal(sanitized, sanitizeErrorMessage(sanitized, [malformedKey]));
+
+  // A discovery fetch that still manages to throw with an echoed key is replaced by a
+  // generic network error (never the underlying message).
+  const echoingFetch = (async () => {
+    throw new TypeError(fetchMessage);
+  }) as unknown as typeof fetch;
+  const discoveryErr = await expectDiscoveryError(
+    discoverModels({
+      apiProtocol: "openai-completions",
+      baseUrl: "https://api.example/v1",
+      apiKey: "sk-valid-looking-secret",
+      fetchImpl: echoingFetch,
+    }),
+    "network",
+  );
+  assert.equal(discoveryErr.message.includes("sk-valid-looking-secret"), false);
+  assert.equal(discoveryErr.message.includes("Headers.append"), false);
+
+  const monitor = new ChannelHealthMonitor({ failureThreshold: 2 });
+  monitor.recordFailure("openai-compatible", "hard_unavailable", fetchMessage, 5, {
+    secrets: [malformedKey],
+  });
+  const status = monitor.getStatus("openai-compatible", true);
+  assert.equal((status.lastErrorMessage || "").includes("sk-leak-secret-789"), false);
+  assert.equal((status.lastErrorMessage || "").includes("X-Injected"), false);
+  assert.match(status.lastErrorMessage || "", /Bearer \[REDACTED\]/);
+  assert.equal(JSON.stringify(status).includes("sk-leak-secret-789"), false);
+
+  // Defense in depth: even when no explicit secret is supplied to recordFailure, generic
+  // Bearer tokens / sk-* key shapes are scrubbed before public status is produced.
+  monitor.recordFailure("openai-compatible", "hard_unavailable", fetchMessage, 5);
+  const statusWithoutSecret = monitor.getStatus("openai-compatible", true);
+  assert.equal((statusWithoutSecret.lastErrorMessage || "").includes("sk-leak-secret-789"), false);
+  assert.equal(JSON.stringify(statusWithoutSecret).includes("sk-leak-secret-789"), false);
+});

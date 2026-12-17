@@ -10,6 +10,7 @@ import {
 } from "@chat-sop/provider-plugins";
 import { probeExternalCliHealth } from "./external-cli.js";
 import { normalizeBaseUrlForProtocol, resolveClientHeaders } from "./model-gateway.js";
+import { isHeaderSafeCredential, sanitizeErrorMessage } from "./error-redaction.js";
 
 export type ChannelCircuitState = "healthy" | "flaky" | "cooling" | "unavailable";
 
@@ -290,12 +291,17 @@ function createLinkedAbortController(timeoutMs: number, parentSignal?: AbortSign
   };
 }
 
-function formatProbeError(err: unknown): string {
-  if (!(err instanceof Error)) return String(err || "network error");
+function formatProbeError(err: unknown, secret?: string): string {
+  const secrets = secret ? [secret] : [];
+  if (!(err instanceof Error)) return sanitizeErrorMessage(String(err || "network error"), secrets);
   if (err.name === "AbortError") return "连接探测超时";
   const cause = (err as Error & { cause?: { code?: string; message?: string } }).cause;
-  if (cause?.code) return `${cause.code}: ${cause.message || err.message}`;
-  return err.message || "network error";
+  const raw = cause?.code
+    ? `${cause.code}: ${cause.message || err.message}`
+    : err.message || "network error";
+  // fetch TypeErrors echo the invalid header value (which may be the API key) — never
+  // let that reach probe results, health records or turn banners.
+  return sanitizeErrorMessage(raw, secrets);
 }
 
 export class ChannelHealthMonitor {
@@ -416,7 +422,7 @@ export class ChannelHealthMonitor {
     kind: TurnFailureKind,
     errorMessage?: string,
     latencyMs = 0,
-    options?: { confirmedOutage?: boolean },
+    options?: { confirmedOutage?: boolean; secrets?: ReadonlyArray<string | null | undefined> },
   ): void {
     if (!mode || mode === "demo") return;
     if (kind === "policy_denied" || kind === "user_abort") {
@@ -424,7 +430,7 @@ export class ChannelHealthMonitor {
     }
     const rec = this.getOrCreate(mode);
     const ts = this.now();
-    const cleanErr = String(errorMessage || "").replace(/\s+/g, " ").trim().slice(0, 200);
+    const cleanErr = sanitizeErrorMessage(errorMessage || "", options?.secrets).slice(0, 200);
 
     rec.failureCount += 1;
     rec.consecutiveFailures += 1;
@@ -765,7 +771,7 @@ export class ChannelHealthMonitor {
           stage: "dns_tcp_tls",
           targetUrl: upstreamUrl,
           latencyMs: Math.max(1, this.now() - netStart),
-          error: `上游网络不可达: ${formatProbeError(err)}`,
+          error: `上游网络不可达: ${formatProbeError(err, target.apiKey)}`,
           probedAt,
         });
       } finally {
@@ -788,6 +794,23 @@ export class ChannelHealthMonitor {
 
     let probeUrl: string;
     const headers: Record<string, string> = {};
+    // Fail closed before fetch when the stored key could never be a valid header value:
+    // fetch would otherwise throw a TypeError that echoes the key in its message.
+    if (
+      target.apiKey &&
+      target.apiKey !== "local-no-key" &&
+      !isHeaderSafeCredential(target.apiKey)
+    ) {
+      return finish({
+        ok: false,
+        reachable: false,
+        retryable: false,
+        stage: "auth",
+        latencyMs: Math.max(1, this.now() - start),
+        error: "API Key 包含非法控制字符或非 ISO-8859-1 字符，无法用于请求头",
+        probedAt,
+      });
+    }
     if (target.mode === "openai-compatible") {
       // Standalone Model API: probe the protocol-correct list endpoint so auth checks are real.
       // Only openai-compatible is protocol-aware here; built-in gateways/Ollama keep their
@@ -915,7 +938,7 @@ export class ChannelHealthMonitor {
         probedAt,
       });
     } catch (err) {
-      const formattedErr = formatProbeError(err);
+      const formattedErr = formatProbeError(err, target.apiKey);
       const isConnRefused = /ECONNREFUSED/i.test(formattedErr);
       if (target.mode === "ollama" && isConnRefused && target.dormantStandby) {
         return finish({

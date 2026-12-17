@@ -5,6 +5,7 @@ import {
   type ClientCompatibilityProfile,
 } from "@chat-sop/provider-plugins";
 import { normalizeBaseUrlForProtocol, resolveClientHeaders, sanitizeCustomHeaders } from "./model-gateway.js";
+import { isHeaderSafeCredential } from "./error-redaction.js";
 
 export type ModelDiscoveryErrorCode =
   | "unauthorized"
@@ -230,6 +231,14 @@ export async function discoverModels(input: DiscoverModelsInput): Promise<Discov
   const protocol: ApiProtocol = isApiProtocol(input.apiProtocol) ? input.apiProtocol : "openai-completions";
   const descriptor = getApiProtocolDescriptor(protocol);
   const apiKey = typeof input.apiKey === "string" ? input.apiKey.trim() : "";
+  if (apiKey && !isHeaderSafeCredential(apiKey)) {
+    // Never echo the value: fetch would put an invalid Authorization header (and the key)
+    // into its TypeError message, and callers surface discovery errors to the settings UI.
+    throw new ModelDiscoveryError(
+      "invalid_response",
+      "API key contains characters that are not allowed in an HTTP header value (control characters or non-Latin-1 text).",
+    );
+  }
   const apiVersion =
     typeof input.apiVersion === "string" && input.apiVersion.trim()
       ? input.apiVersion.trim()
