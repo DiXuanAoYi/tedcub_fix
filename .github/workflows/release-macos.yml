@@ -16,7 +16,10 @@ permissions:
 
 jobs:
   build-macos:
-    runs-on: macos-latest
+    # GitHub's public macOS arm64 pool is frequently capacity-constrained. macos-15-intel is a
+    # standard free public runner and its Xcode toolchain cross-compiles both slices; the app
+    # is still lipo-verified as Universal arm64 + x86_64. Override with a repo variable if needed.
+    runs-on: ${{ vars.TEDCUB_MACOS_RUNNER || 'macos-15-intel' }}
     defaults:
       run:
         shell: bash
