@@ -42,6 +42,13 @@ function generateSecret(): string {
 
 export const DEFAULT_SLEEP_GUARD_IDLE_MINUTES = 120;
 
+/** Maximum time (ms) allowed to receive a complete HTTP request (body included). */
+export const LAN_HTTP_REQUEST_TIMEOUT_MS = 300_000;
+/** Maximum time (ms) allowed to receive the request headers. */
+export const LAN_HTTP_HEADERS_TIMEOUT_MS = 30_000;
+/** Vite dev server port (packages/web-chat/vite.config.*). */
+const VITE_DEV_SERVER_PORT = 5178;
+
 const REVERSE_PROXY_HEADER_NAMES = [
   "x-forwarded-for",
   "forwarded",
@@ -206,16 +213,90 @@ export function isLoopbackRemoteAddress(remoteAddress: string | undefined | null
 export function isLoopbackHostHeader(hostHeader: string | undefined | null): boolean {
   const raw = (hostHeader ?? "").trim().toLowerCase();
   if (!raw) return true;
-  if (raw === "[::1]" || raw.startsWith("[::1]:")) return true;
-  const colonIdx = raw.lastIndexOf(":");
-  const hostname = colonIdx > 0 && !raw.includes("]") ? raw.slice(0, colonIdx) : raw;
-  return hostname === "127.0.0.1" || hostname === "localhost";
+  let hostname = raw;
+  let port: string | undefined;
+  if (raw.startsWith("[")) {
+    const end = raw.indexOf("]");
+    if (end < 0) return false;
+    hostname = raw.slice(0, end + 1);
+    const rest = raw.slice(end + 1);
+    if (rest) {
+      if (!/^:\d{1,5}$/.test(rest)) return false;
+      port = rest.slice(1);
+    }
+  } else {
+    const colonIdx = raw.lastIndexOf(":");
+    if (colonIdx >= 0) {
+      hostname = raw.slice(0, colonIdx);
+      port = raw.slice(colonIdx + 1);
+    }
+  }
+  if (hostname !== "127.0.0.1" && hostname !== "localhost" && hostname !== "[::1]") {
+    return false;
+  }
+  if (port !== undefined) {
+    if (!/^\d{1,5}$/.test(port)) return false;
+    const portNum = Number(port);
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return false;
+  }
+  return true;
 }
 
-export function isLoopbackOriginHeader(originHeader: string | undefined | null): boolean {
+function getHostHeaderPort(hostHeader: string | undefined | null): string | undefined {
+  const raw = (hostHeader ?? "").trim();
+  if (!raw) return undefined;
+  if (raw.startsWith("[")) {
+    const end = raw.indexOf("]");
+    if (end < 0) return undefined;
+    const rest = raw.slice(end + 1);
+    return /^:\d{1,5}$/.test(rest) ? rest.slice(1) : undefined;
+  }
+  const colonIdx = raw.lastIndexOf(":");
+  if (colonIdx < 0) return undefined;
+  const port = raw.slice(colonIdx + 1);
+  return /^\d{1,5}$/.test(port) ? port : undefined;
+}
+
+function isLoopbackHostname(hostname: string): boolean {
+  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]" || hostname === "::1";
+}
+
+/**
+ * Validates a browser Origin header for local-desktop trust.
+ *
+ * - A missing/empty Origin is tolerated only for non-browser clients (curl, native shells).
+ * - The literal `"null"` Origin (sandboxed iframes, data:/file: pages) is never trusted.
+ * - A present Origin must be an http(s) loopback origin whose port equals the service port
+ *   (`expectedPort`, derived from the Host header) or the Vite dev server port 5178.
+ *   When `expectedPort` is omitted only the Vite dev server port is accepted.
+ */
+export function isLoopbackOriginHeader(
+  originHeader: string | undefined | null,
+  expectedPort?: number | string | null,
+): boolean {
   const raw = (originHeader ?? "").trim();
-  if (!raw || raw === "null") return true;
-  return /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(raw);
+  if (!raw) return true;
+  if (raw.toLowerCase() === "null") return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  if (parsed.username || parsed.password) return false;
+  if (parsed.search || parsed.hash) return false;
+  if (parsed.pathname !== "/" && parsed.pathname !== "") return false;
+  if (!isLoopbackHostname(parsed.hostname.toLowerCase())) return false;
+  const port = parsed.port || (parsed.protocol === "https:" ? "443" : "80");
+  const allowedPorts = new Set<string>([String(VITE_DEV_SERVER_PORT)]);
+  if (expectedPort !== undefined && expectedPort !== null) {
+    const expected = String(expectedPort).trim();
+    if (/^\d{1,5}$/.test(expected)) {
+      allowedPorts.add(String(Number(expected)));
+    }
+  }
+  return allowedPorts.has(port);
 }
 
 /**
@@ -237,9 +318,14 @@ export function isDirectLoopbackRequest(params: {
         return false;
       }
     }
+    const secFetchSite = params.getHeader("sec-fetch-site");
+    if (typeof secFetchSite === "string" && secFetchSite.trim().toLowerCase() === "cross-site") {
+      return false;
+    }
   }
   if (!isLoopbackHostHeader(params.hostHeader)) return false;
-  if (!isLoopbackOriginHeader(params.originHeader)) return false;
+  const expectedPort = getHostHeaderPort(params.hostHeader);
+  if (!isLoopbackOriginHeader(params.originHeader, expectedPort)) return false;
   return true;
 }
 
@@ -247,17 +333,10 @@ export function extractClientKeyForRateLimit(params: {
   remoteAddress: string | undefined | null;
   getHeader?: (name: string) => string | undefined | null;
 }): string {
-  const remote = (params.remoteAddress ?? "").trim() || "unknown";
-  const forwarded =
-    params.getHeader?.("cf-connecting-ip")?.trim() ||
-    params.getHeader?.("true-client-ip")?.trim() ||
-    params.getHeader?.("x-real-ip")?.trim() ||
-    params.getHeader?.("x-forwarded-for")?.split(",")[0]?.trim() ||
-    "";
-  if (forwarded && forwarded !== remote) {
-    return `${remote}|${forwarded}`;
-  }
-  return remote;
+  // Only the socket peer address is trustworthy for rate limiting. Client-supplied
+  // X-Forwarded-For / CF-Connecting-IP / X-Real-IP headers can be rotated freely and
+  // must never split a single attacker into many independent rate-limit buckets.
+  return (params.remoteAddress ?? "").trim() || "unknown";
 }
 
 export class LanLoginRateLimiter {
@@ -370,12 +449,9 @@ export class LanLoginRateLimiter {
         this.perClient.delete(key);
       }
     }
-    // Hard safety cap against unbounded memory growth
-    while (this.perClient.size >= 512) {
-      const oldestKey = this.perClient.keys().next().value;
-      if (oldestKey === undefined) break;
-      this.perClient.delete(oldestKey);
-    }
+    // Deliberately no size-based eviction here: entries that are still locked or whose
+    // failure window has not expired yet are the only brute-force protection we have.
+    // Evicting them would hand an attacker a fresh failure budget (and clear locks).
   }
 }
 
@@ -431,6 +507,56 @@ export function parseCookieHeader(cookieHeader: string | undefined | null): Reco
     }
   }
   return out;
+}
+
+/**
+ * Returns true for paths pointing into well-known credential directories, regardless of
+ * whether they use POSIX ("/") or Windows ("\\") separators. Case variants are folded
+ * to lower-case before matching.
+ */
+export function isSensitiveSecretPath(absPath: string): boolean {
+  const norm = absPath.replace(/\\/g, "/").toLowerCase();
+  const base = norm.slice(norm.lastIndexOf("/") + 1);
+  if (
+    /(?:^|\/)\.(?:ssh|gnupg|aws|kube)(?:\/|$)/.test(norm) ||
+    /(?:^|\/)library\/keychains(?:\/|$)/.test(norm)
+  ) {
+    return true;
+  }
+  if (
+    base === ".env" ||
+    base.startsWith(".env.") ||
+    base === ".npmrc" ||
+    base === ".netrc" ||
+    base === ".git-credentials" ||
+    base === "id_rsa" ||
+    base === "id_ed25519" ||
+    base === "id_ecdsa" ||
+    base.endsWith(".pem") ||
+    base.endsWith(".p12") ||
+    base.endsWith(".key") ||
+    base.endsWith(".keystore") ||
+    base.endsWith(".jks")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * True for UNC paths ("\\server\share", "//server/share") and Win32 device /
+ * extended-length paths ("\\?\C:\...", "\\.\PhysicalDrive0", "\??\C:\...").
+ * These must be rejected before any filesystem probe (existsSync/realpathSync), because
+ * probing them can trigger SMB authentication or device I/O.
+ */
+export function isUncOrDevicePath(rawPath: string): boolean {
+  const trimmed = rawPath.trim();
+  if (!trimmed) return false;
+  // Any two leading separators (in any combination) form a UNC path or device prefix.
+  if (/^[\\/]{2}/.test(trimmed)) return true;
+  // NT object-manager device paths such as \??\C:\...
+  if (/^\\\?\?\\/.test(trimmed)) return true;
+  return false;
 }
 
 export class LanAccessManager {
@@ -606,24 +732,12 @@ export class LanAccessManager {
 
   isRequestAuthenticated(params: {
     cookieHeader?: string | null;
-    authorizationHeader?: string | null;
-    passcodeHeader?: string | null;
   }): boolean {
+    // Ordinary LAN API calls are authenticated ONLY by the HMAC-signed session cookie
+    // issued by POST /api/lan/login. The 6-digit passcode and pairToken are never
+    // accepted as a general-purpose bearer/header credential.
     const cookies = parseCookieHeader(params.cookieHeader);
-    if (this.verifySessionCookieValue(cookies[LAN_SESSION_COOKIE_NAME])) {
-      return true;
-    }
-    if (params.passcodeHeader && this.verifyPasscode(params.passcodeHeader)) {
-      return true;
-    }
-    const auth = (params.authorizationHeader ?? "").trim();
-    if (/^Bearer\s+/i.test(auth)) {
-      const token = auth.replace(/^Bearer\s+/i, "").trim();
-      if (this.verifyPasscode(token) || this.verifyPairingToken(token)) {
-        return true;
-      }
-    }
-    return false;
+    return this.verifySessionCookieValue(cookies[LAN_SESSION_COOKIE_NAME]);
   }
 
   buildEndpoints(port: number): LanInterfaceEndpoint[] {
@@ -711,7 +825,10 @@ export class LanListenerManager {
           hostname: ip,
         }) as http.Server;
         if ("requestTimeout" in srv) {
-          (srv as { requestTimeout: number }).requestTimeout = 0;
+          (srv as { requestTimeout: number }).requestTimeout = LAN_HTTP_REQUEST_TIMEOUT_MS;
+        }
+        if ("headersTimeout" in srv) {
+          (srv as { headersTimeout: number }).headersTimeout = LAN_HTTP_HEADERS_TIMEOUT_MS;
         }
         if ("timeout" in srv) {
           (srv as { timeout: number }).timeout = 0;

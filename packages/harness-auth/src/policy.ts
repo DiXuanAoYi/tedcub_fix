@@ -65,18 +65,14 @@ export const DEFAULT_SAFE_COMMAND_RULES: CommandRule[] = [
   { pattern: "mkfs*", action: "deny", note: "禁止磁盘格式化" },
   { pattern: "dd if=*", action: "deny", note: "禁止底层块写入" },
   { pattern: "git push --force*", action: "deny", note: "禁止强制覆盖远端历史" },
-  { pattern: "ls*", action: "allow", note: "只读目录查看" },
-  { pattern: "pwd*", action: "allow", note: "查看当前目录" },
-  { pattern: "cat *", action: "allow", note: "只读文件内容查看" },
-  { pattern: "head *", action: "allow", note: "只读文件头部查看" },
-  { pattern: "tail *", action: "allow", note: "只读文件尾部查看" },
-  { pattern: "wc *", action: "allow", note: "只读统计" },
-  { pattern: "rg *", action: "allow", note: "只读文本检索" },
-  { pattern: "grep *", action: "allow", note: "只读文本检索" },
-  { pattern: "find *", action: "allow", note: "只读文件查找" },
-  { pattern: "git status*", action: "allow", note: "只读 Git 状态" },
-  { pattern: "git log*", action: "allow", note: "只读 Git 提交历史" },
-  { pattern: "git diff*", action: "allow", note: "只读 Git 差异" },
+  // Auto-allow only exact, argument-less commands that cannot read arbitrary paths
+  // (relative or variable-based), spawn helpers, or write anything. File-reading
+  // commands such as cat/head/tail/wc/rg/grep/find and git log/diff must always go
+  // through approval, because a wildcard allow rule would also match `.env`,
+  // `$HOME/.ssh/...`, `-delete`/`-exec` flags or `--output=` writes.
+  { pattern: "ls", action: "allow", note: "只读目录查看（仅当前目录，无参数）" },
+  { pattern: "pwd", action: "allow", note: "查看当前目录" },
+  { pattern: "git status", action: "allow", note: "只读 Git 状态（无参数）" },
 ];
 
 export function expandHomePath(p: string): string {
@@ -415,7 +411,9 @@ function isInsideAllowedDirectories(targetPath: string, allowedDirs: string[]): 
 }
 
 function hasShellMutationOrChaining(command: string): boolean {
-  return /(?:&&|\|\||;|\||>|>>|\$\(|`)/.test(command);
+  // `&`, `|`, `;`, `>`, `<` chain/redirect; `$` expands variables or `$(...)`;
+  // backticks execute; CR/LF can smuggle a second command past single-line matching.
+  return /(?:&&|\|\||[;|&<>]|\$|`|\r|\n)/.test(command);
 }
 
 export interface PolicyEvaluation {

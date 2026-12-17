@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import dotenv from "dotenv";
 import { Hono, type Context } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
 import {
@@ -59,6 +60,10 @@ import {
   extractClientKeyForRateLimit,
   isAllowedLocalOrLanOrigin,
   isDirectLoopbackRequest,
+  isSensitiveSecretPath,
+  isUncOrDevicePath,
+  LAN_HTTP_HEADERS_TIMEOUT_MS,
+  LAN_HTTP_REQUEST_TIMEOUT_MS,
   LAN_SESSION_COOKIE_NAME,
   LanAccessManager,
   LanListenerManager,
@@ -446,6 +451,24 @@ app.use(
   }),
 );
 
+// Bound request bodies before any API route runs. The LAN login endpoint gets a much
+// smaller limit and is registered first so it is evaluated before the global 16MB cap.
+app.use(
+  "/api/lan/login",
+  bodyLimit({
+    maxSize: 8 * 1024,
+    onError: (c) => c.json({ ok: false, error: "请求体过大（上限 8KB）", code: "BODY_TOO_LARGE" }, 413),
+  }),
+);
+app.use(
+  "/api/*",
+  bodyLimit({
+    maxSize: 16 * 1024 * 1024,
+    onError: (c) =>
+      c.json({ ok: false, error: "请求体过大（上限 16MB）", code: "BODY_TOO_LARGE" }, 413),
+  }),
+);
+
 function getRemoteAddressFromContext(c: Context): string {
   const envObj = c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined;
   if (!envObj?.incoming) {
@@ -489,8 +512,6 @@ app.use("/api/*", async (c, next) => {
       }
       const ok = lanAccess.isRequestAuthenticated({
         cookieHeader: c.req.header("cookie"),
-        authorizationHeader: c.req.header("authorization"),
-        passcodeHeader: c.req.header("x-tedcub-lan-code"),
       });
       if (!ok) {
         return c.json({ error: "LAN authentication required", lanAuthRequired: true }, 401);
@@ -1316,37 +1337,6 @@ const PREVIEW_VIDEO_EXTS = new Set([".mp4", ".mov", ".webm", ".m4v", ".ogv"]);
 const PREVIEW_AUDIO_EXTS = new Set([".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"]);
 const PREVIEW_SPREADSHEET_EXTS = new Set([".xlsx", ".xls", ".csv", ".tsv"]);
 
-function isSensitiveSecretPath(absPath: string): boolean {
-  const norm = absPath.toLowerCase();
-  const base = path.basename(norm);
-  if (
-    norm.includes("/.ssh/") ||
-    norm.includes("/.gnupg/") ||
-    norm.includes("/.aws/") ||
-    norm.includes("/library/keychains/")
-  ) {
-    return true;
-  }
-  if (
-    base === ".env" ||
-    base.startsWith(".env.") ||
-    base === ".npmrc" ||
-    base === ".netrc" ||
-    base === ".git-credentials" ||
-    base === "id_rsa" ||
-    base === "id_ed25519" ||
-    base === "id_ecdsa" ||
-    base.endsWith(".pem") ||
-    base.endsWith(".p12") ||
-    base.endsWith(".key") ||
-    base.endsWith(".keystore") ||
-    base.endsWith(".jks")
-  ) {
-    return true;
-  }
-  return false;
-}
-
 function isUnderDir(target: string, dir: string): boolean {
   const rel = path.relative(path.resolve(dir), path.resolve(target));
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
@@ -1396,8 +1386,20 @@ function resolveSafeArtifactPath(rawInput: string): { ok: true; absPath: string 
   if (!trimmed) {
     return { ok: false, error: "path 不能为空", status: 400 };
   }
+  // Reject UNC / Win32 device paths BEFORE any existsSync/realpathSync probe.
+  const rejectUnsafePath = (): { ok: false; error: string; status: 400 } => ({
+    ok: false,
+    error: "安全策略拒绝 UNC 或设备路径",
+    status: 400,
+  });
+  if (isUncOrDevicePath(trimmed)) {
+    return rejectUnsafePath();
+  }
   if (/^file:\/\//i.test(trimmed)) {
     trimmed = decodeFileUriToLocalPath(trimmed);
+    if (isUncOrDevicePath(trimmed)) {
+      return rejectUnsafePath();
+    }
   }
   if (!trimmed.startsWith("/api/uploads/")) {
     trimmed = trimmed.replace(/#L\d+(?:-L?\d+)?$/i, "");
@@ -1676,8 +1678,14 @@ app.post("/api/artifacts/reveal", async (c) => {
   let rawPath = String(body.path || "").trim();
   if (!rawPath) return c.json({ error: "path is required" }, 400);
 
+  if (isUncOrDevicePath(rawPath)) {
+    return c.json({ error: "安全策略拒绝 UNC 或设备路径" }, 400);
+  }
   if (/^file:\/\//i.test(rawPath)) {
     rawPath = decodeFileUriToLocalPath(rawPath);
+    if (isUncOrDevicePath(rawPath)) {
+      return c.json({ error: "安全策略拒绝 UNC 或设备路径" }, 400);
+    }
   }
 
   let target = rawPath;
@@ -4555,8 +4563,6 @@ app.get("/api/lan/status", (c) => {
     isLoopback ||
     lanAccess.isRequestAuthenticated({
       cookieHeader: c.req.header("cookie"),
-      authorizationHeader: c.req.header("authorization"),
-      passcodeHeader: c.req.header("x-tedcub-lan-code"),
     });
   return c.json(buildLanStatusResponse(isLoopback, isAuthed));
 });
@@ -4614,7 +4620,6 @@ app.post("/api/lan/login", async (c) => {
   }
   const clientKey = extractClientKeyForRateLimit({
     remoteAddress: getRemoteAddressFromContext(c),
-    getHeader: (name) => c.req.header(name),
   });
   if (!isLoopback) {
     const gate = lanLoginLimiter.check(clientKey);
@@ -4630,6 +4635,11 @@ app.post("/api/lan/login", async (c) => {
         429,
       );
     }
+    // Reserve one failure slot BEFORE awaiting the request body. Without this, every
+    // concurrent request would pass `check` while its body is still in flight and the
+    // failure budget could be bypassed with a burst of parallel guesses. A successful
+    // login clears the reservation again via recordSuccess() below.
+    lanLoginLimiter.recordFailure(clientKey);
   }
   const body = (await c.req.json().catch(() => ({}))) as {
     passcode?: string;
@@ -4640,8 +4650,9 @@ app.post("/api/lan/login", async (c) => {
     (typeof body.passcode === "string" && lanAccess.verifyPasscode(body.passcode));
   if (!ok) {
     if (!isLoopback) {
-      const failState = lanLoginLimiter.recordFailure(clientKey);
-      if (failState.locked) {
+      // The failure was already recorded when the request was admitted.
+      const failState = lanLoginLimiter.check(clientKey);
+      if (!failState.allowed) {
         c.header("Retry-After", String(failState.retryAfterSec));
         return c.json(
           {
@@ -4845,10 +4856,14 @@ const httpServer = serve({ fetch: app.fetch, port, hostname: bindHost }, (info) 
   );
 });
 
-// Disable Node.js default 5-minute requestTimeout so long-running SSE agent turns (up to 15m)
-// are never severed mid-stream by the HTTP transport layer.
+// Bound slow-body / slowloris exposure with finite timeouts. Node's requestTimeout only
+// bounds receiving the complete request (not streaming the response), so a 300s
+// requestTimeout / 30s headersTimeout leaves long-running SSE agent turns untouched.
 if ("requestTimeout" in httpServer) {
-  (httpServer as { requestTimeout: number }).requestTimeout = 0;
+  (httpServer as { requestTimeout: number }).requestTimeout = LAN_HTTP_REQUEST_TIMEOUT_MS;
+}
+if ("headersTimeout" in httpServer) {
+  (httpServer as { headersTimeout: number }).headersTimeout = LAN_HTTP_HEADERS_TIMEOUT_MS;
 }
 if ("timeout" in httpServer) {
   (httpServer as { timeout: number }).timeout = 0;
