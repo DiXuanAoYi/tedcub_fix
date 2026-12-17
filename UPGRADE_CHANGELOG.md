@@ -82,3 +82,13 @@ npm run build
 - **本地代理安全边界**：`/api/asr/stream` WebSocket 升级复用与 HTTP API 一致的直连本机 / LAN 会话 Cookie / Origin 校验，未认证的远端或跨站页面无法借用本机保存的云端语音密钥。
 - **版本与打包**：版本号同步到 `package.json`、`package-lock.json`、服务端 / Web 关于页与网关版本；Windows 便携包运行时依赖列表补齐 `ws`，避免打包后语音代理因缺少依赖无法启动。
 - **回归验证**：`npm run typecheck`、`npm test`（216 项全部通过）、`npm run test:clis`、`npm run build:server`、`npm run build:web` 与 `npm run package:windows:zip` 均通过；新增独立 API 多实例 / 旧配置迁移 / 脱敏、ASR 配置脱敏与保留密钥、自定义选项字母引用等单元测试，并对便携包做了服务启动、独立 API 重启恢复 / 删除清空以及 WebSocket 跨站拒绝冒烟验证。
+
+---
+
+## 八、macOS Universal 版本补发（v0.1.38）
+
+- **原因说明**：上游 macOS 镜像原本依赖维护者在本地 Mac 上用 Developer ID 签名并提交 Apple 公证后手工上传，仓库内的自动流水线只有 Windows。本 fork 首次发版时沿用了该流水线，因此 Release 只挂载了 `Tedcub-Windows-x64.zip`。
+- **自动化补档**：主分支新增 `.github/workflows/release-macos.yml`，在 GitHub Actions 的标准 macOS runner 上构建 `arm64 + x86_64` 通用二进制（最低 macOS 13.0），内嵌 server / web / `ws` 运行时与 `sop-md`，执行 `lipo` / `vtool` / 版本一致性 / 嵌入 `ws` / 原生 `--self-check` / 内嵌服务启动冒烟验证后生成 `Tedcub-macOS.dmg` 并自动挂载到 Release；后续推送 `v*` 标签将自动同时产出 Windows 与 macOS 两个资产。
+- **构建兼容修复**：`shells/macos/build-app.sh` 在签名前清理嵌入运行时中的 npm 符号链接（`@earendil-works/pi-ai/node_modules/.bin/anthropic-ai-sdk` 指向仓库外路径，导致 `codesign` 报 `invalid destination for symbolic link in bundle`）；同时为 ARM 打包机使用 macOS 26 SDK 的 Intel runner，避免旧 SDK 缺少 `NSGlassEffectView` 符号与 arm64 runner 队列拥堵。
+- **发布产物**：`Tedcub-macOS.dmg`，72,279,718 字节，SHA-256 `faa60e7757fec710287cb67cab48815b20f7cc6ed31c5f68f143aa904f4db5e6`，已附在 [v0.1.38 Release](https://github.com/DiXuanAoYi/tedcub_fix/releases/tag/v0.1.38)。
+- **签名限制**：fork 未配置 Apple Developer ID 证书与公证密钥，该 DMG 为 **ad-hoc 签名、未经 Apple 公证**。首次启动如被 Gatekeeper 拦截，请右键 `Tedcub` →「打开」，或执行 `xattr -dr com.apple.quarantine /Applications/Tedcub.app`；运行需要 Node.js 22.19+。若后续配置 Apple 凭据，可沿用上游 `build-dmg.sh` 的 Developer ID + 公证流程替换该 CI 兜底产物。

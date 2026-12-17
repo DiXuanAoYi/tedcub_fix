@@ -3,9 +3,9 @@
   <h1>Tedcub</h1>
   <p><strong>内置免费模型聚合框架 + 自带 AI 的本地优先 SOP 桌面聊天 OS — <a href="https://github.com/hooosberg/SOP.md">SOP.md</a> 开源协议的旗舰参考实例</strong></p>
   <p>
-    <a href="https://github.com/hooosberg/tedcub/releases/latest"><img src="https://img.shields.io/github/v/release/hooosberg/tedcub?label=Release&color=111827" alt="最新版本" /></a>
-    <a href="https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-macOS.dmg"><img src="https://img.shields.io/badge/macOS-%E4%B8%8B%E8%BD%BD%20DMG-0ea5e9?logo=apple&logoColor=white" alt="下载 macOS DMG" /></a>
-    <a href="https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-Windows-x64.zip"><img src="https://img.shields.io/badge/Windows%2010%2F11-%E4%B8%8B%E8%BD%BD%20ZIP-2563eb?logo=windows&logoColor=white" alt="下载 Windows x64 便携包" /></a>
+    <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest"><img src="https://img.shields.io/github/v/release/DiXuanAoYi/tedcub_fix?label=Release&color=111827" alt="最新版本" /></a>
+    <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-macOS.dmg"><img src="https://img.shields.io/badge/macOS-%E4%B8%8B%E8%BD%BD%20DMG-0ea5e9?logo=apple&logoColor=white" alt="下载 macOS DMG" /></a>
+    <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-Windows-x64.zip"><img src="https://img.shields.io/badge/Windows%2010%2F11-%E4%B8%8B%E8%BD%BD%20ZIP-2563eb?logo=windows&logoColor=white" alt="下载 Windows x64 便携包" /></a>
     <a href="https://github.com/hooosberg/SOP.md"><img src="https://img.shields.io/badge/底层协议-SOP.md%20v0.3-10b981" alt="底层协议 SOP.md" /></a>
     <a href="./paper/SOP_Tedcub_Technical_Report_CN.md"><img src="https://img.shields.io/badge/联合技术报告-v3.1%20(EN%20%7C%20%E4%B8%AD%E6%96%87)-0f766e" alt="联合技术报告 v3.1" /></a>
     <a href="https://doi.org/10.5281/zenodo.25184179"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25184179.svg" alt="Zenodo 报告 DOI" /></a>
@@ -16,8 +16,8 @@
     <a href="./README.md">English</a> ·
     <strong>简体中文</strong> ·
     <a href="./paper/SOP_Tedcub_Technical_Report_CN.md">联合技术报告 (v3.1)</a>（<a href="https://hooosberg.com/sop/report/?utm_source=tedcub&utm_medium=readme">网页学术版</a> · <a href="https://doi.org/10.5281/zenodo.25184179">Zenodo DOI</a> · <a href="./paper/SOP_Tedcub_Technical_Report_EN.md">English</a>） ·
-    <a href="https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-macOS.dmg">下载 macOS (.dmg)</a> ·
-    <a href="https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-Windows-x64.zip">下载 Windows (.zip)</a> ·
+    <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-macOS.dmg">下载 macOS (.dmg)</a> ·
+    <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-Windows-x64.zip">下载 Windows (.zip)</a> ·
     <a href="https://github.com/hooosberg/SOP.md">SOP.md 底层协议仓</a> ·
     <a href="./THIRD_PARTY_NOTICES.md">第三方开源鸣谢</a>
   </p>
@@ -162,12 +162,9 @@
 
 1. **前置条件**：电脑已安装 **Node.js 22.19+**（macOS 自动兼容 Homebrew / `nvm` / `volta` / `fnm` / `mise` / `asdf`；Windows 支持官方安装包 / `winget` / `nvm-windows` / `volta`，并复用系统内置 **Microsoft Edge WebView2 Runtime**）。**即使暂时没有购买任何付费 AI 会员也能直接使用**；如果已有 `Antigravity`、`Claude Code`、`Codex`、`OpenCode`、支持四种线协议的独立模型 API 端点（OpenAI Chat Completions / OpenAI Responses / Anthropic Messages / Google Generative AI）或离线 `Ollama CLI`，同样可一键接管。
 2. **安装打开**：
-   - **macOS（Apple 芯片 & Intel）**：
-     ```bash
-     brew install --cask hooosberg/tap/tedcub
-     ```
-     或直接下载 [**`Tedcub-macOS.dmg`**](https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-macOS.dmg)，打开银色 **Tedcub** 安装盘，将 **Tedcub** 拖入 **Applications** 并启动（右上角可一键切换 **EN / 中文**）。
-   - **Windows 10/11（64 位）**：下载 [**`Tedcub-Windows-x64.zip`**](https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-Windows-x64.zip) 解压后直接双击 **`Tedcub.exe`** 运行；或克隆仓库执行 `npm install && npm run desktop:windows`，使用系统自带 .NET `csc.exe` 与 WebView2 原地编译启动（零 Electron 膨胀）。详见 [shells/windows/README.md](./shells/windows/README.md)。
+   - **macOS（Apple 芯片 & Intel，Universal，macOS 13+）**：下载 [**`Tedcub-macOS.dmg`**](https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-macOS.dmg)，打开镜像后将 **Tedcub** 拖入 **Applications** 并启动（右上角可一键切换 **EN / 中文**）。
+     > **签名说明**：本 fork 的 macOS DMG 由 GitHub Actions 构建，仓库未配置 Apple Developer ID 证书与公证密钥，因此为 **ad-hoc 签名、未经 Apple 公证**。首次打开如被 Gatekeeper 拦截，请右键 `Tedcub` →「打开」，或先执行一次 `xattr -dr com.apple.quarantine /Applications/Tedcub.app` 再启动。运行需要 Node.js 22.19+。
+   - **Windows 10/11（64 位）**：下载 [**`Tedcub-Windows-x64.zip`**](https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-Windows-x64.zip) 解压后直接双击 **`Tedcub.exe`** 运行；或克隆仓库执行 `npm install && npm run desktop:windows`，使用系统自带 .NET `csc.exe` 与 WebView2 原地编译启动（零 Electron 膨胀）。详见 [shells/windows/README.md](./shells/windows/README.md)。
 3. **一键自动配置并启动**：点击欢迎页的 **「一键自动配置并启动」**，Tedcub 会实时输出终端进度并自动完成：
    - 扫描本机已登录的外接 CLI（`agy` / `claude` / `codex` / `opencode`）免密钥直连；
    - 串联内置 **9Router → ZenGate** 双路免费在线聚合保底链，保证零花费也能稳定开聊；

@@ -3,9 +3,9 @@
   <h1>Tedcub</h1>
   <p><strong>Built-in Free Model Aggregators + Bring-Your-Own-AI, Local-First Desktop Chat OS — Flagship Reference App of <a href="https://github.com/hooosberg/SOP.md">SOP.md</a></strong></p>
   <p>
-    <a href="https://github.com/hooosberg/tedcub/releases/latest"><img src="https://img.shields.io/github/v/release/hooosberg/tedcub?label=Release&color=111827" alt="Latest Release" /></a>
-    <a href="https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-macOS.dmg"><img src="https://img.shields.io/badge/macOS-Download%20DMG-0ea5e9?logo=apple&logoColor=white" alt="Download macOS DMG" /></a>
-    <a href="https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-Windows-x64.zip"><img src="https://img.shields.io/badge/Windows%2010%2F11-Download%20ZIP-2563eb?logo=windows&logoColor=white" alt="Download Windows x64 ZIP" /></a>
+    <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest"><img src="https://img.shields.io/github/v/release/DiXuanAoYi/tedcub_fix?label=Release&color=111827" alt="Latest Release" /></a>
+    <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-macOS.dmg"><img src="https://img.shields.io/badge/macOS-Download%20DMG-0ea5e9?logo=apple&logoColor=white" alt="Download macOS DMG" /></a>
+    <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-Windows-x64.zip"><img src="https://img.shields.io/badge/Windows%2010%2F11-Download%20ZIP-2563eb?logo=windows&logoColor=white" alt="Download Windows x64 ZIP" /></a>
     <a href="https://github.com/hooosberg/SOP.md"><img src="https://img.shields.io/badge/Powered%20by-SOP.md%20v0.3-10b981" alt="Powered by SOP.md" /></a>
     <a href="./paper/SOP_Tedcub_Technical_Report_EN.md"><img src="https://img.shields.io/badge/Technical%20Report-v3.1%20(EN%20%7C%20%E4%B8%AD%E6%96%87)-0f766e" alt="Technical Report v3.1" /></a>
     <a href="https://doi.org/10.5281/zenodo.25184179"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25184179.svg" alt="Zenodo Report DOI" /></a>
@@ -16,8 +16,8 @@
     <strong>English</strong> ·
     <a href="./README.zh-CN.md">简体中文</a> ·
     <a href="./paper/SOP_Tedcub_Technical_Report_EN.md">Technical Report (v3.1)</a> (<a href="https://hooosberg.com/sop/report/?utm_source=tedcub&utm_medium=readme">Web Edition</a> · <a href="https://doi.org/10.5281/zenodo.25184179">Zenodo DOI</a> · <a href="./paper/SOP_Tedcub_Technical_Report_CN.md">中文报告</a>) ·
-    <a href="https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-macOS.dmg">Download macOS (.dmg)</a> ·
-    <a href="https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-Windows-x64.zip">Download Windows (.zip)</a> ·
+    <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-macOS.dmg">Download macOS (.dmg)</a> ·
+    <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-Windows-x64.zip">Download Windows (.zip)</a> ·
     <a href="https://github.com/hooosberg/SOP.md">SOP.md Protocol Core</a> ·
     <a href="./THIRD_PARTY_NOTICES.md">Open-Source Notices</a>
   </p>
@@ -161,12 +161,9 @@
 
 1. **Prerequisite**: **Node.js 22.19+** (macOS: Homebrew / `nvm` / `volta` / `fnm` / `mise` / `asdf`; Windows: official installer / `winget` / `nvm-windows` / `volta`, plus built-in **Microsoft Edge WebView2 Runtime** on Windows 10/11). Works immediately with built-in free model aggregators — or bring any AI CLI/API you already have (`Antigravity`, `Claude Code`, `Codex`, `OpenCode`, a Standalone Model API endpoint speaking OpenAI Chat Completions / OpenAI Responses / Anthropic Messages / Google Generative AI, or offline `Ollama CLI`).
 2. **Install / Launch**:
-   - **macOS (Apple Silicon & Intel)**:
-     ```bash
-     brew install --cask hooosberg/tap/tedcub
-     ```
-     Or download [**`Tedcub-macOS.dmg`**](https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-macOS.dmg), open the silver **Tedcub** installer disk, and drag **Tedcub** into **Applications**.
-   - **Windows 10/11 (x64)**: Download [**`Tedcub-Windows-x64.zip`**](https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-Windows-x64.zip), extract it, and double-click **`Tedcub.exe`** (or clone this repo and run `npm install && npm run desktop:windows` to compile from source via built-in .NET `csc.exe` & WebView2 — zero Electron bloat). See [shells/windows/README.md](./shells/windows/README.md) for details.
+   - **macOS (Apple Silicon & Intel, Universal, macOS 13+)**: Download [**`Tedcub-macOS.dmg`**](https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-macOS.dmg), open the disk image, and drag **Tedcub** into **Applications**.
+     > **Signing note:** this fork builds its macOS DMG in GitHub Actions and has no Apple Developer ID / notarization credentials, so it is **ad-hoc signed and not Apple-notarized**. If Gatekeeper blocks the first launch, right-click `Tedcub` → **Open**, or run `xattr -dr com.apple.quarantine /Applications/Tedcub.app` once, then launch the app. Requires Node.js 22.19+.
+   - **Windows 10/11 (x64)**: Download [**`Tedcub-Windows-x64.zip`**](https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-Windows-x64.zip), extract it, and double-click **`Tedcub.exe`** (or clone this repo and run `npm install && npm run desktop:windows` to compile from source via built-in .NET `csc.exe` & WebView2 — zero Electron bloat). See [shells/windows/README.md](./shells/windows/README.md) for details.
 3. **1-Click Auto-Bootstrap**: Launch Tedcub (one-click **EN / 中文** switching) and click **Auto-Configure & Launch**. Tedcub automatically:
    - Detects signed-in local CLIs (`agy` / `claude` / `codex` / `opencode`) with **zero extra API keys**,
    - Wires the 2-tier free online aggregator fallback (**9Router → ZenGate**) so you can start chatting free right away,
