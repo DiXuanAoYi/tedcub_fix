@@ -549,7 +549,9 @@ export function handleTedcubMcpRequest(
           const queryArg = pickStringArg(args, ["query", "keyword", "q", "term", "search"]);
           const roomArg = pickStringArg(args, ["roomId", "room_id"]);
           const actorRoomId = context?.defaultRoomId;
-          const restricted = tierOf(kernel, actorRoomId) === "user";
+          // Only managers (sudo rooms) may read across all rooms. Guests (including missing/
+          // deleted room identities) and ordinary employees must pass canRead for every record.
+          const restricted = tierOf(kernel, actorRoomId) !== "sudo";
           if (roomArg && !canRead(kernel, actorRoomId, roomArg)) {
             return jsonRpcResult(
               req.id,
@@ -634,17 +636,39 @@ export function handleTedcubMcpRequest(
 
         case "tedcub_get_hot_context":
         case "get_hot_context": {
-          const targetRoomId = resolveRoomId(
-            kernel,
-            pickStringArg(args, ["roomId", "room_id"]),
-            context?.defaultRoomId,
-          );
+          const actorRoomId = context?.defaultRoomId;
+          const actorTier = tierOf(kernel, actorRoomId);
+          if (actorTier === "guest") {
+            return jsonRpcResult(
+              req.id,
+              logAndReturnToolErr(
+                kernel,
+                toolName,
+                args,
+                "缺少有效的房间身份，无权读取热上下文与近期会话。",
+                actorRoomId,
+              ),
+            );
+          }
+          const explicitRoomArg = pickStringArg(args, ["roomId", "room_id"]);
+          if (explicitRoomArg && !canRead(kernel, actorRoomId, explicitRoomArg)) {
+            return jsonRpcResult(
+              req.id,
+              logAndReturnToolErr(kernel, toolName, args, READ_DENIED_HINT, actorRoomId),
+            );
+          }
+          const targetRoomId = resolveRoomId(kernel, explicitRoomArg, actorRoomId);
           const hot = kernel.getHotContext();
           const hub = kernel.getHubSnapshot();
           const projects = hot.projects.slice(0, 10);
           const scripts = hot.scripts.slice(0, 8);
           const decisions = hot.decisions.slice(0, 8);
-          const recentChats = buildRecentChatsSummary(kernel.listRooms(), {
+          const allRooms = kernel.listRooms();
+          const visibleRooms =
+            actorTier === "sudo"
+              ? allRooms
+              : allRooms.filter((r) => canRead(kernel, actorRoomId, r.id));
+          const recentChats = buildRecentChatsSummary(visibleRooms, {
             excludeRoomId: targetRoomId || undefined,
             limit: 10,
           });
@@ -909,6 +933,18 @@ export function handleTedcubMcpRequest(
 
         case "tedcub_schedule":
         case "schedule_task": {
+          if (tierOf(kernel, context?.defaultRoomId) === "guest") {
+            return jsonRpcResult(
+              req.id,
+              logAndReturnToolErr(
+                kernel,
+                toolName,
+                args,
+                "缺少有效的房间身份，无权使用定时任务工具。",
+                context?.defaultRoomId,
+              ),
+            );
+          }
           const res = executeTedcubScheduleTool(
             kernel,
             context?.defaultRoomId,

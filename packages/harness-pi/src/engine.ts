@@ -125,6 +125,7 @@ import {
   classifyAutoRecoveryDecision,
 } from "./turn-recovery.js";
 import { grantHolderRoomId, grantRoomRead, tierOfRoom } from "./room-access.js";
+import { canUseProviderInRoom } from "./provider-access.js";
 import { createNativeSopTools, resolveToolProfile } from "./tools.js";
 import { ensureNineRouterRunning, stopNineRouterService } from "./ninerouter.js";
 import { ensureZenGateRunning, stopZenGateService, type ZenGateModelInfo } from "./zengate.js";
@@ -542,6 +543,11 @@ export class ChatSopEngine {
   private steerCheckpointsByRoom = new Map<string, { timestamp: number; summary: string }>();
   private summaryService = new ConversationSummaryService();
   private localMcpEndpoint: { url: string; authToken?: string } | null = null;
+  /** Process-local, unguessable MCP bearer tokens → frozen room/persona binding. Never persisted. */
+  private readonly mcpTokenBindings = new Map<
+    string,
+    Readonly<{ roomId: string; personaId?: string }>
+  >();
   private iosSimulatorPlugin: IosSimulatorPluginManager | null = null;
   private coreCapabilities: CoreCapabilitiesManager | null = null;
   public readonly channelHealth: ChannelHealthMonitor;
@@ -2311,6 +2317,7 @@ export class ChatSopEngine {
    * cleanly before emitting output. Never selects a mode already in `excludeModes` or `demo`.
    */
   private async resolveFallbackCandidate(
+    roomId: string,
     excludeModes: Set<EngineMode>,
   ): Promise<{ config: LlmRuntimeConfig; reason: FallbackPolicyStatus["effectiveReason"] } | null> {
     const candidates: Array<{
@@ -2325,6 +2332,13 @@ export class ChatSopEngine {
       model?: string,
     ) => {
       if (!mode || mode === "demo" || excludeModes.has(mode) || queued.has(mode)) return;
+      // Generic external CLIs may not run in non-full-auto rooms, even as a fallback.
+      if (
+        isExternalCliMode(mode) &&
+        !canUseProviderInRoom(this.kernel, this.authManager.getPolicy(), roomId, mode).allowed
+      ) {
+        return;
+      }
       queued.add(mode);
       candidates.push({ mode, model, reason });
     };
@@ -2474,6 +2488,44 @@ export class ChatSopEngine {
     return this.localMcpEndpoint;
   }
 
+  /** Issue a fresh process-local MCP bearer token fixed to one room (and optional persona). */
+  issueMcpToken(roomId: string, personaId?: string): string {
+    let token = "";
+    do {
+      token = crypto.randomBytes(32).toString("hex");
+    } while (
+      this.mcpTokenBindings.has(token) ||
+      (this.localMcpEndpoint?.authToken
+        ? this.sameMcpSecret(token, this.localMcpEndpoint.authToken)
+        : false)
+    );
+    const binding: Readonly<{ roomId: string; personaId?: string }> = Object.freeze({
+      roomId,
+      ...(personaId ? { personaId } : {}),
+    });
+    this.mcpTokenBindings.set(token, binding);
+    return token;
+  }
+
+  /**
+   * Resolve an MCP bearer token to its fixed binding.
+   * Returns `null` for unknown tokens; `{}` is the legacy/global service token (guest: reads nothing).
+   */
+  resolveMcpBinding(token: string): { roomId?: string; personaId?: string } | null {
+    if (!token) return null;
+    const binding = this.mcpTokenBindings.get(token);
+    if (binding) return binding;
+    const legacyToken = this.localMcpEndpoint?.authToken;
+    if (legacyToken && this.sameMcpSecret(token, legacyToken)) return {};
+    return null;
+  }
+
+  private sameMcpSecret(a: string, b: string): boolean {
+    const aBuf = Buffer.from(a);
+    const bBuf = Buffer.from(b);
+    return aBuf.length === bBuf.length && crypto.timingSafeEqual(aBuf, bBuf);
+  }
+
   private workspaceHost: WorkspaceHost | null = null;
 
   setWorkspaceHost(host: WorkspaceHost | null): void {
@@ -2506,23 +2558,15 @@ export class ChatSopEngine {
   private buildAcpMcpServers(roomId: string, personaId?: string): AcpMcpServerConfig[] {
     const servers: AcpMcpServerConfig[] = [];
     if (this.localMcpEndpoint?.url) {
-      const headers: Array<{ name: string; value: string }> = [
-        { name: "X-Tedcub-Room-Id", value: roomId },
-      ];
-      if (personaId) {
-        headers.push({ name: "X-Tedcub-Persona-Id", value: personaId });
-      }
-      if (this.localMcpEndpoint.authToken) {
-        headers.push({
-          name: "Authorization",
-          value: `Bearer ${this.localMcpEndpoint.authToken}`,
-        });
-      }
+      // Always mint a fresh room/persona-bound token for each ACP server config. The global
+      // service token is never handed to an external agent, and room identity never travels
+      // in forgeable X-Tedcub-* headers.
+      const token = this.issueMcpToken(roomId, personaId);
       servers.push({
         type: "http",
         name: "tedcub-memory",
         url: this.localMcpEndpoint.url,
-        headers,
+        headers: [{ name: "Authorization", value: `Bearer ${token}` }],
       });
     }
     if (this.coreCapabilities) {
@@ -3937,7 +3981,7 @@ export class ChatSopEngine {
 
       if (!recoveredEarly && this.channelHealth.isCooling(coolingMode)) {
         const cooldownSec = this.channelHealth.getCooldownRemainingSec(coolingMode);
-        const cooledPick = await this.resolveFallbackCandidate(new Set([coolingMode]));
+        const cooledPick = await this.resolveFallbackCandidate(roomId, new Set([coolingMode]));
         if (cooledPick) {
           const nextLabel = this.getProviderDisplayLabel(cooledPick.config.mode, isZhTurn);
           const nextModel =
@@ -4004,6 +4048,36 @@ export class ChatSopEngine {
       }
 
       if (isExternalCliMode(turnLlmConfig.mode)) {
+      const providerRoomAccess = canUseProviderInRoom(
+        this.kernel,
+        this.authManager.getPolicy(),
+        roomId,
+        turnLlmConfig.mode,
+      );
+      if (!providerRoomAccess.allowed) {
+        // Generic external CLIs bridge tool execution to their own upstream model. Deny
+        // deterministically and visibly: mark it as a policy denial so channel health never
+        // records an outage, never probes/retries, and never falls back to the blocked CLI.
+        runError = providerRoomAccess.reason || `当前房间不允许使用 ${turnLlmConfig.mode}。`;
+        turnPermissionDenied = true;
+        assistantText = `⚠️ ${runError}`;
+        emitStep({
+          id: "provider_room_access_denied",
+          kind: "thinking",
+          title: isZhUi
+            ? `房间权限拦截 · ${turnLlmConfig.mode}`
+            : `Room access denied · ${turnLlmConfig.mode}`,
+          detail: runError,
+          state: "blocked",
+          durationMs: 0,
+        });
+        onEvent?.({
+          type: "status",
+          text: isZhUi
+            ? `已拦截 ${turnLlmConfig.mode}：${runError}`
+            : `${turnLlmConfig.mode} blocked: ${runError}`,
+        });
+      } else {
       // Branch A: External CLI Engine (Antigravity `agy`, Claude Code `claude`, Codex `codex`, OpenCode `opencode`)
       // with 1:1 Segment <-> CLI Session rollover sync & cross-module amnesia guard
       const cliProviderMode = turnLlmConfig.mode;
@@ -4941,6 +5015,7 @@ export class ChatSopEngine {
           ? `${partial}\n\n---\n⚠️ ${runError}`
           : `⚠️ ${runError}`;
       }
+      }
     } else {
       // Branch B: pi-agent-core in-process runtime (9Router / ZenGate / OpenAI-compatible / Demo)
       const model = buildPiModel(turnLlmConfig);
@@ -5814,7 +5889,7 @@ export class ChatSopEngine {
         fallbackSwitchesUsed < MAX_FALLBACK_SWITCHES &&
         turnAttempt < MAX_TOTAL_TURN_LOOPS - 1
       ) {
-        const fallbackPick = await this.resolveFallbackCandidate(triedFallbackModes);
+        const fallbackPick = await this.resolveFallbackCandidate(roomId, triedFallbackModes);
         if (fallbackPick) {
           fallbackSwitchesUsed += 1;
           sameChannelRetryCount = 0;

@@ -3558,11 +3558,17 @@ app.post("/api/dev/reload-core", async (c) => {
 // Streamable HTTP MCP endpoint for local `agy acp` / external agents (Bearer-token gated, localhost only)
 app.post("/api/mcp", async (c) => {
   const authHeader = c.req.header("Authorization") || "";
-  if (authHeader !== `Bearer ${mcpAuthToken}`) {
+  const bearerMatch = /^Bearer\s+(\S+)\s*$/i.exec(authHeader);
+  const bearerToken = bearerMatch?.[1];
+  // Per-room/per-persona tokens are bound at issuance. The legacy global service token
+  // resolves to an empty (guest) binding. Unknown/absent tokens are rejected.
+  const binding = bearerToken ? engine.resolveMcpBinding(bearerToken) : null;
+  if (!binding) {
     return c.json({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "Unauthorized" } }, 401);
   }
-  const defaultRoomId = c.req.header("X-Tedcub-Room-Id") || undefined;
-  const defaultPersonaId = c.req.header("X-Tedcub-Persona-Id") || undefined;
+  // NEVER trust caller-supplied identity headers: room/persona come only from the token binding.
+  const defaultRoomId = binding.roomId || undefined;
+  const defaultPersonaId = binding.personaId || undefined;
   let payload: unknown;
   try {
     payload = await c.req.json();

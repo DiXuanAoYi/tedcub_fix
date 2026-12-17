@@ -58,10 +58,15 @@ export function readGrantsOf(kernel: SopKernel, roomId: string): Set<string> {
 }
 
 export function canRead(kernel: SopKernel, actorRoomId: string | undefined | null, targetRoomId: string): boolean {
-  if (!targetRoomId || targetRoomId === actorRoomId) return true;
-  const t = tierOf(kernel, actorRoomId);
-  if (t === "sudo" || t === "guest") return true;
-  return readGrantsOf(kernel, actorRoomId as string).has(targetRoomId);
+  // Missing / deleted / guest actors read nothing: never fall back to unrestricted access.
+  if (!actorRoomId || !targetRoomId) return false;
+  const actorRoom = kernel.getRoom(actorRoomId);
+  if (!actorRoom || actorRoom.deletedAt) return false;
+  if (targetRoomId === actorRoomId) return true;
+  const t = tierOfRoom(actorRoom);
+  if (t === "sudo") return true;
+  if (t !== "user") return false;
+  return readGrantsOf(kernel, actorRoomId).has(targetRoomId);
 }
 
 export function canWake(
