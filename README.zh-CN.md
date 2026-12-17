@@ -41,7 +41,7 @@
 | 功能模块 | Tedcub 的核心能力与痛点解决 |
 | :--- | :--- |
 | **内置免费模型聚合器 & 刚性保底链** | **没有付费订阅也能直接开聊**。内置 **9Router → ZenGate** 双路零成本在线免费聚合保底链（按实盘推理质量优选免费模型），支持在线故障自动接力代答、受管服务自动清理，以及**全局至少保留 1 个可用 AI** 的刚性防死锁保护。 |
-| **四象限模块化按房自由路由** | 清晰划分 **免费保底模型（`9Router` / `ZenGate`）**、**本机外接 CLI（`Antigravity agy` 20 模型含 `xhigh` / `Claude Code` / `Codex` / `OpenCode`，开启前自动体检）**、**独立模型 API** 与 **离线本地模型（纯 CLI 懒启停 `Ollama`，专供断网场景且不混入在线保底）**。每个聊天窗独立热切「模块 + 模型」，多房并发互不串流。 |
+| **四象限模块化按房自由路由** | 清晰划分 **免费保底模型（`9Router` / `ZenGate`）**、**本机外接 CLI（`Antigravity agy` 20 模型含 `xhigh` / `Claude Code` / `Codex` / `OpenCode`，开启前自动体检）**、**独立模型 API**（四条线协议：OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Google Generative AI，支持后端模型发现）与 **离线本地模型（纯 CLI 懒启停 `Ollama`，专供断网场景且不混入在线保底）**。每个聊天窗独立热切「模块 + 模型」，多房并发互不串流。 |
 | **10 秒单按钮自驱动引导 + 单页管控** | 欢迎页点击 **「一键自动配置并启动」** 即可自动扫描本机 CLI、配通 **9Router → ZenGate** 免费保底链并输出实时终端进度；所有模型开关、体检与复制运维提示词收敛于极简单页 **「模型与上下文」**。 |
 | **多角色像素群聊 + 任务脑图 + DAG 并发** | 对话中随时拉起像素头像 AI 搭档群聊分工，右侧任务脑图实时呈现待命 / 运行 / 完成状态；支持无依赖步骤 **DAG 并发波次执行**、中途暂停、插话纠偏与断点续传，绝不推倒重来。 |
 | **Token 优化与 API 等价市值用量账单** | 左侧主导航轨直达独立全屏 **Token 优化** 工作台：支持**按当前模型自动匹配最佳分段甜点区**、与官方客户端实时省流对比仪表盘与每日曲线，并将包括免费模型 / 本地 Ollama 在内的全部消耗统一折算为**官方 API 等价市值**与模型/通道明细。 |
@@ -53,14 +53,14 @@
 <details>
 <summary><strong>近期重要版本演进（v0.1.1 – v0.1.35）</strong></summary>
 
-- **v0.1.35 — 三层结构化回合自愈、半截播报断尾盲区封堵、同房重编译串行宽限与有上限 3 次定时复查兜底**：在 `agy-acp-client.ts` / `gemini-cli.ts` / `harness-auth/types.ts` 新增 `textCharsSinceLastDenial`、`textCharsSinceLastToolError` 与一等 `resourceDeferred` 信号，彻底根治前半轮进度播报掩盖尾部算力/权限拦截或工具报错导致任务被误判 `ok: true` 原地烂尾的问题；在 `resource-gate.ts` 新增同房串行等待宽限 `sameRoomWaitTimeoutMs`（默认 `90s`），避免同一房间并行重编译在 `20s` 处自相拦截，并将算力让路从 SOP `[x]` 永久禁令中拆出优先回合内即时续接；新增服务端独立自愈模块 `turn-recovery.ts`（联动 `sop-kernel` 与 `scheduler-runner.ts`），任意可恢复异常即时续接仍未收口时跳过误切段并自动挂起最多 **3** 次递增退避 `self_check` 接力（算力延后槽空秒级提前唤醒；手动停止/交互选择/永久鉴权错误/死循环熔断/已自设复查严格豁免；用户插话接管自动撤销过期兜底；第 `3/3` 次强制产出确定性进度与卡点收尾单），同步固化永久回归门禁 `npm run test:recovery`（`BUG-20261217-02`）。
+- **v0.1.35 — 三层结构化回合自愈、半截播报断尾盲区封堵、同房重编译串行宽限与有上限 3 次定时复查兜底**：在 `agy-acp-client.ts` / `gemini-cli.ts` / `harness-auth/types.ts` 新增 `textCharsSinceLastDenial`、`textCharsSinceLastToolError` 与一等 `resourceDeferred` 信号，彻底根治前半轮进度播报掩盖尾部算力/权限拦截或工具报错导致任务被误判 `ok: true` 原地烂尾的问题；在 `resource-gate.ts` 新增同房串行等待宽限 `sameRoomWaitTimeoutMs`（默认 `90s`），避免同一房间并行重编译在 `20s` 处自相拦截，并将算力让路从 SOP `[x]` 永久禁令中拆出优先回合内即时续接；新增服务端独立自愈模块 `turn-recovery.ts`（联动 `sop-kernel` 与 `scheduler-runner.ts`），任意可恢复异常即时续接仍未收口时跳过误切段并自动挂起最多 **3** 次递增退避 `self_check` 接力（算力延后槽空秒级提前唤醒；手动停止/交互选择/永久鉴权错误/死循环熔断/已自设复查严格豁免；用户插话接管自动撤销过期兜底；第 `3/3` 次强制产出确定性进度与卡点收尾单），并为回合自愈补充 `npm test` 回归覆盖（`BUG-20261217-02`）。
 - **v0.1.34 — Windows/macOS 原生桥注入竞态修复、设置表单重聚焦防覆写与长任务超时自动进度收尾**：彻底修复 GitHub Issue #2 并同步加固双端壳层：`shells/windows/Program.cs` 将 `ConfigureWebView2` 改为 `async Task` 并在首次导航前 `await` 预注脚本，补齐 `NavigationCompleted` 缺失补注与 `shell.log` 报错上报；Windows 与 macOS 注入脚本均优先挂载 `window.TedcubNativeShell` 并对 `document.documentElement` 做空值与 `DOMContentLoaded` 兜底；前端 `LlmSettingsDialog.tsx` 抽离 `shouldSeedLlmSettingsForm` 守卫，弹窗编辑期间不再被 `tedcub:window-focus` 触发的 `/api/health` 刷新覆写路径/API Key；内核层新增 0-tool `terminal_failure_wrapup` 与确定性进度兜底报告并修正跨子回合累计工具步数（`BUG-20261216-02`、`BUG-20261217-01`）。
-- **v0.1.33 — 对齐 `SOP.md v0.3.13`、记忆与路径双层净化、联邦 `extra_runs_dirs` 活跃工单扫描与诊断口径拆分**：同步内嵌上游 `SOP.md v0.3.13`（`89965a9`），过期 `[~]` 冷却轨迹在运行态自然淡出不再污染活跃提示；加固 `hot-context.ts` 与 `agy-acp-client.ts` 路径/资产源头提取与加载自愈（反斜杠规范化前拦截残片、屏蔽 `/dev/*`/`/api/*`/裸用户目录与多项目容器目录、保护带 `.gitignore` 真实项目）；`SopHub.listActiveRuns()`（`hub.ts`）支持解析声明式 `extra_runs_dirs` 并自动过滤 `completed/done/abandoned/cancelled` 工单；`diagnostics.ts` 拆分正常长耗时工具回合（>30s 构建/渲染标为 `ok · 含长耗时工具`）与真实模型/内核卡顿，并固化回归门禁 `npm run test:memory-hygiene`（`BUG-20261216-01`）。
+- **v0.1.33 — 对齐 `SOP.md v0.3.13`、记忆与路径双层净化、联邦 `extra_runs_dirs` 活跃工单扫描与诊断口径拆分**：同步内嵌上游 `SOP.md v0.3.13`（`89965a9`），过期 `[~]` 冷却轨迹在运行态自然淡出不再污染活跃提示；加固 `hot-context.ts` 与 `agy-acp-client.ts` 路径/资产源头提取与加载自愈（反斜杠规范化前拦截残片、屏蔽 `/dev/*`/`/api/*`/裸用户目录与多项目容器目录、保护带 `.gitignore` 真实项目）；`SopHub.listActiveRuns()`（`hub.ts`）支持解析声明式 `extra_runs_dirs` 并自动过滤 `completed/done/abandoned/cancelled` 工单；`diagnostics.ts` 拆分正常长耗时工具回合（>30s 构建/渲染标为 `ok · 含长耗时工具`）与真实模型/内核卡顿（`BUG-20261216-01`）。
 - **v0.1.32 — 按模型绑定最优切段覆盖、广义 EOQ 预测对齐、跨段静态前缀置顶与底部极简「一键复测优化」**：在 `sop-kernel` 新增 `modelTokenOverrides`（按 `provider::model` 绑定各模型最新复测/手动档位，切模型互不干扰、未测过自动沿用 Antigravity / Claude Code / Codex 三巨头定期维护的内置最优解），内置广义 EOQ 预测公式 `computeGeneralizedEoqPrediction`（含 200K 悬崖、中小窗口与谷底稳健三道护栏）及零额外消耗的本机实盘遥测汇总 `summarizeModelTraceTelemetry`；重构 `rollover.ts` 跨段提示词为严格由静到动（将身份、SOP 中枢索引与固定纪律置顶于段 ID、热上下文与接力棒之前），段内仍 100% 字节冻结、跨段大幅压缩冷启重写税；后端新增 `POST /api/token-optimization/open-calibrator` 幂等复用单例隐藏通讯录搭档「Token 省流校准师」（`inContacts: false`），「省流与账单」底部收敛为现状 + 黑盒说明 + **「一键复测优化」** 极简闭环（`FEAT-20261215-06`）。
 
 - **v0.1.31 — 零云支出通用远程访问底座、独立「手机与远程访问」菜单及外部软件自助对接提示词**：新增 `StaticCompressionCache`（Brotli/Gzip 静态资源压缩，主包从约 1.85 MB 压缩至约 471 KB br）、本机反代/隧道免密越权封堵（`isDirectLoopbackRequest` 识别 `cloudflared` / `frpc` / Tailscale Funnel / `nginx`）、`LanLoginRateLimiter`（`429 + Retry-After` 防爆破）及 `customRemoteUrl` 自定义远程地址扫码配对与 HTTPS `Secure` Cookie（`FEAT-20261215-04`）；将「手机与远程访问」升级为设置独立一级菜单，内置四方案对比指引（Wi-Fi 局域网、Tailscale/EasyTier 虚拟组网、NAS/FRP/Cloudflare Tunnel/Tailscale Funnel 自定义远程地址、向日葵/ToDesk/RustDesk 远程桌面）与防休眠协同；并在「设置 → 模型与通道」底部新增**「想接入其他外部软件 / CLI？」**一键复制提示词卡片（`LlmSettingsDialog.tsx`），全量校准中英双语适配。
 
-- **v0.1.30 — 聊天气泡双向锚点闭环、定时任务零僵尸指针、iOS 模拟器 60fps 原生 MJPEG 推流、内嵌 AgentLimb v0.9.4 及省流账单全卡片联动**：落地聊天气泡双向阅读锚点闭环（`FEAT-20261215-02/03`、`BUG-20261215-08`：未读首条 AI 头像置顶、流式封顶、智能 `↓` 与贴底短暂 `↑`、`localStorage` 持久化）；彻底根治已清理/归档/取消关注房间的僵尸定时诈尸拉回与跨房串人问题，启动自动扫净孤儿定时且右侧栏删除即刻熔断在途任务（`BUG-20261215-09`）；升级 iOS 模拟器侧车直连与 `/api/stream` 60fps 原生 MJPEG 透传（配套 `antigravity-ios-simulator v1.2.0`）及 10s 健康缓存（`BUG-20261215-07`）；内置同步 `vendor/agentlimb v0.9.4`（SSE 3s 瞬断宽限、35s 心跳回收、`upload_file` 动态挂载重试、`javascript_eval` 可控超时）与 `check:core-capabilities` 漂移门禁（`FEAT-20261215-01`）；统一省流与账单页默认对比 `Antigravity` 全卡片联动及隔离运行时只读白名单加固（`BUG-20261215-06`）。
+- **v0.1.30 — 聊天气泡双向锚点闭环、定时任务零僵尸指针、iOS 模拟器 60fps 原生 MJPEG 推流、内嵌 AgentLimb v0.9.4 及省流账单全卡片联动**：落地聊天气泡双向阅读锚点闭环（`FEAT-20261215-02/03`、`BUG-20261215-08`：未读首条 AI 头像置顶、流式封顶、智能 `↓` 与贴底短暂 `↑`、`localStorage` 持久化）；彻底根治已清理/归档/取消关注房间的僵尸定时诈尸拉回与跨房串人问题，启动自动扫净孤儿定时且右侧栏删除即刻熔断在途任务（`BUG-20261215-09`）；升级 iOS 模拟器侧车直连与 `/api/stream` 60fps 原生 MJPEG 透传（配套 `antigravity-ios-simulator v1.2.0`）及 10s 健康缓存（`BUG-20261215-07`）；内置同步 `vendor/agentlimb v0.9.4`（SSE 3s 瞬断宽限、35s 心跳回收、`upload_file` 动态挂载重试、`javascript_eval` 可控超时）与 macOS 打包时执行的 `scripts/sync-core-capabilities.mjs --check` 漂移门禁（`FEAT-20261215-01`）；统一省流与账单页默认对比 `Antigravity` 全卡片联动及隔离运行时只读白名单加固（`BUG-20261215-06`）。
 
 - **v0.1.29 — Chrome 扩展断连精准识别、三方式安装与全态常驻 GitHub 恢复入口、拖拽授权弹窗深浅自适应及开发态热检重载**：修复 `core-capabilities.ts` 在扩展被卸载或停用后受历史 `~/.agentlimb/paired-clients.json` 误判仍显示已连接的问题（暴露 `bridgeRunning` / `liveConnected`，`BUG-20261215-05`）；升级 **设置 → 能力与扩展**（`PluginsDialog.tsx`），未安装/断连时清晰提供「Chrome 应用商店 + GitHub/本地扩展文件夹 + AI 引导」三种方式，已连接或关闭开关时自动收起向导，并在浏览器操控、电脑桌面控制（`cua-driver`）与 iOS 模拟器卡片全态常驻轻量 **Chrome 应用商店 / GitHub** 恢复入口（`BUG-20261215-04`、`BUG-20261215-05`）；修复 `PermissionAssistant.swift`「拖拽授权助手」弹窗卡片在深浅色模式下的动态语义底色适配（`BUG-20261215-03`）；新增开发态 `Cmd + R` 过期后端热检与左轨开发刷新入口（`isDevMode` / `backendStale` + `POST /api/dev/reload-core`，`DEV-20261215-01`）。
 
@@ -157,7 +157,7 @@
 
 ## 10 秒快速上手（macOS & Windows）
 
-1. **前置条件**：电脑已安装 **Node.js 22+**（macOS 自动兼容 Homebrew / `nvm` / `volta` / `fnm` / `mise` / `asdf`；Windows 支持官方安装包 / `winget` / `nvm-windows` / `volta`，并复用系统内置 **Microsoft Edge WebView2 Runtime**）。**即使暂时没有购买任何付费 AI 会员也能直接使用**；如果已有 `Antigravity`、`Claude Code`、`Codex`、`OpenCode`、独立 API 或离线 `Ollama CLI`，同样可一键接管。
+1. **前置条件**：电脑已安装 **Node.js 22.19+**（macOS 自动兼容 Homebrew / `nvm` / `volta` / `fnm` / `mise` / `asdf`；Windows 支持官方安装包 / `winget` / `nvm-windows` / `volta`，并复用系统内置 **Microsoft Edge WebView2 Runtime**）。**即使暂时没有购买任何付费 AI 会员也能直接使用**；如果已有 `Antigravity`、`Claude Code`、`Codex`、`OpenCode`、支持四种线协议的独立模型 API 端点（OpenAI Chat Completions / OpenAI Responses / Anthropic Messages / Google Generative AI）或离线 `Ollama CLI`，同样可一键接管。
 2. **安装打开**：
    - **macOS（Apple 芯片 & Intel）**：
      ```bash
@@ -293,14 +293,34 @@ vendor/
 
 ---
 
+## 独立模型 API 与客户端兼容标识
+
+**独立模型 API** 模块（协议字段 `apiProtocol`，沿用模块 id `openai-compatible`）可通过四种线协议访问任意有授权的 http(s) 端点：
+
+| `apiProtocol` | 线协议 | 凭证请求头 |
+| :--- | :--- | :--- |
+| `openai-completions` | OpenAI Chat Completions | `Authorization: Bearer <key>` |
+| `openai-responses` | OpenAI Responses | `Authorization: Bearer <key>` |
+| `anthropic-messages` | Anthropic Messages | `x-api-key: <key>` + `anthropic-version` |
+| `google-generative-ai` | Google Generative AI | `x-goog-api-key: <key>` |
+
+- **端点归一与失败即拒绝**：各协议按自身规则归一 Base URL 与默认 API 版本；非 http(s) 的 Base URL、非法 API Version 令牌与非法单行凭证会被拒绝，而不是被静默改写。
+- **后端模型发现**：设置页的「获取模型」调用后端 `POST /api/config/llm/models/discover`，使用同一协议、Base URL、凭证与允许的自定义请求头，查询各供应商原生的模型列表端点。模型发现不会持久化模型选择，也不会在响应或错误中回显凭证。
+- **客户端兼容标识只影响请求头**：`clientCompatibility`（`default`、`claude-code`、`codex-cli`、`gemini-cli`）仅选择出站的 `User-Agent` 请求头标识，**不是** OAuth 登录，不会安装或解锁任何外部 CLI，也不代表拥有 Claude Code / Codex / Gemini CLI 专属服务的任何授权；你仍需要为自己有权访问的端点提供有效凭证。自定义请求头不可覆盖传输层/鉴权托管的请求头；非法或含控制字符的请求头值会被拒绝，且其值不会出现在错误信息中。
+- **API Key 明确生命周期**：保存的 API Key 只属于其保存时的连接（协议 + origin）。更改 `apiProtocol` 或 URL origin（协议/主机/端口）时，除非同一次更新中提供了新的非空 Key，否则旧 Key 会被清除；同 origin 仅改路径可以保留。`clearApiKey: true` 会明确清除已保存的 Key（包括切到 demo 或外部 CLI 模式时）。公开配置只暴露请求头名称，绝不返回 Key 或自定义请求头值。被网络错误回显的 API Key 会在进入通道健康状态或聊天消息前被脱敏。
+
+---
+
 ## 从源码构建
 
-需要 **Node.js 22+**。
+需要 **Node.js 22.19+**。
 
 ```bash
 npm install
 npm run typecheck
+npm test
 npm run test:clis
+npm run build:server
 npm run build:web
 
 # 启动本地开发服务与界面
@@ -315,6 +335,10 @@ npm run build:windows:app
 npm run desktop:windows
 npm run package:windows:zip
 ```
+
+CI（`.github/workflows/ci.yml`）在 Ubuntu 与 Windows 的 Node.js 22 环境下依次运行 `npm run typecheck`、`npm test`、`npm run test:clis`、`npm run build:server` 与 `npm run build:web`。所有单元与回归测试都位于 `packages/**/*.test.ts`，统一由 `npm test` 运行；`npm run test:clis` 是离线的 mock CLI 端到端套件。仓库不存在单独的 `test:recovery`、`test:memory-hygiene` 或 `check:core-capabilities` npm 脚本。
+
+**已知依赖风险（`xlsx`）**：表格预览固定留在 `xlsx@0.18.5`，因为 SheetJS 并未在 npm 发布该包的修复版本，`npm audit --omit=dev` 仍会报告对应 advisory。Tedcub 仅在浏览器中按需懒加载它来解析用户选中的表格文件，请谨慎对待来源不明的 `.xlsx` / `.xls` 文件。此处明确记录该残余风险，而不是静默忽略。
 
 ---
 
