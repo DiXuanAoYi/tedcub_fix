@@ -3965,6 +3965,9 @@ app.put("/api/config/llm/fallback", async (c) => {
       fallbackModule: fbCfg.fallbackModule,
     });
   }
+  // setFallbackModule enables the chosen module and may activate it as the active route (e.g.
+  // when the engine was in demo mode) — return the freshly resolved token rule just like PATCH.
+  const tokenOptimization = getActiveTokenOptimizationState({ syncIfAuto: result.applied });
   return c.json({
     ok: result.applied,
     applied: result.applied,
@@ -3974,6 +3977,8 @@ app.put("/api/config/llm/fallback", async (c) => {
     modules: engine.getModulesPublicState(),
     providers: engine.listProviderPlugins(),
     detectedClis: detectInstalledExternalClis(),
+    kernelConfig: kernel.getContextConfig(),
+    tokenOptimization,
   });
 });
 

@@ -2279,6 +2279,10 @@ export const api = {
       modules: ProviderModulePublicState[];
       providers?: HealthInfo["providers"];
       detectedClis?: DetectedCliRuntime[];
+      /** Fresh context strategy (a fallback pin may enable/activate a module, e.g. from demo). */
+      kernelConfig?: ContextStrategyConfig;
+      /** Fresh effective token rule for the active model after the fallback mutation. */
+      tokenOptimization?: ActiveTokenOptimizationState;
     }>("/api/config/llm/fallback", {
       method: "PUT",
       body: JSON.stringify({ moduleId }),

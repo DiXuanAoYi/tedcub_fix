@@ -447,7 +447,9 @@ export function LlmSettingsDialog({
 
   const handleCustomFormChange = useCallback(
     (patch: Partial<LlmSettingsFormState>) => {
-      const result = applyCustomFormPatch(customForm, patch);
+      const result = applyCustomFormPatch(customForm, patch, {
+        baseUrl: savedCustom?.baseUrl,
+      });
       setCustomForm(result.state);
       const toClear: Array<keyof LlmFormFieldErrors> = [];
       // The key requirement depends on base URL origin + protocol, so editing those clears it too.
@@ -467,7 +469,7 @@ export function LlmSettingsDialog({
       // Any change to the discovery-relevant draft invalidates in-flight/last candidates.
       if (result.discoveryConnectionChanged) invalidateDiscovery();
     },
-    [customForm, clearCustomFieldErrors, invalidateDiscovery],
+    [customForm, savedCustom, clearCustomFieldErrors, invalidateDiscovery],
   );
 
   const handleMetadataDraftChange = useCallback(
@@ -772,24 +774,15 @@ export function LlmSettingsDialog({
 
   const handleSaveCustomApiModule = async (enableAfterSave: boolean) => {
     if (!savedCustom) return;
-    // Discovered context windows (only if they belong to the current draft) help validate
-    // maxTokens when no explicit context-window override is entered.
-    const knownContextWindows: Record<string, number> = {};
-    if (discovery.signature === discoveryConnectionSignature(customForm)) {
-      for (const candidate of discovery.models) {
-        if (typeof candidate.contextWindow === "number" && candidate.contextWindow > 0) {
-          knownContextWindows[candidate.id] = candidate.contextWindow;
-        }
-      }
-    }
-    // Validate first: any field error blocks the PATCH entirely.
+    // Validate first: any field error blocks the PATCH entirely. (Discovered, unpersisted context
+    // windows are not used for maxTokens validation — only the explicit override or the backend's
+    // 128k default, i.e. what will actually be saved.)
     const built = buildCustomApiSavePayload(customForm, {
       enableAfterSave,
       hasSavedApiKey: savedCustom.apiKeySaved,
       savedBaseUrl: savedCustom.baseUrl,
       savedApiProtocol: savedCustom.apiProtocol,
       savedDefaultModel: savedCustom.defaultModel,
-      knownContextWindows,
     });
     if (!built.payload) {
       setCustomErrors(built.errors);

@@ -933,7 +933,7 @@ test("reasoningLevel: explicit null clears an unset level; a saved level is sent
   );
 });
 
-test("maxTokens without a context override is validated against the 128000 default (or a known context window)", () => {
+test("maxTokens without a context override is validated only against the 128000 backend default", () => {
   assert.equal(DEFAULT_CONTEXT_WINDOW, 128_000);
   const noContext = withMetadataDraft(formState(), "model-b", { maxTokens: "200000" });
   const res = buildCustomApiSavePayload(noContext, BASE_CTX);
@@ -944,17 +944,13 @@ test("maxTokens without a context override is validated against the 128000 defau
   );
   const ok = withMetadataDraft(formState(), "model-b", { maxTokens: "100000" });
   assert.equal(buildCustomApiSavePayload(ok, BASE_CTX).errors.metadata, undefined);
-
-  // A known context window (e.g. from discovery) narrows the budget when no override is typed.
-  const known = buildCustomApiSavePayload(
-    withMetadataDraft(formState(), "model-b", { maxTokens: "100000" }),
-    { ...BASE_CTX, knownContextWindows: { "model-b": 64000 } },
-  );
-  assert.equal(known.payload, null);
-  assert.equal(
-    known.errors.metadata?.["model-b"]?.maxOutputTokens?.code,
-    "metadata.maxTokens.exceedsContextWindow",
-  );
+  // 100000 passes the default-128000 check because the context override is *omitted* — nothing
+  // discovered/unpersisted is allowed to narrow this validation.
+  assert.deepEqual(buildCustomApiSavePayload(ok, BASE_CTX).payload?.modelMetadata, {
+    "model-b": { maxTokens: 100000 },
+  });
+  // Validation context deliberately has no discovered/known context window input.
+  assert.equal("knownContextWindows" in BASE_CTX, false);
 
   // An explicit larger context-window override allows the same maxTokens.
   const explicit = withMetadataDraft(
@@ -988,6 +984,30 @@ test("applyCustomFormPatch clears typed header secrets on origin/protocol change
     discoveryConnectionSignature(applyCustomFormPatch(draft, { modelsText: "model-a" }).state),
     discoveryConnectionSignature(draft),
   );
+
+  // Transient invalid / empty Base URL edits must never wipe typed header secrets.
+  const invalidUrl = applyCustomFormPatch(draft, { baseUrl: "https://" });
+  assert.equal(invalidUrl.state.headersText, "X-Secret: abc");
+  assert.equal(invalidUrl.clearedHeaders, false);
+  const emptiedUrl = applyCustomFormPatch(draft, { baseUrl: "" });
+  assert.equal(emptiedUrl.state.headersText, "X-Secret: abc");
+  assert.equal(emptiedUrl.clearedHeaders, false);
+  // Deleting the URL then typing a valid different origin still clears (compared to baseline).
+  const retyped = applyCustomFormPatch(
+    emptiedUrl.state,
+    { baseUrl: "https://other.example.com/v1" },
+    { baseUrl: "https://api.example.com/v1" },
+  );
+  assert.equal(retyped.state.headersText, "");
+  assert.equal(retyped.clearedHeaders, true);
+  // Deleting then retyping the same origin (even a different path) does not clear.
+  const retypedSame = applyCustomFormPatch(
+    emptiedUrl.state,
+    { baseUrl: "https://api.example.com/v2" },
+    { baseUrl: "https://api.example.com/v1" },
+  );
+  assert.equal(retypedSame.state.headersText, "X-Secret: abc");
+  assert.equal(retypedSame.clearedHeaders, false);
 
   // Different origin clears header secrets and flags discovery invalidation.
   const otherOrigin = applyCustomFormPatch(draft, { baseUrl: "https://other.example.com/v1" });
@@ -1168,6 +1188,18 @@ test("applyHealthMutationPatch merges only affected modules and consumes fresh t
   // Without affected ids the incoming snapshot is used as-is (full snapshot semantics).
   assert.equal(mergeAffectedModules([modA, newerB], staleSnapshot), staleSnapshot);
 
+  // Cross-card derived lock flag is refreshed from the latest snapshot even for preserved entries.
+  const lockedA = { ...modA, lockedAsLastActive: true } as ProviderModulePublicState;
+  const snapshotUnlocksA = [{ ...modA } as ProviderModulePublicState, modB];
+  const mergedUnlocked = mergeAffectedModules([lockedA, newerB], snapshotUnlocksA, ["ollama"]);
+  assert.equal(
+    Boolean(mergedUnlocked?.find((m) => m.id === "openai-compatible")?.lockedAsLastActive),
+    false,
+  );
+  const snapshotLocksB = [modA, { ...modB, lockedAsLastActive: true } as ProviderModulePublicState];
+  const mergedLockedB = mergeAffectedModules([lockedA, newerB], snapshotLocksB, ["openai-compatible"]);
+  assert.equal(mergedLockedB?.find((m) => m.id === "ollama")?.lockedAsLastActive, true);
+
   const oldHealth = {
     llm: {
       mode: "openai-compatible",
@@ -1230,6 +1262,111 @@ test("applyHealthMutationPatch merges only affected modules and consumes fresh t
     contextTokenStateFromHealth(nextHealth),
   );
   assert.equal(payload.rolloverSoftTokenMode, "manual");
+});
+
+test("fallback-pin response (PUT /api/config/llm/fallback) that activates a module refreshes the token rule and lock flags", () => {
+  const demoHealth = {
+    llm: {
+      mode: "demo",
+      apiProtocol: "openai-completions",
+      baseUrl: "",
+      model: "oc/muse-ember-1.1-free",
+      hasApiKey: false,
+      availableModels: [],
+    },
+    kernelConfig: {
+      rolloverSoftTokenLimit: 60000,
+      rolloverSoftTokenMode: "auto",
+      rolloverWindowTurns: 6,
+      autoRolloverBaton: true,
+      rolloverCarryoverTurns: 2,
+    },
+    tokenOptimization: {
+      mode: "auto",
+      configuredLimit: 60000,
+      effectiveLimit: 60000,
+      effectiveSource: "fallback",
+      presets: [16000, 32000, 60000, 90000, 120000],
+      provider: "demo",
+      model: "oc/muse-ember-1.1-free",
+      profile: {
+        matched: false,
+        familyLabel: "",
+        recommendedSoftTokenLimit: null,
+        recommendedHardTokenLimit: null,
+        contextTier: "unknown",
+        referenceInputUsdPer1M: 0,
+        reasonZh: "",
+        reasonEn: "",
+      },
+    },
+    modules: [
+      {
+        id: "ninerouter",
+        enabled: false,
+        available: false,
+        defaultModel: "",
+        models: [],
+        apiProtocol: "openai-completions",
+      } as unknown as ProviderModulePublicState,
+      {
+        id: "openai-compatible",
+        enabled: false,
+        available: true,
+        defaultModel: "old-model",
+        models: ["old-model"],
+        apiProtocol: "openai-completions",
+        lockedAsLastActive: true,
+      } as unknown as ProviderModulePublicState,
+    ],
+  } as unknown as HealthInfo;
+
+  // Server-shaped response for pinning ninerouter while the engine was in demo mode: the module
+  // is enabled AND activated as the default route, so the fresh token rule must be consumed.
+  const fallbackPatch = {
+    llm: { ...demoHealth.llm, mode: "ninerouter" as const, model: "oc/muse-ember-1.1-free" },
+    kernelConfig: demoHealth.kernelConfig,
+    tokenOptimization: {
+      ...demoHealth.tokenOptimization!,
+      provider: "ninerouter",
+      profile: { ...demoHealth.tokenOptimization!.profile, matched: true, recommendedSoftTokenLimit: 60000 },
+      effectiveSource: "builtin" as const,
+      effectiveLimit: 60000,
+    },
+    modules: [
+      {
+        id: "ninerouter",
+        enabled: true,
+        available: true,
+        defaultModel: "oc/muse-ember-1.1-free",
+        models: ["oc/muse-ember-1.1-free"],
+        apiProtocol: "openai-completions",
+      } as unknown as ProviderModulePublicState,
+      {
+        id: "openai-compatible",
+        enabled: false,
+        available: true,
+        defaultModel: "old-model",
+        models: ["old-model"],
+        apiProtocol: "openai-completions",
+      } as unknown as ProviderModulePublicState,
+    ],
+    moduleIds: ["ninerouter"],
+  };
+  const next = applyHealthMutationPatch(demoHealth, fallbackPatch);
+  assert.equal(next.llm.mode, "ninerouter");
+  assert.equal(next.tokenOptimization?.provider, "ninerouter");
+  assert.equal(next.tokenOptimization?.effectiveLimit, 60000);
+  assert.equal(next.tokenOptimization?.effectiveSource, "builtin");
+  assert.equal(contextTokenStateFromHealth(next).mode, "auto");
+  assert.equal(contextTokenStateFromHealth(next).profileMatched, true);
+  assert.equal(next.modules?.find((m) => m.id === "ninerouter")?.enabled, true);
+  // Unaffected custom card keeps its newer data but loses the derived stale lock flag.
+  assert.equal(next.modules?.find((m) => m.id === "openai-compatible")?.defaultModel, "old-model");
+  assert.equal(
+    Boolean(next.modules?.find((m) => m.id === "openai-compatible")?.lockedAsLastActive),
+    false,
+  );
 });
 
 test("every field error code formats to a non-empty localized message", () => {

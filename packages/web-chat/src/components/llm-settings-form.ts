@@ -194,9 +194,6 @@ export interface CustomApiValidationContext {
   savedBaseUrl: string;
   savedApiProtocol: ApiProtocol;
   savedDefaultModel: string;
-  /** Optional known context windows (e.g. discovered candidates) used when maxTokens has no context override. */
-  knownContextWindows?: Record<string, number>;
-  defaultContextWindow?: number;
 }
 
 export interface ModelDiscoveryContext {
@@ -490,21 +487,33 @@ export interface CustomFormPatchResult {
 
 /**
  * Applies a field patch to the custom API draft with the safety side effects:
- * - changing the endpoint origin or wire protocol clears typed custom-header text (and a pending
- *   header-clear), so header secrets never linger or get silently carried to a new endpoint;
+ * - changing the wire protocol or moving to a *valid, different* endpoint origin clears typed
+ *   custom-header text (and a pending header-clear), so header secrets never linger or get
+ *   silently carried to a new endpoint. Transient invalid/empty URL edits (typing/deleting a URL)
+ *   never wipe header text;
  * - removing a model from the id list prunes its capability draft so stale validation errors can
  *   never silently block a save.
  */
 export function applyCustomFormPatch(
   state: LlmSettingsFormState,
   patch: Partial<LlmSettingsFormState>,
+  baseline?: { baseUrl?: string },
 ): CustomFormPatchResult {
   const next: LlmSettingsFormState = { ...state, ...patch };
   let clearedHeaders = false;
   const protocolChanged =
     patch.apiProtocol !== undefined && patch.apiProtocol !== state.apiProtocol;
+  const nextOrigin = originOfUrl(patch.baseUrl ?? state.baseUrl);
+  const prevOrigin = originOfUrl(state.baseUrl);
+  const baselineOrigin = originOfUrl(baseline?.baseUrl ?? "");
+  // Only a valid new origin can clear header secrets:
+  // - valid previous origin -> valid different origin, or
+  // - previous URL was transiently cleared/invalid -> valid origin differing from the saved
+  //   baseline origin (covers "delete the URL, then type a different endpoint").
   const originChanged =
-    patch.baseUrl !== undefined && originOfUrl(patch.baseUrl) !== originOfUrl(state.baseUrl);
+    nextOrigin !== "" &&
+    ((prevOrigin !== "" && prevOrigin !== nextOrigin) ||
+      (prevOrigin === "" && baselineOrigin !== "" && baselineOrigin !== nextOrigin));
   if ((protocolChanged || originChanged) && (next.headersText !== "" || next.headersCleared)) {
     next.headersText = "";
     next.headersCleared = false;
@@ -537,6 +546,10 @@ export function applyCustomFormPatch(
  * Concurrent-safe module merge: replace only the module entries a mutation actually affected
  * (using that response's snapshot for those ids) and keep every other module entry as-is, so a
  * late response from an older request can never clobber a newer module state.
+ *
+ * Cross-card derivation: `lockedAsLastActive` is computed by the backend from the whole module
+ * set, so it is refreshed for every card from the latest snapshot even when that card's own
+ * state is preserved.
  */
 export function mergeAffectedModules(
   previous: ProviderModulePublicState[] | undefined,
@@ -551,11 +564,21 @@ export function mergeAffectedModules(
   const incomingById = new Map(incoming.map((m) => [m.id as string, m]));
   let changed = false;
   const merged = previous.map((entry) => {
-    if (!affected.has(entry.id)) return entry;
-    const nextEntry = incomingById.get(entry.id);
-    if (!nextEntry) return entry;
-    changed = true;
-    return nextEntry;
+    const incomingEntry = incomingById.get(entry.id);
+    if (affected.has(entry.id)) {
+      if (!incomingEntry) return entry;
+      changed = true;
+      return incomingEntry;
+    }
+    // Unaffected card: keep its newer state, but pick up the derived cross-card lock flag.
+    if (
+      incomingEntry &&
+      Boolean(incomingEntry.lockedAsLastActive) !== Boolean(entry.lockedAsLastActive)
+    ) {
+      changed = true;
+      return { ...entry, lockedAsLastActive: incomingEntry.lockedAsLastActive };
+    }
+    return entry;
   });
   for (const entry of incoming) {
     if (!affected.has(entry.id)) continue;
@@ -739,24 +762,12 @@ function parsePositiveIntText(
   return { value };
 }
 
-export function buildModelMetadataFromDrafts(
-  drafts: Record<string, ModelMetadataDraft>,
-  options?: {
-    knownContextWindows?: Record<string, number>;
-    defaultContextWindow?: number;
-  },
-): {
+export function buildModelMetadataFromDrafts(drafts: Record<string, ModelMetadataDraft>): {
   metadata: Record<string, ModelMetadataEntry>;
   errors: Record<string, ModelMetadataFieldErrors>;
 } {
   const metadata: Record<string, ModelMetadataEntry> = {};
   const errors: Record<string, ModelMetadataFieldErrors> = {};
-  const defaultContextWindow =
-    typeof options?.defaultContextWindow === "number" &&
-    Number.isFinite(options.defaultContextWindow) &&
-    options.defaultContextWindow > 0
-      ? options.defaultContextWindow
-      : DEFAULT_CONTEXT_WINDOW;
   for (const [rawId, draft] of Object.entries(drafts)) {
     const id = String(rawId).trim();
     if (!id || id === "__proto__" || id === "constructor" || id === "prototype") continue;
@@ -773,14 +784,10 @@ export function buildModelMetadataFromDrafts(
     } else if (maxTokens.error === "tooLarge") {
       fieldErrors.maxOutputTokens = { code: "metadata.maxTokens.tooLarge" };
     }
-    // Without an explicit context-window override the backend falls back to its 128k default
-    // (or a known context window), so maxTokens must still fit inside that budget.
-    const knownContext = options?.knownContextWindows?.[id];
-    const effectiveContextWindow =
-      contextWindow.value ??
-      (typeof knownContext === "number" && Number.isFinite(knownContext) && knownContext > 0
-        ? knownContext
-        : defaultContextWindow);
+    // Without an explicit context-window override the backend falls back to its 128k default,
+    // so maxTokens must still fit inside that budget. Discovered (unpersisted) context windows
+    // are deliberately NOT used here: only what will actually be saved counts.
+    const effectiveContextWindow = contextWindow.value ?? DEFAULT_CONTEXT_WINDOW;
     if (
       !fieldErrors.contextWindow &&
       !fieldErrors.maxOutputTokens &&
@@ -904,10 +911,7 @@ export function buildCustomApiSavePayload(
   for (const [rawId, draft] of Object.entries(state.modelMetadataDrafts)) {
     if (metadataModels.has(rawId.trim())) draftsToValidate[rawId] = draft;
   }
-  const metadataResult = buildModelMetadataFromDrafts(draftsToValidate, {
-    knownContextWindows: context.knownContextWindows,
-    defaultContextWindow: context.defaultContextWindow,
-  });
+  const metadataResult = buildModelMetadataFromDrafts(draftsToValidate);
   if (Object.keys(metadataResult.errors).length > 0) errors.metadata = metadataResult.errors;
 
   const typedKey = state.apiKey.trim();
