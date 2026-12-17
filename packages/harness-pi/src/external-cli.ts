@@ -881,6 +881,13 @@ export async function runExternalCliTurn(
       },
     });
 
+    // Child processes may exit before consuming stdin (e.g. an auth failure or a
+    // fast-exiting wrapper). Writable.write reports EPIPE asynchronously via an
+    // 'error' event, so a surrounding try/catch cannot prevent an uncaught error.
+    child.stdin?.on("error", () => {
+      // The child's exit/error handlers below remain the source of truth for the result.
+    });
+
     if (stdinText !== null) {
       try {
         child.stdin?.write(stdinText);
