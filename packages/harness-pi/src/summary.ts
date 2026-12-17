@@ -11,7 +11,13 @@ import {
 } from "@chat-sop/sop-kernel";
 import { runAgyCliTurn } from "./gemini-cli.js";
 import { runExternalCliTurn } from "./external-cli.js";
+import { createPresetPolicy, type HarnessAuthPolicy } from "@chat-sop/harness-auth";
 import type { ProviderPluginId } from "@chat-sop/provider-plugins";
+import {
+  canUseProviderInRoom,
+  isGenericExternalCliProvider,
+  launchGenericExternalCliInRoom,
+} from "./provider-access.js";
 
 export type SummaryScope = "room_only" | "group_with_members";
 
@@ -40,6 +46,8 @@ export interface EnhancedSummaryBaton extends ConversationSummaryBaton {
   isGroup: boolean;
   generatedBy: "llm" | "local";
   modelUsed?: string;
+  /** Set when an LLM summary was intentionally skipped (e.g. generic CLI blocked by room preset); local summary is returned. */
+  llmFallbackReason?: string;
   summaryMarkdown: string;
   handoffText: string;
   sources: SummarySourceStat[];
@@ -473,6 +481,7 @@ function parseLlmSummaryOutput(
 async function runLlmSynthesis(
   prompt: string,
   llmConfig: SummaryLlmContext,
+  roomAccess: { kernel: SopKernel; roomId: string; defaultPolicy: HarnessAuthPolicy },
   signal?: AbortSignal,
 ): Promise<{ text: string; modelUsed: string } | null> {
   if (signal?.aborted) {
@@ -504,13 +513,33 @@ async function runLlmSynthesis(
     llmConfig.mode === "codex-cli" ||
     llmConfig.mode === "opencode-cli"
   ) {
-    const res = await runExternalCliTurn(llmConfig.mode, {
-      model: llmConfig.model || "",
-      prompt,
-      existingSessionId: undefined,
-      timeoutMs: 45_000,
-      signal,
-    });
+    const genericCliMode = llmConfig.mode;
+    // Fail closed: generic external CLIs are only allowed in full-auto rooms. The guarded launch
+    // helper re-checks immediately before spawn; this precheck additionally reports a clear reason.
+    const access = canUseProviderInRoom(
+      roomAccess.kernel,
+      roomAccess.defaultPolicy,
+      roomAccess.roomId,
+      genericCliMode,
+    );
+    if (!access.allowed) {
+      console.warn(`[Summary] Generic CLI ${genericCliMode} blocked: ${access.reason || "room access denied"}`);
+      return null;
+    }
+    const res = await launchGenericExternalCliInRoom(
+      roomAccess.kernel,
+      roomAccess.defaultPolicy,
+      roomAccess.roomId,
+      genericCliMode,
+      () =>
+        runExternalCliTurn(genericCliMode, {
+          model: llmConfig.model || "",
+          prompt,
+          existingSessionId: undefined,
+          timeoutMs: 45_000,
+          signal,
+        }),
+    );
     if (signal?.aborted || res.aborted) {
       throw createAbortError();
     }
@@ -634,11 +663,14 @@ export class ConversationSummaryService {
     roomId: string,
     llmConfig: SummaryLlmContext,
     options: GenerateSummaryOptions = {},
+    defaultPolicy?: HarnessAuthPolicy,
   ): Promise<EnhancedSummaryBaton> {
     const room = kernel.getRoom(roomId);
     if (!room) {
       throw new Error(`Room not found: ${roomId}`);
     }
+    // Direct callers without the engine's HarnessAuthManager still fail closed for generic CLIs.
+    const effectiveDefaultPolicy = defaultPolicy ?? createPresetPolicy("readonly");
 
     const isGroup = room.kind === "group" || room.personas.length > 1;
     const requestedScope: SummaryScope =
@@ -777,27 +809,41 @@ export class ConversationSummaryService {
     let handoffText = localResult.handoffText;
     let generatedBy: "llm" | "local" = "local";
     let modelUsed: string | undefined;
+    let llmFallbackReason: string | undefined;
 
     const shouldAttemptLlm = mode === "auto" && totalMessages > 0 && llmConfig.mode !== "demo";
     if (shouldAttemptLlm) {
-      const prompt = buildLlmSynthesisPrompt(
-        room,
-        effectiveScope,
-        bundles,
-        totalMessages,
-        timeRange,
-        activeProjectRoot,
-      );
-      const llmRes = await runLlmSynthesis(prompt, llmConfig, options.signal);
-      if (options.signal?.aborted) {
-        throw createAbortError();
-      }
-      if (llmRes) {
-        const parsed = parseLlmSummaryOutput(llmRes.text, localResult);
-        summaryMarkdown = parsed.summaryMarkdown;
-        handoffText = parsed.handoffText;
-        generatedBy = "llm";
-        modelUsed = llmRes.modelUsed;
+      const cliAccess = isGenericExternalCliProvider(llmConfig.mode)
+        ? canUseProviderInRoom(kernel, effectiveDefaultPolicy, room.id, llmConfig.mode)
+        : { allowed: true };
+      if (!cliAccess.allowed) {
+        llmFallbackReason = cliAccess.reason || `当前房间不允许使用 ${llmConfig.mode}。`;
+        console.warn(`[Summary] ${llmFallbackReason} Falling back to the local summary.`);
+      } else {
+        const prompt = buildLlmSynthesisPrompt(
+          room,
+          effectiveScope,
+          bundles,
+          totalMessages,
+          timeRange,
+          activeProjectRoot,
+        );
+        const llmRes = await runLlmSynthesis(
+          prompt,
+          llmConfig,
+          { kernel, roomId: room.id, defaultPolicy: effectiveDefaultPolicy },
+          options.signal,
+        );
+        if (options.signal?.aborted) {
+          throw createAbortError();
+        }
+        if (llmRes) {
+          const parsed = parseLlmSummaryOutput(llmRes.text, localResult);
+          summaryMarkdown = parsed.summaryMarkdown;
+          handoffText = parsed.handoffText;
+          generatedBy = "llm";
+          modelUsed = llmRes.modelUsed;
+        }
       }
     }
 
@@ -814,6 +860,7 @@ export class ConversationSummaryService {
       isGroup,
       generatedBy,
       modelUsed,
+      ...(llmFallbackReason ? { llmFallbackReason } : {}),
       sources: bundles.map((b) => b.stat),
       availableMembers,
       cached: false,
@@ -1028,9 +1075,16 @@ export class ConversationSummaryService {
     fromSegmentId: string,
     llmConfig: SummaryLlmContext,
     options?: { signal?: AbortSignal },
-  ): Promise<{ baton: string; generatedBy: "llm" | "local"; modelUsed?: string } | null> {
+    defaultPolicy?: HarnessAuthPolicy,
+  ): Promise<{
+    baton: string;
+    generatedBy: "llm" | "local";
+    modelUsed?: string;
+    llmFallbackReason?: string;
+  } | null> {
     const room = kernel.getRoom(roomId);
     if (!room) return null;
+    const effectiveDefaultPolicy = defaultPolicy ?? createPresetPolicy("readonly");
 
     const fromSeg = room.segments.find((s) => s.segmentId === fromSegmentId);
     const segMessages = kernel
@@ -1052,6 +1106,19 @@ export class ConversationSummaryService {
     if (!localFallback) return null;
     if (llmConfig.mode === "demo") {
       return { baton: localFallback, generatedBy: "local" };
+    }
+    if (isGenericExternalCliProvider(llmConfig.mode)) {
+      const cliAccess = canUseProviderInRoom(
+        kernel,
+        effectiveDefaultPolicy,
+        roomId,
+        llmConfig.mode,
+      );
+      if (!cliAccess.allowed) {
+        const reason = cliAccess.reason || `当前房间不允许使用 ${llmConfig.mode}。`;
+        console.warn(`[RolloverBaton] ${reason} Falling back to the local baton.`);
+        return { baton: localFallback, generatedBy: "local", llmFallbackReason: reason };
+      }
     }
 
     const transcriptLines: string[] = [];
@@ -1088,7 +1155,12 @@ export class ConversationSummaryService {
     ].join("\n");
 
     try {
-      const llmRes = await runLlmSynthesis(prompt, llmConfig, options?.signal);
+      const llmRes = await runLlmSynthesis(
+        prompt,
+        llmConfig,
+        { kernel, roomId, defaultPolicy: effectiveDefaultPolicy },
+        options?.signal,
+      );
       if (llmRes && llmRes.text.trim()) {
         const cleaned = llmRes.text
           .replace(/^```[\w-]*\n?/g, "")

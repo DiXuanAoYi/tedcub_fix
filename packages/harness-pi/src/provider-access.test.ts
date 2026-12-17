@@ -6,6 +6,7 @@ import test from "node:test";
 import { createPresetPolicy, type HarnessAuthManager } from "@chat-sop/harness-auth";
 import { SopKernel, type VirtualRoom } from "@chat-sop/sop-kernel";
 import { ChatSopEngine, type EngineMode } from "./engine.js";
+import { ConversationSummaryService } from "./summary.js";
 import {
   canUseProviderInRoom,
   GENERIC_EXTERNAL_CLI_PROVIDER_IDS,
@@ -263,6 +264,208 @@ test("sendMessage: workspace room rejects claude-cli with a visible error and ne
     );
     assert.equal(fs.existsSync(marker), false, "the blocked CLI binary must never be executed");
     assert.equal(engine.channelHealth.getStatus("claude-cli", true).consecutiveFailures, 0);
+  } finally {
+    if (savedClaudeBin === undefined) delete process.env.CLAUDE_CLI_BIN;
+    else process.env.CLAUDE_CLI_BIN = savedClaudeBin;
+    try {
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch {
+      // Windows can keep the kernel's SQLite handle alive briefly; temp dir cleanup is best-effort.
+    }
+  }
+});
+
+test("summary: non-full-auto room never launches a generic CLI and falls back to a local summary with a clear reason", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tedcub-summary-gate-"));
+  const savedClaudeBin = process.env.CLAUDE_CLI_BIN;
+  try {
+    const marker = path.join(tmp, "cli-invoked.marker");
+    const isWin = process.platform === "win32";
+    const fakeCli = path.join(tmp, isWin ? "fake-claude.cmd" : "fake-claude");
+    fs.writeFileSync(
+      fakeCli,
+      isWin
+        ? `@echo off\r\necho invoked> "${marker}"\r\nexit /b 0\r\n`
+        : `#!/bin/sh\necho invoked > "${marker}"\nexit 0\n`,
+      { mode: 0o755 },
+    );
+    process.env.CLAUDE_CLI_BIN = fakeCli;
+
+    const dataDir = path.join(tmp, "data");
+    fs.mkdirSync(dataDir, { recursive: true });
+    const kernel = new SopKernel({
+      dataDir,
+      rolloverSoftTokenLimit: 32000,
+      rolloverWindowTurns: 12,
+      sopHubDir: null,
+      workspaceRootDir: path.join(tmp, "workspaces"),
+      fallbackWorkspaceDir: path.join(tmp, "fallback"),
+    });
+    const room = kernel.createRoom({
+      name: "SummaryGateRoom",
+      kind: "direct",
+      authState: {
+        preset: "workspace",
+        autoBindFocusDir: false,
+        updatedAt: new Date().toISOString(),
+      },
+    });
+    kernel.recordRoomMessage(room.id, {
+      role: "user",
+      content: "Please summarize our plan for the alpha launch.",
+    });
+    kernel.recordRoomMessage(room.id, {
+      role: "assistant",
+      content: "We agreed to ship alpha next week after the final security review.",
+    });
+    const engine = new ChatSopEngine(kernel, { mode: "claude-cli", model: "claude-sonnet-4-5" });
+    assert.equal((await engine.resolveTurnLlmConfig(room.id)).mode, "claude-cli");
+
+    // POST /api/rooms/:id/summary -> engine.generateSummaryBaton -> ConversationSummaryService.generate
+    const summary = await engine.generateSummaryBaton(room.id, { forceRefresh: true });
+    assert.equal(summary.generatedBy, "local");
+    assert.match(summary.summaryMarkdown, /alpha/i);
+    assert.match(summary.llmFallbackReason || "", /claude-cli/);
+    assert.match(summary.llmFallbackReason || "", /workspace/);
+    assert.match(summary.llmFallbackReason || "", /full-auto/);
+    assert.equal(fs.existsSync(marker), false, "summary must not spawn the blocked generic CLI");
+
+    // Rollover baton refinement path uses the same room gate and keeps the local fallback.
+    const service = new ConversationSummaryService();
+    const llmConfig = await engine.resolveTurnLlmConfig(room.id);
+    const rollover = await service.generateRolloverBaton(
+      kernel,
+      room.id,
+      room.activeSegmentId,
+      llmConfig,
+      {},
+      engine.authManager.getPolicy(),
+    );
+    assert.ok(rollover);
+    assert.equal(rollover!.generatedBy, "local");
+    assert.match(rollover!.llmFallbackReason || "", /claude-cli/);
+    assert.match(rollover!.baton, /alpha/i);
+    assert.equal(fs.existsSync(marker), false, "rollover baton must not spawn the blocked generic CLI");
+  } finally {
+    if (savedClaudeBin === undefined) delete process.env.CLAUDE_CLI_BIN;
+    else process.env.CLAUDE_CLI_BIN = savedClaudeBin;
+    try {
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch {
+      // Windows can keep the kernel's SQLite handle alive briefly; temp dir cleanup is best-effort.
+    }
+  }
+});
+
+test("group review: non-full-auto room reports a clear error for generic CLI members and never spawns the binary", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tedcub-review-gate-"));
+  const savedClaudeBin = process.env.CLAUDE_CLI_BIN;
+  try {
+    const marker = path.join(tmp, "cli-invoked.marker");
+    const isWin = process.platform === "win32";
+    const fakeCli = path.join(tmp, isWin ? "fake-claude.cmd" : "fake-claude");
+    fs.writeFileSync(
+      fakeCli,
+      isWin
+        ? `@echo off\r\necho invoked> "${marker}"\r\nexit /b 0\r\n`
+        : `#!/bin/sh\necho invoked > "${marker}"\nexit 0\n`,
+      { mode: 0o755 },
+    );
+    process.env.CLAUDE_CLI_BIN = fakeCli;
+
+    const dataDir = path.join(tmp, "data");
+    fs.mkdirSync(dataDir, { recursive: true });
+    const kernel = new SopKernel({
+      dataDir,
+      rolloverSoftTokenLimit: 32000,
+      rolloverWindowTurns: 12,
+      sopHubDir: null,
+      workspaceRootDir: path.join(tmp, "workspaces"),
+      fallbackWorkspaceDir: path.join(tmp, "fallback"),
+    });
+    const group = kernel.createRoom({
+      name: "ReviewGateGroup",
+      kind: "group",
+      authState: {
+        preset: "workspace",
+        autoBindFocusDir: false,
+        updatedAt: new Date().toISOString(),
+      },
+    });
+    const engine = new ChatSopEngine(kernel, { mode: "claude-cli", model: "claude-sonnet-4-5" });
+    assert.equal((await engine.resolveTurnLlmConfig(group.id)).mode, "claude-cli");
+
+    const eventTypes: string[] = [];
+    const result = await engine.runGroupReview(group.id, "Review the alpha launch plan", (ev) => {
+      eventTypes.push(ev.type);
+    });
+    assert.equal(fs.existsSync(marker), false, "group review must not spawn the blocked generic CLI");
+    assert.ok(result.opinions.length > 0, "review members should still produce error opinions");
+    for (const opinion of result.opinions) {
+      assert.match(opinion.content, /评审生成失败/);
+      assert.match(opinion.content, /claude-cli/);
+      assert.match(opinion.content, /workspace/);
+      assert.match(opinion.content, /full-auto/);
+    }
+    assert.ok(eventTypes.includes("review_member_done"));
+    assert.equal(eventTypes.includes("review_member_delta"), false);
+  } finally {
+    if (savedClaudeBin === undefined) delete process.env.CLAUDE_CLI_BIN;
+    else process.env.CLAUDE_CLI_BIN = savedClaudeBin;
+    try {
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch {
+      // Windows can keep the kernel's SQLite handle alive briefly; temp dir cleanup is best-effort.
+    }
+  }
+});
+
+test("summary: full-auto room still launches the configured generic CLI (gate is not over-broad)", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tedcub-summary-allow-"));
+  const savedClaudeBin = process.env.CLAUDE_CLI_BIN;
+  try {
+    const marker = path.join(tmp, "cli-invoked.marker");
+    const isWin = process.platform === "win32";
+    const fakeCli = path.join(tmp, isWin ? "fake-claude.cmd" : "fake-claude");
+    fs.writeFileSync(
+      fakeCli,
+      isWin
+        ? `@echo off\r\necho invoked> "${marker}"\r\nexit /b 0\r\n`
+        : `#!/bin/sh\necho invoked > "${marker}"\nexit 0\n`,
+      { mode: 0o755 },
+    );
+    process.env.CLAUDE_CLI_BIN = fakeCli;
+
+    const dataDir = path.join(tmp, "data");
+    fs.mkdirSync(dataDir, { recursive: true });
+    const kernel = new SopKernel({
+      dataDir,
+      rolloverSoftTokenLimit: 32000,
+      rolloverWindowTurns: 12,
+      sopHubDir: null,
+      workspaceRootDir: path.join(tmp, "workspaces"),
+      fallbackWorkspaceDir: path.join(tmp, "fallback"),
+    });
+    const room = kernel.createRoom({
+      name: "SummaryFullAutoRoom",
+      kind: "direct",
+      authState: {
+        preset: "full-auto",
+        autoBindFocusDir: false,
+        updatedAt: new Date().toISOString(),
+      },
+    });
+    kernel.recordRoomMessage(room.id, {
+      role: "user",
+      content: "Summarize the full-auto launch plan.",
+    });
+    const engine = new ChatSopEngine(kernel, { mode: "claude-cli", model: "claude-sonnet-4-5" });
+    await engine.generateSummaryBaton(room.id, { forceRefresh: true });
+    assert.equal(
+      fs.existsSync(marker),
+      true,
+      "a full-auto room must still be allowed to launch the configured generic CLI",
+    );
   } finally {
     if (savedClaudeBin === undefined) delete process.env.CLAUDE_CLI_BIN;
     else process.env.CLAUDE_CLI_BIN = savedClaudeBin;

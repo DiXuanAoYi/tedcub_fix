@@ -125,7 +125,7 @@ import {
   classifyAutoRecoveryDecision,
 } from "./turn-recovery.js";
 import { grantHolderRoomId, grantRoomRead, tierOfRoom } from "./room-access.js";
-import { canUseProviderInRoom } from "./provider-access.js";
+import { canUseProviderInRoom, launchGenericExternalCliInRoom } from "./provider-access.js";
 import { createNativeSopTools, resolveToolProfile } from "./tools.js";
 import { ensureNineRouterRunning, stopNineRouterService } from "./ninerouter.js";
 import { ensureZenGateRunning, stopZenGateService, type ZenGateModelInfo } from "./zengate.js";
@@ -2877,7 +2877,13 @@ export class ChatSopEngine {
     options?: GenerateSummaryOptions,
   ): Promise<EnhancedSummaryBaton> {
     const turnLlmConfig = await this.resolveTurnLlmConfig(roomId);
-    return await this.summaryService.generate(this.kernel, roomId, turnLlmConfig, options);
+    return await this.summaryService.generate(
+      this.kernel,
+      roomId,
+      turnLlmConfig,
+      options,
+      this.authManager.getPolicy(),
+    );
   }
 
   /**
@@ -2919,7 +2925,14 @@ export class ChatSopEngine {
     const llmConfigSnapshot = await this.resolveTurnLlmConfig(roomId);
     if (llmConfigSnapshot.mode !== "demo" && !signal?.aborted) {
       const refineTask = this.summaryService
-        .generateRolloverBaton(this.kernel, roomId, fromSegId, llmConfigSnapshot, { signal })
+        .generateRolloverBaton(
+          this.kernel,
+          roomId,
+          fromSegId,
+          llmConfigSnapshot,
+          { signal },
+          this.authManager.getPolicy(),
+        )
         .then((res) => {
           if (res?.baton && res.generatedBy === "llm") {
             const latestRoom = this.kernel.getRoom(roomId);
@@ -4511,17 +4524,24 @@ export class ChatSopEngine {
                 midTurnRolloverTokens: effectiveMidTurnLimit,
                 ...cliCallbacks,
               })
-            : await runExternalCliTurn(cliProviderMode, {
-                model: turnLlmConfig.model || "",
-                prompt: promptStr,
+            : await launchGenericExternalCliInRoom(
+                this.kernel,
+                this.authManager.getPolicy(),
                 roomId,
-                existingSessionId: sessionIdOverride,
-                cwd: resolvedTurnCwd,
-                locale: turnLocale,
-                signal: turnSignal,
-                midTurnRolloverTokens: effectiveMidTurnLimit,
-                ...cliCallbacks,
-              });
+                cliProviderMode,
+                () =>
+                  runExternalCliTurn(cliProviderMode, {
+                    model: turnLlmConfig.model || "",
+                    prompt: promptStr,
+                    roomId,
+                    existingSessionId: sessionIdOverride,
+                    cwd: resolvedTurnCwd,
+                    locale: turnLocale,
+                    signal: turnSignal,
+                    midTurnRolloverTokens: effectiveMidTurnLimit,
+                    ...cliCallbacks,
+                  }),
+              );
         } finally {
           releaseAllCliLeases();
         }
@@ -6997,6 +7017,19 @@ export class ChatSopEngine {
       const reviewId = `rev_${crypto.randomBytes(4).toString("hex")}`;
       const reviewLlmConfig = await this.resolveTurnLlmConfig(groupId);
       const reviewModelInfo = this.resolveModelInfoFromConfig(reviewLlmConfig);
+      const reviewCliAccess: { allowed: boolean; reason?: string } = isExternalCliMode(
+        reviewLlmConfig.mode,
+      )
+        ? canUseProviderInRoom(
+            this.kernel,
+            this.authManager.getPolicy(),
+            groupId,
+            reviewLlmConfig.mode,
+          )
+        : { allowed: true };
+      const reviewCliDeniedReason = reviewCliAccess.allowed
+        ? undefined
+        : reviewCliAccess.reason || `当前房间不允许使用 ${reviewLlmConfig.mode}。`;
       const { summary: sopActivation, promptBlock: sopPromptBlock } =
         await this.kernel.activateSopForQuery(topic, options?.locale);
 
@@ -7100,6 +7133,10 @@ export class ChatSopEngine {
         try {
           if (isExternalCliMode(reviewLlmConfig.mode)) {
             const reviewCliMode = reviewLlmConfig.mode;
+            if (reviewCliDeniedReason) {
+              errMsg = reviewCliDeniedReason;
+              text = `⚠️ 评审生成失败：${errMsg}`;
+            } else {
             const cliPrompt = [
               ctx.systemPrompt,
               "",
@@ -7176,7 +7213,13 @@ export class ChatSopEngine {
             let cliRes =
               reviewCliMode === "gemini-cli"
                 ? await runAgyCliTurn(reviewOpts)
-                : await runExternalCliTurn(reviewCliMode, reviewOpts);
+                : await launchGenericExternalCliInRoom(
+                    this.kernel,
+                    this.authManager.getPolicy(),
+                    groupId,
+                    reviewCliMode,
+                    () => runExternalCliTurn(reviewCliMode, reviewOpts),
+                  );
             if (
               !cliRes.ok &&
               cliRes.sopGuardBlocked &&
@@ -7197,7 +7240,13 @@ export class ChatSopEngine {
               const nextRes =
                 reviewCliMode === "gemini-cli"
                   ? await runAgyCliTurn(continueOpts)
-                  : await runExternalCliTurn(reviewCliMode, continueOpts);
+                  : await launchGenericExternalCliInRoom(
+                      this.kernel,
+                      this.authManager.getPolicy(),
+                      groupId,
+                      reviewCliMode,
+                      () => runExternalCliTurn(reviewCliMode, continueOpts),
+                    );
               cliRes = {
                 ...nextRes,
                 inputTokens: cliRes.inputTokens + nextRes.inputTokens,
@@ -7216,6 +7265,7 @@ export class ChatSopEngine {
             } else {
               errMsg = cliRes.error || `${reviewCliMode} 会审调用失败`;
               text = `⚠️ 评审生成失败：${errMsg}`;
+            }
             }
           } else {
             const model = buildPiModel(reviewLlmConfig);
