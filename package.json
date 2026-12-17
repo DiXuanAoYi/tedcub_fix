@@ -19,6 +19,7 @@
     "dev:web": "npm --workspace @chat-sop/web-chat run dev",
     "build:server": "node scripts/build-server.mjs",
     "start:server": "node packages/server/dist/server.mjs",
+    "test": "node scripts/run-tests.mjs",
     "test:clis": "tsx packages/harness-pi/src/verify-external-clis.ts",
     "build:web": "npm --workspace @chat-sop/web-chat run build",
     "build:macos:app": "bash shells/macos/build-app.sh",
