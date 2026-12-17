@@ -111,7 +111,12 @@ import {
 } from "./summary.js";
 import type { WorkspaceHost } from "./workspace-tool.js";
 import type { RuntimeHost } from "./host-tools.js";
-import { buildInTurnRolloverBaton, foldStaleToolResults } from "./turn-watermark.js";
+import {
+  buildDeterministicFailureProgressReport,
+  buildInTurnRolloverBaton,
+  foldStaleToolResults,
+  patchCumulativeToolCountInError,
+} from "./turn-watermark.js";
 import { grantHolderRoomId, grantRoomRead, tierOfRoom } from "./room-access.js";
 import { createNativeSopTools, resolveToolProfile } from "./tools.js";
 import { ensureNineRouterRunning, stopNineRouterService } from "./ninerouter.js";
@@ -4603,9 +4608,21 @@ export class ChatSopEngine {
         };
       }
 
+      // Patch stale per-subturn tool counts in error messages with true cumulative count across continuations/rollovers.
+      const totalCompletedCliTools = cliRes.steps.filter(
+        (s) => s.kind === "tool" && s.state === "done",
+      ).length;
+      if (!cliRes.ok && cliRes.error && totalCompletedCliTools > 0) {
+        cliRes = {
+          ...cliRes,
+          error: patchCumulativeToolCountInError(cliRes.error, totalCompletedCliTools),
+        };
+      }
+
       // If the in-turn rollover cap was exhausted (`context_rollover` triggered on the final sub-turn),
       // NEVER dump a raw watermark abort error with zero reply: run one 0-tool wrap-up synthesis call
       // carrying all accumulated findings so the user always gets a clean, actionable progress report.
+      let rolloverWrapUpAttempted = false;
       if (
         !cliRes.ok &&
         !cliRes.aborted &&
@@ -4613,6 +4630,7 @@ export class ChatSopEngine {
         cliRes.timedOut &&
         cliRes.timeoutReason === "context_rollover"
       ) {
+        rolloverWrapUpAttempted = true;
         emitStep({
           id: "mid_turn_rollover_wrapup",
           kind: "sop",
@@ -4632,12 +4650,19 @@ export class ChatSopEngine {
         this.kernel.clearSegmentCliSessionId(roomId, context.segmentId);
         const prevRes = cliRes;
         const wrapRes = await runSelectedCli(`${buildFreshCliPrompt()}\n\n${wrapUpBaton}`, undefined, 0);
+        const combinedText =
+          prevRes.text.trim() && wrapRes.text.trim()
+            ? `${prevRes.text.trim()}\n\n${wrapRes.text.trim()}`
+            : wrapRes.text || prevRes.text;
         cliRes = {
           ...wrapRes,
           text:
-            prevRes.text.trim() && wrapRes.text.trim()
-              ? `${prevRes.text.trim()}\n\n${wrapRes.text.trim()}`
-              : wrapRes.text || prevRes.text,
+            combinedText.trim() ||
+            buildDeterministicFailureProgressReport({
+              steps: prevRes.steps,
+              rawToolCalls: prevRes.rawToolCalls,
+              isZh: isZhUi,
+            }),
           ttftMs: prevRes.ttftMs ?? wrapRes.ttftMs,
           durationMs: prevRes.durationMs + wrapRes.durationMs,
           inputTokens: Math.max(prevRes.inputTokens, wrapRes.inputTokens),
@@ -4657,6 +4682,73 @@ export class ChatSopEngine {
         /\b(?:429|500|502|503|504|52\d)\b|upstream|connect error|disconnect|reset before headers|econnreset|etimedout|enotfound|econnrefused|socket hang up|fetch failed|network|tls|ssl|rate.?limit|overloaded|temporarily unavailable/i.test(
           cliErrLower,
         );
+
+      // Universal terminal-failure 0-tool wrap-up synthesis:
+      // Whenever a long turn stops on timeout (`idle`/`tool_idle`/`max`/`loop_detected`) or non-network
+      // CLI error AFTER doing real tool work, never end with only a bare `⚠️ ...` line — run one clean
+      // 0-tool wrap-up call (or deterministic local progress fallback) so the user always hears what was
+      // finished, where it got stuck, and why, while preserving `ok: false` / `timedOut` / `error` for
+      // diagnostics & squad Andon gates.
+      if (
+        !rolloverWrapUpAttempted &&
+        !cliRes.ok &&
+        !cliRes.aborted &&
+        !turnSignal.aborted &&
+        !cliRes.permissionDenied &&
+        totalCompletedCliTools > 0 &&
+        (cliRes.timedOut || !isUpstreamNetworkBlip)
+      ) {
+        emitStep({
+          id: "terminal_failure_wrapup",
+          kind: "sop",
+          title: isZhUi ? "任务异常中止 · 自动整理进度与原因" : "Task interrupted · summarizing progress & cause",
+          detail: isZhUi
+            ? `累计完成 ${totalCompletedCliTools} 次工具操作，正在生成阶段汇报与失败原因`
+            : `${totalCompletedCliTools} tools completed; generating status & failure report`,
+          state: "done",
+        });
+        const stopReason = cliRes.error || `${cliProviderMode} 执行失败`;
+        const wrapUpBaton = buildInTurnRolloverBaton({
+          steps: cliRes.steps,
+          rawToolCalls: cliRes.rawToolCalls,
+          partialText: cliRes.text,
+          isZh: isZhUi,
+          mode: "force_wrapup",
+          abortReason: stopReason,
+        });
+        this.kernel.clearSegmentCliSessionId(roomId, context.segmentId);
+        const prevRes = cliRes;
+        let wrapText = "";
+        let wrapDurationMs = 0;
+        let wrapOutputTokens = 0;
+        let wrapCacheReadTokens = 0;
+        try {
+          const wrapRes = await runSelectedCli(`${buildFreshCliPrompt()}\n\n${wrapUpBaton}`, undefined, 0);
+          wrapText = (wrapRes.text || "").trim();
+          wrapDurationMs = wrapRes.durationMs || 0;
+          wrapOutputTokens = wrapRes.outputTokens || 0;
+          wrapCacheReadTokens = wrapRes.cacheReadTokens || 0;
+        } catch {
+          // Fall through to deterministic local progress report
+        }
+        if (!wrapText && !prevRes.text.trim()) {
+          wrapText = buildDeterministicFailureProgressReport({
+            steps: prevRes.steps,
+            rawToolCalls: prevRes.rawToolCalls,
+            isZh: isZhUi,
+          });
+        }
+        cliRes = {
+          ...prevRes,
+          text:
+            prevRes.text.trim() && wrapText
+              ? `${prevRes.text.trim()}\n\n${wrapText}`
+              : wrapText || prevRes.text,
+          durationMs: prevRes.durationMs + wrapDurationMs,
+          outputTokens: prevRes.outputTokens + wrapOutputTokens,
+          cacheReadTokens: prevRes.cacheReadTokens + wrapCacheReadTokens,
+        };
+      }
       if (
         existingCliSessionId &&
         !cliRes.ok &&
@@ -5403,7 +5495,20 @@ export class ChatSopEngine {
               .join("\n")
               .trim()
           : "";
-        const partial = (fromMsg || streamedRawText).trim();
+        let partial = (fromMsg || streamedRawText).trim();
+        if (!partial) {
+          partial = buildDeterministicFailureProgressReport({
+            steps: Array.from(stepsMap.values()),
+            rawToolCalls,
+            isZh: isZhUi,
+          });
+        }
+        const piDoneCount = Array.from(stepsMap.values()).filter(
+          (s) => s.kind === "tool" && s.state === "done",
+        ).length;
+        if (runError && piDoneCount > 0 && !/已完成 \d+ 次工具操作/.test(runError)) {
+          runError = `${runError}（累计已完成 ${piDoneCount} 次工具操作）`;
+        }
         assistantText = partial
           ? `${partial}\n\n---\n⚠️ ${runError}`
           : `⚠️ ${runError}`;

@@ -142,9 +142,13 @@ export function buildInTurnRolloverBaton(params: {
   partialText?: string;
   isZh: boolean;
   mode: RolloverBatonMode;
+  abortReason?: string;
 }): string {
-  const { steps, rawToolCalls = [], partialText = "", isZh, mode } = params;
+  const { steps, rawToolCalls = [], partialText = "", isZh, mode, abortReason = "" } = params;
   const completedDoneTools = steps.filter((s) => s.kind === "tool" && s.state === "done");
+  const failedOrBlockedTools = steps.filter(
+    (s) => s.kind === "tool" && (s.state === "error" || s.state === "blocked"),
+  );
 
   // Preserve the AI's own latest reasoning/conclusions (captured from agent_thought_chunk)
   const thinkingTail = steps
@@ -159,6 +163,14 @@ export function buildInTurnRolloverBaton(params: {
     .map((s, idx) => {
       const preview = (s.outputPreview || "").replace(/\s+/g, " ").trim().slice(0, 140);
       return `${idx + 1}. ${s.title || "tool"}${s.detail ? ` (${s.detail})` : ""}${preview ? ` → ${preview}` : ""}`;
+    })
+    .join("\n");
+
+  const recentFailures = failedOrBlockedTools
+    .slice(-5)
+    .map((s, idx) => {
+      const preview = (s.outputPreview || "").replace(/\s+/g, " ").trim().slice(0, 180);
+      return `${idx + 1}. [${s.state}] ${s.title || "tool"}${s.detail ? ` (${s.detail})` : ""}${preview ? ` → ${preview}` : ""}`;
     })
     .join("\n");
 
@@ -181,38 +193,48 @@ export function buildInTurnRolloverBaton(params: {
     ]),
   ).slice(0, 25);
 
-  const directiveZh =
-    mode === "force_wrapup"
+  const isFailureWrapup = mode === "force_wrapup" && Boolean(abortReason.trim());
+
+  const directiveZh = isFailureWrapup
+    ? "【强制收尾模式 · 异常中止汇报】本轮任务未能自动跑完，已由系统安全中止。严禁再调用任何工具（不要读文件、不要搜索、不要跑命令）；请立刻基于上述已完成步骤、报错记录与中止原因，用自然、直接的语气向用户清楚交代：1）已经完成了哪些具体进度；2）卡在哪一步、为什么没能完成；3）建议用户下一步怎么处理或是否直接回复「继续」。"
+    : mode === "force_wrapup"
       ? "【强制收尾模式】本轮已达到自动换段上限。严禁再调用任何工具（不要读文件、不要搜索、不要跑命令）；请立刻基于上述已查明的分析结论、已完成步骤与已改动文件，直接向用户输出清晰、诚实的阶段性汇报（已定位的问题、已完成修改、剩余待办与下一步建议）。"
       : mode === "final_continue"
         ? "【最终接力】这是本轮最后一次自动换段，严禁再从头重复读取上方已读文件或大范围检索；请直接复用上述推理结论，立刻完成核心修改或直接向用户输出最终答复收尾。"
         : "请以磁盘真实状态和上方已查明的推理结论为准继续完成「当前用户消息」的剩余工作：严禁从头重读已经分析过的文件，直接动手修改或只精读尚未看过的关键片段；剩余工作量大时，优先收尾当前子任务并向用户汇报进度。";
 
-  const directiveEn =
-    mode === "force_wrapup"
+  const directiveEn = isFailureWrapup
+    ? "[Forced Wrap-Up Mode · Interrupted Task Report] This turn could not finish and was stopped by the runtime. Do NOT call any more tools (no file reads, searches, or commands); immediately give the user a clear, honest summary based on the completed steps, tool errors, and stop reason above: (1) what was completed, (2) where it got stuck and why it could not finish, and (3) recommended next steps."
+    : mode === "force_wrapup"
       ? "[Forced Wrap-Up Mode] This turn reached the automatic rollover cap. Do NOT call any more tools (no file reads, searches, or commands); immediately deliver a clear, honest status report to the user based on the findings, completed steps, and touched files above (what was diagnosed, what was changed, and what remains)."
       : mode === "final_continue"
         ? "[Final Handoff] This is the last automatic rollover for this turn. Do NOT re-read the files listed above or do broad searches; reuse the reasoning findings above and immediately apply the core fix or deliver your final answer."
         : "Continue the remaining work of the Current User Message using the real disk state and the reasoning findings above: do NOT re-read already-inspected files from scratch; apply edits directly or read only missing snippets, and wrap up cleanly if much work remains.";
 
-  const header = isZh
-    ? "[系统回合内换段接力] 本轮任务上下文已到达水位，系统在工具间隙把你切到了干净新会话（磁盘上的改动与以下分析成果全部保留）。"
-    : "[System In-Turn Rollover Baton] This turn's context hit the watermark; you were moved to a fresh session at a tool boundary (all disk changes and findings below are preserved).";
+  const header = isFailureWrapup
+    ? isZh
+      ? `[系统异常中止收尾] 本轮长任务在执行过程中被中止（原因：${abortReason.trim()}），系统已为你切到干净只读收尾会话，请向用户说明已完成进度与失败原因。`
+      : `[System Interrupted-Task Wrap-Up] This turn stopped early (${abortReason.trim()}). You are in a clean 0-tool wrap-up session to report completed progress and the failure reason to the user.`
+    : isZh
+      ? "[系统回合内换段接力] 本轮任务上下文已到达水位，系统在工具间隙把你切到了干净新会话（磁盘上的改动与以下分析成果全部保留）。"
+      : "[System In-Turn Rollover Baton] This turn's context hit the watermark; you were moved to a fresh session at a tool boundary (all disk changes and findings below are preserved).";
 
   const blocks = isZh
     ? [
         header,
         thinkingTail ? `换段前核心推理与已查明结论（直接复用，勿重查）：\n${thinkingTail}` : "",
-        `已完成 ${completedDoneTools.length} 步，最近操作：\n${recent || "（无）"}`,
+        `累计已完成 ${completedDoneTools.length} 步，最近操作：\n${recent || "（无）"}`,
+        recentFailures ? `最近失败/受阻操作：\n${recentFailures}` : "",
         touched.length > 0 ? `已改动文件：\n${touched.map((p) => `- ${p}`).join("\n")}` : "",
         readFiles.length > 0 ? `已读取过的文件（勿从头重读）：\n${readFiles.map((p) => `- ${p}`).join("\n")}` : "",
-        partialText.trim() ? `换段前已输出：\n${partialText.trim().slice(-1200)}` : "",
+        partialText.trim() ? `中止前已输出：\n${partialText.trim().slice(-1200)}` : "",
         directiveZh,
       ]
     : [
         header,
         thinkingTail ? `Prior reasoning & findings (reuse directly, do not re-investigate):\n${thinkingTail}` : "",
-        `${completedDoneTools.length} steps completed. Recent:\n${recent || "(none)"}`,
+        `${completedDoneTools.length} steps completed in total. Recent:\n${recent || "(none)"}`,
+        recentFailures ? `Recent failed/blocked operations:\n${recentFailures}` : "",
         touched.length > 0 ? `Files touched:\n${touched.map((p) => `- ${p}`).join("\n")}` : "",
         readFiles.length > 0 ? `Files already read (do not re-read from scratch):\n${readFiles.map((p) => `- ${p}`).join("\n")}` : "",
         partialText.trim() ? `Output so far:\n${partialText.trim().slice(-1200)}` : "",
@@ -220,4 +242,88 @@ export function buildInTurnRolloverBaton(params: {
       ];
 
   return blocks.filter(Boolean).join("\n\n");
+}
+
+/**
+ * Replaces stale per-subturn tool counts (e.g. `（已完成 1 次工具操作）`) in timeout/abort
+ * error strings with the true cumulative count across all in-turn continuations/rollovers.
+ */
+export function patchCumulativeToolCountInError(
+  errorMsg: string,
+  totalCompletedTools: number,
+): string {
+  if (!errorMsg || totalCompletedTools <= 0) return errorMsg;
+  if (/（(?:累计)?已完成 \d+ 次工具操作）/.test(errorMsg)) {
+    return errorMsg.replace(
+      /（(?:累计)?已完成 \d+ 次工具操作）/,
+      `（累计已完成 ${totalCompletedTools} 次工具操作）`,
+    );
+  }
+  return errorMsg;
+}
+
+/**
+ * Pure deterministic local fallback report used when a long turn aborts with tool progress
+ * and even the 0-tool LLM wrap-up synthesis call fails (e.g. upstream outage).
+ */
+export function buildDeterministicFailureProgressReport(params: {
+  steps: RolloverBatonStep[];
+  rawToolCalls?: RolloverBatonToolCall[];
+  isZh: boolean;
+}): string {
+  const { steps, rawToolCalls = [], isZh } = params;
+  const completed = steps.filter((s) => s.kind === "tool" && s.state === "done");
+  const failed = steps.filter(
+    (s) => s.kind === "tool" && (s.state === "error" || s.state === "blocked"),
+  );
+  if (completed.length === 0 && failed.length === 0) return "";
+
+  const recentDone = completed
+    .slice(-6)
+    .map((s) => `- ${s.title || "tool"}${s.detail ? `：${s.detail.slice(0, 120)}` : ""}`);
+  const recentFail = failed
+    .slice(-3)
+    .map((s) => {
+      const preview = (s.outputPreview || "").replace(/\s+/g, " ").trim().slice(0, 140);
+      return `- [${s.state}] ${s.title || "tool"}${s.detail ? `（${s.detail.slice(0, 100)}）` : ""}${preview ? ` → ${preview}` : ""}`;
+    });
+  const touched = Array.from(
+    new Set(
+      rawToolCalls
+        .filter((ev) => /write|edit|replace|create|patch|file_change|multi_edit/i.test(ev.toolName))
+        .flatMap((ev) => ev.paths || []),
+    ),
+  ).slice(0, 10);
+
+  if (isZh) {
+    const lines: string[] = [
+      `本轮任务因运行异常提前中止（累计已完成 **${completed.length}** 次工具操作），未能完成最终收尾。内核已自动保留当前现场进度：`,
+    ];
+    if (recentDone.length > 0) {
+      lines.push(`**中止前最近已完成步骤**：\n${recentDone.join("\n")}`);
+    }
+    if (recentFail.length > 0) {
+      lines.push(`**中止前捕获到的失败/受阻操作**：\n${recentFail.join("\n")}`);
+    }
+    if (touched.length > 0) {
+      lines.push(`**已改动文件**：\n${touched.map((p) => `- ${p}`).join("\n")}`);
+    }
+    lines.push("你可以直接回复「继续」从当前进度接续剩余工作。");
+    return lines.join("\n\n");
+  }
+
+  const lines: string[] = [
+    `This turn stopped early due to a runtime error (**${completed.length}** tool operations completed in total). Preserved progress snapshot:`,
+  ];
+  if (recentDone.length > 0) {
+    lines.push(`**Recent completed steps**:\n${recentDone.join("\n")}`);
+  }
+  if (recentFail.length > 0) {
+    lines.push(`**Recent failed/blocked operations**:\n${recentFail.join("\n")}`);
+  }
+  if (touched.length > 0) {
+    lines.push(`**Touched files**:\n${touched.map((p) => `- ${p}`).join("\n")}`);
+  }
+  lines.push('Reply "continue" to resume from the current state.');
+  return lines.join("\n\n");
 }
