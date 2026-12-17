@@ -26,6 +26,7 @@ import {
   normalizeInteractivePromptPayload,
 } from "./interactive-prompt-parser.js";
 import { isPlanToolName, normalizePlanPayload, planSignature } from "./plan-parser.js";
+import { extractCacheWriteTokens } from "./usage-accounting.js";
 
 export { disposeAgyAcpDaemonForRoom, disposeAgyAcpDaemons };
 
@@ -141,6 +142,7 @@ export interface AgyCliRunResult {
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
+  cacheWriteTokens: number;
   steps: ExecutionStep[];
   rawToolCalls?: RawAgyToolCallEvent[];
   interactivePrompt?: InteractivePromptPayload;
@@ -592,6 +594,7 @@ export async function runAgyCliTurn(opts: AgyCliRunOptions): Promise<AgyCliRunRe
       inputTokens: 0,
       outputTokens: 0,
       cacheReadTokens: 0,
+      cacheWriteTokens: 0,
       steps: [],
       error: "用户已停止生成",
     };
@@ -606,6 +609,7 @@ export async function runAgyCliTurn(opts: AgyCliRunOptions): Promise<AgyCliRunRe
     let inputTokens = 0;
     let outputTokens = 0;
     let cacheReadTokens = 0;
+    let cacheWriteTokens = 0;
     let settled = false;
     let abortedByUser = false;
     let timedOut = false;
@@ -801,6 +805,7 @@ export async function runAgyCliTurn(opts: AgyCliRunOptions): Promise<AgyCliRunRe
             inputTokens = Math.max(inputTokens, Number(su.usage.input_tokens || 0));
             outputTokens = Math.max(outputTokens, Number(su.usage.output_tokens || 0));
             cacheReadTokens = Math.max(cacheReadTokens, Number(su.usage.cache_read_tokens || 0));
+            cacheWriteTokens = Math.max(cacheWriteTokens, extractCacheWriteTokens(su.usage));
           }
 
           const stepIndex = su.step_index ?? "x";
@@ -981,6 +986,7 @@ export async function runAgyCliTurn(opts: AgyCliRunOptions): Promise<AgyCliRunRe
             inputTokens = Number(r.usage.input_tokens || inputTokens);
             outputTokens = Number(r.usage.output_tokens || outputTokens);
             cacheReadTokens = Number(r.usage.cache_read_tokens || cacheReadTokens);
+            cacheWriteTokens = extractCacheWriteTokens(r.usage) || cacheWriteTokens;
           }
           if (r.status && r.status !== "SUCCESS" && r.error) {
             stderrText += `\n${String(r.error)}`;
@@ -1032,6 +1038,7 @@ export async function runAgyCliTurn(opts: AgyCliRunOptions): Promise<AgyCliRunRe
         inputTokens,
         outputTokens,
         cacheReadTokens,
+        cacheWriteTokens,
         steps: finalizeSteps(false),
         error: abortedByUser ? "用户已停止生成" : `无法启动 agy CLI (${bin}): ${err.message}`,
       });
@@ -1058,6 +1065,7 @@ export async function runAgyCliTurn(opts: AgyCliRunOptions): Promise<AgyCliRunRe
           inputTokens,
           outputTokens,
           cacheReadTokens,
+          cacheWriteTokens,
           steps: finalSteps,
           error: "用户已停止生成",
         });
@@ -1079,6 +1087,7 @@ export async function runAgyCliTurn(opts: AgyCliRunOptions): Promise<AgyCliRunRe
           inputTokens,
           outputTokens,
           cacheReadTokens,
+          cacheWriteTokens,
           steps: finalSteps,
           error:
             reason === "idle"
@@ -1100,6 +1109,7 @@ export async function runAgyCliTurn(opts: AgyCliRunOptions): Promise<AgyCliRunRe
           inputTokens,
           outputTokens,
           cacheReadTokens,
+          cacheWriteTokens,
           steps: finalSteps,
           error: cleanErr,
         });
@@ -1122,6 +1132,7 @@ export async function runAgyCliTurn(opts: AgyCliRunOptions): Promise<AgyCliRunRe
         inputTokens,
         outputTokens,
         cacheReadTokens,
+        cacheWriteTokens,
         steps: finalSteps,
         ...(capturedInteractivePrompt ? { interactivePrompt: capturedInteractivePrompt } : {}),
       });

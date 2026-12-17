@@ -410,80 +410,10 @@ namespace TedcubWindowsShell
 
         private string BuildBridgeInjectionScript()
         {
-            string appearance = _lastSystemAppearance;
-            StringBuilder sb = new StringBuilder();
-            sb.AppendLine("(() => {");
-            sb.AppendLine("  try {");
-            sb.AppendLine("    const applyDataset = () => {");
-            sb.AppendLine("      const root = document.documentElement;");
-            sb.AppendLine("      if (!root) return false;");
-            sb.AppendLine("      root.dataset.tedcubShell = 'windows';");
-            sb.AppendLine("      root.dataset.tedcubSystemAppearance = '" + appearance + "';");
-            sb.AppendLine("      return true;");
-            sb.AppendLine("    };");
-            sb.AppendLine("    if (!applyDataset()) {");
-            sb.AppendLine("      window.addEventListener('DOMContentLoaded', () => { applyDataset(); }, { once: true });");
-            sb.AppendLine("    }");
-            sb.AppendLine("    if (window.__tedcubNativeBridgeInstalled && window.TedcubNativeShell) return;");
-            sb.AppendLine("    const pending = new Map();");
-            sb.AppendLine("    let seq = 1;");
-            sb.AppendLine("    window.__tedcubBridgeResolve = (id, ok, payload) => {");
-            sb.AppendLine("      const entry = pending.get(id);");
-            sb.AppendLine("      if (!entry) return;");
-            sb.AppendLine("      pending.delete(id);");
-            sb.AppendLine("      if (ok) entry.resolve(payload);");
-            sb.AppendLine("      else entry.reject(new Error(String(payload || 'Native shell call failed')));");
-            sb.AppendLine("    };");
-            sb.AppendLine("    const invoke = (method, args = {}) => new Promise((resolve, reject) => {");
-            sb.AppendLine("      const id = seq++;");
-            sb.AppendLine("      pending.set(id, { resolve, reject });");
-            sb.AppendLine("      window.chrome.webview.postMessage({ id, method, args });");
-            sb.AppendLine("    });");
-            sb.AppendLine("    window.TedcubNativeShell = {");
-            sb.AppendLine("      getShellInfo: () => invoke('getShellInfo'),");
-            sb.AppendLine("      pickDirectory: (prompt) => invoke('pickDirectory', { prompt: prompt || '' }),");
-            sb.AppendLine("      pickLocalPaths: (prompt) => invoke('pickLocalPaths', { prompt: prompt || '' }),");
-            sb.AppendLine("      checkOsPermissions: () => invoke('checkOsPermissions'),");
-            sb.AppendLine("      requestFolderPermissions: () => invoke('requestFolderPermissions'),");
-            sb.AppendLine("      openPermissionAssistant: (pane) => invoke('openPermissionAssistant', { pane: pane || 'full_disk_access' }),");
-            sb.AppendLine("      guideFullDiskAccess: () => invoke('guideFullDiskAccess'),");
-            sb.AppendLine("      installToApplications: (relaunch) => invoke('installToApplications', { relaunch: Boolean(relaunch) }),");
-            sb.AppendLine("      openSystemPrivacy: (pane) => invoke('openSystemPrivacy', { pane }),");
-            sb.AppendLine("      revealInFileManager: (targetPath) => invoke('revealInFileManager', { targetPath }),");
-            sb.AppendLine("      revealAppBundle: () => invoke('revealAppBundle'),");
-            sb.AppendLine("      getSystemAppearance: () => invoke('getSystemAppearance'),");
-            sb.AppendLine("      setAppearance: (mode) => invoke('setAppearance', { mode: mode || 'system' }),");
-            sb.AppendLine("    };");
-            sb.AppendLine("    window.__tedcubNativeBridgeInstalled = true;");
-            // Native file drop bridge using WebView2 postMessageWithAdditionalObjects
-            sb.AppendLine("    window.addEventListener('dragover', (ev) => {");
-            sb.AppendLine("      if (ev.dataTransfer && ev.dataTransfer.types && Array.from(ev.dataTransfer.types).includes('Files')) {");
-            sb.AppendLine("        window.dispatchEvent(new CustomEvent('tedcub:native-drag-state', { detail: { active: true } }));");
-            sb.AppendLine("      }");
-            sb.AppendLine("    }, true);");
-            sb.AppendLine("    window.addEventListener('dragleave', (ev) => {");
-            sb.AppendLine("      if (ev.clientX <= 0 || ev.clientY <= 0 || ev.clientX >= window.innerWidth || ev.clientY >= window.innerHeight) {");
-            sb.AppendLine("        window.dispatchEvent(new CustomEvent('tedcub:native-drag-state', { detail: { active: false } }));");
-            sb.AppendLine("      }");
-            sb.AppendLine("    }, true);");
-            sb.AppendLine("    window.addEventListener('drop', (ev) => {");
-            sb.AppendLine("      window.dispatchEvent(new CustomEvent('tedcub:native-drag-state', { detail: { active: false } }));");
-            sb.AppendLine("      const files = ev.dataTransfer && ev.dataTransfer.files ? Array.from(ev.dataTransfer.files) : [];");
-            sb.AppendLine("      if (files.length > 0 && window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessageWithAdditionalObjects === 'function') {");
-            sb.AppendLine("        ev.preventDefault();");
-            sb.AppendLine("        ev.stopImmediatePropagation();");
-            sb.AppendLine("        window.chrome.webview.postMessageWithAdditionalObjects({ type: 'native-file-drop' }, files);");
-            sb.AppendLine("      }");
-            sb.AppendLine("    }, true);");
-            sb.AppendLine("  } catch (err) {");
-            sb.AppendLine("    try {");
-            sb.AppendLine("      if (window.chrome && window.chrome.webview) {");
-            sb.AppendLine("        window.chrome.webview.postMessage({ type: 'bridge-error', message: String(err && err.stack ? err.stack : err) });");
-            sb.AppendLine("      }");
-            sb.AppendLine("    } catch (_) {}");
-            sb.AppendLine("  }");
-            sb.AppendLine("})();");
-            return sb.ToString();
+            // The bridge script lives in shells/shared/native-bridge.js and is embedded here by
+            // scripts/generate-native-bridge.mjs (GeneratedNativeBridge.cs). Only the appearance
+            // placeholder is substituted at runtime.
+            return GeneratedNativeBridge.BuildNativeBridgeInjectionScript(_lastSystemAppearance);
         }
 
         private void OnNewWindowRequested(object sender, CoreWebView2NewWindowRequestedEventArgs e)

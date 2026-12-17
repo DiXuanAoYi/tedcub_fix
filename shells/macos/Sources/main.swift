@@ -797,59 +797,10 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         let initialSystemAppearance = currentSystemAppearance()
         lastReportedSystemAppearance = initialSystemAppearance
 
-        let bridgeScript = """
-        (() => {
-          const applyDataset = () => {
-            const root = document.documentElement;
-            if (!root) return false;
-            root.dataset.tedcubShell = 'macos';
-            root.dataset.tedcubVibrancy = 'macos';
-            root.dataset.tedcubSystemAppearance = '\(initialSystemAppearance)';
-            return true;
-          };
-          if (!applyDataset()) {
-            window.addEventListener('DOMContentLoaded', () => { applyDataset(); }, { once: true });
-          }
-          if (window.__tedcubNativeBridgeInstalled && window.TedcubNativeShell) return;
-          const pending = new Map();
-          let seq = 1;
-          window.__tedcubBridgeResolve = (id, ok, payload) => {
-            const entry = pending.get(id);
-            if (!entry) return;
-            pending.delete(id);
-            if (ok) entry.resolve(payload);
-            else entry.reject(new Error(String(payload || 'Native shell call failed')));
-          };
-          const invoke = (method, args = {}) => new Promise((resolve, reject) => {
-            const id = seq++;
-            pending.set(id, { resolve, reject });
-            window.webkit.messageHandlers.tedcubBridge.postMessage({ id, method, args });
-          });
-          window.TedcubNativeShell = {
-            getShellInfo: () => invoke('getShellInfo'),
-            pickDirectory: (prompt) => invoke('pickDirectory', { prompt: prompt || '' }),
-            pickLocalPaths: (prompt) => invoke('pickLocalPaths', { prompt: prompt || '' }),
-            checkOsPermissions: () => invoke('checkOsPermissions'),
-            requestFolderPermissions: () => invoke('requestFolderPermissions'),
-            openPermissionAssistant: (pane) => invoke('openPermissionAssistant', { pane: pane || 'full_disk_access' }),
-            guideFullDiskAccess: () => invoke('guideFullDiskAccess'),
-            installToApplications: (relaunch) => invoke('installToApplications', { relaunch: Boolean(relaunch) }),
-            openSystemPrivacy: (pane) => invoke('openSystemPrivacy', { pane }),
-            revealInFileManager: (targetPath) => invoke('revealInFileManager', { targetPath }),
-            revealAppBundle: () => invoke('revealAppBundle'),
-            startWindowDrag: () => invoke('startWindowDrag'),
-            toggleWindowZoom: () => invoke('toggleWindowZoom'),
-            getSystemAppearance: () => invoke('getSystemAppearance'),
-            setAppearance: (mode) => invoke('setAppearance', { mode: mode || 'system' }),
-            getUpdateState: () => invoke('getUpdateState'),
-            checkForUpdates: () => invoke('checkForUpdates'),
-            installUpdate: () => invoke('installUpdate'),
-            reloadApp: () => invoke('reloadApp'),
-            playNotificationSound: (payload) => invoke('playNotificationSound', payload || {}),
-          };
-          window.__tedcubNativeBridgeInstalled = true;
-        })();
-        """
+        // The bridge script lives in shells/shared/native-bridge.js and is embedded here by
+        // scripts/generate-native-bridge.mjs (GeneratedNativeBridge.swift). Only the appearance
+        // placeholder is substituted at runtime.
+        let bridgeScript = nativeBridgeScript(initialSystemAppearance)
         contentController.addUserScript(
             WKUserScript(source: bridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: true)
         )

@@ -11,7 +11,15 @@ import {
 } from "./room-access.js";
 import path from "node:path";
 import { executeHostTool, listHostTools, type HostToolContext, type RuntimeHost } from "./host-tools.js";
-import { buildRecentChatsSummary, type SopKernel, type TrailSign } from "@chat-sop/sop-kernel";
+import {
+  buildRecentChatsSummary,
+  type HotContextData,
+  type HotDecisionEntry,
+  type HotProjectEntry,
+  type SopKernel,
+  type TrailSign,
+  type VirtualRoom,
+} from "@chat-sop/sop-kernel";
 import { executeTedcubScheduleTool, type TedcubScheduleParams } from "./schedule-tool.js";
 import type {
   IosSimControlToolParams,
@@ -479,6 +487,86 @@ function ownRoomWriteViolation(
   return null;
 }
 
+const GUEST_TOOLS_DENIED_TEXT =
+  "缺少有效的房间身份（访客）：无权调用任何工具。请使用绑定到有效房间的 MCP 令牌。";
+
+/** Fail-closed actor check: a missing, non-existent, or deleted room identity is a guest. */
+function isGuestMcpActor(
+  kernel: SopKernel,
+  context?: { defaultRoomId?: string; defaultPersonaId?: string },
+): boolean {
+  const roomId = context?.defaultRoomId;
+  if (!roomId) return true;
+  const room = kernel.getRoom(roomId);
+  return !room || Boolean(room.deletedAt);
+}
+
+function normalizeHotAttribution(value: string | undefined | null): string {
+  return (value || "").trim().toLowerCase();
+}
+
+function addRoomAttribution(
+  map: Map<string, VirtualRoom[]>,
+  key: string,
+  room: VirtualRoom,
+): void {
+  if (!key) return;
+  const existing = map.get(key);
+  if (existing) existing.push(room);
+  else map.set(key, [room]);
+}
+
+/**
+ * Filters the shared hot-context ledger for a non-manager actor. Only entries attributable to rooms
+ * the actor cannot read (by room name or partner/persona name) are removed; entries without any
+ * room/persona attribution stay shared. `HotScriptEntry` has no room/partner attribution fields.
+ */
+function filterHotContextForActor(
+  kernel: SopKernel,
+  actorRoomId: string,
+  hot: HotContextData,
+): HotContextData {
+  const allRooms = kernel.listRooms();
+  const readableRoomIds = new Set(
+    allRooms.filter((r) => canRead(kernel, actorRoomId, r.id)).map((r) => r.id),
+  );
+  const roomsByName = new Map<string, VirtualRoom[]>();
+  const roomsByPersonaName = new Map<string, VirtualRoom[]>();
+  for (const room of allRooms) {
+    addRoomAttribution(roomsByName, normalizeHotAttribution(room.name), room);
+    addRoomAttribution(roomsByName, normalizeHotAttribution(room.id), room);
+    for (const persona of room.personas || []) {
+      addRoomAttribution(roomsByPersonaName, normalizeHotAttribution(persona.name), room);
+      addRoomAttribution(roomsByPersonaName, normalizeHotAttribution(persona.id), room);
+    }
+  }
+  // Fail closed: if an entry is attributed to an unreadable room (even alongside a readable one),
+  // hide it from non-managers. Attribution values that match no known room are treated as shared.
+  const attributedToUnreadableRoom = (matched: VirtualRoom[]): boolean =>
+    matched.some((room) => !readableRoomIds.has(room.id));
+  const projectVisible = (project: HotProjectEntry): boolean => {
+    const matched: VirtualRoom[] = [];
+    for (const partner of project.partners || []) {
+      const key = normalizeHotAttribution(partner);
+      if (key) matched.push(...(roomsByPersonaName.get(key) || []));
+    }
+    return !attributedToUnreadableRoom(matched);
+  };
+  const decisionVisible = (decision: HotDecisionEntry): boolean => {
+    const matched: VirtualRoom[] = [];
+    const roomKey = normalizeHotAttribution(decision.room);
+    if (roomKey) matched.push(...(roomsByName.get(roomKey) || []));
+    const partnerKey = normalizeHotAttribution(decision.partner);
+    if (partnerKey) matched.push(...(roomsByPersonaName.get(partnerKey) || []));
+    return !attributedToUnreadableRoom(matched);
+  };
+  return {
+    ...hot,
+    projects: hot.projects.filter(projectVisible),
+    decisions: hot.decisions.filter(decisionVisible),
+  };
+}
+
 /**
  * Pure JSON-RPC 2.0 Streamable HTTP MCP handler for Tedcub memory & SOP tools.
  * Mounted at `/api/mcp` on the local Tedcub HTTP server and injected into `agy acp`
@@ -540,6 +628,12 @@ export function handleTedcubMcpRequest(
     const args = (params.arguments && typeof params.arguments === "object"
       ? params.arguments
       : {}) as Record<string, unknown>;
+    if (isGuestMcpActor(kernel, context)) {
+      return jsonRpcResult(
+        req.id,
+        logAndReturnToolErr(kernel, toolName, args, GUEST_TOOLS_DENIED_TEXT, context?.defaultRoomId),
+      );
+    }
 
     try {
       switch (toolName) {
@@ -549,7 +643,9 @@ export function handleTedcubMcpRequest(
           const queryArg = pickStringArg(args, ["query", "keyword", "q", "term", "search"]);
           const roomArg = pickStringArg(args, ["roomId", "room_id"]);
           const actorRoomId = context?.defaultRoomId;
-          const restricted = tierOf(kernel, actorRoomId) === "user";
+          // Only managers (sudo rooms) may read across all rooms. Guests (including missing/
+          // deleted room identities) and ordinary employees must pass canRead for every record.
+          const restricted = tierOf(kernel, actorRoomId) !== "sudo";
           if (roomArg && !canRead(kernel, actorRoomId, roomArg)) {
             return jsonRpcResult(
               req.id,
@@ -634,17 +730,43 @@ export function handleTedcubMcpRequest(
 
         case "tedcub_get_hot_context":
         case "get_hot_context": {
-          const targetRoomId = resolveRoomId(
-            kernel,
-            pickStringArg(args, ["roomId", "room_id"]),
-            context?.defaultRoomId,
-          );
-          const hot = kernel.getHotContext();
+          const actorRoomId = context?.defaultRoomId;
+          const actorTier = tierOf(kernel, actorRoomId);
+          if (actorTier === "guest") {
+            return jsonRpcResult(
+              req.id,
+              logAndReturnToolErr(
+                kernel,
+                toolName,
+                args,
+                "缺少有效的房间身份，无权读取热上下文与近期会话。",
+                actorRoomId,
+              ),
+            );
+          }
+          const explicitRoomArg = pickStringArg(args, ["roomId", "room_id"]);
+          if (explicitRoomArg && !canRead(kernel, actorRoomId, explicitRoomArg)) {
+            return jsonRpcResult(
+              req.id,
+              logAndReturnToolErr(kernel, toolName, args, READ_DENIED_HINT, actorRoomId),
+            );
+          }
+          const targetRoomId = resolveRoomId(kernel, explicitRoomArg, actorRoomId);
+          const fullHot = kernel.getHotContext();
+          const hot =
+            actorTier === "sudo"
+              ? fullHot
+              : filterHotContextForActor(kernel, actorRoomId ?? "", fullHot);
           const hub = kernel.getHubSnapshot();
           const projects = hot.projects.slice(0, 10);
           const scripts = hot.scripts.slice(0, 8);
           const decisions = hot.decisions.slice(0, 8);
-          const recentChats = buildRecentChatsSummary(kernel.listRooms(), {
+          const allRooms = kernel.listRooms();
+          const visibleRooms =
+            actorTier === "sudo"
+              ? allRooms
+              : allRooms.filter((r) => canRead(kernel, actorRoomId, r.id));
+          const recentChats = buildRecentChatsSummary(visibleRooms, {
             excludeRoomId: targetRoomId || undefined,
             limit: 10,
           });
@@ -1048,10 +1170,19 @@ export async function handleTedcubMcpRequestAsync(
       arguments?: Record<string, unknown>;
     };
     const toolName = String(params.name || "").trim();
+    const args = (
+      params.arguments && typeof params.arguments === "object" ? params.arguments : {}
+    ) as Record<string, unknown>;
+    if (isGuestMcpActor(kernel, context)) {
+      return jsonRpcResult(
+        req.id,
+        logAndReturnToolErr(kernel, toolName, args, GUEST_TOOLS_DENIED_TEXT, context?.defaultRoomId),
+      );
+    }
     const hostRes = await executeHostTool(
       toolName,
       hostCtx,
-      (params.arguments && typeof params.arguments === "object" ? params.arguments : {}) as Record<string, unknown>,
+      args,
     );
     if (hostRes) {
       return jsonRpcResult(req.id, hostRes.ok ? toolOk(hostRes.text) : toolErr(hostRes.text));

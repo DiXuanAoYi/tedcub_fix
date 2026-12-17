@@ -53,6 +53,10 @@ import {
   type SettingsTabId,
 } from "./components/SettingsWindow";
 import { Sidebar } from "./components/Sidebar";
+import {
+  applyHealthMutationPatch as applyHealthMutationPatchToHealth,
+  type LlmHealthMutationPatch,
+} from "./components/llm-settings-form";
 import { shellBridge, type AppUpdateState } from "./shell-bridge";
 import { triggerDevReload } from "./utils/dev-reload";
 import {
@@ -354,6 +358,9 @@ export default function App() {
 
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [liveTrafficLight, setLiveTrafficLight] = useState<HealthInfo["trafficLight"]>(undefined);
+  // Monotonic generation for `/api/health` polls: older responses must never overwrite a newer
+  // health snapshot coming from a mutation response, SSE switch event or newer focus refresh.
+  const healthGenerationRef = useRef(0);
   const [hub, setHub] = useState<SopHubSnapshot | null>(null);
   const [rooms, setRooms] = useState<VirtualRoom[]>([]);
   const [personas, setPersonas] = useState<Persona[]>([]);
@@ -1243,7 +1250,53 @@ export default function App() {
     );
   }, []);
 
+  /**
+   * Applies a health slice from a mutation response (`llm`/`modules`/`providers`) or a context
+   * save. Bumps the health generation so any older in-flight poll response is ignored.
+   */
+  const applyHealthMutation = useCallback((patch: Partial<HealthInfo>) => {
+    healthGenerationRef.current += 1;
+    setHealth((prev) => (prev ? { ...prev, ...patch } : prev));
+    if (patch.trafficLight) setLiveTrafficLight(patch.trafficLight);
+  }, []);
+
+  /** Health-only refresh (no rooms/trails/traces); stale responses are dropped by generation. */
+  const refreshHealthOnly = useCallback(async () => {
+    const generation = ++healthGenerationRef.current;
+    const h = await api.health();
+    if (generation !== healthGenerationRef.current) return;
+    setHealth(h);
+    setLiveTrafficLight(h.trafficLight);
+  }, []);
+
+  /**
+   * Applies a mutation response patch: `llm` / `providers` / fresh `tokenOptimization` +
+   * `kernelConfig`, and a concurrent-safe module merge (only `moduleIds` entries from the
+   * response snapshot replace local state unless the caller explicitly passes a full snapshot).
+   */
+  const applyHealthMutationPatch = useCallback((patch: LlmHealthMutationPatch) => {
+    healthGenerationRef.current += 1;
+    setHealth((prev) => (prev ? applyHealthMutationPatchToHealth(prev, patch) : prev));
+  }, []);
+
+  /**
+   * `onRefreshHealth` used by the settings window: use the mutation response directly when
+   * available, otherwise do a health-only fetch (never a full refreshAll whose unrelated
+   * room/trace failures could clobber a successful mutation).
+   */
+  const refreshSettingsHealth = useCallback(
+    async (patch?: LlmHealthMutationPatch) => {
+      if (!patch) {
+        await refreshHealthOnly();
+        return;
+      }
+      applyHealthMutationPatch(patch);
+    },
+    [applyHealthMutationPatch, refreshHealthOnly],
+  );
+
   const refreshAll = useCallback(async () => {
+    const healthGeneration = ++healthGenerationRef.current;
     const [h, r, t, hubRes, trRes] = await Promise.all([
       api.health(),
       api.listRooms(),
@@ -1251,8 +1304,10 @@ export default function App() {
       api.getHub(),
       api.listTraces(),
     ]);
-    setHealth(h);
-    setLiveTrafficLight(h.trafficLight);
+    if (healthGeneration === healthGenerationRef.current) {
+      setHealth(h);
+      setLiveTrafficLight(h.trafficLight);
+    }
     setHub(hubRes.hub);
     reconcileFreshRoomList(r.rooms);
     setPersonas(r.personas);
@@ -1263,9 +1318,12 @@ export default function App() {
 
   const refreshSopStatus = useCallback(async () => {
     try {
+      const healthGeneration = ++healthGenerationRef.current;
       const [h, hubRes] = await Promise.all([api.health(), api.getHub()]);
-      setHealth(h);
-      setLiveTrafficLight(h.trafficLight);
+      if (healthGeneration === healthGenerationRef.current) {
+        setHealth(h);
+        setLiveTrafficLight(h.trafficLight);
+      }
       setHub(hubRes.hub);
     } catch {
       // ignore transient refresh failure
@@ -1357,6 +1415,10 @@ export default function App() {
         );
       }
     }
+    // Server-pushed switch state is newer than any in-flight health poll.
+    if (ev.llm || ev.modules || !ev.temporary) {
+      healthGenerationRef.current += 1;
+    }
     setHealth((prev) => {
       if (!prev) return prev;
       if (ev.temporary) {
@@ -1416,16 +1478,17 @@ export default function App() {
         if (res.warning) {
           appendSystemNotice(`切换模型提示：${res.warning}`);
         }
-        setHealth((prev) =>
-          prev
-            ? {
-                ...prev,
-                llm: res.llm,
-                modules: res.modules ?? prev.modules,
-                providers: res.providers ?? prev.providers,
-              }
-            : prev,
-        );
+        const healthPatch: LlmHealthMutationPatch = { llm: res.llm };
+        if (res.modules) {
+          healthPatch.modules = res.modules;
+          // Only the selected module is affected by a model switch: don't clobber other modules.
+          healthPatch.moduleIds = [targetMode];
+        }
+        if (res.providers) healthPatch.providers = res.providers;
+        // Fresh runtime token rule for the newly selected model (auto-matched limit etc.).
+        if (res.kernelConfig) healthPatch.kernelConfig = res.kernelConfig;
+        if (res.tokenOptimization) healthPatch.tokenOptimization = res.tokenOptimization;
+        applyHealthMutationPatch(healthPatch);
         if (res.room) {
           upsertFreshRoom(res.room);
         }
@@ -1433,7 +1496,7 @@ export default function App() {
         appendSystemNotice(`切换模型失败：${(err as Error).message}`);
       }
     },
-    [health, draftMode, activeRoomId, rooms, appendSystemNotice],
+    [health, draftMode, activeRoomId, rooms, appendSystemNotice, applyHealthMutationPatch],
   );
 
   const handleQuickSelectAuthPreset = useCallback(
@@ -2267,10 +2330,8 @@ export default function App() {
       if (detail) setAppUpdateState(detail);
     };
     const onWindowFocus = () => {
-      void api
-        .health()
-        .then((h) => setHealth(h))
-        .catch(() => {});
+      // Generation-guarded health-only refresh: a slow old response cannot overwrite newer state.
+      void refreshHealthOnly().catch(() => {});
     };
     window.addEventListener("tedcub:update-state", onUpdateState);
     window.addEventListener("tedcub:window-focus", onWindowFocus);
@@ -2279,7 +2340,7 @@ export default function App() {
       window.removeEventListener("tedcub:update-state", onUpdateState);
       window.removeEventListener("tedcub:window-focus", onWindowFocus);
     };
-  }, []);
+  }, [refreshHealthOnly]);
 
   const handleResolveApproval = useCallback(
     async (requestId: string, decision: ApprovalDecision) => {
@@ -7721,6 +7782,7 @@ export default function App() {
           setSettingsSubTabs((prev) => ({ ...prev, [key]: value }));
         }}
         onOpenChange={setShowSettingsWindow}
+        onRefreshHealth={refreshSettingsHealth}
         health={health}
         room={selectedRoom}
         hub={hub}
@@ -7743,23 +7805,19 @@ export default function App() {
           setPendingAiGuidePrompt(prompt);
         }}
         onSaveLlmAndContext={async (payload) => {
-          const { context, ...llmPayload } = payload;
-          const res = await api.updateLlmConfig(llmPayload);
-          const ctxRes = context ? await api.updateContextConfig(context) : null;
-          if (ctxRes?.hub) {
+          // Context settings only: never POST /api/config/llm from here. LLM mutations are
+          // sent as PATCH /api/config/llm/modules/:id by the dialog itself.
+          if (!payload.context) return;
+          const ctxRes = await api.updateContextConfig(payload.context);
+          if (ctxRes.hub) {
             setHub(ctxRes.hub);
           }
-          setHealth((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  llm: res.llm,
-                  modules: res.modules ?? prev.modules,
-                  providers: res.providers ?? prev.providers,
-                  kernelConfig: ctxRes?.context ?? prev.kernelConfig,
-                }
-              : prev,
-          );
+          // Write the response back into health (and invalidate older in-flight polls).
+          applyHealthMutation({
+            kernelConfig: ctxRes.context,
+            ...(ctxRes.tokenOptimization ? { tokenOptimization: ctxRes.tokenOptimization } : {}),
+          });
+          return { context: ctxRes.context, tokenOptimization: ctxRes.tokenOptimization };
         }}
         onAuthPolicyUpdated={() => {
           void refreshSopStatus();

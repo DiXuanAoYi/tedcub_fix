@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import type http from "node:http";
+import { isIP } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { createAdaptorServer } from "@hono/node-server";
@@ -41,6 +42,35 @@ function generateSecret(): string {
 }
 
 export const DEFAULT_SLEEP_GUARD_IDLE_MINUTES = 120;
+
+/** Maximum time (ms) allowed to receive a complete HTTP request (body included). */
+export const LAN_HTTP_REQUEST_TIMEOUT_MS = 300_000;
+/** Maximum time (ms) allowed to receive the request headers. */
+export const LAN_HTTP_HEADERS_TIMEOUT_MS = 30_000;
+/** Vite dev server port (packages/web-chat/vite.config.*). */
+const VITE_DEV_SERVER_PORT = 5178;
+/** Env var holding a comma-separated allowlist of reverse-proxy IPs trusted for XFF. */
+export const TRUSTED_PROXY_IPS_ENV = "TEDCUB_TRUSTED_PROXY_IPS";
+/**
+ * Optional env var selecting the single client-IP header a trusted proxy sets.
+ * Default: x-forwarded-for. Supported: x-forwarded-for, cf-connecting-ip,
+ * true-client-ip, x-real-ip. Other headers (e.g. CF-Connecting-IP from a generic
+ * nginx that does not overwrite it) are never read unless explicitly selected here.
+ */
+export const TRUSTED_PROXY_CLIENT_HEADER_ENV = "TEDCUB_TRUSTED_PROXY_CLIENT_HEADER";
+const TRUSTED_PROXY_CLIENT_HEADERS = [
+  "x-forwarded-for",
+  "cf-connecting-ip",
+  "true-client-ip",
+  "x-real-ip",
+] as const;
+
+function resolveTrustedProxyClientHeader(raw: string | null | undefined): string {
+  const normalized = (raw ?? "").trim().toLowerCase();
+  return (TRUSTED_PROXY_CLIENT_HEADERS as readonly string[]).includes(normalized)
+    ? normalized
+    : "x-forwarded-for";
+}
 
 const REVERSE_PROXY_HEADER_NAMES = [
   "x-forwarded-for",
@@ -206,16 +236,90 @@ export function isLoopbackRemoteAddress(remoteAddress: string | undefined | null
 export function isLoopbackHostHeader(hostHeader: string | undefined | null): boolean {
   const raw = (hostHeader ?? "").trim().toLowerCase();
   if (!raw) return true;
-  if (raw === "[::1]" || raw.startsWith("[::1]:")) return true;
-  const colonIdx = raw.lastIndexOf(":");
-  const hostname = colonIdx > 0 && !raw.includes("]") ? raw.slice(0, colonIdx) : raw;
-  return hostname === "127.0.0.1" || hostname === "localhost";
+  let hostname = raw;
+  let port: string | undefined;
+  if (raw.startsWith("[")) {
+    const end = raw.indexOf("]");
+    if (end < 0) return false;
+    hostname = raw.slice(0, end + 1);
+    const rest = raw.slice(end + 1);
+    if (rest) {
+      if (!/^:\d{1,5}$/.test(rest)) return false;
+      port = rest.slice(1);
+    }
+  } else {
+    const colonIdx = raw.lastIndexOf(":");
+    if (colonIdx >= 0) {
+      hostname = raw.slice(0, colonIdx);
+      port = raw.slice(colonIdx + 1);
+    }
+  }
+  if (hostname !== "127.0.0.1" && hostname !== "localhost" && hostname !== "[::1]") {
+    return false;
+  }
+  if (port !== undefined) {
+    if (!/^\d{1,5}$/.test(port)) return false;
+    const portNum = Number(port);
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return false;
+  }
+  return true;
 }
 
-export function isLoopbackOriginHeader(originHeader: string | undefined | null): boolean {
+function getHostHeaderPort(hostHeader: string | undefined | null): string | undefined {
+  const raw = (hostHeader ?? "").trim();
+  if (!raw) return undefined;
+  if (raw.startsWith("[")) {
+    const end = raw.indexOf("]");
+    if (end < 0) return undefined;
+    const rest = raw.slice(end + 1);
+    return /^:\d{1,5}$/.test(rest) ? rest.slice(1) : undefined;
+  }
+  const colonIdx = raw.lastIndexOf(":");
+  if (colonIdx < 0) return undefined;
+  const port = raw.slice(colonIdx + 1);
+  return /^\d{1,5}$/.test(port) ? port : undefined;
+}
+
+function isLoopbackHostname(hostname: string): boolean {
+  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]" || hostname === "::1";
+}
+
+/**
+ * Validates a browser Origin header for local-desktop trust.
+ *
+ * - A missing/empty Origin is tolerated only for non-browser clients (curl, native shells).
+ * - The literal `"null"` Origin (sandboxed iframes, data:/file: pages) is never trusted.
+ * - A present Origin must be an http(s) loopback origin whose port equals the service port
+ *   (`expectedPort`, derived from the Host header) or the Vite dev server port 5178.
+ *   When `expectedPort` is omitted only the Vite dev server port is accepted.
+ */
+export function isLoopbackOriginHeader(
+  originHeader: string | undefined | null,
+  expectedPort?: number | string | null,
+): boolean {
   const raw = (originHeader ?? "").trim();
-  if (!raw || raw === "null") return true;
-  return /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(raw);
+  if (!raw) return true;
+  if (raw.toLowerCase() === "null") return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  if (parsed.username || parsed.password) return false;
+  if (parsed.search || parsed.hash) return false;
+  if (parsed.pathname !== "/" && parsed.pathname !== "") return false;
+  if (!isLoopbackHostname(parsed.hostname.toLowerCase())) return false;
+  const port = parsed.port || (parsed.protocol === "https:" ? "443" : "80");
+  const allowedPorts = new Set<string>([String(VITE_DEV_SERVER_PORT)]);
+  if (expectedPort !== undefined && expectedPort !== null) {
+    const expected = String(expectedPort).trim();
+    if (/^\d{1,5}$/.test(expected)) {
+      allowedPorts.add(String(Number(expected)));
+    }
+  }
+  return allowedPorts.has(port);
 }
 
 /**
@@ -227,6 +331,12 @@ export function isDirectLoopbackRequest(params: {
   remoteAddress: string | undefined | null;
   hostHeader?: string | null;
   originHeader?: string | null;
+  /**
+   * Effective port the Tedcub server is listening on. When provided it is authoritative
+   * for Origin validation (the Host header is client-controlled); without it the explicit
+   * port from `hostHeader` is used as a fallback.
+   */
+  expectedPort?: number | string | null;
   getHeader?: (name: string) => string | undefined | null;
 }): boolean {
   if (!isLoopbackRemoteAddress(params.remoteAddress)) return false;
@@ -237,26 +347,145 @@ export function isDirectLoopbackRequest(params: {
         return false;
       }
     }
+    const secFetchSite = params.getHeader("sec-fetch-site");
+    if (typeof secFetchSite === "string" && secFetchSite.trim().toLowerCase() === "cross-site") {
+      return false;
+    }
   }
   if (!isLoopbackHostHeader(params.hostHeader)) return false;
-  if (!isLoopbackOriginHeader(params.originHeader)) return false;
+  const expectedPort = params.expectedPort ?? getHostHeaderPort(params.hostHeader);
+  if (!isLoopbackOriginHeader(params.originHeader, expectedPort)) return false;
   return true;
+}
+
+function normalizeIpAddress(raw: string): string {
+  let ip = raw.trim().toLowerCase();
+  if (ip.startsWith("[") && ip.endsWith("]")) ip = ip.slice(1, -1);
+  // Strip an IPv6 zone identifier (fe80::1%eth0 -> fe80::1).
+  const zoneIdx = ip.indexOf("%");
+  if (zoneIdx > 0) ip = ip.slice(0, zoneIdx);
+  // IPv4-mapped IPv6 and IPv4 share one bucket (::ffff:127.0.0.1 -> 127.0.0.1).
+  if (ip.startsWith("::ffff:") && isIP(ip.slice(7)) === 4) ip = ip.slice(7);
+  return ip;
+}
+
+/**
+ * Parses one forwarded address into a canonical IP literal, or returns null when the
+ * value is not a well-formed IPv4/IPv6 address. Accepts optional brackets, an optional
+ * port and optional surrounding quotes; hostnames/garbage are rejected.
+ */
+function sanitizeForwardedIp(raw: string | undefined | null): string | null {
+  let s = (raw ?? "").trim();
+  if (!s || s.length > 128) return null;
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) s = s.slice(1, -1).trim();
+  if (!s) return null;
+  let host = s;
+  let port: string | undefined;
+  if (s.startsWith("[")) {
+    const end = s.indexOf("]");
+    if (end < 0) return null;
+    host = s.slice(1, end);
+    const rest = s.slice(end + 1);
+    if (rest) {
+      if (!/^:\d{1,5}$/.test(rest)) return null;
+      port = rest.slice(1);
+    }
+  } else {
+    const firstColon = s.indexOf(":");
+    const lastColon = s.lastIndexOf(":");
+    if (firstColon >= 0 && firstColon === lastColon) {
+      const maybeHost = s.slice(0, lastColon);
+      const maybePort = s.slice(lastColon + 1);
+      if (isIP(maybeHost) === 4 && /^\d{1,5}$/.test(maybePort)) {
+        host = maybeHost;
+        port = maybePort;
+      }
+    }
+  }
+  if (port !== undefined) {
+    const portNum = Number(port);
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return null;
+  }
+  const version = isIP(host);
+  if (version !== 4 && version !== 6) return null;
+  return normalizeIpAddress(host);
+}
+
+/**
+ * Normalizes a trusted-proxy allowlist from a comma-separated env string or an array.
+ * Invalid entries are ignored; duplicates are removed. Supports exact IPv4/IPv6 only
+ * (no CIDR ranges, no hostnames, no wildcards).
+ */
+export function parseTrustedProxyIps(
+  raw: string | readonly string[] | null | undefined,
+): string[] {
+  if (!raw) return [];
+  const parts = typeof raw === "string" ? raw.split(",") : raw;
+  const out: string[] = [];
+  for (const part of parts) {
+    const ip = sanitizeForwardedIp(part);
+    if (ip && !out.includes(ip)) out.push(ip);
+  }
+  return out;
 }
 
 export function extractClientKeyForRateLimit(params: {
   remoteAddress: string | undefined | null;
   getHeader?: (name: string) => string | undefined | null;
+  /**
+   * Explicit trusted reverse-proxy IPs (comma-separated string or array). When omitted,
+   * `env[TRUSTED_PROXY_IPS_ENV]` is used. Default (empty) trusts the socket only.
+   */
+  trustedProxies?: string | readonly string[] | null;
+  /** Optional env bag, e.g. `process.env`, read for TEDCUB_TRUSTED_PROXY_IPS. */
+  env?: Record<string, string | undefined> | null;
+  /**
+   * Exact single client-IP header to read from a trusted proxy. When omitted,
+   * `env[TRUSTED_PROXY_CLIENT_HEADER_ENV]` is used; when that is unset/unsupported the
+   * default is `x-forwarded-for`. Only this header is ever consulted.
+   */
+  clientHeader?: string | null;
 }): string {
-  const remote = (params.remoteAddress ?? "").trim() || "unknown";
-  const forwarded =
-    params.getHeader?.("cf-connecting-ip")?.trim() ||
-    params.getHeader?.("true-client-ip")?.trim() ||
-    params.getHeader?.("x-real-ip")?.trim() ||
-    params.getHeader?.("x-forwarded-for")?.split(",")[0]?.trim() ||
-    "";
-  if (forwarded && forwarded !== remote) {
-    return `${remote}|${forwarded}`;
+  // Only the socket peer address is trustworthy by default. Client-supplied
+  // X-Forwarded-For / CF-Connecting-IP / X-Real-IP headers can be rotated freely and
+  // must never split a single attacker into many independent rate-limit buckets.
+  const remote = normalizeIpAddress(params.remoteAddress ?? "") || "unknown";
+  const configured =
+    params.trustedProxies !== undefined
+      ? params.trustedProxies
+      : params.env?.[TRUSTED_PROXY_IPS_ENV];
+  const trusted = parseTrustedProxyIps(configured);
+  if (trusted.length === 0 || !trusted.includes(remote)) {
+    // Untrusted (or default socket-only): forwarded headers are ignored completely.
+    return remote;
   }
+  const getHeader = params.getHeader;
+  if (!getHeader) return remote;
+
+  // The immediate peer is an explicitly trusted reverse proxy. By default only
+  // X-Forwarded-For is consumed; other forwarding headers (CF-Connecting-IP,
+  // True-Client-IP, X-Real-IP) are ignored because a generic proxy may pass attacker
+  // supplied values straight through. An operator who knows their proxy sets one of
+  // those headers must opt in explicitly via clientHeader / TEDCUB_TRUSTED_PROXY_CLIENT_HEADER.
+  const clientHeader = resolveTrustedProxyClientHeader(
+    params.clientHeader !== undefined
+      ? params.clientHeader
+      : params.env?.[TRUSTED_PROXY_CLIENT_HEADER_ENV],
+  );
+  const rawClientIdentity = getHeader(clientHeader);
+  if (typeof rawClientIdentity === "string" && rawClientIdentity.trim()) {
+    const hops = rawClientIdentity
+      .split(",")
+      .map((hop) => sanitizeForwardedIp(hop))
+      .filter((hop): hop is string => hop !== null);
+    // Walk the chain right-to-left (closest to our trusted proxy first), skipping hops
+    // that are themselves trusted proxies. The first other valid address is the client;
+    // attacker-prepended entries on the left never win over the proxy-appended right.
+    for (let i = hops.length - 1; i >= 0; i -= 1) {
+      if (!trusted.includes(hops[i])) return hops[i];
+    }
+  }
+  // No usable forwarded identity: fall back to the socket peer (the proxy itself).
   return remote;
 }
 
@@ -370,12 +599,9 @@ export class LanLoginRateLimiter {
         this.perClient.delete(key);
       }
     }
-    // Hard safety cap against unbounded memory growth
-    while (this.perClient.size >= 512) {
-      const oldestKey = this.perClient.keys().next().value;
-      if (oldestKey === undefined) break;
-      this.perClient.delete(oldestKey);
-    }
+    // Deliberately no size-based eviction here: entries that are still locked or whose
+    // failure window has not expired yet are the only brute-force protection we have.
+    // Evicting them would hand an attacker a fresh failure budget (and clear locks).
   }
 }
 
@@ -383,36 +609,42 @@ export function isAllowedLocalOrLanOrigin(
   origin: string,
   lanEnabled: boolean,
   customRemoteUrl?: string | null,
+  expectedPort?: number | string | null,
 ): boolean {
-  if (/^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(origin)) {
-    return true;
-  }
-  if (!lanEnabled) return false;
+  let parsed: URL;
   try {
-    const parsed = new URL(origin);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-    if (customRemoteUrl) {
-      try {
-        const customParsed = new URL(customRemoteUrl);
-        if (parsed.origin === customParsed.origin) {
-          return true;
-        }
-      } catch {
-        // ignore invalid stored custom URL
-      }
-    }
-    const host = parsed.hostname;
-    if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
-      const kind = classifyIpv4Kind(host);
-      return kind === "lan" || kind === "tailscale";
-    }
-    if (host.endsWith(".local") || host.endsWith(".ts.net")) {
-      return true;
-    }
-    return false;
+    parsed = new URL(origin);
   } catch {
     return false;
   }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  // Loopback origins (including CORS preflight from a local browser page) use the same
+  // strict allowlist as local-desktop trust: only the actual service port (or its
+  // scheme-default form) and the Vite dev port 5178. Arbitrary localhost ports must
+  // never be reflected with credentials, even when LAN access is enabled.
+  if (isLoopbackHostname(parsed.hostname.toLowerCase())) {
+    return isLoopbackOriginHeader(origin, expectedPort);
+  }
+  if (!lanEnabled) return false;
+  if (customRemoteUrl) {
+    try {
+      const customParsed = new URL(customRemoteUrl);
+      if (parsed.origin === customParsed.origin) {
+        return true;
+      }
+    } catch {
+      // ignore invalid stored custom URL
+    }
+  }
+  const host = parsed.hostname;
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
+    const kind = classifyIpv4Kind(host);
+    return kind === "lan" || kind === "tailscale";
+  }
+  if (host.endsWith(".local") || host.endsWith(".ts.net")) {
+    return true;
+  }
+  return false;
 }
 
 export function parseCookieHeader(cookieHeader: string | undefined | null): Record<string, string> {
@@ -431,6 +663,56 @@ export function parseCookieHeader(cookieHeader: string | undefined | null): Reco
     }
   }
   return out;
+}
+
+/**
+ * Returns true for paths pointing into well-known credential directories, regardless of
+ * whether they use POSIX ("/") or Windows ("\\") separators. Case variants are folded
+ * to lower-case before matching.
+ */
+export function isSensitiveSecretPath(absPath: string): boolean {
+  const norm = absPath.replace(/\\/g, "/").toLowerCase();
+  const base = norm.slice(norm.lastIndexOf("/") + 1);
+  if (
+    /(?:^|\/)\.(?:ssh|gnupg|aws|kube)(?:\/|$)/.test(norm) ||
+    /(?:^|\/)library\/keychains(?:\/|$)/.test(norm)
+  ) {
+    return true;
+  }
+  if (
+    base === ".env" ||
+    base.startsWith(".env.") ||
+    base === ".npmrc" ||
+    base === ".netrc" ||
+    base === ".git-credentials" ||
+    base === "id_rsa" ||
+    base === "id_ed25519" ||
+    base === "id_ecdsa" ||
+    base.endsWith(".pem") ||
+    base.endsWith(".p12") ||
+    base.endsWith(".key") ||
+    base.endsWith(".keystore") ||
+    base.endsWith(".jks")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * True for UNC paths ("\\server\share", "//server/share") and Win32 device /
+ * extended-length paths ("\\?\C:\...", "\\.\PhysicalDrive0", "\??\C:\...").
+ * These must be rejected before any filesystem probe (existsSync/realpathSync), because
+ * probing them can trigger SMB authentication or device I/O.
+ */
+export function isUncOrDevicePath(rawPath: string): boolean {
+  const trimmed = rawPath.trim();
+  if (!trimmed) return false;
+  // Any two leading separators (in any combination) form a UNC path or device prefix.
+  if (/^[\\/]{2}/.test(trimmed)) return true;
+  // NT object-manager device paths such as \??\C:\...
+  if (/^\\\?\?\\/.test(trimmed)) return true;
+  return false;
 }
 
 export class LanAccessManager {
@@ -606,24 +888,12 @@ export class LanAccessManager {
 
   isRequestAuthenticated(params: {
     cookieHeader?: string | null;
-    authorizationHeader?: string | null;
-    passcodeHeader?: string | null;
   }): boolean {
+    // Ordinary LAN API calls are authenticated ONLY by the HMAC-signed session cookie
+    // issued by POST /api/lan/login. The 6-digit passcode and pairToken are never
+    // accepted as a general-purpose bearer/header credential.
     const cookies = parseCookieHeader(params.cookieHeader);
-    if (this.verifySessionCookieValue(cookies[LAN_SESSION_COOKIE_NAME])) {
-      return true;
-    }
-    if (params.passcodeHeader && this.verifyPasscode(params.passcodeHeader)) {
-      return true;
-    }
-    const auth = (params.authorizationHeader ?? "").trim();
-    if (/^Bearer\s+/i.test(auth)) {
-      const token = auth.replace(/^Bearer\s+/i, "").trim();
-      if (this.verifyPasscode(token) || this.verifyPairingToken(token)) {
-        return true;
-      }
-    }
-    return false;
+    return this.verifySessionCookieValue(cookies[LAN_SESSION_COOKIE_NAME]);
   }
 
   buildEndpoints(port: number): LanInterfaceEndpoint[] {
@@ -711,7 +981,10 @@ export class LanListenerManager {
           hostname: ip,
         }) as http.Server;
         if ("requestTimeout" in srv) {
-          (srv as { requestTimeout: number }).requestTimeout = 0;
+          (srv as { requestTimeout: number }).requestTimeout = LAN_HTTP_REQUEST_TIMEOUT_MS;
+        }
+        if ("headersTimeout" in srv) {
+          (srv as { headersTimeout: number }).headersTimeout = LAN_HTTP_HEADERS_TIMEOUT_MS;
         }
         if ("timeout" in srv) {
           (srv as { timeout: number }).timeout = 0;

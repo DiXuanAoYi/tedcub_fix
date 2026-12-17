@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import dotenv from "dotenv";
 import { Hono, type Context } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
 import {
@@ -45,7 +46,17 @@ import {
   type CoreCapabilityId,
   type EngineMode,
 } from "@chat-sop/harness-pi";
-import { isExternalCliMode, type ProviderModuleConfig } from "@chat-sop/provider-plugins";
+import {
+  isApiProtocol,
+  isClientCompatibilityProfile,
+  isExternalCliMode,
+  isReasoningLevel,
+  isValidApiVersion,
+  type ApiProtocol,
+  type ClientCompatibilityProfile,
+  type ModelMetadataEntry,
+  type ReasoningLevel,
+} from "@chat-sop/provider-plugins";
 import { ActiveTurnHub, type ActiveTurnRun } from "./active-turns.js";
 import {
   createInflightTurnHooks,
@@ -59,13 +70,21 @@ import {
   extractClientKeyForRateLimit,
   isAllowedLocalOrLanOrigin,
   isDirectLoopbackRequest,
+  isSensitiveSecretPath,
+  isUncOrDevicePath,
+  LAN_HTTP_HEADERS_TIMEOUT_MS,
+  LAN_HTTP_REQUEST_TIMEOUT_MS,
   LAN_SESSION_COOKIE_NAME,
   LanAccessManager,
   LanListenerManager,
   LanLoginRateLimiter,
   normalizeCustomRemoteUrl,
+  parseTrustedProxyIps,
+  TRUSTED_PROXY_CLIENT_HEADER_ENV,
+  TRUSTED_PROXY_IPS_ENV,
 } from "./lan-access.js";
 import { StaticCompressionCache } from "./static-compression.js";
+import { createLlmConfigStore } from "./llm-config.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const prototypeRoot = path.resolve(__dirname, "../../..");
@@ -76,8 +95,8 @@ function readAppVersionMeta(): {
   build: string;
   displayVersion: string;
 } {
-  let version = "0.1.35";
-  let build = "043";
+  let version = "0.1.36";
+  let build = "044";
   try {
     const raw = JSON.parse(fs.readFileSync(path.join(prototypeRoot, "package.json"), "utf8")) as {
       version?: string;
@@ -192,18 +211,8 @@ const kernel = new SopKernel({
   sopCoreDir,
 });
 
-const llmConfigFilePath = path.join(defaultDataDir, "tedcub-llm-config.json");
-
-interface PersistedLlmConfig {
-  mode?: EngineMode;
-  baseUrl?: string;
-  apiKey?: string;
-  model?: string;
-  modules?: Partial<Record<EngineMode, ProviderModuleConfig>>;
-  fallbackModule?: EngineMode | null;
-  lastWorking?: { mode: EngineMode; model: string; updatedAt: string } | null;
-  updatedAt?: string;
-}
+const llmConfigStore = createLlmConfigStore(path.join(defaultDataDir, "tedcub-llm-config.json"));
+const llmConfigFilePath = llmConfigStore.filePath;
 
 function normalizeEngineMode(raw: unknown): EngineMode {
   if (
@@ -222,36 +231,71 @@ function normalizeEngineMode(raw: unknown): EngineMode {
   return "demo";
 }
 
-function loadPersistedLlmConfig(): PersistedLlmConfig | null {
-  try {
-    if (!fs.existsSync(llmConfigFilePath)) return null;
-    const raw = JSON.parse(fs.readFileSync(llmConfigFilePath, "utf8")) as PersistedLlmConfig;
-    if (!raw || typeof raw !== "object") return null;
-    return raw;
-  } catch {
-    return null;
-  }
+interface ParsedModelConnectionFields {
+  apiProtocol?: ApiProtocol;
+  apiVersion?: string;
+  clientCompatibility?: ClientCompatibilityProfile;
+  headers?: Record<string, string>;
+  /** `null` is an explicit command to clear the saved reasoning level. */
+  reasoningLevel?: ReasoningLevel | null;
+  modelMetadata?: Record<string, ModelMetadataEntry>;
 }
 
-function savePersistedLlmConfig(patch: PersistedLlmConfig): void {
-  try {
-    fs.mkdirSync(path.dirname(llmConfigFilePath), { recursive: true });
-    const prev = loadPersistedLlmConfig() || {};
-    const next: PersistedLlmConfig = {
-      ...prev,
-      ...patch,
-      updatedAt: new Date().toISOString(),
-    };
-    fs.writeFileSync(llmConfigFilePath, `${JSON.stringify(next, null, 2)}\n`, {
-      encoding: "utf8",
-      mode: 0o600,
-    });
-  } catch (err) {
-    console.warn("[Config] failed to persist tedcub-llm-config.json:", err);
+/**
+ * Parses the optional model-connection fields shared by POST /api/config/llm,
+ * PATCH /api/config/llm/modules/:id and POST /api/config/llm/models/discover.
+ * Header names/values and model metadata are validated/sanitized by the engine
+ * (sanitizeCustomHeaders / normalizeModelMetadata) so errors never echo values.
+ */
+function parseModelConnectionFields(
+  body: Record<string, unknown>,
+): { fields: ParsedModelConnectionFields; error?: string } {
+  const fields: ParsedModelConnectionFields = {};
+  if (body.apiProtocol !== undefined) {
+    if (!isApiProtocol(body.apiProtocol)) {
+      return { fields, error: `不支持的 apiProtocol：${String(body.apiProtocol).slice(0, 60)}` };
+    }
+    fields.apiProtocol = body.apiProtocol;
   }
+  if (body.apiVersion !== undefined) {
+    if (typeof body.apiVersion !== "string") return { fields, error: "apiVersion 必须是字符串" };
+    const candidateVersion = body.apiVersion.trim();
+    if (candidateVersion && !isValidApiVersion(candidateVersion)) {
+      // Do not echo the rejected value; it may be arbitrarily long.
+      return {
+        fields,
+        error: "apiVersion 格式不合法（仅允许 1-32 位字母、数字、点、下划线、连字符）",
+      };
+    }
+    fields.apiVersion = body.apiVersion;
+  }
+  if (body.clientCompatibility !== undefined) {
+    if (!isClientCompatibilityProfile(body.clientCompatibility)) {
+      return { fields, error: "不支持的 clientCompatibility" };
+    }
+    fields.clientCompatibility = body.clientCompatibility;
+  }
+  if (body.headers !== undefined) {
+    fields.headers = body.headers as Record<string, string>;
+  }
+  if (body.reasoningLevel === null) {
+    // Explicit clear command: removes any persisted reasoning level.
+    fields.reasoningLevel = null;
+  } else if (body.reasoningLevel !== undefined) {
+    if (!isReasoningLevel(body.reasoningLevel)) {
+      return { fields, error: "不支持的 reasoningLevel" };
+    }
+    fields.reasoningLevel = body.reasoningLevel;
+  }
+  if (body.modelMetadata !== undefined) {
+    fields.modelMetadata = body.modelMetadata as Record<string, ModelMetadataEntry>;
+  }
+  return { fields };
 }
 
-const persistedLlm = loadPersistedLlmConfig();
+// The store's raw `load()` preserves unknown fields for round-trip persistence; boot/engine
+// consumes the sanitized view so damaged nested values can never throw during bootstrap.
+const persistedLlm = llmConfigStore.loadNormalized();
 const initialLlmMode =
   (persistedLlm?.mode as EngineMode | undefined) ||
   (process.env.LLM_MODE as EngineMode | undefined);
@@ -262,23 +306,31 @@ const initialLlmModel =
 
 const engine = new ChatSopEngine(kernel, {
   mode: initialLlmMode,
+  apiProtocol: isApiProtocol(persistedLlm?.apiProtocol) ? persistedLlm.apiProtocol : undefined,
+  apiVersion: typeof persistedLlm?.apiVersion === "string" ? persistedLlm.apiVersion : undefined,
   baseUrl: initialLlmBaseUrl,
   apiKey: initialLlmApiKey,
   model: initialLlmModel,
 });
 
 engine.setOnLastWorkingChanged((route) => {
-  savePersistedLlmConfig({ lastWorking: route });
+  llmConfigStore.save({ lastWorking: route });
 });
 
 engine.setOnActiveLlmChanged(() => {
   const cfg = engine.getLlmPublicConfig();
   const fbCfg = engine.getPersistedFallbackConfig();
-  savePersistedLlmConfig({
+  const snapshot = engine.getPersistedModulesSnapshot();
+  llmConfigStore.save({
     mode: cfg.mode,
+    apiProtocol: cfg.apiProtocol,
+    apiVersion: cfg.apiVersion || undefined,
     ...(cfg.baseUrl ? { baseUrl: cfg.baseUrl } : {}),
     model: cfg.model,
-    modules: engine.getPersistedModulesSnapshot(),
+    // Keep the top-level key in lockstep with the active Model API slot so a cleared or
+    // rotated key can never survive in tedcub-llm-config.json and be reused on restart.
+    apiKey: cfg.mode === "openai-compatible" ? (snapshot["openai-compatible"]?.apiKey ?? "") : "",
+    modules: snapshot,
     fallbackModule: fbCfg.fallbackModule,
     lastWorking: fbCfg.lastWorking,
   });
@@ -300,11 +352,15 @@ engine
       .map((m) => m.id)
       .join(", ");
     if (changed) {
-      savePersistedLlmConfig({
+      const snapshot = engine.getPersistedModulesSnapshot();
+      llmConfigStore.save({
         mode: cfg.mode,
+        apiProtocol: cfg.apiProtocol,
+        apiVersion: cfg.apiVersion || undefined,
         baseUrl: cfg.baseUrl || persistedLlm?.baseUrl,
         model: cfg.model,
-        modules: engine.getPersistedModulesSnapshot(),
+        apiKey: cfg.mode === "openai-compatible" ? (snapshot["openai-compatible"]?.apiKey ?? "") : "",
+        modules: snapshot,
         fallbackModule: fbCfg.fallbackModule,
         lastWorking: fbCfg.lastWorking,
       });
@@ -356,6 +412,13 @@ function emitRoomMessagesUpdated(roomId: string, room?: VirtualRoom): void {
 
 const lanAccess = new LanAccessManager(defaultDataDir);
 const lanLoginLimiter = new LanLoginRateLimiter();
+// Explicit trusted reverse-proxy IPs (comma-separated env). Empty default = socket only,
+// so client-supplied X-Forwarded-For / CF-Connecting-IP headers are ignored unless the
+// immediate peer is listed here.
+const trustedProxyIps = parseTrustedProxyIps(process.env[TRUSTED_PROXY_IPS_ENV]);
+// Optional explicit opt-in for a proxy that sets exactly one client-IP header
+// (e.g. cf-connecting-ip). Unset = trusted proxies only contribute X-Forwarded-For.
+const trustedProxyClientHeader = process.env[TRUSTED_PROXY_CLIENT_HEADER_ENV];
 const staticCompression = new StaticCompressionCache();
 
 const sleepGuard = new SleepGuard({
@@ -438,11 +501,29 @@ app.use(
     origin: (origin) => {
       if (!origin) return undefined;
       const cfg = lanAccess.getConfig();
-      return isAllowedLocalOrLanOrigin(origin, cfg.enabled, cfg.customRemoteUrl)
+      return isAllowedLocalOrLanOrigin(origin, cfg.enabled, cfg.customRemoteUrl, port)
         ? origin
         : undefined;
     },
     credentials: true,
+  }),
+);
+
+// Bound request bodies before any API route runs. The LAN login endpoint gets a much
+// smaller limit and is registered first so it is evaluated before the global 16MB cap.
+app.use(
+  "/api/lan/login",
+  bodyLimit({
+    maxSize: 8 * 1024,
+    onError: (c) => c.json({ ok: false, error: "请求体过大（上限 8KB）", code: "BODY_TOO_LARGE" }, 413),
+  }),
+);
+app.use(
+  "/api/*",
+  bodyLimit({
+    maxSize: 16 * 1024 * 1024,
+    onError: (c) =>
+      c.json({ ok: false, error: "请求体过大（上限 16MB）", code: "BODY_TOO_LARGE" }, 413),
   }),
 );
 
@@ -460,6 +541,7 @@ function isLocalDesktopRequest(c: Context): boolean {
     remoteAddress: getRemoteAddressFromContext(c),
     hostHeader: c.req.header("host"),
     originHeader: c.req.header("origin"),
+    expectedPort: port,
     getHeader: (name) => c.req.header(name),
   });
 }
@@ -489,8 +571,6 @@ app.use("/api/*", async (c, next) => {
       }
       const ok = lanAccess.isRequestAuthenticated({
         cookieHeader: c.req.header("cookie"),
-        authorizationHeader: c.req.header("authorization"),
-        passcodeHeader: c.req.header("x-tedcub-lan-code"),
       });
       if (!ok) {
         return c.json({ error: "LAN authentication required", lanAuthRequired: true }, 401);
@@ -1316,37 +1396,6 @@ const PREVIEW_VIDEO_EXTS = new Set([".mp4", ".mov", ".webm", ".m4v", ".ogv"]);
 const PREVIEW_AUDIO_EXTS = new Set([".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"]);
 const PREVIEW_SPREADSHEET_EXTS = new Set([".xlsx", ".xls", ".csv", ".tsv"]);
 
-function isSensitiveSecretPath(absPath: string): boolean {
-  const norm = absPath.toLowerCase();
-  const base = path.basename(norm);
-  if (
-    norm.includes("/.ssh/") ||
-    norm.includes("/.gnupg/") ||
-    norm.includes("/.aws/") ||
-    norm.includes("/library/keychains/")
-  ) {
-    return true;
-  }
-  if (
-    base === ".env" ||
-    base.startsWith(".env.") ||
-    base === ".npmrc" ||
-    base === ".netrc" ||
-    base === ".git-credentials" ||
-    base === "id_rsa" ||
-    base === "id_ed25519" ||
-    base === "id_ecdsa" ||
-    base.endsWith(".pem") ||
-    base.endsWith(".p12") ||
-    base.endsWith(".key") ||
-    base.endsWith(".keystore") ||
-    base.endsWith(".jks")
-  ) {
-    return true;
-  }
-  return false;
-}
-
 function isUnderDir(target: string, dir: string): boolean {
   const rel = path.relative(path.resolve(dir), path.resolve(target));
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
@@ -1396,8 +1445,20 @@ function resolveSafeArtifactPath(rawInput: string): { ok: true; absPath: string 
   if (!trimmed) {
     return { ok: false, error: "path 不能为空", status: 400 };
   }
+  // Reject UNC / Win32 device paths BEFORE any existsSync/realpathSync probe.
+  const rejectUnsafePath = (): { ok: false; error: string; status: 400 } => ({
+    ok: false,
+    error: "安全策略拒绝 UNC 或设备路径",
+    status: 400,
+  });
+  if (isUncOrDevicePath(trimmed)) {
+    return rejectUnsafePath();
+  }
   if (/^file:\/\//i.test(trimmed)) {
     trimmed = decodeFileUriToLocalPath(trimmed);
+    if (isUncOrDevicePath(trimmed)) {
+      return rejectUnsafePath();
+    }
   }
   if (!trimmed.startsWith("/api/uploads/")) {
     trimmed = trimmed.replace(/#L\d+(?:-L?\d+)?$/i, "");
@@ -1676,8 +1737,14 @@ app.post("/api/artifacts/reveal", async (c) => {
   let rawPath = String(body.path || "").trim();
   if (!rawPath) return c.json({ error: "path is required" }, 400);
 
+  if (isUncOrDevicePath(rawPath)) {
+    return c.json({ error: "安全策略拒绝 UNC 或设备路径" }, 400);
+  }
   if (/^file:\/\//i.test(rawPath)) {
     rawPath = decodeFileUriToLocalPath(rawPath);
+    if (isUncOrDevicePath(rawPath)) {
+      return c.json({ error: "安全策略拒绝 UNC 或设备路径" }, 400);
+    }
   }
 
   let target = rawPath;
@@ -3539,11 +3606,17 @@ app.post("/api/dev/reload-core", async (c) => {
 // Streamable HTTP MCP endpoint for local `agy acp` / external agents (Bearer-token gated, localhost only)
 app.post("/api/mcp", async (c) => {
   const authHeader = c.req.header("Authorization") || "";
-  if (authHeader !== `Bearer ${mcpAuthToken}`) {
+  const bearerMatch = /^Bearer\s+(\S+)\s*$/i.exec(authHeader);
+  const bearerToken = bearerMatch?.[1];
+  // Per-room/per-persona tokens are bound at issuance. The legacy global service token
+  // resolves to an empty (guest) binding. Unknown/absent tokens are rejected.
+  const binding = bearerToken ? engine.resolveMcpBinding(bearerToken) : null;
+  if (!binding) {
     return c.json({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "Unauthorized" } }, 401);
   }
-  const defaultRoomId = c.req.header("X-Tedcub-Room-Id") || undefined;
-  const defaultPersonaId = c.req.header("X-Tedcub-Persona-Id") || undefined;
+  // NEVER trust caller-supplied identity headers: room/persona come only from the token binding.
+  const defaultRoomId = binding.roomId || undefined;
+  const defaultPersonaId = binding.personaId || undefined;
   let payload: unknown;
   try {
     payload = await c.req.json();
@@ -3783,29 +3856,43 @@ app.get("/api/providers", (c) => {
 
 app.patch("/api/config/llm/modules/:id", async (c) => {
   const id = normalizeEngineMode(c.req.param("id"));
-  const body = (await c.req.json().catch(() => ({}))) as {
-    enabled?: boolean;
-    defaultModel?: string;
-    baseUrl?: string;
-    apiKey?: string;
-    models?: string[];
-  };
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const parsedFields = parseModelConnectionFields(body);
+  if (parsedFields.error) {
+    return c.json(
+      { ok: false, applied: false, error: parsedFields.error, warning: parsedFields.error, code: "invalid_request" },
+      400,
+    );
+  }
+  const clearApiKey = body.clearApiKey === true;
   const result = await engine.updateProviderModule(id, {
     enabled: typeof body.enabled === "boolean" ? body.enabled : undefined,
     defaultModel: typeof body.defaultModel === "string" ? body.defaultModel : undefined,
     baseUrl: typeof body.baseUrl === "string" ? body.baseUrl : undefined,
     apiKey: typeof body.apiKey === "string" ? body.apiKey : undefined,
     models: Array.isArray(body.models) ? body.models.map(String) : undefined,
+    ...parsedFields.fields,
+    clearApiKey,
   });
   const effective = engine.getLlmPublicConfig();
   const fbCfg = engine.getPersistedFallbackConfig();
-  savePersistedLlmConfig({
+  const snapshot = engine.getPersistedModulesSnapshot();
+  llmConfigStore.save({
     mode: effective.mode,
+    apiProtocol: effective.apiProtocol,
+    apiVersion: effective.apiVersion || undefined,
     baseUrl: effective.baseUrl || undefined,
     model: effective.model,
-    modules: engine.getPersistedModulesSnapshot(),
+    apiKey:
+      effective.mode === "openai-compatible" ? (snapshot["openai-compatible"]?.apiKey ?? "") : "",
+    modules: snapshot,
     fallbackModule: fbCfg.fallbackModule,
+    lastWorking: fbCfg.lastWorking,
   });
+  // Model/module mutations can change the active model (e.g. enabling the custom slot while in
+  // demo mode) — return the freshly resolved token rule so the client never keeps a stale
+  // auto-matched soft limit until the next /api/health poll.
+  const tokenOptimization = getActiveTokenOptimizationState({ syncIfAuto: result.applied });
   return c.json({
     ok: result.applied,
     applied: result.applied,
@@ -3818,6 +3905,8 @@ app.patch("/api/config/llm/modules/:id", async (c) => {
     modules: engine.getModulesPublicState(),
     providers: engine.listProviderPlugins(),
     detectedClis: detectInstalledExternalClis(),
+    kernelConfig: kernel.getContextConfig(),
+    tokenOptimization,
   });
 });
 
@@ -3829,7 +3918,7 @@ app.put("/api/config/llm/fallback", async (c) => {
   const effective = engine.getLlmPublicConfig();
   const fbCfg = engine.getPersistedFallbackConfig();
   if (result.applied) {
-    savePersistedLlmConfig({
+    llmConfigStore.save({
       mode: effective.mode,
       baseUrl: effective.baseUrl || undefined,
       model: effective.model,
@@ -3837,6 +3926,9 @@ app.put("/api/config/llm/fallback", async (c) => {
       fallbackModule: fbCfg.fallbackModule,
     });
   }
+  // setFallbackModule enables the chosen module and may activate it as the active route (e.g.
+  // when the engine was in demo mode) — return the freshly resolved token rule just like PATCH.
+  const tokenOptimization = getActiveTokenOptimizationState({ syncIfAuto: result.applied });
   return c.json({
     ok: result.applied,
     applied: result.applied,
@@ -3846,6 +3938,8 @@ app.put("/api/config/llm/fallback", async (c) => {
     modules: engine.getModulesPublicState(),
     providers: engine.listProviderPlugins(),
     detectedClis: detectInstalledExternalClis(),
+    kernelConfig: kernel.getContextConfig(),
+    tokenOptimization,
   });
 });
 
@@ -3865,6 +3959,54 @@ app.post("/api/config/llm/evaluate", async (c) => {
     providers: engine.listProviderPlugins(),
     detectedClis: detectInstalledExternalClis(),
   });
+});
+
+app.post("/api/config/llm/models/discover", async (c) => {
+  const rawBody = await c.req.json().catch(() => ({}));
+  const body = (
+    rawBody && typeof rawBody === "object" && !Array.isArray(rawBody) ? rawBody : {}
+  ) as Record<string, unknown>;
+  const parsedFields = parseModelConnectionFields(body);
+  if (parsedFields.error) {
+    return c.json({ ok: false, error: parsedFields.error, code: "invalid_request", status: null });
+  }
+  const timeoutMs =
+    typeof body.timeoutMs === "number" && Number.isFinite(body.timeoutMs) && body.timeoutMs > 0
+      ? body.timeoutMs
+      : undefined;
+  try {
+    const result = await engine.discoverModels({
+      apiProtocol: parsedFields.fields.apiProtocol,
+      baseUrl: typeof body.baseUrl === "string" ? body.baseUrl.trim() : undefined,
+      apiKey: typeof body.apiKey === "string" ? body.apiKey : undefined,
+      apiVersion: parsedFields.fields.apiVersion,
+      headers: parsedFields.fields.headers,
+      clientCompatibility: parsedFields.fields.clientCompatibility,
+      timeoutMs,
+    });
+    return c.json({
+      ok: true,
+      endpoint: result.endpoint,
+      models: result.models,
+      ...(result.warnings && result.warnings.length > 0 ? { warnings: result.warnings } : {}),
+    });
+  } catch (err) {
+    const code =
+      typeof (err as { code?: unknown })?.code === "string"
+        ? (err as { code: string }).code
+        : "invalid_response";
+    const status =
+      typeof (err as { status?: unknown })?.status === "number"
+        ? (err as { status: number }).status
+        : null;
+    // Deliberately only the sanitized error message: never echo apiKey/header values.
+    return c.json({
+      ok: false,
+      error: err instanceof Error ? err.message : "Model discovery failed",
+      code,
+      status,
+    });
+  }
 });
 
 app.get("/api/setup/diagnostics", (c) => {
@@ -3964,7 +4106,7 @@ app.post("/api/ollama/pull", async (c) => {
       );
 
       const fbCfg = engine.getPersistedFallbackConfig();
-      savePersistedLlmConfig({
+      llmConfigStore.save({
         mode: result.llm.mode,
         baseUrl: result.llm.baseUrl || undefined,
         model: result.llm.model,
@@ -3972,12 +4114,15 @@ app.post("/api/ollama/pull", async (c) => {
         fallbackModule: fbCfg.fallbackModule,
       });
 
+      const doneTokenOptimization = getActiveTokenOptimizationState({ syncIfAuto: true });
       enqueueEvent("done", {
         type: "done",
         model: result.model,
         llm: result.llm,
         modules: result.modules,
         providers: engine.listProviderPlugins(),
+        kernelConfig: kernel.getContextConfig(),
+        tokenOptimization: doneTokenOptimization,
       });
     } catch (err) {
       if (!abortController.signal.aborted) {
@@ -4037,7 +4182,7 @@ app.post("/api/setup/auto-bootstrap", async (c) => {
       if (summary.ready) {
         const effective = engine.getLlmPublicConfig();
         const fbCfg = engine.getPersistedFallbackConfig();
-        savePersistedLlmConfig({
+        llmConfigStore.save({
           mode: effective.mode,
           baseUrl: effective.baseUrl || undefined,
           model: effective.model,
@@ -4067,27 +4212,48 @@ app.post("/api/setup/auto-bootstrap", async (c) => {
 });
 
 app.post("/api/config/llm", async (c) => {
-  const body = await c.req.json();
+  const rawBody = await c.req.json().catch(() => ({}));
+  const body = (
+    rawBody && typeof rawBody === "object" && !Array.isArray(rawBody) ? rawBody : {}
+  ) as Record<string, unknown>;
   const mode = normalizeEngineMode(body.mode);
   const baseUrl = typeof body.baseUrl === "string" ? body.baseUrl.trim() : undefined;
   const apiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : undefined;
   const model = typeof body.model === "string" ? body.model.trim() : undefined;
   const roomId = typeof body.roomId === "string" ? body.roomId.trim() : "";
+  const clearApiKey = body.clearApiKey === true;
+  const parsedFields = parseModelConnectionFields(body);
+  if (parsedFields.error) {
+    return c.json(
+      { ok: false, applied: false, error: parsedFields.error, warning: parsedFields.error, code: "invalid_request" },
+      400,
+    );
+  }
   const result = await engine.updateLlmConfig({
     mode,
     baseUrl,
     apiKey,
     model,
+    ...parsedFields.fields,
+    clearApiKey,
   });
   const effective = engine.getLlmPublicConfig();
   let updatedRoom = null;
-  if (result.applied) {
-    savePersistedLlmConfig({
+  // An explicit clearApiKey is a successful command even when the requested mode switch itself
+  // was rejected (e.g. CLI not installed): persist the cleared slot/key so it cannot resurrect.
+  if (result.applied || clearApiKey) {
+    const snapshot = engine.getPersistedModulesSnapshot();
+    llmConfigStore.save({
       mode: effective.mode,
+      apiProtocol: effective.apiProtocol,
+      apiVersion: effective.apiVersion || undefined,
       baseUrl: effective.baseUrl || baseUrl,
-      ...(apiKey ? { apiKey } : {}),
+      // Derive the top-level key from the active slot (and clear it when not on the Model API)
+      // so cleared/rotated keys never linger in tedcub-llm-config.json.
+      apiKey:
+        effective.mode === "openai-compatible" ? (snapshot["openai-compatible"]?.apiKey ?? "") : "",
       model: effective.model,
-      modules: engine.getPersistedModulesSnapshot(),
+      modules: snapshot,
     });
     if (roomId && kernel.getRoom(roomId)) {
       updatedRoom = kernel.updateRoom(roomId, {
@@ -4555,8 +4721,6 @@ app.get("/api/lan/status", (c) => {
     isLoopback ||
     lanAccess.isRequestAuthenticated({
       cookieHeader: c.req.header("cookie"),
-      authorizationHeader: c.req.header("authorization"),
-      passcodeHeader: c.req.header("x-tedcub-lan-code"),
     });
   return c.json(buildLanStatusResponse(isLoopback, isAuthed));
 });
@@ -4615,6 +4779,8 @@ app.post("/api/lan/login", async (c) => {
   const clientKey = extractClientKeyForRateLimit({
     remoteAddress: getRemoteAddressFromContext(c),
     getHeader: (name) => c.req.header(name),
+    trustedProxies: trustedProxyIps,
+    clientHeader: trustedProxyClientHeader,
   });
   if (!isLoopback) {
     const gate = lanLoginLimiter.check(clientKey);
@@ -4630,6 +4796,11 @@ app.post("/api/lan/login", async (c) => {
         429,
       );
     }
+    // Reserve one failure slot BEFORE awaiting the request body. Without this, every
+    // concurrent request would pass `check` while its body is still in flight and the
+    // failure budget could be bypassed with a burst of parallel guesses. A successful
+    // login clears the reservation again via recordSuccess() below.
+    lanLoginLimiter.recordFailure(clientKey);
   }
   const body = (await c.req.json().catch(() => ({}))) as {
     passcode?: string;
@@ -4640,8 +4811,9 @@ app.post("/api/lan/login", async (c) => {
     (typeof body.passcode === "string" && lanAccess.verifyPasscode(body.passcode));
   if (!ok) {
     if (!isLoopback) {
-      const failState = lanLoginLimiter.recordFailure(clientKey);
-      if (failState.locked) {
+      // The failure was already recorded when the request was admitted.
+      const failState = lanLoginLimiter.check(clientKey);
+      if (!failState.allowed) {
         c.header("Retry-After", String(failState.retryAfterSec));
         return c.json(
           {
@@ -4845,10 +5017,14 @@ const httpServer = serve({ fetch: app.fetch, port, hostname: bindHost }, (info) 
   );
 });
 
-// Disable Node.js default 5-minute requestTimeout so long-running SSE agent turns (up to 15m)
-// are never severed mid-stream by the HTTP transport layer.
+// Bound slow-body / slowloris exposure with finite timeouts. Node's requestTimeout only
+// bounds receiving the complete request (not streaming the response), so a 300s
+// requestTimeout / 30s headersTimeout leaves long-running SSE agent turns untouched.
 if ("requestTimeout" in httpServer) {
-  (httpServer as { requestTimeout: number }).requestTimeout = 0;
+  (httpServer as { requestTimeout: number }).requestTimeout = LAN_HTTP_REQUEST_TIMEOUT_MS;
+}
+if ("headersTimeout" in httpServer) {
+  (httpServer as { headersTimeout: number }).headersTimeout = LAN_HTTP_HEADERS_TIMEOUT_MS;
 }
 if ("timeout" in httpServer) {
   (httpServer as { timeout: number }).timeout = 0;

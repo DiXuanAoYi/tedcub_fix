@@ -24,6 +24,7 @@ export * from "./summary.js";
 export * from "./room-auth.js";
 export * from "./channel-health.js";
 export * from "./context-plugins/index.js";
+export * from "./provider-routing.js";
 export * from "./engine.js";
 export * from "./room-access.js";
 export * from "./workspace-tool.js";

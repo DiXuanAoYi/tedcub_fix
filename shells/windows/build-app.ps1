@@ -1,4 +1,4 @@
-param(
+﻿param(
   [switch]$Launch,
   [switch]$SkipWebBuild,
   [switch]$SkipServerBuild
@@ -16,9 +16,14 @@ Write-Host "[tedcub-win] Root: $RootDir"
 
 # 1. Read version & build from package.json
 $PkgJson = Get-Content (Join-Path $RootDir "package.json") -Raw | ConvertFrom-Json
-$AppVersion = if ($PkgJson.version) { [string]$PkgJson.version } else { "0.1.35" }
-$AppBuild = if ($PkgJson.tedcubBuild) { [string]$PkgJson.tedcubBuild } else { "043" }
+$AppVersion = if ($PkgJson.version) { [string]$PkgJson.version } else { "0.1.36" }
+$AppBuild = if ($PkgJson.tedcubBuild) { [string]$PkgJson.tedcubBuild } else { "044" }
 Write-Host "[tedcub-win] Version: v$AppVersion ($AppBuild)"
+
+# 1b. Generate the host-embedded native bridge source from shells/shared/native-bridge.js
+Write-Host "[tedcub-win] Generating native bridge source..."
+& node (Join-Path $RootDir "scripts\generate-native-bridge.mjs")
+if ($LASTEXITCODE -ne 0) { throw "native bridge generation failed" }
 
 # 2. Build Web UI & Precompiled Server Bundle
 Push-Location $RootDir
@@ -136,6 +141,8 @@ $SrcCode = $SrcCode.Replace("__TEDCUB_VERSION__", $AppVersion).Replace("__TEDCUB
 Set-Content -Path $TempCs -Value $SrcCode -Encoding UTF8
 
 $ExeOut = Join-Path $DistDir "Tedcub.exe"
+$GeneratedCs = Join-Path $ShellDir "GeneratedNativeBridge.cs"
+if (-not (Test-Path $GeneratedCs)) { throw "Missing generated native bridge source at $GeneratedCs" }
 $CscArgs = @(
   "/nologo",
   "/target:winexe",
@@ -156,6 +163,7 @@ if (Test-Path $IcoPath) {
   $CscArgs += "/win32icon:$IcoPath"
 }
 $CscArgs += $TempCs
+$CscArgs += $GeneratedCs
 
 Write-Host "[tedcub-win] Compiling $ExeOut..."
 & $CscPath @CscArgs

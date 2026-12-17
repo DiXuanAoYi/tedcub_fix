@@ -12,6 +12,7 @@ import {
 } from "./gemini-cli.js";
 import { extractRawPathsFromToolInput } from "./agy-acp-client.js";
 import { InTurnWatermark } from "./turn-watermark.js";
+import { extractCacheWriteTokens, normalizeCodexUsage } from "./usage-accounting.js";
 import {
   killProcessTree,
   probeProcessTreeActivity,
@@ -491,6 +492,7 @@ export async function runExternalCliTurn(
       inputTokens: 0,
       outputTokens: 0,
       cacheReadTokens: 0,
+      cacheWriteTokens: 0,
       steps: [],
       error: isZh
         ? `未在本机检测到 ${label}，请先安装登录或在设置中切换可用模型通道。`
@@ -554,6 +556,7 @@ export async function runExternalCliTurn(
   let inputTokens = 0;
   let outputTokens = 0;
   let cacheReadTokens = 0;
+  let cacheWriteTokens = 0;
   let stderrBuf = "";
   let plainStdoutFallback = "";
   let sawStructuredEvent = false;
@@ -698,6 +701,7 @@ export async function runExternalCliTurn(
           inputTokens = Number(usage.input_tokens || 0) || inputTokens;
           outputTokens = Number(usage.output_tokens || 0) || outputTokens;
           cacheReadTokens = Number(usage.cache_read_input_tokens || 0) || cacheReadTokens;
+          cacheWriteTokens = extractCacheWriteTokens(usage) || cacheWriteTokens;
         }
         return;
       }
@@ -777,9 +781,16 @@ export async function runExternalCliTurn(
       }
       if (evType === "turn.completed" && obj.usage && typeof obj.usage === "object") {
         const usage = obj.usage as Record<string, unknown>;
-        inputTokens = Number(usage.input_tokens || 0) || inputTokens;
+        const rawInputTokens = Number(usage.input_tokens || 0) || 0;
+        const rawCachedInputTokens = Number(usage.cached_input_tokens || 0) || 0;
+        // Codex reports `input_tokens` inclusive of `cached_input_tokens`; normalize so the fresh
+        // input ledger excludes cached tokens instead of double counting them in turn totals.
+        if (rawInputTokens > 0 || rawCachedInputTokens > 0) {
+          const normalized = normalizeCodexUsage(rawInputTokens, rawCachedInputTokens);
+          inputTokens = normalized.input;
+          cacheReadTokens = normalized.cacheRead;
+        }
         outputTokens = Number(usage.output_tokens || 0) || outputTokens;
-        cacheReadTokens = Number(usage.cached_input_tokens || 0) || cacheReadTokens;
       }
       return;
     }
@@ -829,6 +840,7 @@ export async function runExternalCliTurn(
       outputTokens += Number(tokens.output || 0) || 0;
       const cache = tokens.cache as Record<string, unknown> | undefined;
       if (cache) cacheReadTokens += Number(cache.read || 0) || 0;
+      cacheWriteTokens += extractCacheWriteTokens(cache ?? tokens);
     }
   };
 
@@ -948,6 +960,7 @@ export async function runExternalCliTurn(
         inputTokens,
         outputTokens,
         cacheReadTokens,
+        cacheWriteTokens,
         steps,
         ...(rawToolCalls.length > 0 ? { rawToolCalls } : {}),
         error: ok

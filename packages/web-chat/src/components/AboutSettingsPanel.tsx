@@ -21,8 +21,8 @@ import { shellBridge, type AppUpdateState, type OsShellInfo } from "../shell-bri
 import { triggerDevReload } from "../utils/dev-reload";
 import { TedcubLogo } from "./TedcubLogo";
 
-const APP_FALLBACK_VERSION = "0.1.35";
-const APP_FALLBACK_BUILD = "043";
+const APP_FALLBACK_VERSION = "0.1.36";
+const APP_FALLBACK_BUILD = "044";
 
 const CONTRIBUTORS = [
   {
@@ -68,7 +68,7 @@ const ABOUT_LINKS = {
 } as const;
 
 const THIRD_PARTY_NOTICES = [
-  { name: "@mariozechner/pi-ai & pi-agent-core", license: "MIT", role: "Agent Runtime Core" },
+  { name: "@earendil-works/pi-ai & pi-agent-core", license: "MIT", role: "Agent Runtime Core" },
   { name: "SOP.md Core (sop-md)", license: "MIT", role: "Procedural Memory & Trails Protocol" },
   { name: "@dicebear/core & @dicebear/pixel-art", license: "MIT / CC0-1.0", role: "Deterministic Pixel Avatar Generation" },
   { name: "Hono & @hono/node-server", license: "MIT", role: "Local Core HTTP & SSE Server" },

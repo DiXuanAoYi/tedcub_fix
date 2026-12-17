@@ -54,6 +54,75 @@ interface ModelPricingOverride {
 }
 
 /**
+ * Unified usage-cost weights (relative to 1x base input price).
+ *
+ * Anthropic bills prompt-cache writes at 1.25x the base input price (5-minute TTL), while
+ * other protocols either do not charge a separate cache-write premium or default to 1x.
+ * These constants are the single source of truth shared with the harness usage-accounting
+ * helper (`packages/harness-pi/src/usage-accounting.ts` re-exports them).
+ */
+export const ANTHROPIC_CACHE_WRITE_INPUT_WEIGHT = 1.25;
+export const DEFAULT_CACHE_WRITE_INPUT_WEIGHT = 1;
+export const DEFAULT_CACHE_READ_INPUT_WEIGHT = 0.1;
+
+export interface UsageCostWeights {
+  /** Multiplier for fresh (non-cached) input tokens. */
+  input: number;
+  /** Multiplier for prompt-cache-read tokens. */
+  cacheRead: number;
+  /** Multiplier for prompt-cache-write tokens. */
+  cacheWrite: number;
+}
+
+/** True when either the provider channel or the model name identifies an Anthropic/Claude model. */
+export function isAnthropicUsageRoute(
+  provider?: string | null,
+  model?: string | null,
+): boolean {
+  const p = String(provider || "").trim().toLowerCase();
+  const m = String(model || "").trim().toLowerCase();
+  if (p.includes("anthropic") || p.includes("claude")) return true;
+  return m.includes("claude") || m.includes("anthropic");
+}
+
+/** Cache-write cost weight relative to base input price (Anthropic 1.25x, others 1x). */
+export function resolveCacheWriteInputWeight(
+  provider?: string | null,
+  model?: string | null,
+): number {
+  return isAnthropicUsageRoute(provider, model)
+    ? ANTHROPIC_CACHE_WRITE_INPUT_WEIGHT
+    : DEFAULT_CACHE_WRITE_INPUT_WEIGHT;
+}
+
+/** Resolve input/cache-read/cache-write cost weights for one provider::model pair. */
+export function resolveUsageCostWeights(
+  provider?: string | null,
+  model?: string | null,
+  cacheReadMultiplier?: number | null,
+): UsageCostWeights {
+  const readRaw = Number(cacheReadMultiplier);
+  const cacheRead =
+    Number.isFinite(readRaw) && readRaw >= 0 ? readRaw : DEFAULT_CACHE_READ_INPUT_WEIGHT;
+  return {
+    input: 1,
+    cacheRead,
+    cacheWrite: resolveCacheWriteInputWeight(provider, model),
+  };
+}
+
+/** Price one usage record into input-equivalent tokens using the unified weights. */
+export function weightedInputTokens(
+  usage: { input?: number | null; cacheRead?: number | null; cacheWrite?: number | null },
+  weights: UsageCostWeights,
+): number {
+  const input = Math.max(0, Number(usage.input) || 0);
+  const cacheRead = Math.max(0, Number(usage.cacheRead) || 0);
+  const cacheWrite = Math.max(0, Number(usage.cacheWrite) || 0);
+  return input * weights.input + cacheRead * weights.cacheRead + cacheWrite * weights.cacheWrite;
+}
+
+/**
  * Strip free/promo suffixes (e.g. `:free`, `-free`, `/free`) before pricing lookup
  * so free-tier and local models are still valued at their cloud API market-equivalent rates.
  */
@@ -487,6 +556,7 @@ export function summarizeModelTraceTelemetry(
 
   let freshSum = 0;
   let cacheSum = 0;
+  let cacheWriteSum = 0;
   let cliffHits = 0;
   let rolloverCount = 0;
 
@@ -494,14 +564,17 @@ export function summarizeModelTraceTelemetry(
     const cs = t.contextStats;
     const fresh = Math.max(0, Number(cs?.inputTokens) || 0);
     const cache = Math.max(0, Number(cs?.cacheReadTokens) || 0);
+    const cacheWrite = Math.max(0, Number(cs?.cacheWriteTokens) || 0);
     const out = Math.max(0, Number(cs?.outputTokens) || 0);
     const tools = Array.isArray(t.toolEvents) ? t.toolEvents.length : 0;
     const calls = Math.max(1, tools + 1);
-    const prompt = fresh + cache;
+    // Real prompt size includes all three input ledgers: fresh, cache-read and cache-write tokens.
+    const prompt = fresh + cache + cacheWrite;
     if (prompt <= 0) continue;
 
     freshSum += fresh;
     cacheSum += cache;
+    cacheWriteSum += cacheWrite;
     if (t.rolloverTriggered) rolloverCount += 1;
 
     const depth = prompt / calls;
@@ -535,7 +608,7 @@ export function summarizeModelTraceTelemetry(
     stepGrowths.length > 0
       ? Math.round(stepGrowths.reduce((s, v) => s + v, 0) / stepGrowths.length)
       : 0;
-  const totalPrompt = freshSum + cacheSum;
+  const totalPrompt = freshSum + cacheSum + cacheWriteSum;
   const cacheHitRate = totalPrompt > 0 ? Number((cacheSum / totalPrompt).toFixed(4)) : 0;
 
   return {
@@ -666,6 +739,7 @@ export interface TokenOptimizationDailyPoint {
   turns: number;
   freshInputTokens: number;
   cacheReadTokens: number;
+  cacheWriteTokens: number;
   outputTokens: number;
   rawTotalTokens: number;
   rawApiEquivalentUsd: number;
@@ -684,6 +758,7 @@ export interface TokenRawModelBreakdown {
   toolCalls: number;
   freshInputTokens: number;
   cacheReadTokens: number;
+  cacheWriteTokens: number;
   outputTokens: number;
   totalTokens: number;
   apiEquivalentUsd: number;
@@ -697,6 +772,7 @@ export interface TokenRawUsageSummary {
   toolCalls: number;
   freshInputTokens: number;
   cacheReadTokens: number;
+  cacheWriteTokens: number;
   outputTokens: number;
   totalTokens: number;
   /** Real API-equivalent cost with standard 90% prompt-cache discount + output pricing */
@@ -724,6 +800,7 @@ export interface TokenOptimizationMechanisms {
   sopPrefixLock: {
     cacheHitRate: number;
     cacheReadTokens: number;
+    cacheWriteTokens: number;
     avgSystemPromptChars: number;
     uniqueSegments: number;
   };
@@ -733,6 +810,7 @@ export interface TokenOptimizationTotals {
   turns: number;
   freshInputTokens: number;
   cacheReadTokens: number;
+  cacheWriteTokens: number;
   outputTokens: number;
   totalPromptTokens: number;
   cacheHitRate: number;
@@ -807,6 +885,7 @@ export function aggregateTokenOptimizationSummary(
   let totalToolCalls = 0;
   let freshInputTokens = 0;
   let cacheReadTokens = 0;
+  let cacheWriteTokens = 0;
   let outputTokens = 0;
   let rolloverCount = 0;
   let systemPromptCharsSum = 0;
@@ -830,6 +909,7 @@ export function aggregateTokenOptimizationSummary(
     const cs = t.contextStats;
     const fresh = Math.max(0, Number(cs?.inputTokens) || 0);
     const cache = Math.max(0, Number(cs?.cacheReadTokens) || 0);
+    const cacheWrite = Math.max(0, Number(cs?.cacheWriteTokens) || 0);
     const out = Math.max(0, Number(cs?.outputTokens) || 0);
     const sysChars = Math.max(0, Number(cs?.systemPromptChars) || 0);
     const tools = Array.isArray(t.toolEvents) ? t.toolEvents.length : 0;
@@ -845,12 +925,21 @@ export function aggregateTokenOptimizationSummary(
     }
     if (Number.isFinite(tsMs)) rs.lastTs = tsMs;
 
-    const tedcubPrompt = fresh + cache;
+    const tedcubPrompt = fresh + cache + cacheWrite;
     const tedcubDepth = tedcubPrompt / calls;
     if (tedcubPrompt > 0) tedcubDepths.push(tedcubDepth);
 
     // Tedcub actual effective billable input tokens (same 90% cache discount + honest 200K cliff check)
-    const tedcubNoCliff = fresh + CACHE_READ_BILLABLE_WEIGHT * cache;
+    // Cache-write tokens are billed at the provider-specific write weight (Anthropic 1.25x input, others 1x).
+    const billableInputWeights = resolveUsageCostWeights(
+      t.engineMode,
+      t.model,
+      CACHE_READ_BILLABLE_WEIGHT,
+    );
+    const tedcubNoCliff = weightedInputTokens(
+      { input: fresh, cacheRead: cache, cacheWrite },
+      billableInputWeights,
+    );
     const tedcubHitCliff =
       benchmark.cliffThresholdTokens > 0 && tedcubDepth > benchmark.cliffThresholdTokens;
     if (tedcubHitCliff) tedcubCliffTurns += 1;
@@ -864,14 +953,17 @@ export function aggregateTokenOptimizationSummary(
     const coldWriteSavedByBase = rolled ? Math.min(fresh * 0.3, 12_000) : 0;
     const simFresh = Math.max(0, fresh - coldWriteSavedByBase);
     const simCache = cache + extraCacheReads + coldWriteSavedByBase;
-    const simPrompt = simFresh + simCache;
+    const simPrompt = simFresh + simCache + cacheWrite;
     const simDepth = simPrompt / calls;
     if (simPrompt > 0) {
       baselineDepthSum += simDepth;
       baselineDepthCount += 1;
     }
 
-    const baseNoCliff = simFresh + CACHE_READ_BILLABLE_WEIGHT * simCache;
+    const baseNoCliff = weightedInputTokens(
+      { input: simFresh, cacheRead: simCache, cacheWrite },
+      billableInputWeights,
+    );
     const baseHitCliff =
       benchmark.cliffThresholdTokens > 0 && simDepth > benchmark.cliffThresholdTokens;
     if (baseHitCliff) baselineCliffTurns += 1;
@@ -906,19 +998,31 @@ export function aggregateTokenOptimizationSummary(
     const turnNetSaved = Math.max(0, baseTurnBillable - tedcubTurnBillable);
 
     const profile = resolveModelTokenProfile(t.engineMode, t.model);
-    const cacheWeight = profile.referenceCacheReadMultiplier;
+    const rawApiInputWeights = resolveUsageCostWeights(
+      t.engineMode,
+      t.model,
+      profile.referenceCacheReadMultiplier,
+    );
     const turnSavedUsd = (turnNetSaved / 1_000_000) * profile.referenceInputUsdPer1M;
-    const turnRawTokens = fresh + cache + out;
+    const turnRawTokens = fresh + cache + cacheWrite + out;
     // Per-model 4-bucket accurate API billing formula (ccusage / tokscale / LiteLLM standard):
-    // (freshInput * P_in + cacheRead * P_in * cacheWeight + output * P_out) * cliffMult
+    // (weightedInputTokens(input, cacheRead, cacheWrite) * P_in + output * P_out) * cliffMult
+    // where the weights come from the unified cost-weight helper.
     const turnRawApiUsd =
-      ((fresh + cache * cacheWeight) / 1_000_000) * profile.referenceInputUsdPer1M * tedcubMult +
+      (weightedInputTokens(
+        { input: fresh, cacheRead: cache, cacheWrite },
+        rawApiInputWeights,
+      ) /
+        1_000_000) *
+        profile.referenceInputUsdPer1M *
+        tedcubMult +
       (out / 1_000_000) * profile.referenceOutputUsdPer1M * tedcubMult;
 
     turns += 1;
     totalToolCalls += tools;
     freshInputTokens += fresh;
     cacheReadTokens += cache;
+    cacheWriteTokens += cacheWrite;
     outputTokens += out;
     rolloverCount += rolled;
     systemPromptCharsSum += sysChars;
@@ -940,6 +1044,7 @@ export function aggregateTokenOptimizationSummary(
       toolCalls: 0,
       freshInputTokens: 0,
       cacheReadTokens: 0,
+      cacheWriteTokens: 0,
       outputTokens: 0,
       totalTokens: 0,
       apiEquivalentUsd: 0,
@@ -951,6 +1056,7 @@ export function aggregateTokenOptimizationSummary(
     mb.toolCalls += tools;
     mb.freshInputTokens += fresh;
     mb.cacheReadTokens += cache;
+    mb.cacheWriteTokens += cacheWrite;
     mb.outputTokens += out;
     mb.totalTokens += turnRawTokens;
     mb.apiEquivalentUsd += turnRawApiUsd;
@@ -961,6 +1067,7 @@ export function aggregateTokenOptimizationSummary(
       turns: 0,
       freshInputTokens: 0,
       cacheReadTokens: 0,
+      cacheWriteTokens: 0,
       outputTokens: 0,
       rawTotalTokens: 0,
       rawApiEquivalentUsd: 0,
@@ -973,6 +1080,7 @@ export function aggregateTokenOptimizationSummary(
     bucket.turns += 1;
     bucket.freshInputTokens += fresh;
     bucket.cacheReadTokens += cache;
+    bucket.cacheWriteTokens += cacheWrite;
     bucket.outputTokens += out;
     bucket.rawTotalTokens += turnRawTokens;
     bucket.rawApiEquivalentUsd += turnRawApiUsd;
@@ -995,6 +1103,7 @@ export function aggregateTokenOptimizationSummary(
           turns: 0,
           freshInputTokens: 0,
           cacheReadTokens: 0,
+          cacheWriteTokens: 0,
           outputTokens: 0,
           rawTotalTokens: 0,
           rawApiEquivalentUsd: 0,
@@ -1025,7 +1134,7 @@ export function aggregateTokenOptimizationSummary(
       apiEquivalentCny: Number((m.apiEquivalentUsd * USD_TO_CNY_RATE).toFixed(4)),
     }));
 
-  const totalPromptTokens = freshInputTokens + cacheReadTokens;
+  const totalPromptTokens = freshInputTokens + cacheReadTokens + cacheWriteTokens;
   const cacheHitRate = totalPromptTokens > 0 ? cacheReadTokens / totalPromptTokens : 0;
   const netSavedTokens = Math.max(0, Math.round(baselineBillableTokens - tedcubBillableTokens));
   const netSavingsRate =
@@ -1047,6 +1156,7 @@ export function aggregateTokenOptimizationSummary(
       turns,
       freshInputTokens,
       cacheReadTokens,
+      cacheWriteTokens,
       outputTokens,
       totalPromptTokens,
       cacheHitRate: Number(cacheHitRate.toFixed(4)),
@@ -1074,6 +1184,7 @@ export function aggregateTokenOptimizationSummary(
       sopPrefixLock: {
         cacheHitRate: Number(cacheHitRate.toFixed(4)),
         cacheReadTokens,
+        cacheWriteTokens,
         avgSystemPromptChars: turns > 0 ? Math.round(systemPromptCharsSum / turns) : 0,
         uniqueSegments: uniqueSegments.size,
       },
@@ -1083,8 +1194,9 @@ export function aggregateTokenOptimizationSummary(
       toolCalls: totalToolCalls,
       freshInputTokens,
       cacheReadTokens,
+      cacheWriteTokens,
       outputTokens,
-      totalTokens: freshInputTokens + cacheReadTokens + outputTokens,
+      totalTokens: freshInputTokens + cacheReadTokens + cacheWriteTokens + outputTokens,
       apiEquivalentUsd: Number(rawApiEquivalentUsd.toFixed(2)),
       apiEquivalentCny: Number((rawApiEquivalentUsd * USD_TO_CNY_RATE).toFixed(2)),
       byModel: rawByModel,

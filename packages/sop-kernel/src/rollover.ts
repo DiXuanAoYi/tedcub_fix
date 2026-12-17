@@ -43,6 +43,7 @@ export function estimateTokens(text: string): number {
 export function computeEffectiveWindowWatermark(params: {
   inputTokens?: number;
   cacheReadTokens?: number;
+  cacheWriteTokens?: number;
   outputTokens?: number;
   toolCount?: number;
   usageSemantics?: UsageSemantics;
@@ -57,6 +58,14 @@ export function computeEffectiveWindowWatermark(params: {
     params.cacheReadTokens > 0
       ? params.cacheReadTokens
       : 0;
+  // Prompt-cache writes are input tokens that still occupy the model input window
+  // (Anthropic reports them separately from input_tokens/cache_read_input_tokens).
+  const cacheWriteTok =
+    typeof params.cacheWriteTokens === "number" &&
+    Number.isFinite(params.cacheWriteTokens) &&
+    params.cacheWriteTokens > 0
+      ? params.cacheWriteTokens
+      : 0;
   const outTok =
     typeof params.outputTokens === "number" && Number.isFinite(params.outputTokens) && params.outputTokens > 0
       ? params.outputTokens
@@ -66,13 +75,13 @@ export function computeEffectiveWindowWatermark(params: {
       ? Math.floor(params.toolCount)
       : 0;
 
-  if (inTok === 0 && cacheTok === 0) return 0;
+  if (inTok === 0 && cacheTok === 0 && cacheWriteTok === 0) return 0;
 
   if (params.usageSemantics === "turn-cumulative") {
-    if (cacheTok > 0) {
+    if (cacheTok > 0 || cacheWriteTok > 0) {
       const steps = Math.max(1, tools + 1);
-      const avgAllSteps = Math.round((inTok + cacheTok) / steps);
-      const avgCachedSteps = tools > 0 ? Math.round(cacheTok / tools) : 0;
+      const avgAllSteps = Math.round((inTok + cacheTok + cacheWriteTok) / steps);
+      const avgCachedSteps = tools > 0 ? Math.round((cacheTok + cacheWriteTok) / tools) : 0;
       return Math.max(avgAllSteps, avgCachedSteps);
     }
     if (tools > 1) {
@@ -81,8 +90,9 @@ export function computeEffectiveWindowWatermark(params: {
     return Math.round(inTok + Math.min(outTok, 8_000));
   }
 
-  // Direct Model API ("per-step") or legacy callers: instantaneous window = input + cacheRead (+ output delta)
-  return Math.round(inTok + cacheTok + outTok);
+  // Direct Model API ("per-step") or legacy callers: instantaneous window =
+  // input + cacheRead + cacheWrite (+ output delta)
+  return Math.round(inTok + cacheTok + cacheWriteTok + outTok);
 }
 
 /**

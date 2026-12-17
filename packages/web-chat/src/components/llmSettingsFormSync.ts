@@ -1,29 +1,41 @@
 import type { HealthInfo } from "../api";
+import {
+  extractSavedCustomApiState,
+  type LlmSettingsFormSnapshot,
+} from "./llm-settings-form";
 
-export interface LlmSettingsFormSnapshot {
-  customBaseUrl: string;
-  customApiKey: string;
-  customModelsText: string;
-  softTokenLimit: number;
-  autoRolloverBaton: boolean;
-  carryoverTurns: number;
-  sopHubDir: string;
-  workspaceRootDir: string;
-}
+export type { LlmSettingsFormSnapshot } from "./llm-settings-form";
 
 export function extractLlmSettingsFormSnapshot(health: HealthInfo): LlmSettingsFormSnapshot {
-  const customMod = health.modules?.find((m) => m.id === "openai-compatible");
+  const saved = extractSavedCustomApiState(health);
+  const defaultMeta = saved.defaultModel ? saved.modelMetadata[saved.defaultModel] : undefined;
+  const llmIsCustom = health.llm.mode === "openai-compatible";
+  const customModelsText =
+    saved.models.length > 0
+      ? saved.models.join(", ")
+      : llmIsCustom && health.llm.model
+        ? health.llm.model
+        : "";
+  const softTokenLimit =
+    typeof health.tokenOptimization?.effectiveLimit === "number" &&
+    Number.isFinite(health.tokenOptimization.effectiveLimit)
+      ? health.tokenOptimization.effectiveLimit
+      : health.kernelConfig?.rolloverSoftTokenLimit || 60000;
   return {
-    customBaseUrl:
-      customMod?.baseUrl || (health.llm.mode === "openai-compatible" ? health.llm.baseUrl : "") || "",
+    customBaseUrl: saved.baseUrl,
     customApiKey: "",
-    customModelsText:
-      customMod?.models && customMod.models.length > 0
-        ? customMod.models.join(", ")
-        : health.llm.mode === "openai-compatible" && health.llm.model
-          ? health.llm.model
-          : "gpt-4.1",
-    softTokenLimit: health.kernelConfig?.rolloverSoftTokenLimit || 60000,
+    customModelsText,
+    customApiProtocol: saved.apiProtocol,
+    customApiVersion: saved.apiVersion,
+    customDefaultModel: saved.defaultModel,
+    customClientCompatibility: saved.clientCompatibility,
+    customReasoningLevel: saved.reasoningLevel,
+    customContextWindow: defaultMeta?.contextWindow,
+    customMaxOutputTokens: defaultMeta?.maxTokens,
+    customModelMetadata: saved.modelMetadata,
+    hasSavedCustomHeaders: saved.headerNames.length > 0,
+    savedCustomHeaderNames: saved.headerNames,
+    softTokenLimit,
     autoRolloverBaton: health.kernelConfig?.autoRolloverBaton !== false,
     carryoverTurns: health.kernelConfig?.rolloverCarryoverTurns ?? 2,
     sopHubDir: health.kernelConfig?.sopHubDir || "",

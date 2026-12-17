@@ -78,8 +78,12 @@ import type {
   WorkspaceGovernanceConfig,
 } from "@chat-sop/harness-auth";
 import type {
+  ApiProtocol,
+  ClientCompatibilityProfile,
+  ModelMetadataEntry,
   ProviderModulePublicState,
   ProviderPluginDescriptor,
+  ReasoningLevel,
 } from "@chat-sop/provider-plugins";
 import type { TrafficLightSnapshot } from "@chat-sop/harness-pi";
 
@@ -198,14 +202,94 @@ export interface EnhancedSummaryBaton extends ConversationSummaryBaton {
 }
 
 export type {
+  ApiProtocol,
   ApprovalDecision,
   AuthAuditEntry,
+  ClientCompatibilityProfile,
   HarnessAuthPolicy,
+  ModelMetadataEntry,
   PendingApprovalRequest,
   PermissionProfilePreset,
   ProviderModulePublicState,
   ProviderPluginDescriptor,
+  ReasoningLevel,
 };
+
+// Runtime descriptors shared with the server/harness so the four wire protocols are described
+// in exactly one place (labels, default base URLs, default API versions, canDiscover).
+export {
+  API_PROTOCOL_DESCRIPTORS,
+  API_VERSION_TOKEN_RE,
+  CLIENT_COMPATIBILITY_PROFILES,
+  REASONING_LEVELS,
+  getApiProtocolDescriptor,
+  isApiProtocol,
+  isClientCompatibilityProfile,
+  isReasoningLevel,
+  isValidApiVersion,
+} from "@chat-sop/provider-plugins";
+
+/** Optional standalone Model API connection fields shared by config + discovery requests. */
+export interface ModelConnectionFields {
+  apiProtocol?: ApiProtocol;
+  apiVersion?: string;
+  clientCompatibility?: ClientCompatibilityProfile;
+  /** Extra request headers. Values are write-only: public state exposes only headerNames. */
+  headers?: Record<string, string>;
+  /** `null` explicitly clears the saved reasoning level (config PATCH/POST only). */
+  reasoningLevel?: ReasoningLevel | null;
+  modelMetadata?: Record<string, ModelMetadataEntry>;
+}
+
+/** PATCH `/api/config/llm/modules/:id` payload for the standalone Model API slot. */
+export interface UpdateProviderModulePayload extends ModelConnectionFields {
+  enabled?: boolean;
+  defaultModel?: string;
+  baseUrl?: string;
+  apiKey?: string;
+  models?: string[];
+  /** Explicit key removal; leave apiKey empty/omitted to keep the stored key. */
+  clearApiKey?: boolean;
+}
+
+/** Explicit per-model token override accepted by `POST /api/config/context`. */
+export interface ContextTokenOverrideInput {
+  key?: string;
+  provider?: string;
+  model?: string;
+  softTokenLimit: number | null;
+  source?: "calibrated" | "manual";
+  note?: string;
+}
+
+export type UpdateContextConfigPayload = Partial<ContextStrategyConfig> & {
+  modelTokenOverride?: ContextTokenOverrideInput;
+};
+
+export interface UpdateContextConfigResponse {
+  context: ContextStrategyConfig;
+  tokenOptimization?: ActiveTokenOptimizationState;
+  hub?: SopHubSnapshot;
+  defaultWorkDir?: string;
+}
+
+export interface DiscoveredLlmModel {
+  id: string;
+  name?: string;
+  contextWindow?: number;
+  maxTokens?: number;
+  reasoning?: boolean;
+}
+
+export interface LlmModelDiscoveryResponse {
+  ok: boolean;
+  endpoint?: string;
+  models?: DiscoveredLlmModel[];
+  warnings?: string[];
+  error?: string;
+  code?: string;
+  status?: number | null;
+}
 
 export interface DetectedCliRuntime {
   id: "gemini-cli" | "claude-cli" | "codex-cli" | "opencode-cli" | "ninerouter" | "zengate" | "ollama";
@@ -358,6 +442,7 @@ export interface TokenOptimizationDailyPoint {
   turns: number;
   freshInputTokens: number;
   cacheReadTokens: number;
+  cacheWriteTokens: number;
   outputTokens: number;
   rawTotalTokens: number;
   rawApiEquivalentUsd: number;
@@ -376,6 +461,7 @@ export interface TokenRawModelBreakdown {
   toolCalls: number;
   freshInputTokens: number;
   cacheReadTokens: number;
+  cacheWriteTokens: number;
   outputTokens: number;
   totalTokens: number;
   apiEquivalentUsd: number;
@@ -389,6 +475,7 @@ export interface TokenRawUsageSummary {
   toolCalls: number;
   freshInputTokens: number;
   cacheReadTokens: number;
+  cacheWriteTokens: number;
   outputTokens: number;
   totalTokens: number;
   apiEquivalentUsd: number;
@@ -412,6 +499,7 @@ export interface TokenOptimizationMechanisms {
   sopPrefixLock: {
     cacheHitRate: number;
     cacheReadTokens: number;
+    cacheWriteTokens: number;
     avgSystemPromptChars: number;
     uniqueSegments: number;
   };
@@ -427,6 +515,7 @@ export interface TokenOptimizationSummaryResponse {
       turns: number;
       freshInputTokens: number;
       cacheReadTokens: number;
+      cacheWriteTokens: number;
       outputTokens: number;
       totalPromptTokens: number;
       cacheHitRate: number;
@@ -466,7 +555,13 @@ export interface HealthInfo {
   tokenOptimization?: ActiveTokenOptimizationState;
   llm: {
     mode: LlmProviderMode;
-    apiProtocol: "anthropic-messages" | "openai-completions";
+    apiProtocol: ApiProtocol;
+    apiVersion?: string;
+    clientCompatibility?: ClientCompatibilityProfile;
+    reasoningLevel?: ReasoningLevel;
+    modelMetadata?: Record<string, ModelMetadataEntry>;
+    /** Names only (never values) of configured extra request headers. */
+    headerNames?: string[];
     baseUrl: string;
     model: string;
     hasApiKey: boolean;
@@ -2076,12 +2171,14 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  updateLlmConfig: (payload: {
+  updateLlmConfig: (payload: ModelConnectionFields & {
     mode: LlmProviderMode;
     baseUrl?: string;
     apiKey?: string;
     model?: string;
     roomId?: string;
+    /** Explicit key removal; leave apiKey empty/omitted to keep the stored key. */
+    clearApiKey?: boolean;
   }) =>
     jsonFetch<{
       ok?: boolean;
@@ -2092,21 +2189,16 @@ export const api = {
       providers?: HealthInfo["providers"];
       detectedClis?: DetectedCliRuntime[];
       room?: VirtualRoom;
+      /** Fresh context strategy after the mutation (may have auto-synced to the new model). */
+      kernelConfig?: ContextStrategyConfig;
+      /** Fresh effective token rule for the active model after the mutation. */
+      tokenOptimization?: ActiveTokenOptimizationState;
     }>("/api/config/llm", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
 
-  updateProviderModule: (
-    id: LlmProviderMode,
-    payload: {
-      enabled?: boolean;
-      defaultModel?: string;
-      baseUrl?: string;
-      apiKey?: string;
-      models?: string[];
-    },
-  ) =>
+  updateProviderModule: (id: LlmProviderMode, payload: UpdateProviderModulePayload) =>
     jsonFetch<{
       ok: boolean;
       applied: boolean;
@@ -2119,6 +2211,10 @@ export const api = {
       modules: ProviderModulePublicState[];
       providers?: HealthInfo["providers"];
       detectedClis?: DetectedCliRuntime[];
+      /** Fresh context strategy after the mutation (may have auto-synced to the new model). */
+      kernelConfig?: ContextStrategyConfig;
+      /** Fresh effective token rule for the active model after the mutation. */
+      tokenOptimization?: ActiveTokenOptimizationState;
     }>(`/api/config/llm/modules/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body: JSON.stringify(payload),
@@ -2138,6 +2234,8 @@ export const api = {
         model: string;
         llm: HealthInfo["llm"];
         modules: ProviderModulePublicState[];
+        kernelConfig?: ContextStrategyConfig;
+        tokenOptimization?: ActiveTokenOptimizationState;
       }) => void | Promise<void>;
       onError?: (message: string) => void;
     },
@@ -2160,6 +2258,8 @@ export const api = {
             model: String(ev.model || payload.model),
             llm: ev.llm,
             modules: Array.isArray(ev.modules) ? ev.modules : [],
+            ...(ev.kernelConfig ? { kernelConfig: ev.kernelConfig } : {}),
+            ...(ev.tokenOptimization ? { tokenOptimization: ev.tokenOptimization } : {}),
           });
         } else if (ev.type === "error") {
           handlers.onError?.(String(ev.message || "Ollama pull failed"));
@@ -2179,9 +2279,33 @@ export const api = {
       modules: ProviderModulePublicState[];
       providers?: HealthInfo["providers"];
       detectedClis?: DetectedCliRuntime[];
+      /** Fresh context strategy (a fallback pin may enable/activate a module, e.g. from demo). */
+      kernelConfig?: ContextStrategyConfig;
+      /** Fresh effective token rule for the active model after the fallback mutation. */
+      tokenOptimization?: ActiveTokenOptimizationState;
     }>("/api/config/llm/fallback", {
       method: "PUT",
       body: JSON.stringify({ moduleId }),
+    }),
+
+  /**
+   * Discovers candidate models for the standalone Model API via its native /models endpoint.
+   * Never changes the saved selection. When baseUrl/apiProtocol differ from the saved slot and
+   * apiKey is omitted/empty, the backend refuses to reuse the old key (re-enter it explicitly).
+   * Errors come back as `{ ok: false, error, code, status }` and never include key/header values.
+   */
+  discoverLlmModels: (
+    payload: ModelConnectionFields & {
+      baseUrl?: string;
+      apiKey?: string;
+      timeoutMs?: number;
+    },
+    signal?: AbortSignal,
+  ) =>
+    jsonFetch<LlmModelDiscoveryResponse>("/api/config/llm/models/discover", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      ...(signal ? { signal } : {}),
     }),
 
   evaluateLlmChannels: (timeoutMs?: number) =>
@@ -2201,24 +2325,8 @@ export const api = {
       `/api/token-optimization/summary?days=${encodeURIComponent(String(days))}&baseline=${encodeURIComponent(baseline)}`,
     ),
 
-  updateContextConfig: (
-    payload: Partial<ContextStrategyConfig> & {
-      modelTokenOverride?: {
-        key?: string;
-        provider?: string;
-        model?: string;
-        softTokenLimit: number | null;
-        source?: "calibrated" | "manual";
-        note?: string;
-      };
-    },
-  ) =>
-    jsonFetch<{
-      context: ContextStrategyConfig;
-      tokenOptimization?: ActiveTokenOptimizationState;
-      hub?: SopHubSnapshot;
-      defaultWorkDir?: string;
-    }>(
+  updateContextConfig: (payload: UpdateContextConfigPayload) =>
+    jsonFetch<UpdateContextConfigResponse>(
       "/api/config/context",
       {
         method: "POST",

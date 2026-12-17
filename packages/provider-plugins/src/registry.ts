@@ -182,15 +182,15 @@ export const BUILTIN_PROVIDER_PLUGINS: ProviderPluginDescriptor[] = [
   },
   {
     id: "openai-compatible",
-    name: "Custom Model API (OpenAI-Compatible)",
-    nameZh: "独立模型 API (OpenAI 兼容)",
-    shortName: "Custom API",
+    name: "Standalone Model API (OpenAI Chat / Responses / Anthropic / Gemini)",
+    nameZh: "独立模型 API",
+    shortName: "Model API",
     shortNameZh: "独立 API",
     kind: "model-api",
     description:
-      "Connects any OpenAI-compatible API (OpenAI, DeepSeek, Qwen, Doubao Ark, Ollama, etc.) driven by Tedcub's Pi Harness.",
+      "Connects a standalone model API using any of four wire protocols — OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, or Google Gemini generateContent — driven by Tedcub's Pi Harness.",
     descriptionZh:
-      "直连独立大模型 API（OpenAI / DeepSeek / 通义千问 / 豆包火山方舟 / Ollama / 任意兼容端点），由 Tedcub 自研 Pi Harness 全权调度工具与 MCP。",
+      "直连独立模型 API，支持四种线协议：OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Google Gemini 原生 generateContent，由 Tedcub 自研 Pi Harness 全权调度工具与 MCP。",
     defaultModel: "gpt-4.1",
     capabilities: {
       streamingThought: true,

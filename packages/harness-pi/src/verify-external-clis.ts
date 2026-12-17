@@ -10,13 +10,27 @@ import {
 } from "./index.js";
 
 function writeMockScript(dir: string, filename: string, body: string): string {
-  const full = path.join(dir, filename);
-  fs.writeFileSync(full, `#!/usr/bin/env node\n${body}\n`, { mode: 0o755 });
-  return full;
+  const mjsPath = path.join(dir, filename);
+  fs.writeFileSync(mjsPath, `#!/usr/bin/env node\n${body}\n`, { mode: 0o755 });
+  if (process.platform !== "win32") return mjsPath;
+
+  // Windows cannot execute the shebang direct, and Node refuses to spawn `.mjs` files
+  // there, so expose a `.cmd` shim that forwards to this same `node.exe` + `.mjs` pair.
+  // The external-CLI runner already routes `.cmd` binaries through `cmd.exe`.
+  const baseName = filename.replace(/\.mjs$/i, "");
+  const cmdPath = path.join(dir, `${baseName}.cmd`);
+  const cmdContents = [
+    "@echo off",
+    `"${process.execPath}" "%~dp0${baseName}.mjs" %*`,
+    "",
+  ].join("\r\n");
+  fs.writeFileSync(cmdPath, cmdContents, { mode: 0o755 });
+  return cmdPath;
 }
 
 async function main() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tedcub-ext-cli-"));
+  let kernel: SopKernel | undefined;
 
   // 1. Mock Claude Code CLI (`claude -p --output-format stream-json --verbose [--resume sid]`)
   const mockClaude = writeMockScript(
@@ -143,13 +157,18 @@ out({ type: "step_finish", sessionID: sid, part: { tokens: { input: 95, output: 
 
     // B. End-to-end ChatSopEngine integration with segment session persistence
     const dataDir = path.join(tmpDir, "data");
-    const kernel = new SopKernel({
+    kernel = new SopKernel({
       dataDir,
       rolloverSoftTokenLimit: 12000,
       rolloverWindowTurns: 6,
     });
     const engine = new ChatSopEngine(kernel, { mode: "claude-cli", model: "claude-sonnet-4-5" });
     const room = kernel.createRoom({ kind: "direct", name: "CLI Test Partner" });
+    // Generic external CLIs (claude/codex/opencode) are only allowed in full-auto rooms,
+    // so grant the temp test room full-auto through the real room auth API before sending.
+    kernel.updateRoom(room.id, {
+      authState: { preset: "full-auto", updatedAt: new Date().toISOString() },
+    });
     const t1 = await engine.sendMessage(room.id, "hello from Tedcub");
     assert.ok(t1.assistantMessage.content.includes("Claude hello"));
     const seg = kernel.getActiveSegmentMeta(room.id);
@@ -176,7 +195,10 @@ out({ type: "step_finish", sessionID: sid, part: { tokens: { input: 95, output: 
     else process.env.CODEX_CLI_BIN = prevEnv.CODEX_CLI_BIN;
     if (prevEnv.OPENCODE_CLI_BIN === undefined) delete process.env.OPENCODE_CLI_BIN;
     else process.env.OPENCODE_CLI_BIN = prevEnv.OPENCODE_CLI_BIN;
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    // Windows cannot delete the SQLite file (or a `.cmd` shim still being released by
+    // cmd.exe) while handles remain open, so dispose the kernel first and retry briefly.
+    kernel?.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
 

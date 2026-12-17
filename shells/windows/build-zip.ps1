@@ -11,8 +11,8 @@ $StageDir = Join-Path $RootDir "dist\windows-portable"
 
 $PkgJson = Get-Content (Join-Path $RootDir "package.json") -Raw | ConvertFrom-Json
 $ServerPkg = Get-Content (Join-Path $RootDir "packages\server\package.json") -Raw | ConvertFrom-Json
-$AppVersion = if ($PkgJson.version) { [string]$PkgJson.version } else { "0.1.35" }
-$AppBuild = if ($PkgJson.tedcubBuild) { [string]$PkgJson.tedcubBuild } else { "043" }
+$AppVersion = if ($PkgJson.version) { [string]$PkgJson.version } else { "0.1.36" }
+$AppBuild = if ($PkgJson.tedcubBuild) { [string]$PkgJson.tedcubBuild } else { "044" }
 
 Write-Host "[tedcub-win-zip] Packaging Tedcub v$AppVersion ($AppBuild) portable Windows x64 archive..."
 
@@ -118,7 +118,7 @@ if (Test-Path (Join-Path $RootDir "scripts\detach.mjs")) {
 
 # Create lean production-only package.json for server.mjs external runtime dependencies
 $RuntimeDeps = [ordered]@{}
-foreach ($depName in @("@mariozechner/pi-agent-core", "@mariozechner/pi-ai", "@sinclair/typebox")) {
+foreach ($depName in @("@earendil-works/pi-agent-core", "@earendil-works/pi-ai", "typebox")) {
   if ($PkgJson.dependencies.$depName) {
     $RuntimeDeps[$depName] = [string]$PkgJson.dependencies.$depName
   }

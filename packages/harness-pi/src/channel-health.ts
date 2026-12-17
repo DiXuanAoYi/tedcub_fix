@@ -1,6 +1,16 @@
-import type { ProviderPluginId } from "@chat-sop/provider-plugins";
-import { isExternalCliMode } from "@chat-sop/provider-plugins";
+import type {
+  ApiProtocol,
+  ClientCompatibilityProfile,
+  ProviderPluginId,
+} from "@chat-sop/provider-plugins";
+import {
+  getApiProtocolDescriptor,
+  isApiProtocol,
+  isExternalCliMode,
+} from "@chat-sop/provider-plugins";
 import { probeExternalCliHealth } from "./external-cli.js";
+import { normalizeBaseUrlForProtocol, resolveClientHeaders } from "./model-gateway.js";
+import { isHeaderSafeCredential, sanitizeErrorMessage } from "./error-redaction.js";
 
 export type ChannelCircuitState = "healthy" | "flaky" | "cooling" | "unavailable";
 
@@ -71,6 +81,12 @@ export interface ChannelProbeTarget {
   available: boolean;
   baseUrl?: string;
   apiKey?: string;
+  /** Wire protocol of the standalone Model API slot (openai-compatible mode probes protocol-aware). */
+  apiProtocol?: ApiProtocol;
+  apiVersion?: string;
+  clientCompatibility?: ClientCompatibilityProfile;
+  /** Allowed custom request headers (names/values already sanitized when persisted). */
+  headers?: Record<string, string>;
   timeoutMs?: number;
   signal?: AbortSignal;
   /** True when an on-demand local service (e.g. Ollama) is intentionally asleep with models ready. */
@@ -275,12 +291,17 @@ function createLinkedAbortController(timeoutMs: number, parentSignal?: AbortSign
   };
 }
 
-function formatProbeError(err: unknown): string {
-  if (!(err instanceof Error)) return String(err || "network error");
+function formatProbeError(err: unknown, secret?: string): string {
+  const secrets = secret ? [secret] : [];
+  if (!(err instanceof Error)) return sanitizeErrorMessage(String(err || "network error"), secrets);
   if (err.name === "AbortError") return "连接探测超时";
   const cause = (err as Error & { cause?: { code?: string; message?: string } }).cause;
-  if (cause?.code) return `${cause.code}: ${cause.message || err.message}`;
-  return err.message || "network error";
+  const raw = cause?.code
+    ? `${cause.code}: ${cause.message || err.message}`
+    : err.message || "network error";
+  // fetch TypeErrors echo the invalid header value (which may be the API key) — never
+  // let that reach probe results, health records or turn banners.
+  return sanitizeErrorMessage(raw, secrets);
 }
 
 export class ChannelHealthMonitor {
@@ -401,7 +422,7 @@ export class ChannelHealthMonitor {
     kind: TurnFailureKind,
     errorMessage?: string,
     latencyMs = 0,
-    options?: { confirmedOutage?: boolean },
+    options?: { confirmedOutage?: boolean; secrets?: ReadonlyArray<string | null | undefined> },
   ): void {
     if (!mode || mode === "demo") return;
     if (kind === "policy_denied" || kind === "user_abort") {
@@ -409,7 +430,7 @@ export class ChannelHealthMonitor {
     }
     const rec = this.getOrCreate(mode);
     const ts = this.now();
-    const cleanErr = String(errorMessage || "").replace(/\s+/g, " ").trim().slice(0, 200);
+    const cleanErr = sanitizeErrorMessage(errorMessage || "", options?.secrets).slice(0, 200);
 
     rec.failureCount += 1;
     rec.consecutiveFailures += 1;
@@ -516,6 +537,8 @@ export class ChannelHealthMonitor {
     executedToolsCount: number;
     sameChannelRetried: boolean;
     sameChannelRetryCount?: number;
+    /** True when the model stopped because it hit its max_tokens output limit. */
+    truncated?: boolean;
   }): AutoFallbackDecision {
     const kind = classifyTurnFailure({
       error: input.error,
@@ -564,13 +587,27 @@ export class ChannelHealthMonitor {
       };
     }
 
-    if (kind === "turn_timeout" && input.executedToolsCount > 0) {
+    // Truncated output is a max_tokens limit, not a channel outage: never probe/retry or
+    // transparently replay the turn on another channel.
+    if (input.truncated) {
       return {
         kind,
         retrySameChannelFirst: false,
         allowFallback: false,
         temporaryOnly: false,
-        reason: "timeout_after_tools",
+        reason: "output_truncated",
+      };
+    }
+
+    // Fail closed: once any tool has executed in this turn, transparent cross-model fallback
+    // would replay side effects. Never fall back (regardless of failure kind).
+    if (input.executedToolsCount > 0) {
+      return {
+        kind,
+        retrySameChannelFirst: false,
+        allowFallback: false,
+        temporaryOnly: false,
+        reason: "tools_executed",
       };
     }
 
@@ -734,7 +771,7 @@ export class ChannelHealthMonitor {
           stage: "dns_tcp_tls",
           targetUrl: upstreamUrl,
           latencyMs: Math.max(1, this.now() - netStart),
-          error: `上游网络不可达: ${formatProbeError(err)}`,
+          error: `上游网络不可达: ${formatProbeError(err, target.apiKey)}`,
           probedAt,
         });
       } finally {
@@ -755,16 +792,89 @@ export class ChannelHealthMonitor {
       });
     }
 
-    const probeUrl =
-      target.mode === "ollama"
-        ? baseUrl.replace(/\/v1$/i, "") + "/api/tags"
-        : `${baseUrl}/models`;
+    let probeUrl: string;
     const headers: Record<string, string> = {};
-    if (target.apiKey && target.apiKey !== "local-no-key") {
-      if (target.mode === "zengate") {
-        headers["x-api-key"] = target.apiKey;
-      } else {
-        headers["authorization"] = `Bearer ${target.apiKey}`;
+    // Fail closed before fetch when the stored key could never be a valid header value:
+    // fetch would otherwise throw a TypeError that echoes the key in its message.
+    if (
+      target.apiKey &&
+      target.apiKey !== "local-no-key" &&
+      !isHeaderSafeCredential(target.apiKey)
+    ) {
+      return finish({
+        ok: false,
+        reachable: false,
+        retryable: false,
+        stage: "auth",
+        latencyMs: Math.max(1, this.now() - start),
+        error: "API Key 包含非法控制字符或非 ISO-8859-1 字符，无法用于请求头",
+        probedAt,
+      });
+    }
+    if (target.mode === "openai-compatible") {
+      // Standalone Model API: probe the protocol-correct list endpoint so auth checks are real.
+      // Only openai-compatible is protocol-aware here; built-in gateways/Ollama keep their
+      // existing probe endpoints and auth headers.
+      const protocol: ApiProtocol = isApiProtocol(target.apiProtocol)
+        ? target.apiProtocol
+        : "openai-completions";
+      const descriptor = getApiProtocolDescriptor(protocol);
+      let normalizedBase: string;
+      try {
+        normalizedBase = normalizeBaseUrlForProtocol(baseUrl, protocol, target.apiVersion);
+      } catch (err) {
+        return finish({
+          ok: false,
+          reachable: false,
+          retryable: false,
+          stage: "protocol",
+          latencyMs: Math.max(1, this.now() - start),
+          error: err instanceof Error ? err.message : "接口地址无效",
+          probedAt,
+        });
+      }
+      if (!normalizedBase) {
+        return finish({
+          ok: false,
+          reachable: false,
+          retryable: false,
+          stage: "protocol",
+          latencyMs: Math.max(1, this.now() - start),
+          error: "未配置接口地址",
+          probedAt,
+        });
+      }
+      probeUrl =
+        descriptor.modelListMode === "openai"
+          ? `${normalizedBase}/models`
+          : descriptor.modelListMode === "anthropic"
+            ? `${normalizedBase}/v1/models`
+            : `${normalizedBase}/models`;
+      Object.assign(
+        headers,
+        resolveClientHeaders(target.clientCompatibility ?? "default", target.headers ?? {}),
+      );
+      const key = target.apiKey && target.apiKey !== "local-no-key" ? target.apiKey : "";
+      if (protocol === "anthropic-messages") {
+        headers["anthropic-version"] =
+          target.apiVersion?.trim() || descriptor.defaultApiVersion || "2023-06-01";
+        if (key) headers["x-api-key"] = key;
+      } else if (protocol === "google-generative-ai") {
+        if (key) headers["x-goog-api-key"] = key;
+      } else if (key) {
+        headers["Authorization"] = `Bearer ${key}`;
+      }
+    } else {
+      probeUrl =
+        target.mode === "ollama"
+          ? baseUrl.replace(/\/v1$/i, "") + "/api/tags"
+          : `${baseUrl}/models`;
+      if (target.apiKey && target.apiKey !== "local-no-key") {
+        if (target.mode === "zengate") {
+          headers["x-api-key"] = target.apiKey;
+        } else {
+          headers["authorization"] = `Bearer ${target.apiKey}`;
+        }
       }
     }
 
@@ -828,7 +938,7 @@ export class ChannelHealthMonitor {
         probedAt,
       });
     } catch (err) {
-      const formattedErr = formatProbeError(err);
+      const formattedErr = formatProbeError(err, target.apiKey);
       const isConnRefused = /ECONNREFUSED/i.test(formattedErr);
       if (target.mode === "ollama" && isConnRefused && target.dormantStandby) {
         return finish({

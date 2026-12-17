@@ -4,7 +4,7 @@ Tedcub is built on top of outstanding open-source projects. We gratefully acknow
 
 | Component | License | Role in Tedcub | Project |
 | :--- | :--- | :--- | :--- |
-| `@mariozechner/pi-ai` & `@mariozechner/pi-agent-core` | MIT | Agent runtime & tool-calling core | https://github.com/badlogic/pi-mono |
+| `@earendil-works/pi-ai` & `@earendil-works/pi-agent-core` | MIT | Agent runtime & tool-calling core | https://github.com/earendil-works/pi |
 | `SOP.md` (`sop-md`) | MIT | Procedural memory, workspace graph & trails protocol | https://github.com/hooosberg/SOP.md |
 | `@dicebear/core` | MIT | Deterministic avatar SVG engine | https://github.com/dicebear/dicebear |
 | `@dicebear/pixel-art` | CC0 1.0 | Pixel-art partner avatar collection | https://www.dicebear.com/styles/pixel-art/ |
@@ -20,7 +20,7 @@ Tedcub is built on top of outstanding open-source projects. We gratefully acknow
 | `pdfjs-dist` | Apache-2.0 | Adaptive-width local PDF artifact preview | https://mozilla.github.io/pdf.js/ |
 | `SheetJS (xlsx)` | Apache-2.0 | Local spreadsheet (.xlsx/.csv) preview | https://sheetjs.com |
 | `Sonner` | MIT | Lightweight toast notifications | https://sonner.emilkowal.ski |
-| `@sinclair/typebox` | MIT | JSON Schema / TypeScript tool parameter typing | https://github.com/sinclairzx81/typebox |
+| `typebox` | MIT | JSON Schema / TypeScript tool parameter typing | https://github.com/sinclairzx81/typebox |
 | `Vite` & `TypeScript` | MIT / Apache-2.0 | Build toolchain & static typing | https://vite.dev |
 | `Microsoft.Web.WebView2` | Microsoft WebView2 SDK License | Native Windows WebView2 desktop shell host (`shells/windows`) | https://developer.microsoft.com/microsoft-edge/webview2/ |
 | Built-in Sound Effects | CC0 1.0 / Royalty-Free | Notification chimes & instrument icons (`public/sounds/LICENSES.md`) | https://freesound.org |
