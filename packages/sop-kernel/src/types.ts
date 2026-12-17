@@ -854,6 +854,13 @@ export type ScheduledTaskKind = "once" | "interval" | "cron";
 export type ScheduledTaskStatus = "active" | "paused" | "completed" | "error";
 export type ScheduledTaskPurpose = "user_task" | "self_check";
 
+export type ScheduledTaskRecoveryKind =
+  | "resource_defer"
+  | "transient_network"
+  | "timeout_stall"
+  | "mid_task_drop"
+  | "unexpected_error";
+
 export interface ScheduledTaskSelfCheckMeta {
   /** Optional OS PID of the detached background job being monitored */
   pid?: number;
@@ -869,6 +876,12 @@ export interface ScheduledTaskSelfCheckMeta {
   estimatedSeconds?: number;
   /** Optional host compute slot kind this check-in is waiting for ("heavy" | "scan"). */
   waitForResource?: "heavy" | "scan";
+  /** Optional auto-recovery category when created by Tedcub's turn resilience fallback. */
+  recoveryKind?: ScheduledTaskRecoveryKind;
+  /** Concise excerpt of the original user objective preserved across multi-hop recovery. */
+  originObjective?: string;
+  /** Concise interruption/failure reason from the previous attempt. */
+  lastFailureReason?: string;
 }
 
 export interface ScheduledTask {

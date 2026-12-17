@@ -5008,6 +5008,22 @@ export class SopKernel {
       raw.waitForResource === "heavy" || raw.waitForResource === "scan"
         ? raw.waitForResource
         : undefined;
+    const recoveryKind =
+      raw.recoveryKind === "resource_defer" ||
+      raw.recoveryKind === "transient_network" ||
+      raw.recoveryKind === "timeout_stall" ||
+      raw.recoveryKind === "mid_task_drop" ||
+      raw.recoveryKind === "unexpected_error"
+        ? raw.recoveryKind
+        : undefined;
+    const originObjective =
+      typeof raw.originObjective === "string" && raw.originObjective.trim()
+        ? raw.originObjective.trim().slice(0, 260)
+        : undefined;
+    const lastFailureReason =
+      typeof raw.lastFailureReason === "string" && raw.lastFailureReason.trim()
+        ? raw.lastFailureReason.trim().slice(0, 260)
+        : undefined;
     return {
       ...(pid !== undefined ? { pid } : {}),
       ...(logPath !== undefined ? { logPath } : {}),
@@ -5016,6 +5032,9 @@ export class SopKernel {
       jobStartedAt,
       ...(estimatedSeconds !== undefined ? { estimatedSeconds } : {}),
       ...(waitForResource ? { waitForResource } : {}),
+      ...(recoveryKind ? { recoveryKind } : {}),
+      ...(originObjective ? { originObjective } : {}),
+      ...(lastFailureReason ? { lastFailureReason } : {}),
     };
   }
 
@@ -5065,12 +5084,16 @@ export class SopKernel {
         const sameResourceWait =
           selfCheckMeta?.waitForResource !== undefined &&
           prev.selfCheckMeta?.waitForResource === selfCheckMeta.waitForResource;
+        const sameRecoveryChain =
+          selfCheckMeta?.recoveryKind !== undefined &&
+          prev.selfCheckMeta?.recoveryKind !== undefined;
         const noAnchorMatch =
           selfCheckMeta?.pid === undefined &&
           selfCheckMeta?.logPath === undefined &&
           selfCheckMeta?.waitForResource === undefined &&
+          selfCheckMeta?.recoveryKind === undefined &&
           prev.title === cleanTitle;
-        if (samePid || sameLog || sameResourceWait || noAnchorMatch) {
+        if (samePid || sameLog || sameResourceWait || sameRecoveryChain || noAnchorMatch) {
           this.storage.deleteScheduledTask(prev.id);
         }
       }

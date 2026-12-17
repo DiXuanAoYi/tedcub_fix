@@ -25,6 +25,7 @@ import {
   type InteractivePromptPayload,
   type Persona,
   type RolloverEvent,
+  type ScheduledTaskSelfCheckMeta,
   type SopActivationSummary,
   type SopKernel,
   type TaskPlanStep,
@@ -117,6 +118,12 @@ import {
   foldStaleToolResults,
   patchCumulativeToolCountInError,
 } from "./turn-watermark.js";
+import {
+  buildAutoRecoveryScheduledNotice,
+  buildAutoRecoveryTaskPayload,
+  buildFinalRecoveryExhaustedWrapUp,
+  classifyAutoRecoveryDecision,
+} from "./turn-recovery.js";
 import { grantHolderRoomId, grantRoomRead, tierOfRoom } from "./room-access.js";
 import { createNativeSopTools, resolveToolProfile } from "./tools.js";
 import { ensureNineRouterRunning, stopNineRouterService } from "./ninerouter.js";
@@ -3370,6 +3377,10 @@ export class ChatSopEngine {
       preserveRestoreOnAbort?: boolean;
       /** Set ONLY by the human chat routes. Gates `@`-mention read authorisation (never schedule / dispatch / pipeline turns). */
       origin?: "user";
+      /** True when invoked by SchedulerRunner for a scheduled task or self-check wakeup. */
+      isScheduledTurn?: boolean;
+      /** Structured metadata carried across bounded auto-recovery timer hops. */
+      recoveryMeta?: ScheduledTaskSelfCheckMeta;
       /** Extra meta persisted on the user message (e.g. dispatch badge: source/fromRoomId/fromPersonaName/reason). */
       userMessageMeta?: Record<string, unknown>;
     },
@@ -3380,6 +3391,20 @@ export class ChatSopEngine {
     const traceId = `tr_${crypto.randomBytes(4).toString("hex")}`;
     // Clear any stale abort option before binding the new turn controller
     this.abortOptionsByRoom.delete(roomId);
+    // If a human (or non-scheduled caller) takes over this room while an auto-recovery timer
+    // is pending, cancel that stale auto-recovery timer so it never fires late on top of new work.
+    if (!options?.isScheduledTurn && !options?.recoveryMeta) {
+      try {
+        const pendingRecovery = this.kernel
+          .listScheduledTasks({ roomId, status: "active" })
+          .filter((t) => t.purpose === "self_check" && Boolean(t.selfCheckMeta?.recoveryKind));
+        for (const stale of pendingRecovery) {
+          this.kernel.deleteScheduledTask(stale.id);
+        }
+      } catch {
+        // non-fatal
+      }
+    }
     const { controller: turnController, release: releaseTurn } = this.createLinkedTurnController(
       roomId,
       options?.signal,
@@ -3821,6 +3846,9 @@ export class ChatSopEngine {
     let turnTimedOut = false;
     let turnTimeoutReason: "idle" | "tool_idle" | "max_wall_clock" | "loop_detected" | "context_rollover" | undefined;
     let turnPermissionDenied = false;
+    let turnResourceDeferred = false;
+    let turnResourceDeferredKind: "heavy" | "scan" | undefined;
+    let turnAbortedMidTask = false;
     let assistantText = "";
     let streamedRawText = "";
     let wasAborted = false;
@@ -3962,6 +3990,9 @@ export class ChatSopEngine {
         turnTimedOut = false;
         turnTimeoutReason = undefined;
         turnPermissionDenied = false;
+        turnResourceDeferred = false;
+        turnResourceDeferredKind = undefined;
+        turnAbortedMidTask = false;
         assistantText = "";
         streamedRawText = "";
         inputTokens = 0;
@@ -4339,7 +4370,8 @@ export class ChatSopEngine {
                   decision: "deny_policy" as const,
                   reason: acq.reason || "宿主机算力繁忙，已延后重任务",
                   capability: authResult.capability,
-                  sopGuardBlocked: true,
+                  resourceDeferred: true,
+                  resourceKind: intent.kind,
                 };
               }
               const leaseKey = req.callId || `unkeyed_${Date.now()}_${Math.random()}`;
@@ -4431,15 +4463,19 @@ export class ChatSopEngine {
       // 3) Upstream `idle` timeout recovery when substantial tool progress was already completed (max 1)
       // 4) In-turn watermark rollover: fresh session + structured baton (max 2, any external agent)
       let sopGuardContinueCount = 0;
+      let resourceDeferContinueCount = 0;
       let policyGuardContinueCount = 0;
       let idleTimeoutRecoverCount = 0;
+      let midTaskDropRecoverCount = 0;
       let midTurnRolloverCount = 0;
       let totalContinuations = 0;
       const MAX_SOP_GUARD_CONTINUATIONS = 2;
+      const MAX_RESOURCE_DEFER_CONTINUATIONS = 1;
       const MAX_POLICY_GUARD_CONTINUATIONS = 1;
       const MAX_IDLE_TIMEOUT_RECOVERIES = 1;
+      const MAX_MID_TASK_DROP_RECOVERIES = 1;
       const MAX_MID_TURN_ROLLOVERS = 2;
-      const MAX_TOTAL_ACP_CONTINUATIONS = 5;
+      const MAX_TOTAL_ACP_CONTINUATIONS = 6;
 
       while (
         !cliRes.ok &&
@@ -4450,20 +4486,38 @@ export class ChatSopEngine {
         const completedDoneTools = cliRes.steps.filter(
           (s) => s.kind === "tool" && s.state === "done",
         );
+        const canContinueResourceDefer =
+          Boolean(cliRes.resourceDeferred) &&
+          Boolean(cliRes.sessionId) &&
+          !cliRes.timedOut &&
+          resourceDeferContinueCount < MAX_RESOURCE_DEFER_CONTINUATIONS;
         const canContinueSop =
+          !canContinueResourceDefer &&
           Boolean(cliRes.sopGuardBlocked) &&
           Boolean(cliRes.sessionId) &&
           !cliRes.timedOut &&
           sopGuardContinueCount < MAX_SOP_GUARD_CONTINUATIONS;
         const canContinuePolicy =
+          !canContinueResourceDefer &&
           !canContinueSop &&
           Boolean(cliRes.policyGuardBlocked) &&
           Boolean(cliRes.sessionId) &&
           !cliRes.timedOut &&
           policyGuardContinueCount < MAX_POLICY_GUARD_CONTINUATIONS;
-        const canRecoverIdleTimeout =
+        const canRecoverMidTaskDrop =
+          !canContinueResourceDefer &&
           !canContinueSop &&
           !canContinuePolicy &&
+          Boolean(cliRes.abortedMidTask) &&
+          Boolean(cliRes.sessionId) &&
+          !cliRes.timedOut &&
+          !cliRes.permissionDenied &&
+          midTaskDropRecoverCount < MAX_MID_TASK_DROP_RECOVERIES;
+        const canRecoverIdleTimeout =
+          !canContinueResourceDefer &&
+          !canContinueSop &&
+          !canContinuePolicy &&
+          !canRecoverMidTaskDrop &&
           Boolean(cliRes.timedOut) &&
           cliRes.timeoutReason === "idle" &&
           completedDoneTools.length > 0 &&
@@ -4515,7 +4569,13 @@ export class ChatSopEngine {
           };
           continue;
         }
-        if (!canContinueSop && !canContinuePolicy && !canRecoverIdleTimeout) {
+        if (
+          !canContinueResourceDefer &&
+          !canContinueSop &&
+          !canContinuePolicy &&
+          !canRecoverMidTaskDrop &&
+          !canRecoverIdleTimeout
+        ) {
           break;
         }
 
@@ -4523,7 +4583,24 @@ export class ChatSopEngine {
         let continuePrompt = "";
         let preferSessionId = cliRes.sessionId || undefined;
 
-        if (canContinueSop) {
+        if (canContinueResourceDefer) {
+          resourceDeferContinueCount += 1;
+          const deferKind = cliRes.resourceDeferredKind || "heavy";
+          const deferReason =
+            cliRes.resourceDeferredReason || cliRes.error || "宿主机算力红绿灯暂忙，重任务已延后";
+          emitStep({
+            id: `resource_defer_continue_${resourceDeferContinueCount}`,
+            kind: "sop",
+            title: isZhUi
+              ? `算力排队让路 · 自动续接判断 (${resourceDeferContinueCount}/${MAX_RESOURCE_DEFER_CONTINUATIONS})`
+              : `Host compute deferred · auto-continuing (${resourceDeferContinueCount}/${MAX_RESOURCE_DEFER_CONTINUATIONS})`,
+            detail: deferReason.slice(0, 140),
+            state: "done",
+          });
+          continuePrompt = isZhUi
+            ? `[系统算力红绿灯自动续接] 上一步重任务因宿主机算力槽位暂满被暂时延后（未执行），并非永久禁止。\n当前状况：${deferReason}\n请立即自主判断并收口：\n1. 先检查同一轮内已经跑完的并行命令/磁盘产物，能直接用轻量操作收尾的优先直接完成并向用户汇报；\n2. 若确实仍需执行该重任务，请先确认槽位是否已释放；若仍繁忙，切勿硬闯并发，直接调用 \`tedcub_schedule(purpose="self_check", mode="execute", kind="once", waitForResource="${deferKind}", delaySeconds=60, title="...", prompt="...")\` 登记算力排队（槽位一空闲即自动秒级唤醒），简短告知用户当前进度后正常结束本轮。`
+            : `[System Compute Gate Auto-Continue] The previous heavy/scan command was temporarily deferred because host compute slots were full (not permanently forbidden).\nStatus: ${deferReason}\nDecide immediately:\n1. First inspect any parallel command or disk artifact that already finished; finish with lightweight steps and report if possible.\n2. If you still need the ${deferKind} slot and it is still busy, do NOT force concurrent execution — call \`tedcub_schedule(purpose="self_check", mode="execute", kind="once", waitForResource="${deferKind}", delaySeconds=60, title="...", prompt="...")\` to queue cleanly (wakes immediately once free), report concise progress, and end the turn cleanly.`;
+        } else if (canContinueSop) {
           sopGuardContinueCount += 1;
           const blockedReason = cliRes.sopGuardReason || cliRes.error || "命中 SOP [x] 硬抑制红线";
           emitStep({
@@ -4554,6 +4631,21 @@ export class ChatSopEngine {
           continuePrompt = isZhUi
             ? `[系统安全策略跳过续跑] 上一步单个操作因命中本地安全策略保护红线已被拦截（未执行）。\n拦截原因：${blockedReason}\n请严禁再次访问该敏感路径（如 **/.env）或执行被禁命令；直接跳过此步或改用安全只读接口（如 HTTP /api/health、/api/context-config、diagnostics）继续完成用户本轮其余任务并正常汇报。若核心任务确实依赖该被禁操作且无法绕过，请直接向用户说明原因与处理方式。`
             : `[System Policy Auto-Continue] The previous single operation was blocked by the local security policy firewall (not executed).\nReason: ${blockedReason}\nDo NOT retry accessing that sensitive path (such as **/.env) or forbidden command. Skip this step or use safe alternatives to finish the remaining tasks; if the core task cannot bypass it, explain clearly to the user.`;
+        } else if (canRecoverMidTaskDrop) {
+          midTaskDropRecoverCount += 1;
+          const dropReason = cliRes.error || "工具报错后回合意外中断";
+          emitStep({
+            id: `mid_task_drop_recover_${midTaskDropRecoverCount}`,
+            kind: "sop",
+            title: isZhUi
+              ? `检测到中途意外中断 · 自动续接自愈 (${midTaskDropRecoverCount}/${MAX_MID_TASK_DROP_RECOVERIES})`
+              : `Mid-task drop detected · auto-recovering (${midTaskDropRecoverCount}/${MAX_MID_TASK_DROP_RECOVERIES})`,
+            detail: dropReason.slice(0, 140),
+            state: "done",
+          });
+          continuePrompt = isZhUi
+            ? `[系统中途断尾自动续接] 上一步在执行工具后意外中断，尚未完成最终收尾。\n中断信息：${dropReason}\n请立即核查当前真实进度（不要重复已成功的步骤）：若可修复或绕过请直接完成并收尾；若需等待后台/外部条件请调用 \`tedcub_schedule(purpose="self_check")\` 定时复查；若确认无法解决请向用户清晰汇报已完成部分与具体卡点。`
+            : `[System Mid-Task Drop Auto-Resume] The previous sub-turn terminated unexpectedly after a tool error without a closing response.\nDetails: ${dropReason}\nInspect current state immediately (do not repeat completed work): fix or work around it to finish, schedule \`tedcub_schedule(purpose="self_check")\` if waiting is required, or clearly report completed work and the exact blocker.`;
         } else {
           idleTimeoutRecoverCount += 1;
           const recentSummary = completedDoneTools
@@ -4835,6 +4927,9 @@ export class ChatSopEngine {
       } else {
         runError = cliRes.error || `${cliProviderMode} 执行失败`;
         turnPermissionDenied = Boolean(cliRes.permissionDenied);
+        turnResourceDeferred = Boolean(cliRes.resourceDeferred);
+        turnResourceDeferredKind = cliRes.resourceDeferredKind;
+        turnAbortedMidTask = Boolean(cliRes.abortedMidTask);
         if (cliRes.timedOut) {
           turnTimedOut = true;
           turnTimeoutReason = cliRes.timeoutReason || "idle";
@@ -4928,6 +5023,8 @@ export class ChatSopEngine {
         hasAttachments: Boolean(options?.attachments && options.attachments.length > 0),
       });
       const activePiLeases = new Map<string, () => void>();
+      let piResourceDeferred = false;
+      let piResourceDeferredKind: "heavy" | "scan" | undefined;
 
       const agent = new Agent({
         sessionId: `${roomId}:${context.segmentId}`,
@@ -5110,6 +5207,8 @@ export class ChatSopEngine {
             });
             if (!acq.granted) {
               const denyReason = acq.reason || "宿主机算力繁忙，已延后重任务";
+              piResourceDeferred = true;
+              piResourceDeferredKind = resourceIntent.kind;
               blockedToolCallIds.add(toolCall.id);
               toolAudit.push({ name: toolCall.name, status: "blocked", summary: denyReason });
               toolTraces.push({ name: toolCall.name, status: "blocked", durationMs: 0, summary: denyReason });
@@ -5544,8 +5643,14 @@ export class ChatSopEngine {
         !latestInteractivePrompt
       ) {
         if (blockedToolCallIds.size > 0) {
-          turnPermissionDenied = true;
-          runError = "操作被 SOP 红线或安全授权策略拦截，未生成文本回复";
+          if (piResourceDeferred) {
+            turnResourceDeferred = true;
+            turnResourceDeferredKind = piResourceDeferredKind;
+            runError = "宿主机算力红绿灯暂忙，重任务已自动延后";
+          } else {
+            turnPermissionDenied = true;
+            runError = "操作被 SOP 红线或安全授权策略拦截，未生成文本回复";
+          }
           assistantText = `⚠️ ${runError}`;
         } else {
           runError = "模型返回了空正文（仅输出推理或工具调用）";
@@ -6223,6 +6328,115 @@ export class ChatSopEngine {
       }
     }
 
+    // Structural Turn Resilience Fallback (Tier 2 & Tier 3):
+    // When an abnormal interruption still leaves `runError` unresolved after in-turn self-healing
+    // and failover probes, automatically schedule a bounded `self_check` wakeup (up to 3 attempts)
+    // or emit a clean deterministic final wrap-up once the recovery budget is exhausted.
+    let autoRecoveryScheduled = false;
+    if (runError && !wasAborted && !turnSignal.aborted) {
+      const newlyScheduledSelfCheck = (() => {
+        try {
+          return this.kernel
+            .listScheduledTasks({ roomId, status: "active" })
+            .some(
+              (t) =>
+                t.purpose === "self_check" &&
+                Date.parse(t.createdAt) >= t0 - 1000,
+            );
+        } catch {
+          return false;
+        }
+      })();
+      const completedToolsCount = Array.from(stepsMap.values()).filter(
+        (s) => s.kind === "tool" && s.state === "done",
+      ).length;
+      const recoveryDecision = classifyAutoRecoveryDecision({
+        error: runError,
+        wasAborted,
+        signalAborted: turnSignal.aborted,
+        hasInteractivePrompt: Boolean(latestInteractivePrompt),
+        isDemoMode: turnModelInfo.provider === "demo",
+        permissionDenied: turnPermissionDenied,
+        resourceDeferred: turnResourceDeferred,
+        resourceDeferredKind: turnResourceDeferredKind,
+        timedOut: turnTimedOut,
+        timeoutReason: turnTimeoutReason,
+        abortedMidTask: turnAbortedMidTask,
+        executedToolsCount: Math.max(toolTraces.length, completedToolsCount),
+        alreadyHasActiveSelfCheck: newlyScheduledSelfCheck,
+        incomingRecoveryMeta: options?.recoveryMeta,
+      });
+
+      if (recoveryDecision.action === "schedule_retry") {
+        try {
+          const payload = buildAutoRecoveryTaskPayload({
+            decision: recoveryDecision,
+            userText,
+            failureReason: runError,
+            completedToolsCount,
+            incomingRecoveryMeta: options?.recoveryMeta,
+            locale: turnLocale,
+          });
+          this.kernel.createScheduledTask({
+            roomId,
+            personaId: effectivePersona.id,
+            personaName: effectivePersona.name,
+            personaAvatar: effectivePersona.avatar,
+            purpose: "self_check",
+            mode: "execute",
+            kind: "once",
+            delaySeconds: recoveryDecision.delaySeconds,
+            title: payload.title,
+            prompt: payload.prompt,
+            selfCheckMeta: payload.selfCheckMeta,
+            createdBy: "ai",
+          });
+          emitStep({
+            id: `auto_recovery_scheduled_${recoveryDecision.nextAttempt}`,
+            kind: "sop",
+            title: isZhUi
+              ? `异常兜底 · 已挂起第 ${recoveryDecision.nextAttempt}/${recoveryDecision.maxAttempts} 次自动复查`
+              : `Auto-recovery scheduled (${recoveryDecision.nextAttempt}/${recoveryDecision.maxAttempts})`,
+            detail: isZhUi
+              ? `约 ${recoveryDecision.delaySeconds}s 后自动唤醒续跑${recoveryDecision.waitForResource ? "（算力槽空闲即秒级提前唤醒）" : ""}`
+              : `Will wake in ~${recoveryDecision.delaySeconds}s${recoveryDecision.waitForResource ? " (or immediately when slot frees)" : ""}`,
+            state: "done",
+          });
+          const notice = buildAutoRecoveryScheduledNotice({
+            decision: recoveryDecision,
+            locale: turnLocale,
+          });
+          autoRecoveryScheduled = true;
+          assistantText = assistantText
+            ? `${assistantText}\n\n${notice}`
+            : `⚠️ ${runError}\n\n${notice}`;
+        } catch (schedErr) {
+          console.warn("[Engine] auto-recovery schedule failed:", (schedErr as Error).message);
+        }
+      } else if (recoveryDecision.action === "final_wrapup") {
+        emitStep({
+          id: "auto_recovery_final_wrapup",
+          kind: "sop",
+          title: isZhUi
+            ? `异常自动复查已达上限 (${recoveryDecision.attempt}/${recoveryDecision.maxAttempts}) · 正式收尾`
+            : `Auto-recovery cap reached (${recoveryDecision.attempt}/${recoveryDecision.maxAttempts}) · final wrap-up`,
+          detail: runError.slice(0, 140),
+          state: "done",
+        });
+        const finalWrapUp = buildFinalRecoveryExhaustedWrapUp({
+          decision: recoveryDecision,
+          userText,
+          failureReason: runError,
+          steps: Array.from(stepsMap.values()),
+          incomingRecoveryMeta: options?.recoveryMeta,
+          locale: turnLocale,
+        });
+        assistantText = assistantText
+          ? `${assistantText}\n\n---\n${finalWrapUp}`
+          : finalWrapUp;
+      }
+    }
+
     if (!assistantText) {
       if (latestInteractivePrompt && !runError) {
         assistantText = formatInteractivePromptFallbackText(latestInteractivePrompt, turnLocale);
@@ -6302,7 +6516,7 @@ export class ChatSopEngine {
       durationMs: Date.now() - t0,
       ...(turnTimedOut ? { timedOut: true } : {}),
       ...(runError ? { error: runError } : {}),
-      ...(runError && !streamedRawText.trim() ? { skipAutoRollover: true } : {}),
+      ...(runError && (!streamedRawText.trim() || autoRecoveryScheduled) ? { skipAutoRollover: true } : {}),
       model: turnModelInfo.model,
       provider: turnModelInfo.provider,
       inputTokens: watermarkInputTokens || inputTokens,
