@@ -188,12 +188,17 @@ function parseGeminiModelList(json: unknown): {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
     const entry = raw as Record<string, unknown>;
     const methods = entry.supportedGenerationMethods;
-    if (Array.isArray(methods) && !methods.map(String).includes("generateContent")) continue;
+    // Include only when the field is ABSENT, or when it is an array containing generateContent.
+    // A present non-array value (string/object/null) is never treated as chat-capable.
+    if (methods !== undefined) {
+      if (!Array.isArray(methods) || !methods.map(String).includes("generateContent")) continue;
+    }
     const rawName = pickString(entry.name) ?? pickString(entry.id) ?? pickString(entry.model);
     if (!rawName) continue;
     const id = rawName.replace(/^models\//, "").trim();
     if (!id) continue;
-    const name = pickString(entry.displayName) ?? pickString(entry.display_name) ?? pickString(entry.name);
+    // Fallback display name must also strip the `models/` resource prefix.
+    const name = pickString(entry.displayName) ?? pickString(entry.display_name) ?? id;
     const model: DiscoveredModel = { id, ...extractOptionalCapabilities(entry) };
     const contextWindow = pickPositiveInt(entry.inputTokenLimit) ?? pickPositiveInt(entry.contextWindow);
     const maxTokens = pickPositiveInt(entry.outputTokenLimit) ?? pickPositiveInt(entry.maxTokens);

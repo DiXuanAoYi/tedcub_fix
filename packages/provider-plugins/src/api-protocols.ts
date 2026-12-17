@@ -101,3 +101,10 @@ export const REASONING_LEVELS: readonly ReasoningLevel[] = ["off", "low", "mediu
 export function isReasoningLevel(value: unknown): value is ReasoningLevel {
   return typeof value === "string" && (REASONING_LEVELS as readonly string[]).includes(value);
 }
+
+/** API version tokens (e.g. Anthropic `2023-06-01`, Gemini `v1beta`) are bounded and path-safe. */
+export const API_VERSION_TOKEN_RE = /^[A-Za-z0-9._-]{1,32}$/;
+
+export function isValidApiVersion(value: unknown): value is string {
+  return typeof value === "string" && API_VERSION_TOKEN_RE.test(value);
+}

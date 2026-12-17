@@ -51,6 +51,7 @@ import {
   isClientCompatibilityProfile,
   isExternalCliMode,
   isReasoningLevel,
+  isValidApiVersion,
   type ApiProtocol,
   type ClientCompatibilityProfile,
   type ModelMetadataEntry,
@@ -269,6 +270,14 @@ function parseModelConnectionFields(
   }
   if (body.apiVersion !== undefined) {
     if (typeof body.apiVersion !== "string") return { fields, error: "apiVersion 必须是字符串" };
+    const candidateVersion = body.apiVersion.trim();
+    if (candidateVersion && !isValidApiVersion(candidateVersion)) {
+      // Do not echo the rejected value; it may be arbitrarily long.
+      return {
+        fields,
+        error: "apiVersion 格式不合法（仅允许 1-32 位字母、数字、点、下划线、连字符）",
+      };
+    }
     fields.apiVersion = body.apiVersion;
   }
   if (body.clientCompatibility !== undefined) {
@@ -350,7 +359,7 @@ engine.setOnActiveLlmChanged(() => {
   savePersistedLlmConfig({
     mode: cfg.mode,
     apiProtocol: cfg.apiProtocol,
-    ...(cfg.apiVersion ? { apiVersion: cfg.apiVersion } : {}),
+    apiVersion: cfg.apiVersion || undefined,
     ...(cfg.baseUrl ? { baseUrl: cfg.baseUrl } : {}),
     model: cfg.model,
     // Keep the top-level key in lockstep with the active Model API slot so a cleared or
@@ -382,7 +391,7 @@ engine
       savePersistedLlmConfig({
         mode: cfg.mode,
         apiProtocol: cfg.apiProtocol,
-        ...(cfg.apiVersion ? { apiVersion: cfg.apiVersion } : {}),
+        apiVersion: cfg.apiVersion || undefined,
         baseUrl: cfg.baseUrl || persistedLlm?.baseUrl,
         model: cfg.model,
         apiKey: cfg.mode === "openai-compatible" ? (snapshot["openai-compatible"]?.apiKey ?? "") : "",
@@ -3906,7 +3915,7 @@ app.patch("/api/config/llm/modules/:id", async (c) => {
   savePersistedLlmConfig({
     mode: effective.mode,
     apiProtocol: effective.apiProtocol,
-    ...(effective.apiVersion ? { apiVersion: effective.apiVersion } : {}),
+    apiVersion: effective.apiVersion || undefined,
     baseUrl: effective.baseUrl || undefined,
     model: effective.model,
     apiKey:
@@ -4251,12 +4260,14 @@ app.post("/api/config/llm", async (c) => {
   });
   const effective = engine.getLlmPublicConfig();
   let updatedRoom = null;
-  if (result.applied) {
+  // An explicit clearApiKey is a successful command even when the requested mode switch itself
+  // was rejected (e.g. CLI not installed): persist the cleared slot/key so it cannot resurrect.
+  if (result.applied || clearApiKey) {
     const snapshot = engine.getPersistedModulesSnapshot();
     savePersistedLlmConfig({
       mode: effective.mode,
       apiProtocol: effective.apiProtocol,
-      ...(effective.apiVersion ? { apiVersion: effective.apiVersion } : {}),
+      apiVersion: effective.apiVersion || undefined,
       baseUrl: effective.baseUrl || baseUrl,
       // Derive the top-level key from the active slot (and clear it when not on the Model API)
       // so cleared/rotated keys never linger in tedcub-llm-config.json.

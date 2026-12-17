@@ -21,6 +21,8 @@ export interface AutoRecoveryDecisionInput {
   executedToolsCount: number;
   alreadyHasActiveSelfCheck: boolean;
   incomingRecoveryMeta?: ScheduledTaskSelfCheckMeta;
+  /** True when the model stopped with stopReason=length (max_tokens output limit). */
+  outputTruncated?: boolean;
 }
 
 export type AutoRecoveryDecision =
@@ -50,6 +52,18 @@ const PERMANENT_NON_RECOVERABLE_RE =
 
 const TRANSIENT_NETWORK_RE =
   /\b(?:408|429|500|502|503|504|52\d)\b|upstream|connect error|disconnect|reset before headers|econnreset|etimedout|enotfound|econnrefused|socket hang up|fetch failed|network|tls|ssl|rate.?limit|overloaded|temporarily unavailable|too many requests|服务繁忙|网络波动|探活未通/i;
+
+/**
+ * Max-token truncation is a terminal output limit, not a transient outage. Retrying the same
+ * prompt would only burn more tokens and append extra notices, so auto-recovery must skip it.
+ */
+const TRUNCATION_TERMINAL_RE =
+  /stopReason\s*=\s*length|达到\s*max_tokens\s*(?:输出)?上限|max_tokens[^\n]*(?:截断|too\s+long|limit|exceeded)|(?:output|response)[^\n]*truncat/i;
+
+export function isOutputTruncationError(error?: string): boolean {
+  if (!error) return false;
+  return TRUNCATION_TERMINAL_RE.test(error);
+}
 
 export function isPermanentNonRecoverableError(error?: string): boolean {
   if (!error) return false;
@@ -93,6 +107,11 @@ export function classifyAutoRecoveryDecision(
   }
   if (input.wasAborted || input.signalAborted) {
     return { action: "skip", reason: "user_aborted" };
+  }
+  // Terminal: max_tokens truncation already produced the partial answer + one visible warning.
+  // Never schedule auto-recovery retries or wrap-up notices for it.
+  if (input.outputTruncated || isOutputTruncationError(input.error)) {
+    return { action: "skip", reason: "output_truncated_terminal" };
   }
   if (input.hasInteractivePrompt) {
     return { action: "skip", reason: "awaiting_user_choice" };

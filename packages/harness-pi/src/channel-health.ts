@@ -1,6 +1,15 @@
-import type { ProviderPluginId } from "@chat-sop/provider-plugins";
-import { isExternalCliMode } from "@chat-sop/provider-plugins";
+import type {
+  ApiProtocol,
+  ClientCompatibilityProfile,
+  ProviderPluginId,
+} from "@chat-sop/provider-plugins";
+import {
+  getApiProtocolDescriptor,
+  isApiProtocol,
+  isExternalCliMode,
+} from "@chat-sop/provider-plugins";
 import { probeExternalCliHealth } from "./external-cli.js";
+import { normalizeBaseUrlForProtocol, resolveClientHeaders } from "./model-gateway.js";
 
 export type ChannelCircuitState = "healthy" | "flaky" | "cooling" | "unavailable";
 
@@ -71,6 +80,12 @@ export interface ChannelProbeTarget {
   available: boolean;
   baseUrl?: string;
   apiKey?: string;
+  /** Wire protocol of the standalone Model API slot (openai-compatible mode probes protocol-aware). */
+  apiProtocol?: ApiProtocol;
+  apiVersion?: string;
+  clientCompatibility?: ClientCompatibilityProfile;
+  /** Allowed custom request headers (names/values already sanitized when persisted). */
+  headers?: Record<string, string>;
   timeoutMs?: number;
   signal?: AbortSignal;
   /** True when an on-demand local service (e.g. Ollama) is intentionally asleep with models ready. */
@@ -771,16 +786,72 @@ export class ChannelHealthMonitor {
       });
     }
 
-    const probeUrl =
-      target.mode === "ollama"
-        ? baseUrl.replace(/\/v1$/i, "") + "/api/tags"
-        : `${baseUrl}/models`;
+    let probeUrl: string;
     const headers: Record<string, string> = {};
-    if (target.apiKey && target.apiKey !== "local-no-key") {
-      if (target.mode === "zengate") {
-        headers["x-api-key"] = target.apiKey;
-      } else {
-        headers["authorization"] = `Bearer ${target.apiKey}`;
+    if (target.mode === "openai-compatible") {
+      // Standalone Model API: probe the protocol-correct list endpoint so auth checks are real.
+      // Only openai-compatible is protocol-aware here; built-in gateways/Ollama keep their
+      // existing probe endpoints and auth headers.
+      const protocol: ApiProtocol = isApiProtocol(target.apiProtocol)
+        ? target.apiProtocol
+        : "openai-completions";
+      const descriptor = getApiProtocolDescriptor(protocol);
+      let normalizedBase: string;
+      try {
+        normalizedBase = normalizeBaseUrlForProtocol(baseUrl, protocol, target.apiVersion);
+      } catch (err) {
+        return finish({
+          ok: false,
+          reachable: false,
+          retryable: false,
+          stage: "protocol",
+          latencyMs: Math.max(1, this.now() - start),
+          error: err instanceof Error ? err.message : "接口地址无效",
+          probedAt,
+        });
+      }
+      if (!normalizedBase) {
+        return finish({
+          ok: false,
+          reachable: false,
+          retryable: false,
+          stage: "protocol",
+          latencyMs: Math.max(1, this.now() - start),
+          error: "未配置接口地址",
+          probedAt,
+        });
+      }
+      probeUrl =
+        descriptor.modelListMode === "openai"
+          ? `${normalizedBase}/models`
+          : descriptor.modelListMode === "anthropic"
+            ? `${normalizedBase}/v1/models`
+            : `${normalizedBase}/models`;
+      Object.assign(
+        headers,
+        resolveClientHeaders(target.clientCompatibility ?? "default", target.headers ?? {}),
+      );
+      const key = target.apiKey && target.apiKey !== "local-no-key" ? target.apiKey : "";
+      if (protocol === "anthropic-messages") {
+        headers["anthropic-version"] =
+          target.apiVersion?.trim() || descriptor.defaultApiVersion || "2023-06-01";
+        if (key) headers["x-api-key"] = key;
+      } else if (protocol === "google-generative-ai") {
+        if (key) headers["x-goog-api-key"] = key;
+      } else if (key) {
+        headers["Authorization"] = `Bearer ${key}`;
+      }
+    } else {
+      probeUrl =
+        target.mode === "ollama"
+          ? baseUrl.replace(/\/v1$/i, "") + "/api/tags"
+          : `${baseUrl}/models`;
+      if (target.apiKey && target.apiKey !== "local-no-key") {
+        if (target.mode === "zengate") {
+          headers["x-api-key"] = target.apiKey;
+        } else {
+          headers["authorization"] = `Bearer ${target.apiKey}`;
+        }
       }
     }
 

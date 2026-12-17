@@ -24,6 +24,7 @@ import {
   type DiscoverModelsInput,
 } from "./model-discovery.js";
 import { ChannelHealthMonitor } from "./channel-health.js";
+import { classifyAutoRecoveryDecision } from "./turn-recovery.js";
 import {
   ChatSopEngine,
   type EngineMode,
@@ -513,8 +514,12 @@ test("discovery: Gemini strips models/ prefix, filters supportedGenerationMethod
             name: "models/embed-only",
             supportedGenerationMethods: ["embedContent", "batchEmbedContents"],
           },
-          // No supportedGenerationMethods → kept (we only filter arrays that exist).
+          // No supportedGenerationMethods → kept; display name falls back to the stripped id.
           { name: "models/gemini-b" },
+          // Present NON-array supportedGenerationMethods values are not chat-capable.
+          { name: "models/gemini-object-methods", supportedGenerationMethods: { generateContent: true } },
+          { name: "models/gemini-string-methods", supportedGenerationMethods: "generateContent" },
+          { name: "models/gemini-null-methods", supportedGenerationMethods: null },
         ],
         nextPageToken: "page-2-token",
       });
@@ -539,6 +544,7 @@ test("discovery: Gemini strips models/ prefix, filters supportedGenerationMethod
       ["gemini-a", "gemini-b", "gemini-c"],
     );
     assert.equal(result.models[0].name, "Gemini A");
+    assert.equal(result.models[1].name, "gemini-b", "fallback name must strip the models/ prefix");
     assert.equal(result.models[0].contextWindow, 1000000);
     assert.equal(result.models[0].maxTokens, 65536);
     assert.equal(server.requests.length, 2);
@@ -1324,6 +1330,24 @@ test("engine: stopReason=length keeps partial text, appends a visible warning, s
     assert.equal(engine.channelHealth.getStatus("openai-compatible", true).failureCount, 0);
     assert.equal(engine.channelHealth.getStatus("openai-compatible", true).consecutiveFailures, 0);
     assert.equal(observed.thinkingLevel, "low", "reasoningLevel drives Agent thinkingLevel");
+    // Terminal truncation: exactly one visible warning, no auto-recovery retry/notice/task.
+    const content = result.assistantMessage.content;
+    assert.equal(
+      (content.match(/max_tokens/g) || []).length,
+      1,
+      "the truncation warning must appear exactly once (no auto-recovery notice appended)",
+    );
+    assert.equal(/自动复查|自动挂起|Auto-recovery|recovery scheduled/i.test(content), false);
+    assert.equal(
+      kernel.listScheduledTasks({ roomId: room.id }).length,
+      0,
+      "no auto-recovery self_check task may be scheduled for output truncation",
+    );
+    assert.equal(
+      result.steps.some((s) => String(s.id).startsWith("auto_recovery")),
+      false,
+      "no auto-recovery step for terminal truncation",
+    );
   } finally {
     Agent.prototype.prompt = originalPrompt;
     cleanupDir(tmp);
@@ -1404,6 +1428,638 @@ test("provider registry: openai-compatible exposes the standalone four-protocol 
       "demo",
     ],
   );
+});
+
+// ---------------------------------------------------------------------------
+// Task 4 review fixes
+// ---------------------------------------------------------------------------
+
+test("turn-recovery: max_tokens truncation is terminal (explicit skip, no retry scheduled)", () => {
+  const base = {
+    wasAborted: false,
+    signalAborted: false,
+    hasInteractivePrompt: false,
+    isDemoMode: false,
+    permissionDenied: false,
+    resourceDeferred: false,
+    timedOut: false,
+    abortedMidTask: false,
+    executedToolsCount: 0,
+    alreadyHasActiveSelfCheck: false,
+  };
+  const truncationErrors = [
+    "模型回复达到 max_tokens 输出上限被截断（stopReason=length），内容不完整",
+    "response truncated because it reached the max output limit",
+  ];
+  for (const error of truncationErrors) {
+    const withFlag = classifyAutoRecoveryDecision({ ...base, error, outputTruncated: true });
+    assert.deepEqual(withFlag, { action: "skip", reason: "output_truncated_terminal" });
+    const byText = classifyAutoRecoveryDecision({ ...base, error });
+    assert.deepEqual(byText, { action: "skip", reason: "output_truncated_terminal" });
+  }
+  // Sanity: an ordinary unexpected error is still recoverable (not over-broad).
+  const normal = classifyAutoRecoveryDecision({ ...base, error: "some unexpected failure" });
+  assert.equal(normal.action, "schedule_retry");
+});
+
+test("buildPiModel: non-empty invalid Base URL / apiVersion fail closed; only absent baseUrl uses vendor default", () => {
+  for (const protocol of [
+    "openai-completions",
+    "openai-responses",
+    "anthropic-messages",
+    "google-generative-ai",
+  ] as const) {
+    assert.throws(
+      () => buildPiModel({ apiProtocol: protocol, baseUrl: "ftp://evil.example/v1", model: "m" }),
+      /Base URL/,
+      `${protocol} must reject ftp:// instead of falling back to a vendor default`,
+    );
+    assert.throws(
+      () => buildPiModel({ apiProtocol: protocol, baseUrl: "not a url", model: "m" }),
+      /Base URL/,
+    );
+  }
+  assert.throws(
+    () =>
+      buildPiModel({
+        apiProtocol: "openai-completions",
+        baseUrl: "https://api.example.com/v1",
+        model: "m",
+        apiVersion: "bad/version",
+      }),
+    /API Version/,
+  );
+  assert.throws(
+    () =>
+      buildPiModel({
+        apiProtocol: "anthropic-messages",
+        baseUrl: "https://api.anthropic.com",
+        model: "m",
+        apiVersion: "x".repeat(33),
+      }),
+    /API Version/,
+  );
+  // Absent/blank baseUrl may still use the descriptor default.
+  const openaiDefault = buildPiModel({
+    apiProtocol: "openai-completions",
+    baseUrl: "   ",
+    model: "m",
+  }) as any;
+  assert.equal(openaiDefault.baseUrl, "https://api.openai.com/v1");
+});
+
+test("engine: hand-edited invalid ftp Base URL is rejected/demoted on bootstrap with zero network calls", async () => {
+  const tmp = makeTempDataDir("tedcub-gw-invalid-url-");
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = (async () => {
+    fetchCalls += 1;
+    throw new Error("unexpected network fetch from invalid URL test");
+  }) as unknown as typeof fetch;
+  try {
+    const kernel = makeKernel(tmp);
+    const persisted = {
+      enabled: true,
+      defaultModel: "m",
+      baseUrl: "ftp://evil.example/v1",
+      apiKey: "sk-ftp-secret",
+      apiProtocol: "openai-completions" as const,
+    };
+    const engine = makeEngine(kernel, {
+      mode: "openai-compatible",
+      apiProtocol: "openai-completions",
+      baseUrl: "ftp://evil.example/v1",
+      apiKey: "sk-ftp-secret",
+      model: "m",
+    });
+    await engine.bootstrapEnabledModules({ "openai-compatible": persisted }, null);
+    assert.equal(fetchCalls, 0, "no request may be made to a vendor default or the invalid URL");
+    const pub = engine.getModulesPublicState().find((m) => m.id === "openai-compatible");
+    assert.ok(pub);
+    assert.equal(pub.enabled, false, "invalid enabled slot must be demoted to disabled");
+    assert.equal(pub.available, false);
+    assert.equal(engine.getLlmPublicConfig().mode, "demo");
+    assert.equal((await engine.resolveTurnLlmConfig()).mode, "demo");
+    assert.equal(engine.getPersistedModulesSnapshot()["openai-compatible"]?.enabled, false);
+    assert.equal(fetchCalls, 0);
+
+    // Direct update APIs reject invalid non-http(s) URLs too.
+    const fresh = makeEngine(kernel);
+    let res = await fresh.updateProviderModule("openai-compatible", {
+      enabled: true,
+      defaultModel: "m",
+      baseUrl: "ftp://evil.example/v1",
+      apiKey: "sk-ftp-secret",
+      apiProtocol: "openai-completions",
+    });
+    assert.equal(res.applied, false);
+    assert.match(res.warning || "", /Base URL/);
+    assert.equal(fresh.getLlmPublicConfig().mode, "demo");
+    assert.equal(fresh.getPersistedModulesSnapshot()["openai-compatible"]?.apiKey, undefined);
+    assert.equal(fetchCalls, 0);
+
+    res = await fresh.updateLlmConfig({
+      mode: "openai-compatible",
+      baseUrl: "ftp://evil.example/v1",
+      apiKey: "sk-ftp-secret",
+      model: "m",
+    });
+    assert.equal(res.applied, false);
+    assert.match(res.warning || "", /Base URL/);
+    assert.equal(fresh.getLlmPublicConfig().mode, "demo");
+    assert.equal(fetchCalls, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+    cleanupDir(tmp);
+  }
+});
+
+test("engine: apiVersion must be a bounded token; invalid values are rejected without leaking into state", async () => {
+  const tmp = makeTempDataDir("tedcub-gw-bad-version-");
+  try {
+    const kernel = makeKernel(tmp);
+    const engine = makeEngine(kernel);
+    const badVersions = ["bad/version", "has space", "x".repeat(33), "../../etc", "v1?x=1"];
+    for (const apiVersion of badVersions) {
+      let res = await engine.updateProviderModule("openai-compatible", {
+        enabled: true,
+        defaultModel: "m",
+        baseUrl: "https://api.version.example/v1",
+        apiKey: "sk-version-test",
+        apiVersion,
+      });
+      assert.equal(res.applied, false, `module update must reject apiVersion ${apiVersion}`);
+      assert.match(res.warning || "", /API Version/);
+      assert.equal(JSON.stringify(res).includes(apiVersion), false, "warning must not echo the invalid value");
+      assert.equal(engine.getPersistedModulesSnapshot()["openai-compatible"]?.apiVersion, undefined);
+      assert.equal(engine.getLlmPublicConfig().mode, "demo");
+
+      res = await engine.updateLlmConfig({
+        mode: "openai-compatible",
+        baseUrl: "https://api.version.example/v1",
+        apiKey: "sk-version-test",
+        model: "m",
+        apiVersion,
+      });
+      assert.equal(res.applied, false, `llm update must reject apiVersion ${apiVersion}`);
+      assert.match(res.warning || "", /API Version/);
+      assert.equal(engine.getLlmPublicConfig().mode, "demo");
+
+      const err = await expectDiscoveryError(
+        engine.discoverModels({
+          apiProtocol: "openai-completions",
+          baseUrl: "https://api.version.example/v1",
+          apiKey: "sk-version-test",
+          apiVersion,
+        }),
+        "invalid_response",
+      );
+      assert.match(err.message, /API Version/);
+      assert.equal(err.message.includes(apiVersion), false);
+    }
+    // Valid tokens still work (letters/digits/dot/underscore/hyphen, ≤32 chars).
+    const ok = await engine.updateProviderModule("openai-compatible", {
+      enabled: true,
+      defaultModel: "m",
+      baseUrl: "https://api.version.example/v1",
+      apiKey: "sk-version-test",
+      apiProtocol: "anthropic-messages",
+      apiVersion: "2024-10-22",
+    });
+    assert.equal(ok.applied, true);
+    assert.equal(engine.getPersistedModulesSnapshot()["openai-compatible"]?.apiVersion, "2024-10-22");
+  } finally {
+    cleanupDir(tmp);
+  }
+});
+
+test("engine: explicit clearApiKey works when mode is omitted, demo, or CLI (processed before early returns)", async () => {
+  const tmp = makeTempDataDir("tedcub-gw-clear-early-");
+  const savedClaudeBin = process.env.CLAUDE_CLI_BIN;
+  try {
+    const kernel = makeKernel(tmp);
+    const engine = makeEngine(kernel);
+    const slotOf = () => engine.getPersistedModulesSnapshot()["openai-compatible"];
+    const configure = async (apiKey: string, baseUrl: string) => {
+      const res = await engine.updateProviderModule("openai-compatible", {
+        enabled: true,
+        defaultModel: "m",
+        baseUrl,
+        apiKey,
+        models: ["m"],
+        apiProtocol: "anthropic-messages",
+        apiVersion: "2024-01-01",
+        clientCompatibility: "codex-cli",
+        headers: { "X-Trace": "hdr-value" },
+        reasoningLevel: "high",
+        modelMetadata: { m: { maxTokens: 2048, contextWindow: 64000, reasoning: true } },
+      });
+      assert.equal(res.applied, true);
+      assert.equal(engine.getLlmPublicConfig().mode, "openai-compatible");
+    };
+
+    // (1) mode omitted: clears the active remote slot, disables it and moves active away.
+    await configure("sk-clear-omit", "https://api.clear1.example/v1");
+    let res = await engine.updateLlmConfig({ clearApiKey: true });
+    assert.equal(res.applied, true);
+    let slot = slotOf();
+    assert.equal(slot?.apiKey, undefined);
+    assert.equal(slot?.enabled, false);
+    assert.notEqual(engine.getLlmPublicConfig().mode, "openai-compatible");
+    assert.equal(engine.getLlmPublicConfig().hasApiKey, false);
+
+    // (2) mode demo: early-return path must still have cleared the slot and reset projection.
+    await configure("sk-clear-demo", "https://api.clear2.example/v1");
+    res = await engine.updateLlmConfig({ mode: "demo", clearApiKey: true });
+    assert.equal(res.applied, true);
+    slot = slotOf();
+    assert.equal(slot?.apiKey, undefined);
+    assert.equal(slot?.enabled, false);
+    const demoPub = engine.getLlmPublicConfig();
+    assert.equal(demoPub.mode, "demo");
+    assert.equal(demoPub.hasApiKey, false);
+    assert.equal(demoPub.apiVersion, undefined);
+    assert.equal(demoPub.clientCompatibility, undefined);
+    assert.equal(demoPub.reasoningLevel, undefined);
+    assert.equal(demoPub.modelMetadata, undefined);
+    assert.deepEqual(demoPub.headerNames, []);
+
+    // (3) mode CLI: the CLI probe fails (binary missing) and returns early — the explicit clear
+    // must already have been applied to the persisted custom slot before that early return.
+    await configure("sk-clear-cli", "https://api.clear3.example/v1");
+    process.env.CLAUDE_CLI_BIN = path.join(tmp, "missing-claude-binary");
+    res = await engine.updateLlmConfig({ mode: "claude-cli", clearApiKey: true });
+    assert.equal(res.applied, false, "CLI not installed still rejects the mode switch");
+    slot = slotOf();
+    assert.equal(slot?.apiKey, undefined);
+    assert.equal(slot?.enabled, false);
+    assert.notEqual(engine.getLlmPublicConfig().mode, "openai-compatible");
+    assert.equal(engine.getLlmPublicConfig().hasApiKey, false);
+
+    // (4) Switching to a CLI must reset stale custom-only public projection fields.
+    const isWin = process.platform === "win32";
+    const fakeCli = path.join(tmp, isWin ? "fake-claude.cmd" : "fake-claude");
+    fs.writeFileSync(
+      fakeCli,
+      isWin ? "@echo off\r\necho 1.0.0\r\nexit /b 0\r\n" : "#!/bin/sh\necho 1.0.0\nexit 0\n",
+      { mode: 0o755 },
+    );
+    process.env.CLAUDE_CLI_BIN = fakeCli;
+    await configure("sk-cli-switch", "https://api.clear4.example/v1");
+    res = await engine.updateLlmConfig({ mode: "claude-cli" });
+    assert.equal(res.applied, true);
+    const cliPub = engine.getLlmPublicConfig();
+    assert.equal(cliPub.mode, "claude-cli");
+    assert.equal(cliPub.apiVersion, undefined);
+    assert.equal(cliPub.clientCompatibility, undefined);
+    assert.equal(cliPub.reasoningLevel, undefined);
+    assert.equal(cliPub.modelMetadata, undefined);
+    assert.deepEqual(cliPub.headerNames, []);
+  } finally {
+    if (savedClaudeBin === undefined) delete process.env.CLAUDE_CLI_BIN;
+    else process.env.CLAUDE_CLI_BIN = savedClaudeBin;
+    cleanupDir(tmp);
+  }
+});
+
+test("engine: custom header secrets are cleared on origin/protocol change unless re-supplied in the same patch", async () => {
+  const tmp = makeTempDataDir("tedcub-gw-header-scope-");
+  try {
+    const kernel = makeKernel(tmp);
+    const engine = makeEngine(kernel);
+    const slotOf = () => engine.getPersistedModulesSnapshot()["openai-compatible"];
+
+    let res = await engine.updateProviderModule("openai-compatible", {
+      enabled: true,
+      defaultModel: "m",
+      baseUrl: "https://origin-a.example/v1",
+      apiKey: "sk-h-1",
+      apiProtocol: "openai-completions",
+      headers: { "X-Auth-Token": "old-origin-secret", "X-Safe": "v1" },
+    });
+    assert.equal(res.applied, true);
+
+    // Same-origin path change keeps headers (scoped to the same endpoint origin/protocol).
+    res = await engine.updateProviderModule("openai-compatible", {
+      baseUrl: "https://origin-a.example/v2",
+    });
+    assert.equal(res.applied, true);
+    assert.equal(slotOf()?.headers?.["X-Auth-Token"], "old-origin-secret");
+
+    // Origin change with a new key but no headers in the patch → saved headers dropped.
+    res = await engine.updateProviderModule("openai-compatible", {
+      baseUrl: "https://origin-b.example/v1",
+      apiKey: "sk-h-2",
+    });
+    assert.equal(res.applied, true);
+    assert.equal(slotOf()?.headers, undefined);
+    let runtime = await engine.resolveTurnLlmConfig();
+    assert.equal(runtime.headers, undefined);
+    let model = buildPiModel(runtime) as any;
+    assert.equal(model.headers["X-Auth-Token"], undefined);
+    assert.equal(model.headers["X-Safe"], undefined);
+
+    // Protocol change with a new key but no headers → saved headers dropped.
+    await engine.updateProviderModule("openai-compatible", {
+      headers: { "X-Auth-Token": "proto-secret" },
+    });
+    assert.equal(slotOf()?.headers?.["X-Auth-Token"], "proto-secret");
+    res = await engine.updateProviderModule("openai-compatible", {
+      apiProtocol: "anthropic-messages",
+      apiKey: "sk-h-3",
+    });
+    assert.equal(res.applied, true);
+    assert.equal(slotOf()?.headers, undefined);
+
+    // Headers explicitly supplied in the same origin-change patch are kept.
+    res = await engine.updateProviderModule("openai-compatible", {
+      baseUrl: "https://origin-c.example/v1",
+      apiKey: "sk-h-4",
+      headers: { "X-Auth-Token": "new-origin-token" },
+    });
+    assert.equal(res.applied, true);
+    assert.equal(slotOf()?.headers?.["X-Auth-Token"], "new-origin-token");
+
+    // Same rules through updateLlmConfig.
+    res = await engine.updateLlmConfig({
+      mode: "openai-compatible",
+      baseUrl: "https://origin-d.example/v1",
+      apiKey: "sk-h-5",
+      model: "m2",
+      apiProtocol: "openai-responses",
+      headers: { "X-Auth-Token": "llm-old-secret" },
+    });
+    assert.equal(res.applied, true);
+    assert.equal(slotOf()?.headers?.["X-Auth-Token"], "llm-old-secret");
+    res = await engine.updateLlmConfig({
+      mode: "openai-compatible",
+      baseUrl: "https://origin-e.example/v1",
+      apiKey: "sk-h-6",
+    });
+    assert.equal(res.applied, true);
+    assert.equal(slotOf()?.headers, undefined);
+
+    await engine.updateLlmConfig({
+      mode: "openai-compatible",
+      headers: { "X-Auth-Token": "llm-keep-secret" },
+    });
+    res = await engine.updateLlmConfig({
+      mode: "openai-compatible",
+      baseUrl: "https://origin-e.example/v2",
+    });
+    assert.equal(res.applied, true);
+    assert.equal(slotOf()?.headers?.["X-Auth-Token"], "llm-keep-secret");
+  } finally {
+    cleanupDir(tmp);
+  }
+});
+
+test("engine: discovery reuses saved custom headers only for the unchanged connection", async () => {
+  const tmp = makeTempDataDir("tedcub-gw-disc-headers-");
+  const serverA = await startMockServer((_req, res) => {
+    sendJson(res, 200, { data: [{ id: "model-a" }] });
+  });
+  const serverB = await startMockServer((_req, res) => {
+    sendJson(res, 200, { data: [{ id: "model-b" }] });
+  });
+  try {
+    const kernel = makeKernel(tmp);
+    const engine = makeEngine(kernel);
+    const applied = await engine.updateProviderModule("openai-compatible", {
+      enabled: true,
+      defaultModel: "model-a",
+      baseUrl: `${serverA.baseUrl}/v1`,
+      apiKey: "sk-disc-1",
+      apiProtocol: "openai-completions",
+      headers: { "X-Auth-Token": "saved-header-secret" },
+    });
+    assert.equal(applied.applied, true);
+
+    // Unchanged connection: saved key + saved header are reused.
+    await engine.discoverModels({});
+    assert.equal(serverA.requests[0].headers["x-auth-token"], "saved-header-secret");
+    assert.equal(serverA.requests[0].headers.authorization, "Bearer sk-disc-1");
+
+    // Changed origin, explicit new key, but headers omitted: refuse & send nothing to new origin.
+    const beforeB = serverB.requests.length;
+    const err = await expectDiscoveryError(
+      engine.discoverModels({ baseUrl: `${serverB.baseUrl}/v1`, apiKey: "sk-disc-2" }),
+      "invalid_response",
+    );
+    assert.match(err.message, /请求头/);
+    assert.equal(err.message.includes("saved-header-secret"), false);
+    assert.equal(serverB.requests.length, beforeB, "must not reuse/send the old header secret to a new origin");
+
+    // Changed protocol on the same origin with headers omitted: refused too.
+    const errProtocol = await expectDiscoveryError(
+      engine.discoverModels({ apiProtocol: "openai-responses", apiKey: "sk-disc-3" }),
+      "invalid_response",
+    );
+    assert.match(errProtocol.message, /请求头/);
+
+    // Explicitly supplying headers (even {}) allows discovery; old header is never forwarded.
+    const result = await engine.discoverModels({
+      baseUrl: `${serverB.baseUrl}/v1`,
+      apiKey: "sk-disc-2",
+      headers: {},
+    });
+    assert.deepEqual(
+      result.models.map((m) => m.id),
+      ["model-b"],
+    );
+    const reqB = serverB.requests[serverB.requests.length - 1];
+    assert.equal(reqB.headers["x-auth-token"], undefined);
+    assert.equal(reqB.headers.authorization, "Bearer sk-disc-2");
+
+    // Explicit replacement headers supplied in the same request are sent instead.
+    await engine.discoverModels({
+      baseUrl: `${serverB.baseUrl}/v1`,
+      apiKey: "sk-disc-2",
+      headers: { "X-Auth-Token": "new-origin-header" },
+    });
+    const reqB2 = serverB.requests[serverB.requests.length - 1];
+    assert.equal(reqB2.headers["x-auth-token"], "new-origin-header");
+    assert.equal(reqB2.headers.authorization, "Bearer sk-disc-2");
+  } finally {
+    await serverA.close();
+    await serverB.close();
+    cleanupDir(tmp);
+  }
+});
+
+test("channel-health: standalone Model API probes use protocol-correct endpoints/auth/UA/custom headers", async () => {
+  const server = await startMockServer((_req, res) => {
+    sendJson(res, 200, { data: [], models: [] });
+  });
+  try {
+    const monitor = new ChannelHealthMonitor();
+    const base = { mode: "openai-compatible" as const, enabled: true, available: true };
+    const r1 = await monitor.probeChannel({
+      ...base,
+      baseUrl: server.baseUrl,
+      apiKey: "sk-probe-openai",
+      apiProtocol: "openai-completions",
+      clientCompatibility: "codex-cli",
+      headers: { "X-Probe": "probe-secret" },
+    });
+    const r2 = await monitor.probeChannel({
+      ...base,
+      baseUrl: `${server.baseUrl}/v1/`,
+      apiKey: "sk-probe-responses",
+      apiProtocol: "openai-responses",
+    });
+    const r3 = await monitor.probeChannel({
+      ...base,
+      baseUrl: `${server.baseUrl}/v1/`,
+      apiKey: "sk-probe-anthropic",
+      apiProtocol: "anthropic-messages",
+      apiVersion: "2024-10-22",
+      clientCompatibility: "claude-code",
+      headers: { "X-Probe": "probe-secret" },
+    });
+    const r4 = await monitor.probeChannel({
+      ...base,
+      baseUrl: server.baseUrl,
+      apiKey: "sk-probe-gemini",
+      apiProtocol: "google-generative-ai",
+      clientCompatibility: "gemini-cli",
+    });
+    for (const r of [r1, r2, r3, r4]) {
+      assert.equal(r.ok, true);
+      assert.equal(r.stage, "http_status");
+    }
+    const reqs = server.requests;
+    assert.equal(reqs.length, 4);
+    assert.equal(reqs[0].url, "/v1/models");
+    assert.equal(reqs[0].headers.authorization, "Bearer sk-probe-openai");
+    assert.equal(reqs[0].headers["user-agent"], "codex_cli_rs/0.98.0");
+    assert.equal(reqs[0].headers["x-probe"], "probe-secret");
+    assert.equal(reqs[0].headers["x-api-key"], undefined);
+
+    assert.equal(reqs[1].url, "/v1/models");
+    assert.equal(reqs[1].headers.authorization, "Bearer sk-probe-responses");
+    assert.match(String(reqs[1].headers["user-agent"]), /^Tedcub\//);
+
+    assert.equal(reqs[2].url, "/v1/models");
+    assert.equal(reqs[2].headers["x-api-key"], "sk-probe-anthropic");
+    assert.equal(reqs[2].headers["anthropic-version"], "2024-10-22");
+    assert.equal(reqs[2].headers.authorization, undefined);
+    assert.equal(reqs[2].headers["user-agent"], "claude-cli/2.1.0 (external, cli)");
+    assert.equal(reqs[2].headers["x-probe"], "probe-secret");
+
+    assert.equal(reqs[3].url, "/v1beta/models");
+    assert.equal(reqs[3].headers["x-goog-api-key"], "sk-probe-gemini");
+    assert.equal(reqs[3].headers.authorization, undefined);
+    assert.equal(reqs[3].headers["user-agent"], "GeminiCLI/0.1.0");
+
+    // Anthropic default version is used when apiVersion is not supplied.
+    await monitor.probeChannel({
+      ...base,
+      baseUrl: server.baseUrl,
+      apiKey: "sk-probe-anthropic",
+      apiProtocol: "anthropic-messages",
+    });
+    assert.equal(server.requests[server.requests.length - 1].headers["anthropic-version"], "2023-06-01");
+
+    // Built-in gateway + Ollama probes keep their existing endpoints/behavior.
+    const zengate = await monitor.probeChannel({
+      mode: "zengate",
+      enabled: true,
+      available: true,
+      baseUrl: server.baseUrl,
+      apiKey: "zg-key",
+      apiProtocol: "anthropic-messages",
+    });
+    assert.equal(zengate.ok, true);
+    const zgReq = server.requests[server.requests.length - 1];
+    assert.equal(zgReq.headers["x-api-key"], "zg-key");
+    const ninerouter = await monitor.probeChannel({
+      mode: "ninerouter",
+      enabled: true,
+      available: true,
+      baseUrl: server.baseUrl,
+      apiKey: "nr-key",
+      apiProtocol: "openai-completions",
+    });
+    assert.equal(ninerouter.ok, true);
+    // Built-in gateways still probe the legacy endpoint shape (not /v1/models or /v1beta).
+    const gatewayReqs = server.requests.slice(-2);
+    assert.deepEqual(
+      gatewayReqs.map((r) => r.url),
+      ["/models", "/models"],
+    );
+    const ollama = await monitor.probeChannel({
+      mode: "ollama",
+      enabled: true,
+      available: true,
+      baseUrl: `${server.baseUrl}/v1`,
+      apiKey: "local-no-key",
+      apiProtocol: "openai-completions",
+    });
+    assert.equal(ollama.ok, true);
+    assert.equal(server.requests[server.requests.length - 1].url, "/api/tags");
+  } finally {
+    await server.close();
+  }
+});
+
+test("channel-health: auth hard-failure comes only from the protocol-correct endpoint; invalid URL is rejected", async () => {
+  const server = await startMockServer((req, res) => {
+    if (req.url === "/v1/models") sendJson(res, 401, { error: "unauthorized" });
+    else sendJson(res, 404, { error: "not found" });
+  });
+  try {
+    const monitor = new ChannelHealthMonitor();
+    const authFail = await monitor.probeChannel({
+      mode: "openai-compatible",
+      enabled: true,
+      available: true,
+      baseUrl: server.baseUrl,
+      apiKey: "wrong-key",
+      apiProtocol: "anthropic-messages",
+    });
+    assert.equal(server.requests[server.requests.length - 1].url, "/v1/models");
+    assert.equal(authFail.ok, false);
+    assert.equal(authFail.stage, "auth");
+    assert.equal(authFail.httpStatus, 401);
+    assert.equal(authFail.retryable, false);
+    assert.match(authFail.targetUrl || "", /\/v1\/models$/);
+
+    // 404/405 from the correct endpoint remains "reachable" (compatible relays may not list models).
+    const notFoundServer = await startMockServer((_req, res) => {
+      sendJson(res, 404, { error: "not found" });
+    });
+    try {
+      const reachable = await monitor.probeChannel({
+        mode: "openai-compatible",
+        enabled: true,
+        available: true,
+        baseUrl: notFoundServer.baseUrl,
+        apiKey: "some-key",
+        apiProtocol: "google-generative-ai",
+      });
+      assert.equal(notFoundServer.requests[notFoundServer.requests.length - 1].url, "/v1beta/models");
+      assert.equal(reachable.ok, true);
+      assert.equal(reachable.stage, "http_status");
+    } finally {
+      await notFoundServer.close();
+    }
+
+    const invalid = await monitor.probeChannel({
+      mode: "openai-compatible",
+      enabled: true,
+      available: true,
+      baseUrl: "ftp://evil.example/v1",
+      apiKey: "sk-invalid-probe",
+      apiProtocol: "openai-completions",
+    });
+    assert.equal(invalid.ok, false);
+    assert.equal(invalid.stage, "protocol");
+    assert.equal(invalid.retryable, false);
+    assert.match(invalid.error || "", /Base URL/);
+  } finally {
+    await server.close();
+  }
 });
 
 // Type-level sanity: the exported update patch accepts clearApiKey while persisted config does not carry it.

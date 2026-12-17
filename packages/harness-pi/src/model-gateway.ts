@@ -2,6 +2,7 @@ import type { Model } from "@mariozechner/pi-ai";
 import {
   getApiProtocolDescriptor,
   isApiProtocol,
+  isValidApiVersion,
   type ApiProtocol,
   type ClientCompatibilityProfile,
   type ModelMetadataEntry,
@@ -206,6 +207,11 @@ export function normalizeBaseUrlForProtocol(
 ): string {
   const trimmed = String(baseUrl || "").trim();
   if (!trimmed) return "";
+  if (apiVersion !== undefined && apiVersion !== "") {
+    if (!isValidApiVersion(String(apiVersion).trim())) {
+      throw new Error("API Version 格式不合法（仅允许 1-32 位字母、数字、点、下划线、连字符）");
+    }
+  }
   let url: URL;
   try {
     url = new URL(trimmed);
@@ -323,14 +329,13 @@ export function buildPiModel(config: ModelGatewayConfig): Model<any> {
         : "gpt-4o-mini";
   const modelId = (config.model || "").trim() || defaultModel;
   const metadata = config.modelMetadata?.[modelId];
-  let baseUrl: string;
-  try {
-    baseUrl =
-      normalizeBaseUrlForProtocol(config.baseUrl || "", protocol, config.apiVersion) ||
-      descriptor.defaultBaseUrl;
-  } catch {
-    baseUrl = descriptor.defaultBaseUrl;
-  }
+  const rawBaseUrl = String(config.baseUrl ?? "").trim();
+  // Only an ABSENT base URL may use the vendor default. A non-empty invalid URL must fail
+  // closed (throw) — falling back to api.openai.com/anthropic.com would send the stored key
+  // to an unrelated vendor endpoint.
+  const baseUrl = rawBaseUrl
+    ? normalizeBaseUrlForProtocol(rawBaseUrl, protocol, config.apiVersion)
+    : descriptor.defaultBaseUrl;
   const headers = resolveClientHeaders(
     config.clientCompatibility ?? "default",
     config.headers,
