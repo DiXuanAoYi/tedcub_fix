@@ -5,6 +5,7 @@
   <p>
     <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest"><img src="https://img.shields.io/github/v/release/DiXuanAoYi/tedcub_fix?label=Release&color=111827" alt="Latest Release" /></a>
     <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-macOS.dmg"><img src="https://img.shields.io/badge/macOS-Download%20DMG-0ea5e9?logo=apple&logoColor=white" alt="Download macOS DMG" /></a>
+    <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-Linux-x64.tar.gz"><img src="https://img.shields.io/badge/Linux%20x64-Download%20tar.gz-f97316?logo=linux&logoColor=white" alt="Download Linux x64 tar.gz" /></a>
     <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-Windows-x64.zip"><img src="https://img.shields.io/badge/Windows%2010%2F11-Download%20ZIP-2563eb?logo=windows&logoColor=white" alt="Download Windows x64 ZIP" /></a>
     <a href="https://github.com/hooosberg/SOP.md"><img src="https://img.shields.io/badge/Powered%20by-SOP.md%20v0.3-10b981" alt="Powered by SOP.md" /></a>
     <a href="./paper/SOP_Tedcub_Technical_Report_EN.md"><img src="https://img.shields.io/badge/Technical%20Report-v3.1%20(EN%20%7C%20%E4%B8%AD%E6%96%87)-0f766e" alt="Technical Report v3.1" /></a>
@@ -17,6 +18,7 @@
     <a href="./README.zh-CN.md">简体中文</a> ·
     <a href="./paper/SOP_Tedcub_Technical_Report_EN.md">Technical Report (v3.1)</a> (<a href="https://hooosberg.com/sop/report/?utm_source=tedcub&utm_medium=readme">Web Edition</a> · <a href="https://doi.org/10.5281/zenodo.25184179">Zenodo DOI</a> · <a href="./paper/SOP_Tedcub_Technical_Report_CN.md">中文报告</a>) ·
     <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-macOS.dmg">Download macOS (.dmg)</a> ·
+    <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-Linux-x64.tar.gz">Download Linux (.tar.gz)</a> ·
     <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-Windows-x64.zip">Download Windows (.zip)</a> ·
     <a href="https://github.com/hooosberg/SOP.md">SOP.md Protocol Core</a> ·
     <a href="./THIRD_PARTY_NOTICES.md">Open-Source Notices</a>
@@ -163,6 +165,7 @@
 2. **Install / Launch**:
    - **macOS (Apple Silicon & Intel, Universal, macOS 13+)**: Download [**`Tedcub-macOS.dmg`**](https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-macOS.dmg), open the disk image, and drag **Tedcub** into **Applications**.
      > **Signing note:** this fork builds its macOS DMG in GitHub Actions and has no Apple Developer ID / notarization credentials, so it is **ad-hoc signed and not Apple-notarized**. If Gatekeeper blocks the first launch, right-click `Tedcub` → **Open**, or run `xattr -dr com.apple.quarantine /Applications/Tedcub.app` once, then launch the app. Requires Node.js 22.19+.
+   - **Linux x64 (portable browser mode)**: Download [**`Tedcub-Linux-x64.tar.gz`**](https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-Linux-x64.tar.gz), extract it, then run `./Start-Tedcub.sh` from the extracted `Tedcub-Linux-x64` folder. It starts the embedded local core and opens the full UI at `http://127.0.0.1:3789/` in your default browser. Requires Node.js 22.19+. Optional: run `./Install-Desktop-Shortcut.sh` once to add a desktop menu entry. The repository does not contain a native Linux WebView shell yet, so this build is a portable browser-mode launcher rather than a `.deb` / AppImage.
    - **Windows 10/11 (x64)**: Download [**`Tedcub-Windows-x64.zip`**](https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-Windows-x64.zip), extract it, and double-click **`Tedcub.exe`** (or clone this repo and run `npm install && npm run desktop:windows` to compile from source via built-in .NET `csc.exe` & WebView2 — zero Electron bloat). See [shells/windows/README.md](./shells/windows/README.md) for details.
 3. **1-Click Auto-Bootstrap**: Launch Tedcub (one-click **EN / 中文** switching) and click **Auto-Configure & Launch**. Tedcub automatically:
    - Detects signed-in local CLIs (`agy` / `claude` / `codex` / `opencode`) with **zero extra API keys**,
@@ -333,6 +336,9 @@ npm run package:macos:dmg
 npm run build:windows:app
 npm run desktop:windows
 npm run package:windows:zip
+
+# Build the Linux x64 portable browser-mode tarball (Tedcub-Linux-x64.tar.gz)
+npm run package:linux:tarball
 ```
 
 CI (`.github/workflows/ci.yml`) runs `npm run typecheck`, `npm test`, `npm run test:clis`, `npm run build:server` and `npm run build:web` on Ubuntu and Windows with Node.js 22. All unit and regression tests live in `packages/**/*.test.ts` and are run by `npm test`; `npm run test:clis` is the offline mock-CLI end-to-end suite. There are no separate `test:recovery`, `test:memory-hygiene` or `check:core-capabilities` npm scripts.

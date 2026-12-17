@@ -92,3 +92,20 @@ npm run build
 - **构建兼容修复**：`shells/macos/build-app.sh` 在签名前清理嵌入运行时中的 npm 符号链接（`@earendil-works/pi-ai/node_modules/.bin/anthropic-ai-sdk` 指向仓库外路径，导致 `codesign` 报 `invalid destination for symbolic link in bundle`）；同时为 ARM 打包机使用 macOS 26 SDK 的 Intel runner，避免旧 SDK 缺少 `NSGlassEffectView` 符号与 arm64 runner 队列拥堵。
 - **发布产物**：`Tedcub-macOS.dmg`，72,279,718 字节，SHA-256 `faa60e7757fec710287cb67cab48815b20f7cc6ed31c5f68f143aa904f4db5e6`，已附在 [v0.1.38 Release](https://github.com/DiXuanAoYi/tedcub_fix/releases/tag/v0.1.38)。
 - **签名限制**：fork 未配置 Apple Developer ID 证书与公证密钥，该 DMG 为 **ad-hoc 签名、未经 Apple 公证**。首次启动如被 Gatekeeper 拦截，请右键 `Tedcub` →「打开」，或执行 `xattr -dr com.apple.quarantine /Applications/Tedcub.app`；运行需要 Node.js 22.19+。若后续配置 Apple 凭据，可沿用上游 `build-dmg.sh` 的 Developer ID + 公证流程替换该 CI 兜底产物。
+
+---
+
+## 九、Linux x64 便携版补发（v0.1.38）
+
+- **支持形态**：上游与 fork 的原生桌面壳只有 Windows（WebView2）与 macOS（WKWebView），仓库内没有 Linux 原生窗口壳。Linux 版因此采用 **便携浏览器模式**：`Start-Tedcub.sh` 启动内嵌的 Node 核心服务，就绪后自动通过 `xdg-open` 打开默认浏览器访问 `http://127.0.0.1:3789/` 的完整 Web UI；无需 Electron、无需 root，也不是 `.deb` / `.rpm` / AppImage。默认数据目录为 `~/.local/share/tedcub/data`（遵循 `XDG_DATA_HOME`），需要 Node.js 22.19+。
+- **新增文件**：`shells/linux/build-tarball.sh`（打包脚本，亦可通过 `npm run package:linux:tarball` 调用）、`shells/linux/Start-Tedcub.sh`（启动器，支持 `PORT`、`TEDCUB_NO_OPEN=1`、`TEDCUB_DATA_DIR`）与 `shells/linux/Install-Desktop-Shortcut.sh`（可选写入 `~/.local/share/applications/tedcub.desktop` 菜单快捷方式）。归档内嵌 server.mjs、web-chat dist、精简 Linux 生产依赖（含 `ws@8.23.1`）、`vendor/sop-md`、skills、desktop icon、README 与许可证。
+- **自动化补档**：主分支新增 `.github/workflows/release-linux.yml`，在 `ubuntu-latest` + Node.js 22 上构建 `Tedcub-Linux-x64.tar.gz`；校验解压后的可执行权限、版本 / `ws` 运行时 / 依赖精简情况，从解压目录实际启动 `Start-Tedcub.sh` 并访问 `/api/health`、`/api/config/llm/standalone`、`/api/settings/asr` 冒烟通过后上传并自动挂载到 Release。后续推送 `v*` 标签会自动同时产出 Windows、macOS、Linux 三个平台资产。
+- **发布产物**：[`Tedcub-Linux-x64.tar.gz`](https://github.com/DiXuanAoYi/tedcub_fix/releases/download/v0.1.38/Tedcub-Linux-x64.tar.gz)，17,250,100 字节，SHA-256 `a0fc72db320300f4542ca8187ab59dd0039ed741f7e872a0c116bb13f5c313b2`，已附在 [v0.1.38 Release](https://github.com/DiXuanAoYi/tedcub_fix/releases/tag/v0.1.38)。解压后执行：
+
+```bash
+tar -xzf Tedcub-Linux-x64.tar.gz
+cd Tedcub-Linux-x64
+./Start-Tedcub.sh
+# 可选：添加应用菜单快捷方式
+./Install-Desktop-Shortcut.sh
+```

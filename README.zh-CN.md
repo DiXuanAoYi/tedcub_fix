@@ -5,6 +5,7 @@
   <p>
     <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest"><img src="https://img.shields.io/github/v/release/DiXuanAoYi/tedcub_fix?label=Release&color=111827" alt="最新版本" /></a>
     <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-macOS.dmg"><img src="https://img.shields.io/badge/macOS-%E4%B8%8B%E8%BD%BD%20DMG-0ea5e9?logo=apple&logoColor=white" alt="下载 macOS DMG" /></a>
+    <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-Linux-x64.tar.gz"><img src="https://img.shields.io/badge/Linux%20x64-%E4%B8%8B%E8%BD%BD%20tar.gz-f97316?logo=linux&logoColor=white" alt="下载 Linux x64 tar.gz" /></a>
     <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-Windows-x64.zip"><img src="https://img.shields.io/badge/Windows%2010%2F11-%E4%B8%8B%E8%BD%BD%20ZIP-2563eb?logo=windows&logoColor=white" alt="下载 Windows x64 便携包" /></a>
     <a href="https://github.com/hooosberg/SOP.md"><img src="https://img.shields.io/badge/底层协议-SOP.md%20v0.3-10b981" alt="底层协议 SOP.md" /></a>
     <a href="./paper/SOP_Tedcub_Technical_Report_CN.md"><img src="https://img.shields.io/badge/联合技术报告-v3.1%20(EN%20%7C%20%E4%B8%AD%E6%96%87)-0f766e" alt="联合技术报告 v3.1" /></a>
@@ -17,6 +18,7 @@
     <strong>简体中文</strong> ·
     <a href="./paper/SOP_Tedcub_Technical_Report_CN.md">联合技术报告 (v3.1)</a>（<a href="https://hooosberg.com/sop/report/?utm_source=tedcub&utm_medium=readme">网页学术版</a> · <a href="https://doi.org/10.5281/zenodo.25184179">Zenodo DOI</a> · <a href="./paper/SOP_Tedcub_Technical_Report_EN.md">English</a>） ·
     <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-macOS.dmg">下载 macOS (.dmg)</a> ·
+    <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-Linux-x64.tar.gz">下载 Linux (.tar.gz)</a> ·
     <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-Windows-x64.zip">下载 Windows (.zip)</a> ·
     <a href="https://github.com/hooosberg/SOP.md">SOP.md 底层协议仓</a> ·
     <a href="./THIRD_PARTY_NOTICES.md">第三方开源鸣谢</a>
@@ -164,6 +166,7 @@
 2. **安装打开**：
    - **macOS（Apple 芯片 & Intel，Universal，macOS 13+）**：下载 [**`Tedcub-macOS.dmg`**](https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-macOS.dmg)，打开镜像后将 **Tedcub** 拖入 **Applications** 并启动（右上角可一键切换 **EN / 中文**）。
      > **签名说明**：本 fork 的 macOS DMG 由 GitHub Actions 构建，仓库未配置 Apple Developer ID 证书与公证密钥，因此为 **ad-hoc 签名、未经 Apple 公证**。首次打开如被 Gatekeeper 拦截，请右键 `Tedcub` →「打开」，或先执行一次 `xattr -dr com.apple.quarantine /Applications/Tedcub.app` 再启动。运行需要 Node.js 22.19+。
+   - **Linux x64（便携浏览器模式）**：下载 [**`Tedcub-Linux-x64.tar.gz`**](https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-Linux-x64.tar.gz)，解压后进入 `Tedcub-Linux-x64` 目录执行 `./Start-Tedcub.sh`，内嵌核心服务就绪后会自动在默认浏览器打开 `http://127.0.0.1:3789/` 的完整界面。需要 Node.js 22.19+。可选执行一次 `./Install-Desktop-Shortcut.sh` 添加应用菜单快捷方式。当前仓库尚无原生 Linux WebView 桌面壳，因此该资产是便携浏览器模式启动包，不是 `.deb` / `.rpm` / AppImage。
    - **Windows 10/11（64 位）**：下载 [**`Tedcub-Windows-x64.zip`**](https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-Windows-x64.zip) 解压后直接双击 **`Tedcub.exe`** 运行；或克隆仓库执行 `npm install && npm run desktop:windows`，使用系统自带 .NET `csc.exe` 与 WebView2 原地编译启动（零 Electron 膨胀）。详见 [shells/windows/README.md](./shells/windows/README.md)。
 3. **一键自动配置并启动**：点击欢迎页的 **「一键自动配置并启动」**，Tedcub 会实时输出终端进度并自动完成：
    - 扫描本机已登录的外接 CLI（`agy` / `claude` / `codex` / `opencode`）免密钥直连；
@@ -334,6 +337,9 @@ npm run package:macos:dmg
 npm run build:windows:app
 npm run desktop:windows
 npm run package:windows:zip
+
+# 打包 Linux x64 便携浏览器模式压缩包（Tedcub-Linux-x64.tar.gz）
+npm run package:linux:tarball
 ```
 
 CI（`.github/workflows/ci.yml`）在 Ubuntu 与 Windows 的 Node.js 22 环境下依次运行 `npm run typecheck`、`npm test`、`npm run test:clis`、`npm run build:server` 与 `npm run build:web`。所有单元与回归测试都位于 `packages/**/*.test.ts`，统一由 `npm test` 运行；`npm run test:clis` 是离线的 mock CLI 端到端套件。仓库不存在单独的 `test:recovery`、`test:memory-hygiene` 或 `check:core-capabilities` npm 脚本。
