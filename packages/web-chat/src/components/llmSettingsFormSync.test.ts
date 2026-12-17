@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import vm from "node:vm";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { SopKernel } from "@chat-sop/sop-kernel";
 import { ChatSopEngine } from "@chat-sop/harness-pi";
 import type { HealthInfo } from "../api";
@@ -17,36 +17,78 @@ import { createLlmSettingsFormState } from "./llm-settings-form";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROTOTYPE_DIR = path.resolve(__dirname, "../../../..");
 
-function extractWindowsBridgeScript(programCs: string): string {
-  const startMarker = "private string BuildBridgeInjectionScript()";
-  const startIdx = programCs.indexOf(startMarker);
-  assert.ok(startIdx >= 0, "BuildBridgeInjectionScript() not found in Program.cs");
-  const endIdx = programCs.indexOf("return sb.ToString();", startIdx);
-  assert.ok(endIdx > startIdx, "End of BuildBridgeInjectionScript() not found");
-  const body = programCs.slice(startIdx, endIdx);
+const SHARED_BRIDGE_PATH = path.join(PROTOTYPE_DIR, "shells/shared/native-bridge.js");
+const WINDOWS_BRIDGE_SOURCE = path.join(PROTOTYPE_DIR, "shells/windows/GeneratedNativeBridge.cs");
+const MACOS_BRIDGE_SOURCE = path.join(
+  PROTOTYPE_DIR,
+  "shells/macos/Sources/GeneratedNativeBridge.swift",
+);
+const APPEARANCE_PLACEHOLDER = "__TEDCUB_SYSTEM_APPEARANCE__";
 
-  const lines: string[] = [];
-  for (const rawLine of body.split(/\r?\n/)) {
-    const match = rawLine.match(/sb\.AppendLine\((.*)\);$/);
-    if (!match) continue;
-    let expr = match[1].trim();
-    expr = expr.replace(/" \+ appearance \+ "/g, "light");
-    assert.ok(expr.startsWith('"') && expr.endsWith('"'), `Unexpected AppendLine expression: ${expr}`);
-    const unescaped = expr.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, "\\");
-    lines.push(unescaped);
-  }
-  return lines.join("\n");
+interface SharedBridgeModule {
+  NATIVE_BRIDGE_APPEARANCE_PLACEHOLDER: string;
+  NATIVE_BRIDGE_HOSTS: readonly string[];
+  buildNativeBridgeScript(host: "windows" | "macos"): string;
 }
 
-function extractMacOsBridgeScript(mainSwift: string): string {
-  const match = mainSwift.match(/let bridgeScript = """\r?\n([\s\S]*?)\r?\n\s*"""/);
-  assert.ok(match, "bridgeScript not found in macOS main.swift");
-  return match[1].replace(/\\\(initialSystemAppearance\)/g, "dark");
+async function loadSharedBridge(): Promise<SharedBridgeModule> {
+  // The shared shell source is plain ESM JavaScript outside packages/, so import it by file URL
+  // (keeps tsc from pulling the shell JS into the web-chat TS program) while still exercising the
+  // real shared module at test runtime.
+  const moduleUrl = pathToFileURL(SHARED_BRIDGE_PATH).href;
+  return (await import(moduleUrl)) as SharedBridgeModule;
+}
+
+function normalizeNewlines(text: string): string {
+  return text.replace(/\r\n/g, "\n");
+}
+
+/** Reads a C# verbatim string literal (doubled quotes) whose opening `@"` ends at `start`. */
+function readCSharpVerbatimLiteral(source: string, start: number): string {
+  let out = "";
+  let i = start;
+  while (i < source.length) {
+    const ch = source[i];
+    if (ch === '"') {
+      if (source[i + 1] === '"') {
+        out += '"';
+        i += 2;
+        continue;
+      }
+      return out;
+    }
+    out += ch;
+    i += 1;
+  }
+  throw new Error("Unterminated C# verbatim string literal");
+}
+
+/** Extracts the embedded JS template from the generated Windows C# source. */
+function extractWindowsGeneratedScript(cs: string): string {
+  const marker = 'private const string ScriptTemplate = @"';
+  const markerIdx = cs.indexOf(marker);
+  assert.ok(markerIdx >= 0, "ScriptTemplate verbatim literal not found in GeneratedNativeBridge.cs");
+  return normalizeNewlines(readCSharpVerbatimLiteral(cs, markerIdx + marker.length));
+}
+
+/** Extracts the embedded JS template from the generated macOS Swift source. */
+function extractMacosGeneratedScript(swift: string): string {
+  const match = swift.match(
+    /private let generatedNativeBridgeScriptTemplate = """\r?\n([\s\S]*?)\r?\n"""/,
+  );
+  assert.ok(match, "generatedNativeBridgeScriptTemplate not found in GeneratedNativeBridge.swift");
+  return normalizeNewlines(match[1]).replace(/\\\\/g, "\\");
+}
+
+/** Simulates structured-clone transport so cross-realm vm values compare as plain host objects. */
+function cloneMessage<T>(value: T): T {
+  return value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T);
 }
 
 function makeFakeWindowEnv(platform: "windows" | "macos") {
   const listeners = new Map<string, Array<(ev: unknown) => void>>();
   const postedMessages: unknown[] = [];
+  const dispatchedEvents: Array<{ type: string; detail: unknown }> = [];
   const doc: { documentElement: { dataset: Record<string, string> } | null } = {
     documentElement: null,
   };
@@ -66,7 +108,8 @@ function makeFakeWindowEnv(platform: "windows" | "macos") {
       arr.push(fn);
       listeners.set(type, arr);
     },
-    dispatchEvent() {
+    dispatchEvent(ev: { type?: string; detail?: unknown }) {
+      dispatchedEvents.push({ type: String(ev?.type ?? ""), detail: cloneMessage(ev?.detail) });
       return true;
     },
   };
@@ -75,10 +118,10 @@ function makeFakeWindowEnv(platform: "windows" | "macos") {
     sandbox.chrome = {
       webview: {
         postMessage(msg: unknown) {
-          postedMessages.push(msg);
+          postedMessages.push(cloneMessage(msg));
         },
         postMessageWithAdditionalObjects(msg: unknown) {
-          postedMessages.push(msg);
+          postedMessages.push(cloneMessage(msg));
         },
       },
     };
@@ -87,7 +130,7 @@ function makeFakeWindowEnv(platform: "windows" | "macos") {
       messageHandlers: {
         tedcubBridge: {
           postMessage(msg: unknown) {
-            postedMessages.push(msg);
+            postedMessages.push(cloneMessage(msg));
           },
         },
       },
@@ -95,34 +138,110 @@ function makeFakeWindowEnv(platform: "windows" | "macos") {
   }
 
   sandbox.window = sandbox;
-  return { sandbox, doc, listeners, postedMessages };
+  return { sandbox, doc, listeners, postedMessages, dispatchedEvents };
 }
 
-test("Windows Program.cs awaits bridge preload and registers NavigationCompleted fallback", () => {
+test("Windows Program.cs awaits bridge preload, registers NavigationCompleted fallback, and calls the generated bridge", () => {
   const programCs = fs.readFileSync(
     path.join(PROTOTYPE_DIR, "shells/windows/Program.cs"),
     "utf8",
   );
+  const generatedCs = fs.readFileSync(WINDOWS_BRIDGE_SOURCE, "utf8");
   assert.match(programCs, /await\s+ConfigureWebView2Async\(\);/);
   assert.match(programCs, /private\s+async\s+Task\s+ConfigureWebView2Async\(\)/);
   assert.match(programCs, /await\s+core\.AddScriptToExecuteOnDocumentCreatedAsync\(BuildBridgeInjectionScript\(\)\);/);
   assert.match(programCs, /core\.NavigationCompleted\s*\+=\s*OnNavigationCompleted;/);
-  assert.match(programCs, /bridge-error/);
+  assert.match(
+    programCs,
+    /GeneratedNativeBridge\.BuildNativeBridgeInjectionScript\(_lastSystemAppearance\)/,
+    "Program.cs must delegate the embedded bridge to the generated source",
+  );
+  assert.equal(
+    programCs.includes("window.TedcubNativeShell = {"),
+    false,
+    "the inline bridge body must not be duplicated in Program.cs",
+  );
+  // The Windows-only diagnostic report now lives in the generated/shared bridge source.
+  assert.match(generatedCs, /internal static string BuildNativeBridgeInjectionScript\(string appearance\)/);
+  assert.match(generatedCs, /bridge-error/);
 });
 
-test("Windows bridge injection succeeds when document.documentElement is null at document_start", async () => {
-  const programCs = fs.readFileSync(
-    path.join(PROTOTYPE_DIR, "shells/windows/Program.cs"),
+test("macOS main.swift injects the generated native bridge source", () => {
+  const mainSwift = fs.readFileSync(
+    path.join(PROTOTYPE_DIR, "shells/macos/Sources/main.swift"),
     "utf8",
   );
-  const script = extractWindowsBridgeScript(programCs);
-  const { sandbox, doc, listeners, postedMessages } = makeFakeWindowEnv("windows");
+  const generatedSwift = fs.readFileSync(MACOS_BRIDGE_SOURCE, "utf8");
+  assert.match(mainSwift, /let bridgeScript = nativeBridgeScript\(initialSystemAppearance\)/);
+  assert.match(
+    mainSwift,
+    /WKUserScript\(source: bridgeScript, injectionTime: \.atDocumentStart, forMainFrameOnly: true\)/,
+  );
+  assert.equal(
+    mainSwift.includes('let bridgeScript = """'),
+    false,
+    "the inline bridge body must not be duplicated in main.swift",
+  );
+  assert.match(generatedSwift, /func nativeBridgeScript\(_ appearance: String\) -> String/);
+  assert.match(generatedSwift, /generatedNativeBridgeScriptTemplate/);
+});
+
+test("generated bridge sources match the shared JS builder and build scripts compile them", async () => {
+  const shared = await loadSharedBridge();
+  assert.equal(shared.NATIVE_BRIDGE_APPEARANCE_PLACEHOLDER, APPEARANCE_PLACEHOLDER);
+  assert.deepEqual([...shared.NATIVE_BRIDGE_HOSTS], ["windows", "macos"]);
+
+  const windowsTemplate = extractWindowsGeneratedScript(fs.readFileSync(WINDOWS_BRIDGE_SOURCE, "utf8"));
+  const macosTemplate = extractMacosGeneratedScript(fs.readFileSync(MACOS_BRIDGE_SOURCE, "utf8"));
+  assert.equal(
+    windowsTemplate,
+    normalizeNewlines(shared.buildNativeBridgeScript("windows")),
+    "GeneratedNativeBridge.cs must be regenerated from shells/shared/native-bridge.js",
+  );
+  assert.equal(
+    macosTemplate,
+    normalizeNewlines(shared.buildNativeBridgeScript("macos")),
+    "GeneratedNativeBridge.swift must be regenerated from shells/shared/native-bridge.js",
+  );
+  assert.ok(windowsTemplate.includes(`'${APPEARANCE_PLACEHOLDER}'`));
+  assert.ok(macosTemplate.includes(`'${APPEARANCE_PLACEHOLDER}'`));
+
+  // Host-only surfaces are preserved by the shared builder.
+  assert.ok(windowsTemplate.includes("window.chrome.webview.postMessageWithAdditionalObjects"));
+  assert.ok(windowsTemplate.includes("tedcub:native-drag-state"));
+  assert.ok(!windowsTemplate.includes("startWindowDrag"));
+  assert.ok(macosTemplate.includes("startWindowDrag: () => invoke('startWindowDrag'),"));
+  assert.ok(macosTemplate.includes("toggleWindowZoom: () => invoke('toggleWindowZoom'),"));
+  assert.ok(macosTemplate.includes("playNotificationSound: (payload) => invoke('playNotificationSound', payload || {}),"));
+  assert.ok(macosTemplate.includes("root.dataset.tedcubVibrancy = 'macos';"));
+  assert.ok(!macosTemplate.includes("window.chrome.webview"));
+  assert.ok(!macosTemplate.includes("tedcub:native-drag-state"));
+
+  const windowsBuild = fs.readFileSync(path.join(PROTOTYPE_DIR, "shells/windows/build-app.ps1"), "utf8");
+  assert.match(windowsBuild, /generate-native-bridge\.mjs/);
+  assert.match(windowsBuild, /GeneratedNativeBridge\.cs/);
+  assert.match(windowsBuild, /\$CscArgs \+= \$GeneratedCs/);
+  const macosBuild = fs.readFileSync(path.join(PROTOTYPE_DIR, "shells/macos/build-app.sh"), "utf8");
+  assert.match(macosBuild, /generate-native-bridge\.mjs/);
+  assert.match(macosBuild, /Sources\/GeneratedNativeBridge\.swift/);
+});
+
+test("Windows generated bridge injection succeeds when document.documentElement is null at document_start", async () => {
+  const shared = await loadSharedBridge();
+  const template = extractWindowsGeneratedScript(fs.readFileSync(WINDOWS_BRIDGE_SOURCE, "utf8"));
+  assert.equal(template, normalizeNewlines(shared.buildNativeBridgeScript("windows")));
+  const script = template.replaceAll(shared.NATIVE_BRIDGE_APPEARANCE_PLACEHOLDER, "light");
+  const { sandbox, doc, listeners, postedMessages, dispatchedEvents } = makeFakeWindowEnv("windows");
 
   vm.runInNewContext(script, sandbox);
 
   const shell = sandbox.TedcubNativeShell as Record<string, (...args: unknown[]) => Promise<unknown>>;
   assert.equal(typeof shell, "object", "window.TedcubNativeShell must be attached even when documentElement is null");
   assert.equal(typeof shell.pickDirectory, "function");
+  assert.equal(typeof shell.pickLocalPaths, "function");
+  assert.equal(typeof shell.setAppearance, "function");
+  assert.equal(shell.startWindowDrag, undefined, "macOS-only window chrome methods stay macOS-only");
+  assert.equal(shell.playNotificationSound, undefined, "macOS-only notification methods stay macOS-only");
   assert.equal(postedMessages.length, 0, "No bridge-error should be posted");
 
   // Simulate pickDirectory round-trip
@@ -142,25 +261,72 @@ test("Windows bridge injection succeeds when document.documentElement is null at
   }
   assert.equal(doc.documentElement.dataset.tedcubShell, "windows");
   assert.equal(doc.documentElement.dataset.tedcubSystemAppearance, "light");
+  assert.equal(doc.documentElement.dataset.tedcubVibrancy, undefined, "vibrancy flag is macOS-only");
+
+  // Windows-only native file drag/drop bridge using WebView2 postMessageWithAdditionalObjects.
+  const dragoverListeners = listeners.get("dragover") || [];
+  assert.equal(dragoverListeners.length, 1);
+  dragoverListeners[0]({ dataTransfer: { types: ["Files"] } });
+  assert.deepEqual(dispatchedEvents.at(-1), {
+    type: "tedcub:native-drag-state",
+    detail: { active: true },
+  });
+  const droppedFiles = [{ name: "alpha.txt" }];
+  let prevented = false;
+  let stopped = false;
+  for (const fn of listeners.get("drop") || []) {
+    fn({
+      dataTransfer: { files: droppedFiles },
+      preventDefault: () => {
+        prevented = true;
+      },
+      stopImmediatePropagation: () => {
+        stopped = true;
+      },
+    });
+  }
+  assert.equal(prevented, true);
+  assert.equal(stopped, true);
+  assert.deepEqual(postedMessages.at(-1), { type: "native-file-drop" });
+  assert.deepEqual(dispatchedEvents.at(-1), {
+    type: "tedcub:native-drag-state",
+    detail: { active: false },
+  });
 
   // Re-running script (NavigationCompleted fallback) must be idempotent
   const dragoverCountBefore = (listeners.get("dragover") || []).length;
   vm.runInNewContext(script, sandbox);
   assert.equal((listeners.get("dragover") || []).length, dragoverCountBefore);
+  assert.equal((listeners.get("drop") || []).length, 1);
 });
 
-test("macOS bridge injection succeeds when document.documentElement is null at document_start", async () => {
-  const mainSwift = fs.readFileSync(
-    path.join(PROTOTYPE_DIR, "shells/macos/Sources/main.swift"),
-    "utf8",
-  );
-  const script = extractMacOsBridgeScript(mainSwift);
+test("macOS generated bridge injection succeeds when document.documentElement is null at document_start", async () => {
+  const shared = await loadSharedBridge();
+  const template = extractMacosGeneratedScript(fs.readFileSync(MACOS_BRIDGE_SOURCE, "utf8"));
+  assert.equal(template, normalizeNewlines(shared.buildNativeBridgeScript("macos")));
+  const script = template.replaceAll(shared.NATIVE_BRIDGE_APPEARANCE_PLACEHOLDER, "dark");
   const { sandbox, doc, listeners, postedMessages } = makeFakeWindowEnv("macos");
 
   vm.runInNewContext(script, sandbox);
 
   const shell = sandbox.TedcubNativeShell as Record<string, (...args: unknown[]) => Promise<unknown>>;
   assert.equal(typeof shell, "object", "macOS window.TedcubNativeShell must attach when documentElement is null");
+  for (const method of [
+    "pickDirectory",
+    "pickLocalPaths",
+    "startWindowDrag",
+    "toggleWindowZoom",
+    "getSystemAppearance",
+    "setAppearance",
+    "getUpdateState",
+    "checkForUpdates",
+    "installUpdate",
+    "reloadApp",
+    "playNotificationSound",
+  ]) {
+    assert.equal(typeof shell[method], "function", `macOS bridge must expose ${method}()`);
+  }
+  assert.equal((listeners.get("dragover") || []).length, 0, "file drop bridge is Windows-only");
   const pickPromise = shell.pickDirectory("Choose folder");
   assert.equal(postedMessages.length, 1);
   const req = postedMessages[0] as { id: number; method: string; args: { prompt: string } };
@@ -168,6 +334,20 @@ test("macOS bridge injection succeeds when document.documentElement is null at d
   const resolveFn = sandbox.__tedcubBridgeResolve as (id: number, ok: boolean, payload: unknown) => void;
   resolveFn(req.id, true, "/tmp/example-workspace");
   assert.equal(await pickPromise, "/tmp/example-workspace");
+
+  // macOS-only bridge methods ride the same WKWebView message handler and resolve/reject correctly.
+  const dragPromise = shell.startWindowDrag();
+  assert.deepEqual(postedMessages.at(-1), { id: 2, method: "startWindowDrag", args: {} });
+  resolveFn(2, true, null);
+  assert.equal(await dragPromise, null);
+
+  const soundPromise = shell.playNotificationSound({ kind: "done" });
+  const soundReq = postedMessages.at(-1) as { id: number; method: string; args: unknown };
+  assert.equal(soundReq.method, "playNotificationSound");
+  assert.deepEqual(soundReq.args, { kind: "done" });
+  const soundRejected = assert.rejects(soundPromise, /playback blocked/);
+  resolveFn(soundReq.id, false, "playback blocked");
+  await soundRejected;
 
   doc.documentElement = { dataset: {} };
   for (const fn of listeners.get("DOMContentLoaded") || []) {

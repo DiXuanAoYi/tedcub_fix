@@ -31,10 +31,16 @@ MACOS_MIN_VERSION="${TEDCUB_MACOS_MIN_VERSION:-13.0}"
 # so a single Tedcub.app / Tedcub-macOS.dmg installs and runs natively across macOS 13–27+
 # on both Apple Silicon and Intel Macs (prevents host-SDK minos lockouts such as minos 27.2).
 BUILD_ARCHS="${TEDCUB_MACOS_ARCHS:-arm64 x86_64}"
+
+# Generate the host-embedded native bridge source from shells/shared/native-bridge.js.
+echo "[Tedcub macOS] Generating native bridge source..."
+node "${PROTOTYPE_DIR}/scripts/generate-native-bridge.mjs"
+
 SWIFT_SOURCES=(
   "${SCRIPT_DIR}/Sources/main.swift"
   "${SCRIPT_DIR}/Sources/PermissionAssistant.swift"
   "${SCRIPT_DIR}/Sources/TedcubUpdater.swift"
+  "${SCRIPT_DIR}/Sources/GeneratedNativeBridge.swift"
 )
 
 echo "[Tedcub macOS] Compiling native Swift WKWebView thin shell (archs: ${BUILD_ARCHS}, min macOS: ${MACOS_MIN_VERSION})..."
