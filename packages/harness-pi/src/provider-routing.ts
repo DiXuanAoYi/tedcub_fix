@@ -94,8 +94,10 @@ export function isFallbackModeEligible(
  * 3) free local gateways — 9Router, then ZenGate;
  * 4) other enabled online modules — custom Model API, then installed external CLIs.
  *
- * Every entry passes `isFallbackModeEligible`, so disabled/excluded/unauthorized/offline modes are
- * dropped. Ordering by live health (cooling / fluency) happens later in `rankFallbackCandidates`.
+ * Every entry passes `isFallbackModeEligible`, so disabled/excluded/queued/unauthorized/offline
+ * modes are dropped. `ctx.queuedModes` may be pre-populated to exclude already-queued modes;
+ * newly collected modes are added to that exclusion set so duplicates are never emitted.
+ * Ordering by live health (cooling / fluency) happens later in `rankFallbackCandidates`.
  */
 export function collectFallbackCandidates(
   state: FallbackRouteState,
@@ -103,8 +105,10 @@ export function collectFallbackCandidates(
 ): FallbackCandidate[] {
   const candidates: FallbackCandidate[] = [];
   const excluded = new Set<ProviderPluginId>(ctx.excludedModes ?? []);
+  const queued = new Set<ProviderPluginId>(ctx.queuedModes ?? []);
   const eligibilityCtx: FallbackEligibilityContext = {
     excludedModes: excluded,
+    queuedModes: queued,
     isEnabled: ctx.isEnabled,
     canUseModeInRoom: ctx.canUseModeInRoom,
   };
@@ -114,7 +118,7 @@ export function collectFallbackCandidates(
     model?: string,
   ) => {
     if (!isFallbackModeEligible(mode, eligibilityCtx)) return;
-    excluded.add(mode);
+    queued.add(mode);
     candidates.push(model === undefined ? { mode, reason } : { mode, model, reason });
   };
 

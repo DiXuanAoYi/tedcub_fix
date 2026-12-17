@@ -3,10 +3,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { ChatSopEngine } from "@chat-sop/harness-pi";
+import { SopKernel } from "@chat-sop/sop-kernel";
 import {
   createLlmConfigStore,
   loadPersistedLlmConfigFile,
   normalizePersistedLlmConfig,
+  type LlmConfigStore,
   type PersistedLlmConfig,
 } from "./llm-config.js";
 
@@ -23,6 +26,11 @@ function removeTempDir(dir: string): void {
 }
 
 const silentWarn = () => {};
+
+/** Raw `load()` typed as the documented shape for assertions on files that only contain known fields. */
+function readConfig(store: LlmConfigStore): PersistedLlmConfig | null {
+  return store.load() as unknown as PersistedLlmConfig | null;
+}
 
 test("llm config store round-trips and merges patches across reloads", () => {
   const dir = makeTempDir();
@@ -76,7 +84,7 @@ test("llm config store round-trips and merges patches across reloads", () => {
     assert.equal(onDisk.modules?.["openai-compatible"]?.apiVersion, "2023-06-01");
     assert.equal(onDisk.modules?.["openai-compatible"]?.headers?.["X-Trace"], "trace-value");
 
-    const loaded = store.load();
+    const loaded = readConfig(store);
     assert.deepEqual(loaded, {
       mode: "openai-compatible",
       apiProtocol: "anthropic-messages",
@@ -92,7 +100,7 @@ test("llm config store round-trips and merges patches across reloads", () => {
 
     // A later patch merges over (not replaces) the persisted fields and bumps updatedAt.
     assert.equal(store.save({ fallbackModule: null }), true);
-    const merged = store.load();
+    const merged = readConfig(store);
     assert.equal(merged?.updatedAt, "2026-01-01T00:00:01.000Z");
     assert.equal(merged?.fallbackModule, null);
     assert.equal(merged?.mode, "openai-compatible");
@@ -106,7 +114,7 @@ test("llm config store round-trips and merges patches across reloads", () => {
 
     // Explicit clearing of the active key is persisted as "" (never resurrected on restart).
     assert.equal(restarted.save({ apiKey: "", mode: "demo" }), true);
-    const cleared = restarted.load();
+    const cleared = readConfig(restarted);
     assert.equal(cleared?.apiKey, "");
     assert.equal(cleared?.mode, "demo");
     assert.equal(cleared?.modules?.["openai-compatible"]?.apiKey, "sk-roundtrip");
@@ -165,10 +173,10 @@ test("legacy llm config files with missing fields load unchanged without invente
       warn: silentWarn,
     });
     assert.equal(store.save({ model: "next-model" }), true);
-    assert.equal(store.load()?.model, "next-model");
-    assert.equal(store.load()?.mode, "claude-cli");
-    assert.equal(store.load()?.fallbackModule, null);
-    assert.deepEqual(store.load()?.modules, partialModules.modules);
+    assert.equal(readConfig(store)?.model, "next-model");
+    assert.equal(readConfig(store)?.mode, "claude-cli");
+    assert.equal(readConfig(store)?.fallbackModule, null);
+    assert.deepEqual(readConfig(store)?.modules, partialModules.modules);
   } finally {
     removeTempDir(dir);
   }
@@ -181,6 +189,9 @@ test("corrupt or damaged llm config files never throw and invalid fields are dro
     for (const bad of ["", "{not json", "null", "[]", "[1,2]", "42", '"text"', "true", "undefined"]) {
       fs.writeFileSync(filePath, bad, "utf8");
       assert.equal(loadPersistedLlmConfigFile(filePath), null, `damaged content should load as null: ${bad}`);
+      const storeForBadFile = createLlmConfigStore(filePath, { warn: silentWarn });
+      assert.equal(storeForBadFile.load(), null);
+      assert.equal(storeForBadFile.loadNormalized(), null);
     }
     assert.equal(normalizePersistedLlmConfig(null), null);
     assert.equal(normalizePersistedLlmConfig(undefined), null);
@@ -209,12 +220,18 @@ test("corrupt or damaged llm config files never throw and invalid fields are dro
         fallbackModule: "not-a-provider",
         lastWorking: { mode: "not-a-provider", model: 7 },
         updatedAt: 9,
-        unknownTopLevel: "must be dropped",
+        unknownTopLevel: "kept on disk, ignored by the normalized view",
         __proto__: { polluted: true },
       }),
       "utf8",
     );
-    const normalized = loadPersistedLlmConfigFile(filePath);
+    // Raw load is verbatim persistence data (unknown + mistyped fields still present).
+    const raw = loadPersistedLlmConfigFile(filePath);
+    assert.equal(raw?.mode, "not-a-real-mode");
+    assert.equal(raw?.apiKey, 123);
+    assert.equal(raw?.unknownTopLevel, "kept on disk, ignored by the normalized view");
+    // The sanitized view keeps only valid known fields with safe types.
+    const normalized = normalizePersistedLlmConfig(raw);
     assert.deepEqual(normalized, { modules: { "openai-compatible": slot } });
     assert.equal((normalized as unknown as Record<string, unknown>)["unknownTopLevel"], undefined);
     assert.equal((normalized as unknown as Record<string, unknown>)["polluted"], undefined);
@@ -260,7 +277,7 @@ test("corrupt or damaged llm config files never throw and invalid fields are dro
   }
 });
 
-test("saving over a corrupt config recovers, drops unknown fields, and reports write failures without throwing", () => {
+test("raw persistence preserves unknown top-level fields across save+reload; explicit clears still work", () => {
   const dir = makeTempDir();
   try {
     const filePath = path.join(dir, "tedcub-llm-config.json");
@@ -269,23 +286,97 @@ test("saving over a corrupt config recovers, drops unknown fields, and reports w
       now: () => new Date(Date.UTC(2026, 0, 3, 0, 0, 0)),
       warn: silentWarn,
     });
+    // Corrupt JSON is treated as an empty config: saving recovers the file.
     assert.equal(store.save({ mode: "demo" }), true);
     assert.deepEqual(JSON.parse(fs.readFileSync(filePath, "utf8")), {
       mode: "demo",
       updatedAt: "2026-01-03T00:00:00.000Z",
     });
 
-    // Unknown legacy keys are not carried forward into the rewritten file.
-    fs.writeFileSync(
-      filePath,
-      JSON.stringify({ mode: "demo", model: "kept", legacyKey: "dropped", updatedAt: "old" }),
-      "utf8",
+    // Existing unknown top-level user data (objects/arrays/primitives) survives save + reload,
+    // and patches merge over what is actually on disk rather than over a normalized view.
+    const existing = {
+      mode: "openai-compatible",
+      apiProtocol: "anthropic-messages",
+      baseUrl: "https://old.example/v1",
+      apiKey: "sk-old",
+      model: "old-model",
+      modules: {
+        "openai-compatible": {
+          enabled: true,
+          apiKey: "sk-old",
+          defaultModel: "old-model",
+          customNestedFlag: true,
+        },
+      },
+      fallbackModule: "zengate",
+      lastWorking: {
+        mode: "openai-compatible",
+        model: "old-model",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+      updatedAt: "old-timestamp",
+      legacyFeatureFlag: true,
+      legacySettings: { theme: "dark", nested: [1, "two", { three: 3 }] },
+      handEditedFutureField: "keep-me",
+    };
+    fs.writeFileSync(filePath, `${JSON.stringify(existing, null, 2)}\n`, "utf8");
+    assert.equal(store.save({ fallbackModule: "ninerouter", model: "new-model" }), true);
+
+    const onDisk = JSON.parse(fs.readFileSync(filePath, "utf8")) as Record<string, unknown>;
+    assert.deepEqual(onDisk, {
+      ...existing,
+      fallbackModule: "ninerouter",
+      model: "new-model",
+      updatedAt: "2026-01-03T00:00:00.000Z",
+    });
+    // Raw load returns the same fields including every unknown top-level key.
+    assert.deepEqual(store.load(), onDisk);
+
+    // The normalized view keeps validated known fields only and ignores unknown/unknown-nested keys.
+    const normalized = store.loadNormalized();
+    assert.equal(normalized?.mode, "openai-compatible");
+    assert.equal(normalized?.model, "new-model");
+    assert.equal(normalized?.fallbackModule, "ninerouter");
+    assert.deepEqual(normalized?.modules?.["openai-compatible"], {
+      enabled: true,
+      apiKey: "sk-old",
+      defaultModel: "old-model",
+    });
+    assert.equal((normalized as unknown as Record<string, unknown>)["legacySettings"], undefined);
+    assert.equal((normalized as unknown as Record<string, unknown>)["legacyFeatureFlag"], undefined);
+    assert.equal(
+      (normalized as unknown as Record<string, unknown>)["handEditedFutureField"],
+      undefined,
     );
-    assert.equal(store.save({ fallbackModule: "ninerouter" }), true);
-    const rewritten = JSON.parse(fs.readFileSync(filePath, "utf8")) as Record<string, unknown>;
-    assert.equal(rewritten.model, "kept", "known previous fields survive the merge");
-    assert.equal(rewritten.legacyKey, undefined);
-    assert.equal(rewritten.updatedAt, "2026-01-03T00:00:00.000Z");
+
+    // Explicit clears still work and do not disturb unknown fields.
+    assert.equal(
+      store.save({
+        apiKey: "",
+        fallbackModule: null,
+        lastWorking: null,
+        apiProtocol: undefined,
+        baseUrl: undefined,
+      }),
+      true,
+    );
+    const cleared = JSON.parse(fs.readFileSync(filePath, "utf8")) as Record<string, unknown>;
+    assert.equal(cleared.apiKey, "");
+    assert.equal(cleared.fallbackModule, null);
+    assert.equal(cleared.lastWorking, null);
+    assert.equal("apiProtocol" in cleared, false, "undefined patch value clears the field");
+    assert.equal("baseUrl" in cleared, false);
+    assert.deepEqual(cleared.legacySettings, existing.legacySettings);
+    assert.equal(cleared.handEditedFutureField, "keep-me");
+    assert.equal(cleared.legacyFeatureFlag, true);
+    assert.equal(cleared.model, "new-model");
+    const clearedNormalized = store.loadNormalized();
+    assert.equal(clearedNormalized?.apiKey, "");
+    assert.equal(clearedNormalized?.fallbackModule, null);
+    assert.equal(clearedNormalized?.lastWorking, null);
+    assert.equal(clearedNormalized?.apiProtocol, undefined);
+    assert.equal(clearedNormalized?.baseUrl, undefined);
 
     // Unwritable target: save reports through warn and returns false; it must not throw.
     const blocker = path.join(dir, "blocker");
@@ -296,10 +387,112 @@ test("saving over a corrupt config recovers, drops unknown fields, and reports w
       warn: (message, err) => warnings.push({ message, err }),
     });
     assert.equal(failingStore.load(), null);
+    assert.equal(failingStore.loadNormalized(), null);
     assert.equal(failingStore.save({ mode: "demo" }), false);
     assert.equal(warnings.length, 1);
     assert.match(warnings[0].message, /failed to persist tedcub-llm-config\.json/);
     assert.ok(warnings[0].err instanceof Error);
+  } finally {
+    removeTempDir(dir);
+  }
+});
+
+test("damaged nested module fields are sanitized for boot without throwing, while the raw file stays intact", async () => {
+  const dir = makeTempDir();
+  try {
+    const filePath = path.join(dir, "tedcub-llm-config.json");
+    const damagedModules = {
+      zengate: {
+        enabled: false,
+        defaultModel: 42,
+        baseUrl: ["https://bad.example/v1"],
+        apiKey: { secret: true },
+        models: ["good-model", 7, null, "second-model"],
+        apiProtocol: "bogus-protocol",
+        apiVersion: 123,
+        clientCompatibility: ["claude-code"],
+        reasoningLevel: 3,
+        headers: { "X-Keep": "ok", "X-Number": 42, "X-Null": null },
+        modelMetadata: {
+          "model-a": { contextWindow: "huge", maxTokens: 2048, reasoning: "yes" },
+          "model-b": { maxTokens: 1024, reasoning: true },
+          "model-c": "not-an-object",
+        },
+        unknownNested: { keep: "on disk only" },
+      },
+      "openai-compatible": {
+        enabled: "yes",
+        defaultModel: "custom-ok",
+        baseUrl: 5,
+        apiKey: null,
+        models: "not-an-array",
+      },
+      "claude-cli": "not-an-object",
+      "unknown-provider": { enabled: true },
+    };
+    const rawFile = {
+      mode: "zengate",
+      modules: damagedModules,
+      updatedAt: "raw-timestamp",
+      legacyTopLevel: { keep: "me" },
+    };
+    fs.writeFileSync(filePath, `${JSON.stringify(rawFile, null, 2)}\n`, "utf8");
+    const store = createLlmConfigStore(filePath, { warn: silentWarn });
+
+    // Raw load keeps every damaged value verbatim.
+    assert.deepEqual(store.load(), rawFile);
+    const rawLoaded = store.load() as { modules: typeof damagedModules };
+    assert.equal(rawLoaded.modules.zengate.defaultModel, 42);
+
+    // Normalized view drops invalid scalar/list values and keeps only safe typed fields.
+    const normalized = store.loadNormalized();
+    assert.deepEqual(normalized, {
+      mode: "zengate",
+      modules: {
+        zengate: {
+          enabled: false,
+          models: ["good-model", "second-model"],
+          headers: { "X-Keep": "ok" },
+          modelMetadata: {
+            "model-a": { maxTokens: 2048 },
+            "model-b": { maxTokens: 1024, reasoning: true },
+          },
+        },
+        "openai-compatible": { enabled: false, defaultModel: "custom-ok" },
+      },
+      updatedAt: "raw-timestamp",
+    });
+    assert.equal((normalized as unknown as Record<string, unknown>)["legacyTopLevel"], undefined);
+    const normalizedZengate = normalized?.modules?.zengate;
+    assert.equal(typeof normalizedZengate?.defaultModel, "undefined");
+    assert.equal(typeof normalizedZengate?.baseUrl, "undefined");
+    assert.equal(typeof normalizedZengate?.apiKey, "undefined");
+
+    // Feed the sanitized view through the real engine bootstrap. Before sanitization,
+    // `defaultModel: 42` reached `.trim()` and threw; this must resolve cleanly.
+    const dataDir = path.join(dir, "data");
+    const kernel = new SopKernel({
+      dataDir,
+      rolloverSoftTokenLimit: 60000,
+      rolloverWindowTurns: 6,
+      sopHubDir: null,
+    });
+    const engine = new ChatSopEngine(kernel, { mode: "demo" });
+    // Never probe/start real gateway services from this unit test.
+    (
+      engine as unknown as { ensureGatewayModuleReady: () => Promise<boolean> }
+    ).ensureGatewayModuleReady = async () => false;
+    const result = await engine.bootstrapEnabledModules(normalized?.modules, {
+      fallbackModule: normalized?.fallbackModule ?? null,
+      lastWorking: normalized?.lastWorking ?? null,
+    });
+    const zengate = result.modules.find((m) => m.id === "zengate");
+    assert.ok(zengate, "engine exposes the damaged-but-disabled module safely");
+    assert.equal(zengate.enabled, false);
+    assert.equal(result.modules.find((m) => m.id === "openai-compatible")?.enabled, false);
+
+    // Loading/normalizing/bootstrapping never rewrites the raw file.
+    assert.deepEqual(JSON.parse(fs.readFileSync(filePath, "utf8")), rawFile);
   } finally {
     removeTempDir(dir);
   }

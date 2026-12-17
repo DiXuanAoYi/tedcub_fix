@@ -272,6 +272,39 @@ test("collectFallbackCandidates: disabled, excluded, offline and room-forbidden 
   );
 });
 
+test("collectFallbackCandidates: pre-populated queuedModes excludes those modes from every reason tier", () => {
+  const candidates = collectFallbackCandidates(
+    {
+      fallbackModuleId: "openai-compatible",
+      lastWorkingRoute: { mode: "zengate", model: "lw-model" },
+    },
+    eligibility({
+      queuedModes: new Set<ProviderPluginId>(["openai-compatible", "zengate", "gemini-cli"]),
+    }),
+  );
+  assert.deepEqual(
+    candidates.map((c) => `${c.reason}:${c.mode}`),
+    [
+      "free_gateway:ninerouter",
+      "available_module:claude-cli",
+      "available_module:codex-cli",
+      "available_module:opencode-cli",
+    ],
+    "configured/last-working/available candidates already in queuedModes must be skipped",
+  );
+
+  // The caller-owned queuedModes set is honoured and never mutated by collection.
+  const queued = new Set<ProviderPluginId>(["zengate"]);
+  const collected = collectFallbackCandidates(
+    { fallbackModuleId: null, lastWorkingRoute: null },
+    eligibility({ queuedModes: queued }),
+  );
+  assert.ok(!collected.some((c) => c.mode === "zengate"));
+  assert.ok(collected.some((c) => c.mode === "ninerouter"));
+  assert.ok(collected.some((c) => c.mode === "openai-compatible"));
+  assert.deepEqual([...queued], ["zengate"], "caller-owned queuedModes is copied, not mutated");
+});
+
 test("collectFallbackCandidates: configured pin wins over the same mode as last-working (dedupe keeps first)", () => {
   const candidates = collectFallbackCandidates(
     {

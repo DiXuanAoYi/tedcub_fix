@@ -293,7 +293,9 @@ function parseModelConnectionFields(
   return { fields };
 }
 
-const persistedLlm = llmConfigStore.load();
+// The store's raw `load()` preserves unknown fields for round-trip persistence; boot/engine
+// consumes the sanitized view so damaged nested values can never throw during bootstrap.
+const persistedLlm = llmConfigStore.loadNormalized();
 const initialLlmMode =
   (persistedLlm?.mode as EngineMode | undefined) ||
   (process.env.LLM_MODE as EngineMode | undefined);
