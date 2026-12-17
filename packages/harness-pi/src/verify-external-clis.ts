@@ -164,6 +164,11 @@ out({ type: "step_finish", sessionID: sid, part: { tokens: { input: 95, output: 
     });
     const engine = new ChatSopEngine(kernel, { mode: "claude-cli", model: "claude-sonnet-4-5" });
     const room = kernel.createRoom({ kind: "direct", name: "CLI Test Partner" });
+    // Generic external CLIs (claude/codex/opencode) are only allowed in full-auto rooms,
+    // so grant the temp test room full-auto through the real room auth API before sending.
+    kernel.updateRoom(room.id, {
+      authState: { preset: "full-auto", updatedAt: new Date().toISOString() },
+    });
     const t1 = await engine.sendMessage(room.id, "hello from Tedcub");
     assert.ok(t1.assistantMessage.content.includes("Claude hello"));
     const seg = kernel.getActiveSegmentMeta(room.id);
