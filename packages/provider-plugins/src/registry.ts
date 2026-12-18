@@ -40,6 +40,13 @@ export const CLAUDE_CLI_PRESET_MODELS = [
   "claude-haiku-4-5",
 ];
 
+export const CODEBUDDY_CLI_PRESET_MODELS = [
+  "default",
+  "claude-sonnet-4-5",
+  "deepseek-v3.1",
+  "gemini-2.5-pro",
+];
+
 export const CODEX_CLI_PRESET_MODELS = [
   "gpt-5.3-codex",
   "gpt-5.2-codex",
@@ -163,6 +170,33 @@ export const BUILTIN_PROVIDER_PLUGINS: ProviderPluginDescriptor[] = [
     loginCommand: "claude login",
     setupHint: "Install Claude Code CLI and run `claude login` in terminal before enabling.",
     setupHintZh: "请先安装 Claude Code CLI 并在终端执行 `claude login` 登录后再开启。",
+  },
+  {
+    id: "codebuddy-cli",
+    name: "External CLI Runner (CodeBuddy Code / codebuddy)",
+    nameZh: "外接 CLI 运行器 (CodeBuddy Code / codebuddy)",
+    shortName: "CodeBuddy CLI",
+    shortNameZh: "CodeBuddy CLI",
+    kind: "external-agent",
+    description:
+      "Bridges your signed-in local Tencent CodeBuddy Code CLI (`codebuddy` / `cbc`) via stream-json with automatic session resume.",
+    descriptionZh:
+      "直接桥接本机已登录的腾讯 CodeBuddy Code CLI（codebuddy / cbc 流式模式），自动禁用后台任务挂起并同步分段会话接力。",
+    defaultModel: "default",
+    presetModels: CODEBUDDY_CLI_PRESET_MODELS,
+    capabilities: {
+      streamingThought: true,
+      permissionBridge: false,
+      ownsHarnessTools: false,
+      supportsCustomBaseUrl: false,
+      supportsApiKey: false,
+      usageSemantics: "turn-cumulative",
+    },
+    requiresBinary: "codebuddy",
+    installCommand: "npm install -g @tencent-ai/codebuddy-code",
+    loginCommand: "codebuddy login",
+    setupHint: "Install CodeBuddy Code (`npm install -g @tencent-ai/codebuddy-code`) and run `codebuddy login`.",
+    setupHintZh: "请先安装 CodeBuddy Code（`npm install -g @tencent-ai/codebuddy-code`）并执行 `codebuddy login` 登录。",
   },
   {
     id: "codex-cli",

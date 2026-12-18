@@ -2,6 +2,7 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import { buildGithubCandidateUrls } from "./github-mirrors.js";
 import {
   clearManagedServicePid,
   getManagedServicePid,
@@ -586,11 +587,28 @@ export class IosSimulatorPluginManager {
           if (fs.existsSync(this.repoDir)) {
             fs.rmSync(this.repoDir, { recursive: true, force: true });
           }
-          await execFileAsync(
-            "git",
-            ["clone", "--depth", "1", repoUrl, this.repoDir],
-            { timeout: 120_000 },
-          );
+          const cloneCandidates = buildGithubCandidateUrls(repoUrl);
+          let cloned = false;
+          let lastCloneErr: unknown = null;
+          for (const cand of cloneCandidates) {
+            if (fs.existsSync(this.repoDir)) {
+              fs.rmSync(this.repoDir, { recursive: true, force: true });
+            }
+            try {
+              await execFileAsync(
+                "git",
+                ["clone", "--depth", "1", cand.url, this.repoDir],
+                { timeout: 90_000 },
+              );
+              cloned = true;
+              break;
+            } catch (err) {
+              lastCloneErr = err;
+            }
+          }
+          if (!cloned) {
+            throw lastCloneErr ?? new Error("GitHub 仓库克隆失败（已尝试所有加速镜像源）");
+          }
         }
 
         if (!fs.existsSync(this.getMainEntryPath())) {

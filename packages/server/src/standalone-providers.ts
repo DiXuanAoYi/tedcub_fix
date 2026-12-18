@@ -14,6 +14,7 @@ export interface StandaloneProviderUpsertInput {
   id?: string;
   name?: string;
   enabled?: boolean;
+  isBackup?: boolean;
   apiProtocol?: ApiProtocol;
   apiVersion?: string;
   baseUrl?: string;
@@ -149,6 +150,9 @@ export class StandaloneProviderManager {
           ? input.name.trim().slice(0, 64)
           : existing?.name || "独立模型 API",
       enabled: input.enabled !== undefined ? Boolean(input.enabled) : existing?.enabled ?? true,
+      ...(input.isBackup !== undefined
+        ? input.isBackup ? { isBackup: true } : {}
+        : existing?.isBackup ? { isBackup: true } : {}),
       apiProtocol,
       ...(apiVersion ? { apiVersion } : {}),
       baseUrl,
@@ -161,7 +165,17 @@ export class StandaloneProviderManager {
       ...(Array.isArray(input.models)
         ? {
             models: Array.from(
-              new Set(input.models.map((m) => String(m).trim()).filter(Boolean)),
+              new Set(
+                input.models
+                  .map((m: unknown) =>
+                    typeof m === "string"
+                      ? m.trim()
+                      : m && typeof m === "object" && typeof (m as { id?: unknown }).id === "string"
+                        ? (m as { id: string }).id.trim()
+                        : "",
+                  )
+                  .filter(Boolean),
+              ),
             ),
           }
         : existing?.models
@@ -194,9 +208,12 @@ export class StandaloneProviderManager {
           : {}),
     };
 
-    const nextList = existing
+    const nextList = (existing
       ? providers.map((p) => (p.id === id ? nextProvider : p))
-      : [...providers, nextProvider];
+      : [...providers, nextProvider]
+    ).map((p) =>
+      nextProvider.isBackup && p.id !== id ? { ...p, isBackup: undefined } : p,
+    );
     const nextActiveId = activeStandaloneProviderId ?? nextProvider.id;
 
     this.store.save({
@@ -239,5 +256,51 @@ export class StandaloneProviderManager {
       activeStandaloneProviderId: target.id,
     });
     return target;
+  }
+
+  reorder(orderedIds: string[]): StandaloneApiProviderConfig[] {
+    const { providers, activeStandaloneProviderId } = this.list();
+    const byId = new Map(providers.map((p) => [p.id, p]));
+    const next: StandaloneApiProviderConfig[] = [];
+    for (const id of orderedIds) {
+      const item = byId.get(id);
+      if (item) {
+        next.push(item);
+        byId.delete(id);
+      }
+    }
+    for (const rest of byId.values()) next.push(rest);
+    this.store.save({
+      standaloneProviders: next,
+      activeStandaloneProviderId,
+    });
+    return next;
+  }
+
+  duplicate(id: string): StandaloneApiProviderConfig | null {
+    const { providers, activeStandaloneProviderId } = this.list();
+    const src = providers.find((p) => p.id === id);
+    if (!src) return null;
+    const copy: StandaloneApiProviderConfig = {
+      ...src,
+      id: `standalone_${crypto.randomBytes(4).toString("hex")}`,
+      name: `${src.name} (副本)`.slice(0, 64),
+      isBackup: undefined,
+    };
+    const nextList = [...providers, copy];
+    this.store.save({
+      standaloneProviders: nextList,
+      activeStandaloneProviderId,
+    });
+    return copy;
+  }
+
+  getBackup(): StandaloneApiProviderConfig | null {
+    const { providers, activeStandaloneProviderId } = this.list();
+    const explicit = providers.find(
+      (p) => p.enabled && p.isBackup && p.id !== activeStandaloneProviderId && p.baseUrl,
+    );
+    if (explicit) return explicit;
+    return null;
   }
 }

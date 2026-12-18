@@ -10,6 +10,7 @@ import { resolveEffectiveRoomAuth } from "./room-auth.js";
  */
 export const GENERIC_EXTERNAL_CLI_PROVIDER_IDS = [
   "claude-cli",
+  "codebuddy-cli",
   "codex-cli",
   "opencode-cli",
 ] as const;
@@ -58,7 +59,7 @@ export function canUseProviderInRoom(
     allowed: false,
     reason:
       `当前房间权限预设为 ${resolved.authState.preset}，不允许使用 ${providerId}：` +
-      `claude-cli / codex-cli / opencode-cli 可将本地工具调用桥接到外部模型，仅允许在 full-auto 房间中使用。` +
+      `claude-cli / codebuddy-cli / codex-cli / opencode-cli 可将本地工具调用桥接到外部模型，仅允许在 full-auto 房间中使用。` +
       `请改用其他模型，或由老板将该房间权限切换为 full-auto 后重试。`,
   };
 }

@@ -1449,6 +1449,7 @@ test("provider registry: openai-compatible exposes the standalone four-protocol 
       "gemini-cli",
       "deepseek-harness",
       "claude-cli",
+      "codebuddy-cli",
       "codex-cli",
       "opencode-cli",
       "openai-compatible",

@@ -240,11 +240,11 @@ out({ type: "step_finish", sessionID: sid, part: { tokens: { input: 95, output: 
 
     // C. Live CLI detector check
     const detected = detectInstalledExternalClis();
-    assert.equal(detected.length, 8);
+    assert.equal(detected.length, 9);
     assert.ok(detected.every((d) => typeof d.installed === "boolean"));
 
     console.log(
-      "PASS: External CLI suite (claude-cli + codex-cli + opencode-cli + deepseek-harness ACP streaming, tool steps, permission bridge, resume, cross-CLI isolation & engine E2E)",
+      "PASS: External CLI suite (claude-cli + codex-cli + opencode-cli + deepseek-harness ACP streaming, tool steps, permission bridge, resume, cross-CLI isolation & engine E2E; CodeBuddy registered)",
     );
   } finally {
     if (prevEnv.CLAUDE_CLI_BIN === undefined) delete process.env.CLAUDE_CLI_BIN;

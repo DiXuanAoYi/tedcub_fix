@@ -14,6 +14,40 @@ export interface AsrRecorderOptions {
   language?: string;
 }
 
+const PCM_WORKLET_CODE = `
+class TedcubPcm16kProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this._buffer = [];
+    this._targetSamples = 640; // 40ms @ 16kHz
+    this._ratio = sampleRate / 16000;
+    this._acc = 0;
+  }
+  process(inputs) {
+    const input = inputs[0] && inputs[0][0];
+    if (!input || input.length === 0) return true;
+    let sumSq = 0;
+    for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
+    const rms = Math.sqrt(sumSq / input.length);
+    for (let i = 0; i < input.length; i++) {
+      this._acc += 1;
+      if (this._acc >= this._ratio) {
+        this._acc -= this._ratio;
+        const s = Math.max(-1, Math.min(1, input[i]));
+        this._buffer.push(s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff));
+      }
+    }
+    if (this._buffer.length >= this._targetSamples) {
+      const pcm = new Int16Array(this._buffer);
+      this._buffer = [];
+      this.port.postMessage({ pcm: pcm.buffer, rms }, [pcm.buffer]);
+    }
+    return true;
+  }
+}
+registerProcessor("tedcub-pcm16k-processor", TedcubPcm16kProcessor);
+`;
+
 function downsampleTo16kPcm(float32: Float32Array, inputSampleRate: number): Int16Array {
   const targetRate = 16000;
   if (inputSampleRate === targetRate) {
@@ -49,7 +83,9 @@ export class RealtimeAsrRecorder {
   private ws: WebSocket | null = null;
   private audioCtx: AudioContext | null = null;
   private mediaStream: MediaStream | null = null;
-  private processorNode: ScriptProcessorNode | null = null;
+  private workletNode: AudioWorkletNode | null = null;
+  private workletUrl: string | null = null;
+  private legacyProcessorNode: ScriptProcessorNode | null = null;
   private recognition: any = null;
   private silenceTimer: number | null = null;
   private stopTimer: number | null = null;
@@ -184,7 +220,7 @@ export class RealtimeAsrRecorder {
       this.finishStopped();
     };
 
-    ws.onopen = () => {
+    ws.onopen = async () => {
       if (this.stopped) return;
       if (this.stopping) {
         // The user ended input while the handshake was still in flight.
@@ -203,8 +239,6 @@ export class RealtimeAsrRecorder {
       const ctx = new AudioCtx();
       this.audioCtx = ctx;
       const source = ctx.createMediaStreamSource(this.mediaStream);
-      const processor = ctx.createScriptProcessor(4096, 1, 1);
-      this.processorNode = processor;
       this.lastVoiceTs = Date.now();
 
       const silenceLimitMs = Math.max(2, this.options.autoStopSilenceSec ?? 5) * 1000;
@@ -214,8 +248,36 @@ export class RealtimeAsrRecorder {
         }
       }, 500);
 
+      // Prefer modern AudioWorkletNode off-main-thread PCM resampling.
+      if (ctx.audioWorklet && typeof AudioWorkletNode !== "undefined") {
+        try {
+          const blob = new Blob([PCM_WORKLET_CODE], { type: "application/javascript" });
+          const url = URL.createObjectURL(blob);
+          this.workletUrl = url;
+          await ctx.audioWorklet.addModule(url);
+          if (this.stopped || this.stopping || !this.mediaStream) return;
+          const node = new AudioWorkletNode(ctx, "tedcub-pcm16k-processor");
+          this.workletNode = node;
+          node.port.onmessage = (ev) => {
+            if (this.stopped || this.stopping || ws.readyState !== WebSocket.OPEN) return;
+            const { pcm, rms } = ev.data as { pcm: ArrayBuffer; rms: number };
+            this.cb.onVolume?.(rms);
+            if (rms > 0.012) this.lastVoiceTs = Date.now();
+            ws.send(pcm);
+          };
+          source.connect(node);
+          node.connect(ctx.destination);
+          return;
+        } catch {
+          // Fall through to the legacy processor only if AudioWorklet init fails.
+          if (this.stopped || this.stopping || !this.mediaStream) return;
+        }
+      }
+
+      const processor = ctx.createScriptProcessor(4096, 1, 1);
+      this.legacyProcessorNode = processor;
       processor.onaudioprocess = (e) => {
-        if (this.stopped || ws.readyState !== WebSocket.OPEN) return;
+        if (this.stopped || this.stopping || ws.readyState !== WebSocket.OPEN) return;
         const input = e.inputBuffer.getChannelData(0);
         let sumSq = 0;
         for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
@@ -239,11 +301,21 @@ export class RealtimeAsrRecorder {
       this.silenceTimer = null;
     }
     try {
-      this.processorNode?.disconnect();
+      this.workletNode?.disconnect();
     } catch {
       // ignore
     }
-    this.processorNode = null;
+    this.workletNode = null;
+    if (this.workletUrl) {
+      URL.revokeObjectURL(this.workletUrl);
+      this.workletUrl = null;
+    }
+    try {
+      this.legacyProcessorNode?.disconnect();
+    } catch {
+      // ignore
+    }
+    this.legacyProcessorNode = null;
     if (this.audioCtx) {
       void this.audioCtx.close().catch(() => {});
       this.audioCtx = null;

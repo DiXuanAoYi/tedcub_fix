@@ -7,6 +7,10 @@ import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import { Check, Copy, ExternalLink, FileImage } from "lucide-react";
 import { isLikelyLocalFilePath, normalizeArtifactPath } from "../plugins/artifact-extractor";
 import {
+  inferCodeBlockFilename,
+  registerVirtualCodeArtifact,
+} from "../utils/code-artifact-store";
+import {
   InlineArtifactImage,
   InlineFileLink,
   isImageFilePath,
@@ -68,29 +72,105 @@ function extractNodePlainText(node: React.ReactNode): string {
   return "";
 }
 
+const SHORT_INLINE_SHELL_LANGS = new Set(["sh", "bash", "zsh", "shell", "powershell", "ps1", "cmd", "console"]);
+
 function CodeBlock({
   className,
   children,
   softWrap = false,
+  onOpenArtifact,
 }: {
   className?: string;
   children?: React.ReactNode;
   softWrap?: boolean;
+  onOpenArtifact?: (path: string, label?: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
+  const [inlineExpanded, setInlineExpanded] = useState(false);
   const langMatch = /language-([\w-]+)/.exec(className || "");
   const language = langMatch?.[1] || "";
+  const plainCode = extractNodePlainText(children);
+  const lineCount = plainCode ? plainCode.replace(/\n$/, "").split(/\r?\n/).length : 0;
+
+  const collapsePref =
+    typeof window !== "undefined"
+      ? window.localStorage.getItem("tedcub_code_collapse_mode") || "auto"
+      : "auto";
+  const isDetailedCodeFile =
+    Boolean(onOpenArtifact) &&
+    collapsePref !== "never" &&
+    (collapsePref === "always"
+      ? lineCount >= 2
+      : lineCount >= 6 ||
+        (!SHORT_INLINE_SHELL_LANGS.has(language.toLowerCase()) &&
+          (lineCount >= 4 || plainCode.length >= 220)));
+
+  const inferredFilename = inferCodeBlockFilename(plainCode, language);
 
   const handleCopy = async (e: React.MouseEvent) => {
     e.stopPropagation();
     try {
-      await navigator.clipboard.writeText(extractNodePlainText(children));
+      await navigator.clipboard.writeText(plainCode);
       setCopied(true);
       setTimeout(() => setCopied(false), 1600);
     } catch {
       // ignore clipboard denial
     }
   };
+
+  const handleOpenInRightPane = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!onOpenArtifact) return;
+    const entry = registerVirtualCodeArtifact(plainCode, language, inferredFilename);
+    onOpenArtifact(entry.virtualPath, entry.filename);
+  };
+
+  if (isDetailedCodeFile && !inlineExpanded) {
+    return (
+      <div className="my-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/90 bg-slate-50/90 px-3 py-2 text-slate-800 transition hover:border-slate-300 hover:bg-white">
+        <button
+          type="button"
+          onClick={handleOpenInRightPane}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+          title="点击在右侧栏查看完整代码"
+        >
+          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-slate-900/90 font-mono text-[10px] font-semibold uppercase text-white">
+            {(language || "code").slice(0, 3)}
+          </span>
+          <span className="min-w-0 flex-1 truncate font-mono text-[12px] font-medium text-slate-900">
+            {inferredFilename}
+          </span>
+          <span className="shrink-0 rounded-md bg-slate-200/70 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
+            {lineCount} 行
+          </span>
+          <span className="shrink-0 text-[11px] font-medium text-blue-600">
+            右侧栏查看 →
+          </span>
+        </button>
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
+          >
+            {copied ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+            <span>{copied ? "已复制" : "复制"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setInlineExpanded(true);
+            }}
+            className="rounded-md px-1.5 py-0.5 text-[11px] text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+            title="在对话内临时展开"
+          >
+            展开
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="my-2.5 max-w-full min-w-0 overflow-hidden rounded-xl border border-slate-200/80 bg-slate-50/90 text-slate-800">
@@ -484,7 +564,7 @@ function MarkdownCode({
     );
   }
   return (
-    <CodeBlock className={className} softWrap={softWrap}>
+    <CodeBlock className={className} softWrap={softWrap} onOpenArtifact={onOpenArtifact}>
       {children}
     </CodeBlock>
   );

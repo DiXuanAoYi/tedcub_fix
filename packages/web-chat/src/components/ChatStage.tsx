@@ -1034,6 +1034,55 @@ const ChatMessageList = React.memo(function ChatMessageList({
                   </span>
                   <CopyBubbleButton text={msg.content} alignRight={isUser} />
 
+                  {/* File Mutations Summary: View Diff in Right Pane + One-Click File Rewind */}
+                  {!isUser && Array.isArray(msg.meta?.fileMutations) && msg.meta!.fileMutations!.length > 0 && !isTempMsg && (
+                    <>
+                      {onOpenArtifact && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const first = msg.meta!.fileMutations![0];
+                            if (!first?.path) return;
+                            const sp = new URLSearchParams({ path: first.path });
+                            if (first.backupPath) sp.set("backupPath", first.backupPath);
+                            const base = first.path.replace(/\\/g, "/").split("/").pop() || first.path;
+                            onOpenArtifact(`diff-preview://${sp.toString()}`, base);
+                          }}
+                          title={
+                            language === "en"
+                              ? "Inspect line-by-line diff in right pane"
+                              : "在右侧栏查看红绿 Diff 变更对比"
+                          }
+                          className="inline-flex items-center gap-1 rounded-md border border-blue-200/80 bg-blue-50/70 px-1.5 py-0.5 text-[10.5px] font-medium text-blue-700 transition hover:bg-blue-100"
+                        >
+                          <span>{language === "en" ? "View Diff" : "查看 Diff"}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={sending || reviewRunning}
+                        onClick={() => onRewindToMessage(msg, "before")}
+                      title={
+                        language === "en"
+                          ? `Modified files:
+${msg.meta!.fileMutations!.map((f) => `${f.action}: ${f.path}`).join("\n")}
+Click to inspect & rewind`
+                          : `本步变更文件：
+${msg.meta!.fileMutations!.map((f) => `${f.action}: ${f.path}`).join("\n")}
+点击查看并一键回退`
+                      }
+                      className="inline-flex items-center gap-1 rounded-md border border-amber-200/80 bg-amber-50/70 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-800 transition hover:bg-amber-100 disabled:opacity-50"
+                    >
+                      <RotateCcw className="h-2.5 w-2.5" />
+                      <span>
+                        {language === "en"
+                          ? `${msg.meta!.fileMutations!.length} file(s) changed · Rewind`
+                          : `变更 ${msg.meta!.fileMutations!.length} 个文件 · 回退`}
+                      </span>
+                    </button>
+                    </>
+                  )}
+
                   {/* Unified Rewind button on both User and AI messages */}
                   {!isTempMsg && !sending && !reviewRunning && (
                     <button

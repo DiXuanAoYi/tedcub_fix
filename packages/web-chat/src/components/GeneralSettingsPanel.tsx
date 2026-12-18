@@ -21,6 +21,7 @@ import {
 } from "../preferences";
 import { SoundSettingsSection } from "./SoundSettingsSection";
 import { AsrSettingsSection } from "./AsrSettingsSection";
+import { GithubMirrorsSettingsSection } from "./GithubMirrorsSettingsSection";
 
 export function GeneralSettingsPanel() {
   const {
@@ -359,6 +360,50 @@ export function GeneralSettingsPanel() {
 
       <div className="border-t border-slate-100" />
 
+      {/* Code Output Folding Preference */}
+      <section className="space-y-2">
+        <h3 className="text-[13.5px] font-semibold text-slate-900">
+          {language === "zh-CN" ? "代码文件输出排版" : "Code Block Display Mode"}
+        </h3>
+        <p className="text-[11.5px] text-slate-500">
+          {language === "zh-CN"
+            ? "控制对话输出中详细代码文件的呈现方式（默认折叠为文件名胶囊，点击在右侧栏查看完整源码）。"
+            : "Control how code files appear in chat replies."}
+        </p>
+        <div className="grid grid-cols-3 gap-2">
+          {[
+            { id: "auto", zh: "智能折叠（推荐）", en: "Smart Fold" },
+            { id: "always", zh: "全部折叠为文件名", en: "Always Fold" },
+            { id: "never", zh: "始终在正文展开", en: "Always Inline" },
+          ].map((opt) => {
+            const current =
+              (typeof window !== "undefined" &&
+                window.localStorage.getItem("tedcub_code_collapse_mode")) ||
+              "auto";
+            const active = current === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => {
+                  window.localStorage.setItem("tedcub_code_collapse_mode", opt.id);
+                  window.dispatchEvent(new Event("storage"));
+                }}
+                className={`rounded-xl border px-3 py-2 text-left text-[12px] font-medium transition ${
+                  active
+                    ? "border-slate-900 bg-slate-50 text-slate-900"
+                    : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                {language === "zh-CN" ? opt.zh : opt.en}
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      <div className="border-t border-slate-100" />
+
       {/* Notification Sounds & Chimes Section */}
       <SoundSettingsSection />
 
@@ -366,6 +411,11 @@ export function GeneralSettingsPanel() {
 
       {/* Real-time Voice Input (Tencent / iFLYTEK / Doubao) */}
       <AsrSettingsSection />
+
+      <div className="border-t border-slate-100" />
+
+      {/* Global GitHub Download Mirrors */}
+      <GithubMirrorsSettingsSection />
     </div>
   );
 }

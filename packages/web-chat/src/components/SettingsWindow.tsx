@@ -234,8 +234,8 @@ export function SettingsWindow({
     SETTINGS_NAV_ITEMS.find((item) => item.id === activeTab) || SETTINGS_NAV_ITEMS[0];
 
   const navKeywords: Record<SettingsTabId, string> = {
-    general: "通用 外观 字体 语言 音效 语音 识别 麦克风 腾讯 讯飞 豆包 asr voice sound theme language",
-    model: "模型 通道 独立 api openai anthropic gemini deepseek openrouter ollama fallback model",
+    general: "通用 外观 字体 语言 音效 语音 识别 麦克风 腾讯 讯飞 豆包 github 镜像 加速 下载 mirror asr voice sound theme language",
+    model: "模型 通道 独立 api agent2api codebuddy openai anthropic gemini deepseek openrouter ollama fallback model",
     capabilities: "能力 插件 扩展 mcp skills 定时 派单 ios plugins",
     permissions: "权限 授权 安全 审批 只读 全自动 permissions auth",
     remote: "远程 局域网 手机 伴侣 lan mobile remote",

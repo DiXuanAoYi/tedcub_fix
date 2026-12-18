@@ -70,6 +70,7 @@ export interface AutoBootstrapOptions {
 const CLI_SCAN_ORDER: Array<{ id: ExternalCliPluginId; label: string; bin: string }> = [
   { id: "gemini-cli", label: "Antigravity CLI", bin: "agy" },
   { id: "claude-cli", label: "Claude Code CLI", bin: "claude" },
+  { id: "codebuddy-cli", label: "CodeBuddy Code CLI", bin: "codebuddy" },
   { id: "codex-cli", label: "Codex CLI", bin: "codex" },
   { id: "opencode-cli", label: "OpenCode CLI", bin: "opencode" },
   { id: "deepseek-harness", label: "DeepSeek Harness", bin: "dsh" },

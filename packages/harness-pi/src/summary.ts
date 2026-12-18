@@ -503,6 +503,7 @@ async function runLlmSynthesis(
 
   if (
     llmConfig.mode === "claude-cli" ||
+    llmConfig.mode === "codebuddy-cli" ||
     llmConfig.mode === "codex-cli" ||
     llmConfig.mode === "opencode-cli"
   ) {

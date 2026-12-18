@@ -157,7 +157,7 @@ export function SystemDashboardPanel({
   );
   const isHostCliMode = activeProvider
     ? activeProvider.kind === "external-agent"
-      : ["gemini-cli", "claude-cli", "codex-cli", "opencode-cli", "deepseek-harness"].includes(engineMode);
+      : ["gemini-cli", "claude-cli", "codebuddy-cli", "codex-cli", "opencode-cli", "deepseek-harness"].includes(engineMode);
 
   const signBadgeClass = (sign: TrailSign) => {
     if (sign === "x") return "bg-rose-100 text-rose-700";
@@ -234,6 +234,56 @@ export function SystemDashboardPanel({
           })}
         </div>
 
+        <div className="flex items-center gap-1.5">
+          <a
+            href="/api/diagnostics/export"
+            download
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50"
+          >
+            <span>{isZh ? "导出脱敏诊断包" : "Export Diagnostics"}</span>
+          </a>
+          <a
+            href="/api/settings/backup"
+            download
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50"
+          >
+            <span>{isZh ? "备份配置" : "Backup"}</span>
+          </a>
+          <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50">
+            <span>{isZh ? "恢复配置" : "Restore"}</span>
+            <input
+              type="file"
+              accept="application/json,.json"
+              className="hidden"
+              onChange={async (e) => {
+                const f = e.target.files?.[0];
+                e.target.value = "";
+                if (!f) return;
+                try {
+                  const text = await f.text();
+                  const res = await fetch("/api/settings/backup/restore", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: text,
+                  });
+                  const data = await res.json();
+                  if (!res.ok || !data.ok) {
+                    onSynced(data.error || "恢复失败", false);
+                  } else {
+                    onSynced(
+                      isZh
+                        ? `已恢复配置：${(data.restored || []).join("、")}`
+                        : `Restored: ${(data.restored || []).join(", ")}`,
+                      true,
+                    );
+                    await onRefreshAll();
+                  }
+                } catch (err) {
+                  onSynced((err as Error)?.message || "备份文件解析失败", false);
+                }
+              }}
+            />
+          </label>
         {activeSubTab === "kernel" && (
           <button
             type="button"
@@ -245,6 +295,7 @@ export function SystemDashboardPanel({
             <RefreshCw className={`h-3.5 w-3.5 ${loadingPi ? "animate-spin" : ""}`} />
           </button>
         )}
+        </div>
       </div>
 
       {inlineNotice && (

@@ -70,7 +70,7 @@ const MODULE_GROUPS: Array<{
     key: "cli",
     titleZh: "本机外接 CLI",
     titleEn: "Local External CLIs",
-    ids: ["gemini-cli", "claude-cli", "codex-cli", "opencode-cli", "deepseek-harness"],
+    ids: ["gemini-cli", "claude-cli", "codebuddy-cli", "codex-cli", "opencode-cli", "deepseek-harness"],
   },
   {
     key: "custom",

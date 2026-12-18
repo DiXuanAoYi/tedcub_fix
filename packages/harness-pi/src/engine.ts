@@ -96,6 +96,12 @@ import { resolveBuiltinSkillsDir } from "./capabilities.js";
 import { createDemoStreamFn } from "./demo-stream.js";
 import { sanitizeErrorMessage } from "./error-redaction.js";
 import {
+  buildSteerCueBlock,
+  shouldTriggerSteerAutoContinue,
+  type SteerCheckpoint,
+  type SteerMode,
+} from "./steer-handler.js";
+import {
   disposeAgyAcpDaemonForRoom,
   disposeAgyAcpDaemons,
   getAgyCliModels,
@@ -587,16 +593,27 @@ export class ChatSopEngine {
   private activeControllers = new Map<string, AbortController>();
   private abortOptionsByRoom = new Map<string, { reason?: string; keepUserMessage?: boolean }>();
   private delegatedDirectRoomByGroupRoom = new Map<string, string>();
-  private steerCheckpointsByRoom = new Map<
-    string,
-    {
-      timestamp: number;
-      originalGoal: string;
-      summary: string;
-      planSnapshot?: TaskPlanStep[];
-      partialOutputTail?: string;
-    }
-  >();
+  private steerCheckpointsByRoom = new Map<string, SteerCheckpoint>();
+  private standaloneBackupResolver: (() => {
+    id: string;
+    name: string;
+    apiProtocol: ApiProtocol;
+    apiVersion?: string;
+    baseUrl: string;
+    apiKey?: string;
+    defaultModel?: string;
+    models?: string[];
+    clientCompatibility?: ClientCompatibilityProfile;
+    headers?: Record<string, string>;
+    reasoningLevel?: ReasoningLevel;
+    modelMetadata?: Record<string, ModelMetadataEntry>;
+  } | null) | null = null;
+
+  setStandaloneBackupResolver(
+    resolver: typeof this.standaloneBackupResolver,
+  ): void {
+    this.standaloneBackupResolver = resolver;
+  }
   private summaryService = new ConversationSummaryService();
   private localMcpEndpoint: { url: string; authToken?: string } | null = null;
   /** Process-local, unguessable MCP bearer tokens → frozen room/persona binding. Never persisted. */
@@ -1441,7 +1458,7 @@ export class ChatSopEngine {
           this.activateModuleAsDefault("zengate", this.moduleConfigs.zengate.defaultModel);
         } else {
           const cliFallback = (
-            ["gemini-cli", "claude-cli", "codex-cli", "opencode-cli", "deepseek-harness"] as const
+            ["gemini-cli", "claude-cli", "codebuddy-cli", "codex-cli", "opencode-cli", "deepseek-harness"] as const
           ).find((id) => this.moduleConfigs[id]?.enabled);
           if (cliFallback) {
             this.activateModuleAsDefault(cliFallback, this.moduleConfigs[cliFallback]?.defaultModel);
@@ -1714,6 +1731,7 @@ export class ChatSopEngine {
       "zengate",
       "gemini-cli",
       "claude-cli",
+      "codebuddy-cli",
       "codex-cli",
       "opencode-cli",
       "deepseek-harness",
@@ -3140,6 +3158,7 @@ export class ChatSopEngine {
 
     if (
       patch.mode === "claude-cli" ||
+      patch.mode === "codebuddy-cli" ||
       patch.mode === "codex-cli" ||
       patch.mode === "opencode-cli"
     ) {
@@ -3152,6 +3171,7 @@ export class ChatSopEngine {
       }
       const defaults: Record<GenericExternalCliProvider, string> = {
         "claude-cli": "claude-sonnet-4-5",
+        "codebuddy-cli": "default",
         "codex-cli": "gpt-5.3-codex",
         "opencode-cli": "default",
       };
@@ -4085,6 +4105,7 @@ export class ChatSopEngine {
       skipPersistUserMessage?: boolean;
       steerContinuation?: boolean;
       steerMode?: "steer_and_continue" | "pause_and_answer";
+      reasoningLevelOverride?: ReasoningLevel;
       llmOverride?: { mode?: EngineMode; model?: string };
       initialAuthPreset?: PermissionProfilePreset;
       preserveRestoreOnAbort?: boolean;
@@ -4182,6 +4203,12 @@ export class ChatSopEngine {
       this.channelHealth.resetCooldown(options.llmOverride.mode);
     }
     let turnLlmConfig = await this.resolveTurnLlmConfig(roomId, options?.llmOverride);
+    if (options?.reasoningLevelOverride && isReasoningLevel(options.reasoningLevelOverride)) {
+      turnLlmConfig = {
+        ...turnLlmConfig,
+        reasoningLevel: options.reasoningLevelOverride,
+      };
+    }
     let turnModelInfo = this.resolveModelInfoFromConfig(turnLlmConfig);
 
     let sopActivation: SopActivationSummary;
@@ -4453,61 +4480,11 @@ export class ChatSopEngine {
         ? recentSteerCheckpoint
         : undefined;
     if (options?.steerContinuation) {
-      const checkpointDetail = activeSteerCheckpoint?.summary ?? "";
-      const unfinishedPlanLines = (activeSteerCheckpoint?.planSnapshot ?? [])
-        .filter((s) => s.status !== "done")
-        .map((s, idx) => `  ${idx + 1}. [${s.status}] ${s.title}`);
-      const isPauseOnly = options?.steerMode === "pause_and_answer";
-      steerCueBlock = isZhTurn
-        ? [
-            isPauseOnly
-              ? "=== 运行中插话 · 暂停并回应 ==="
-              : "=== 运行中插话（Steer）· 方案调整与自动续跑协议 ===",
-            ...(isPauseOnly
-              ? [
-                  "用户在执行中途插话并要求先暂停回应。请先直接回答用户的问题，暂不继续执行后续修改类工具，等待用户下一步指示。",
-                ]
-              : [
-                  "用户在上一步执行中途进行了插话（前序目标与已完成的文件变更均完整保留）。请严格遵守以下三步协议：",
-                  "1. 先用 1~2 句话简短回应用户的插话或确认新的限制/情况；",
-                  "2. 立即结合最新情况调整剩余执行方案（作废或改写不再适用的步骤，已完成操作切勿重复）；",
-                  "3. **严禁在回答完插话后停下来等用户催促**——除非用户明确要求「停止 / 暂停 / 先别做」，否则必须在本轮内直接调用工具继续推进剩余目标直至全部完成。",
-                ]),
-            ...(activeSteerCheckpoint?.originalGoal
-              ? [`原始总目标：${activeSteerCheckpoint.originalGoal}`]
-              : []),
-            ...(checkpointDetail ? [`中断前已完成的操作：${checkpointDetail}`] : []),
-            ...(unfinishedPlanLines.length > 0
-              ? ["中断前尚未完成的计划步骤：", ...unfinishedPlanLines]
-              : []),
-            ...(activeSteerCheckpoint?.partialOutputTail
-              ? [`中断前已输出片段（末尾）：${activeSteerCheckpoint.partialOutputTail}`]
-              : []),
-            "=== 协议结束 ===",
-          ].join("\n")
-        : [
-            isPauseOnly
-              ? "=== Mid-Flight Steer · Pause & Answer ==="
-              : "=== Mid-Flight Steer · Replan & Auto-Continue Protocol ===",
-            ...(isPauseOnly
-              ? [
-                  "The user interjected and requested to pause. Answer their question directly and wait for further instructions before running additional mutating tools.",
-                ]
-              : [
-                  "The user interjected while the previous turn was in flight (earlier goal and completed edits are preserved). Follow this 3-step protocol strictly:",
-                  "1. Briefly answer/acknowledge the user's interjection;",
-                  "2. Immediately adjust the remaining plan to fit the new context without redoing completed work;",
-                  "3. **Do NOT stop after answering** — unless the user explicitly asked to stop/pause, immediately invoke tools in this same turn to keep driving the task to completion.",
-                ]),
-            ...(activeSteerCheckpoint?.originalGoal
-              ? [`Original goal: ${activeSteerCheckpoint.originalGoal}`]
-              : []),
-            ...(checkpointDetail ? [`Completed actions before checkpoint: ${checkpointDetail}`] : []),
-            ...(unfinishedPlanLines.length > 0
-              ? ["Unfinished plan steps before checkpoint:", ...unfinishedPlanLines]
-              : []),
-            "=== End Protocol ===",
-          ].join("\n");
+      steerCueBlock = buildSteerCueBlock({
+        isZhTurn,
+        steerMode: options?.steerMode as SteerMode | undefined,
+        checkpoint: activeSteerCheckpoint,
+      });
       emitStep({
         id: "steer_checkpoint_merge",
         kind: "sop",
@@ -5277,15 +5254,15 @@ export class ChatSopEngine {
                 (cliProviderMode === "gemini-cli"
                   ? "gemini-4-hydrogen-high"
                   : DEEPSEEK_HARNESS_DEFAULT_MODEL),
-              prompt: promptStr,
-              roomId,
-              existingSessionId: sessionIdOverride,
-              cwd: resolvedTurnCwd,
-              mcpServers: acpMcpServers,
-              locale: turnLocale,
-              signal: turnSignal,
-              midTurnRolloverTokens: effectiveMidTurnLimit,
-              ...cliCallbacks,
+                prompt: promptStr,
+                roomId,
+                existingSessionId: sessionIdOverride,
+                cwd: resolvedTurnCwd,
+                mcpServers: acpMcpServers,
+                locale: turnLocale,
+                signal: turnSignal,
+                midTurnRolloverTokens: effectiveMidTurnLimit,
+                ...cliCallbacks,
             };
             return cliProviderMode === "gemini-cli"
               ? await runAgyCliTurn(acpOptions)
@@ -5873,10 +5850,13 @@ export class ChatSopEngine {
       let piIdleTimer: NodeJS.Timeout | null = null;
       let piMaxWallTimer: NodeJS.Timeout | null = null;
       const {
-        idleTimeoutMs: piIdleTimeoutMs,
+        idleTimeoutMs: rawPiIdleTimeoutMs,
         toolIdleTimeoutMs: piToolIdleTimeoutMs,
         maxTimeoutMs: piMaxTimeoutMs,
       } = resolveTurnTimeouts({});
+      // Cap model-stream idle watchdog at 75s so dropped upstream LLM connections fail fast
+      // instead of hanging silently for 5 minutes (tool executions still keep the long window).
+      const piIdleTimeoutMs = Math.min(rawPiIdleTimeoutMs, 75_000);
 
       let triggerPiTimeout: ((reason: "idle" | "tool_idle" | "max_wall_clock") => void) | null = null;
       const pausePiIdleWatchdog = () => {
@@ -6373,24 +6353,82 @@ export class ChatSopEngine {
         piMaxWallTimer = setTimeout(() => {
           triggerPiTimeout?.("max_wall_clock");
         }, piMaxTimeoutMs);
+        const isTransientNetworkError = (err: unknown): boolean => {
+          const msg = err instanceof Error ? err.message : String(err ?? "");
+          return /ECONNRESET|ETIMEDOUT|EPIPE|EAI_AGAIN|ENOTFOUND|fetch failed|socket hang up|premature close|terminated|network|429|502|503|504|rate.?limit|overloaded/i.test(
+            msg,
+          );
+        };
         try {
-          await agent.prompt(piTurnPrompt);
-          // Steer Continuity Guard: if the model answered the mid-flight interjection with plain text
-          // and stopped without executing tools even though an unfinished goal/plan remains, nudge once.
-          const STOP_INTENT_RE =
-            /^(?:停|停止|暂停|先别做|先停一下|别做了|只回答|先回答|不用继续|stop|pause|hold on|just answer)/i;
-          const hadUnfinishedPlan =
-            (activeSteerCheckpoint?.planSnapshot?.some((s) => s.status !== "done") ?? false) ||
-            latestPlan.some((s) => s.status !== "done");
-          const hadOriginalGoal = Boolean(activeSteerCheckpoint?.originalGoal);
+          try {
+            await agent.prompt(piTurnPrompt);
+          } catch (firstErr) {
+            if (
+              !piTimedOut &&
+              !turnSignal.aborted &&
+              toolAudit.length === 0 &&
+              !streamedRawText.trim() &&
+              isTransientNetworkError(firstErr)
+            ) {
+              const backup =
+                turnLlmConfig.mode === "openai-compatible"
+                  ? this.standaloneBackupResolver?.() ?? null
+                  : null;
+              if (backup && backup.baseUrl) {
+                const backupModelId = backup.defaultModel || backup.models?.[0] || turnLlmConfig.model;
+                const backupPiModel = buildPiModel({
+                  apiProtocol: backup.apiProtocol,
+                  apiVersion: backup.apiVersion,
+                  baseUrl: backup.baseUrl,
+                  model: backupModelId,
+                  clientCompatibility: backup.clientCompatibility,
+                  headers: backup.headers,
+                  reasoningLevel: backup.reasoningLevel,
+                  modelMetadata: backup.modelMetadata,
+                });
+                agent.state.model = backupPiModel;
+                turnLlmConfig = {
+                  ...turnLlmConfig,
+                  apiProtocol: backup.apiProtocol,
+                  apiVersion: backup.apiVersion,
+                  baseUrl: backup.baseUrl,
+                  apiKey: backup.apiKey ?? "",
+                  model: backupModelId,
+                };
+                onEvent?.({
+                  type: "status",
+                  text: isZhUi
+                    ? `主通道异常，已自动切换至备用独立 API「${backup.name}」(${backupModelId}) 继续执行…`
+                    : `Primary channel failed; switched to backup API "${backup.name}" (${backupModelId})…`,
+                });
+                touchPiActivity();
+                await agent.prompt(piTurnPrompt);
+              } else {
+                onEvent?.({
+                  type: "status",
+                  text: isZhUi
+                    ? "检测到上游网络瞬断，正在自动重连重试（1/1）…"
+                    : "Transient network drop detected, retrying once…",
+                });
+                await new Promise((r) => setTimeout(r, 1200));
+                touchPiActivity();
+                await agent.prompt(piTurnPrompt);
+              }
+            } else {
+              throw firstErr;
+            }
+          }
           if (
-            options?.steerContinuation &&
-            options?.steerMode !== "pause_and_answer" &&
-            !turnSignal.aborted &&
-            !piTimedOut &&
-            toolAudit.length === 0 &&
-            (hadUnfinishedPlan || hadOriginalGoal) &&
-            !STOP_INTENT_RE.test(userText.trim())
+            shouldTriggerSteerAutoContinue({
+              steerContinuation: options?.steerContinuation,
+              steerMode: options?.steerMode as SteerMode | undefined,
+              aborted: turnSignal.aborted,
+              timedOut: piTimedOut,
+              toolCallCount: toolAudit.length,
+              checkpoint: activeSteerCheckpoint,
+              latestPlan,
+              userText,
+            })
           ) {
             emitStep({
               id: "steer_auto_continue",
@@ -7675,6 +7713,7 @@ export class ChatSopEngine {
       skipPersistUserMessage?: boolean;
       steerContinuation?: boolean;
       steerMode?: "steer_and_continue" | "pause_and_answer";
+      reasoningLevelOverride?: ReasoningLevel;
       llmOverride?: { mode?: EngineMode; model?: string };
       initialAuthPreset?: PermissionProfilePreset;
       origin?: "user";
@@ -7835,6 +7874,7 @@ export class ChatSopEngine {
           skipPersistUserMessage: options?.skipPersistUserMessage,
           steerContinuation: options?.steerContinuation,
           steerMode: options?.steerMode,
+          reasoningLevelOverride: options?.reasoningLevelOverride,
           llmOverride: effectiveLlmOverride,
           initialAuthPreset: options?.initialAuthPreset,
           preserveRestoreOnAbort: true,

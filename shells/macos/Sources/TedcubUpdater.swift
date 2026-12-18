@@ -39,6 +39,15 @@ enum TedcubUpdaterConfig {
         "github.com",
         "objects.githubusercontent.com",
         "release-assets.githubusercontent.com",
+        "ghfast.top",
+        "gh-proxy.com",
+        "ghproxy.net",
+    ]
+
+    static let githubMirrorPrefixes: [String] = [
+        "https://ghfast.top/",
+        "https://gh-proxy.com/",
+        "https://ghproxy.net/",
     ]
 }
 
@@ -713,13 +722,19 @@ final class TedcubUpdater {
         completion(snapshot())
 
         let fallbackURL: URL? = {
-            guard let raw = release.fallback_download_url,
-                  let url = URL(string: raw),
-                  url != dlURL,
-                  TedcubVersionLogic.isTrustedURL(url) else {
-                return nil
+            if let raw = release.fallback_download_url,
+               let url = URL(string: raw),
+               url != dlURL,
+               TedcubVersionLogic.isTrustedURL(url) {
+                return url
             }
-            return url
+            if let host = dlURL.host?.lowercased(),
+               (host == "github.com" || host.hasSuffix(".githubusercontent.com")),
+               let mirrored = URL(string: TedcubUpdaterConfig.githubMirrorPrefixes[0] + dlURL.absoluteString),
+               TedcubVersionLogic.isTrustedURL(mirrored) {
+                return mirrored
+            }
+            return nil
         }()
 
         startDownload(release: release, url: dlURL, fallbackURL: fallbackURL)

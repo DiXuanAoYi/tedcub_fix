@@ -1,25 +1,37 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
+  ArrowDown,
+  ArrowUp,
   Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   Eye,
   EyeOff,
   Loader2,
   Plus,
   RefreshCw,
   Search,
+  Settings2,
+  ShieldCheck,
   Sparkles,
   Star,
   Trash2,
   Zap,
 } from "lucide-react";
-import type { ApiProtocol, ClientCompatibilityProfile, ReasoningLevel } from "@chat-sop/provider-plugins";
+import { Agent2ApiCard } from "./Agent2ApiCard";
+import type {
+  ApiProtocol,
+  ClientCompatibilityProfile,
+  ModelMetadataEntry,
+  ReasoningLevel,
+} from "@chat-sop/provider-plugins";
 
 export interface StandaloneProviderItem {
   id: string;
   name: string;
   enabled: boolean;
+  isBackup?: boolean;
   apiProtocol: ApiProtocol;
   apiVersion?: string;
   baseUrl: string;
@@ -30,6 +42,7 @@ export interface StandaloneProviderItem {
   clientCompatibility?: ClientCompatibilityProfile;
   headerNames?: string[];
   reasoningLevel?: ReasoningLevel;
+  modelMetadata?: Record<string, ModelMetadataEntry>;
   isActive: boolean;
 }
 
@@ -124,11 +137,29 @@ export function StandaloneApiManagerPanel({
   const [draftCompat, setDraftCompat] = useState<ClientCompatibilityProfile>("default");
   const [draftReasoning, setDraftReasoning] = useState<ReasoningLevel>("off");
   const [draftEnabled, setDraftEnabled] = useState(true);
+  const [draftIsBackup, setDraftIsBackup] = useState(false);
+  const [draftHeaderRows, setDraftHeaderRows] = useState<Array<{ key: string; value: string }>>([]);
+  const [draftModelMeta, setDraftModelMeta] = useState<Record<string, ModelMetadataEntry>>({});
+  const [editingMetaModel, setEditingMetaModel] = useState<string | null>(null);
 
   const selectedProvider = useMemo(
     () => providers.find((p) => p.id === selectedId) ?? null,
     [providers, selectedId],
   );
+
+  const normalizeModelIdList = (raw: unknown): string[] => {
+    if (!Array.isArray(raw)) return [];
+    const ids = raw
+      .map((item) => {
+        if (typeof item === "string") return item.trim();
+        if (item && typeof item === "object" && typeof (item as { id?: unknown }).id === "string") {
+          return (item as { id: string }).id.trim();
+        }
+        return "";
+      })
+      .filter(Boolean);
+    return Array.from(new Set(ids));
+  };
 
   const loadDraftFrom = (item: StandaloneProviderItem | null) => {
     if (!item) return;
@@ -138,11 +169,15 @@ export function StandaloneApiManagerPanel({
     setDraftApiKey("");
     setDraftApiVersion(item.apiVersion || "");
     setDraftDefaultModel(item.defaultModel || "");
-    setDraftModels(item.models ?? []);
-    setDraftPinned(item.pinnedModels ?? []);
+    setDraftModels(normalizeModelIdList(item.models));
+    setDraftPinned(normalizeModelIdList(item.pinnedModels));
     setDraftCompat(item.clientCompatibility ?? "default");
     setDraftReasoning(item.reasoningLevel ?? "off");
     setDraftEnabled(item.enabled);
+    setDraftIsBackup(Boolean(item.isBackup));
+    setDraftHeaderRows([]);
+    setDraftModelMeta(item.modelMetadata ? { ...item.modelMetadata } : {});
+    setEditingMetaModel(null);
     setShowKey(false);
   };
 
@@ -224,6 +259,7 @@ export function StandaloneApiManagerPanel({
         body: JSON.stringify({
           name: draftName.trim() || "独立模型 API",
           enabled: draftEnabled,
+          isBackup: draftIsBackup,
           apiProtocol: draftProtocol,
           baseUrl: draftBaseUrl.trim(),
           ...(draftApiKey.trim() ? { apiKey: draftApiKey.trim() } : {}),
@@ -233,6 +269,16 @@ export function StandaloneApiManagerPanel({
           pinnedModels: draftPinned,
           clientCompatibility: draftCompat,
           reasoningLevel: draftReasoning,
+          ...(draftHeaderRows.some((r) => r.key.trim())
+            ? {
+                headers: Object.fromEntries(
+                  draftHeaderRows
+                    .filter((r) => r.key.trim())
+                    .map((r) => [r.key.trim(), r.value]),
+                ),
+              }
+            : {}),
+          modelMetadata: draftModelMeta,
           activate,
         }),
       });
@@ -250,6 +296,40 @@ export function StandaloneApiManagerPanel({
       setNotice({ kind: "err", text: (err as Error)?.message || "保存失败" });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleDuplicate = async (id: string) => {
+    setSaving(true);
+    try {
+      const res = await fetch(`/api/config/llm/standalone/${encodeURIComponent(id)}/duplicate`, { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      await fetchList(data.provider?.id);
+      await onSyncComplete?.();
+      setNotice({ kind: "ok", text: isZh ? "已复制独立 API 通道" : "Standalone API duplicated" });
+    } catch (err) {
+      setNotice({ kind: "err", text: (err as Error)?.message || "复制失败" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleMoveOrder = async (index: number, delta: -1 | 1) => {
+    const targetIdx = index + delta;
+    if (targetIdx < 0 || targetIdx >= providers.length) return;
+    const reordered = [...providers];
+    const [moved] = reordered.splice(index, 1);
+    reordered.splice(targetIdx, 0, moved);
+    setProviders(reordered);
+    try {
+      await fetch("/api/config/llm/standalone/reorder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ orderedIds: reordered.map((p) => p.id) }),
+      });
+    } catch {
+      // ignore
     }
   };
 
@@ -294,7 +374,7 @@ export function StandaloneApiManagerPanel({
         setStatusMap((prev) => ({ ...prev, [selectedId]: { ok: false, latencyMs, msg: data.error || `HTTP ${res.status}` } }));
         throw new Error(data.error || `HTTP ${res.status}`);
       }
-      const discovered: string[] = Array.isArray(data.models) ? data.models : [];
+      const discovered: string[] = normalizeModelIdList(data.models);
       const merged = Array.from(new Set([...draftModels, ...discovered]));
       setDraftModels(merged);
       if (!draftDefaultModel && merged[0]) setDraftDefaultModel(merged[0]);
@@ -356,6 +436,7 @@ export function StandaloneApiManagerPanel({
   }
 
   return (
+    <div className="space-y-3">
     <div className="grid grid-cols-1 gap-3 md:grid-cols-[232px_minmax(0,1fr)]">
       <div className="flex flex-col rounded-xl border border-slate-200/80 bg-slate-50/70 p-2">
         <div className="relative mb-2">
@@ -393,7 +474,7 @@ export function StandaloneApiManagerPanel({
               {isZh ? "暂无独立 API，点击上方按钮添加" : "No standalone APIs yet."}
             </div>
           ) : (
-            providers.map((item) => {
+            providers.map((item, idx) => {
               const isSelected = item.id === selectedId;
               const st = statusMap[item.id];
               const protoBadge = PROTOCOL_OPTIONS.find((o) => o.id === item.apiProtocol)?.short ?? "Chat";
@@ -424,21 +505,60 @@ export function StandaloneApiManagerPanel({
                     <span className="truncate">
                       {item.isActive
                         ? isZh ? "当前主力" : "Active"
-                        : st?.latencyMs
+                        : item.isBackup
+                          ? isZh ? "备用通道" : "Backup"
+                          : st?.latencyMs
                           ? `${st.latencyMs}ms`
                           : item.defaultModel || (isZh ? "未选默认模型" : "No default")}
                     </span>
-                    <button
-                      type="button"
-                      title={isZh ? "删除通道" : "Delete"}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handleDelete(item.id, item.name);
-                      }}
-                      className="rounded p-0.5 text-slate-400 opacity-0 transition hover:bg-rose-50 hover:text-rose-600 group-hover:opacity-100"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </button>
+                    <div className="flex items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        title={isZh ? "上移" : "Move up"}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleMoveOrder(idx, -1);
+                        }}
+                        className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30"
+                      >
+                        <ArrowUp className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === providers.length - 1}
+                        title={isZh ? "下移" : "Move down"}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleMoveOrder(idx, 1);
+                        }}
+                        className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30"
+                      >
+                        <ArrowDown className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        title={isZh ? "复制通道" : "Duplicate"}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleDuplicate(item.id);
+                        }}
+                        className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                      >
+                        <Copy className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        title={isZh ? "删除通道" : "Delete"}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleDelete(item.id, item.name);
+                        }}
+                        className="rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
                   </div>
                 </div>
               );
@@ -464,7 +584,12 @@ export function StandaloneApiManagerPanel({
                 placeholder={isZh ? "通道备注名称（如：主力中转站）" : "Provider Name"}
                 className="min-w-0 flex-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-[12.5px] font-medium text-slate-900 outline-none focus:border-slate-400"
               />
-              <label className="flex shrink-0 cursor-pointer items-center gap-1.5 text-[11.5px] text-slate-600">
+              <label className="flex shrink-0 cursor-pointer items-center gap-1 text-[11px] text-slate-600" title={isZh ? "主独立 API 遇到限流或断网时自动切到此通道" : "Auto-failover backup when primary standalone API fails"}>
+                <input type="checkbox" checked={draftIsBackup} onChange={(e) => setDraftIsBackup(e.target.checked)} className="rounded border-slate-300" />
+                <ShieldCheck className="h-3 w-3 text-amber-600" />
+                {isZh ? "设为备用" : "Backup"}
+              </label>
+              <label className="flex shrink-0 cursor-pointer items-center gap-1 text-[11px] text-slate-600">
                 <input type="checkbox" checked={draftEnabled} onChange={(e) => setDraftEnabled(e.target.checked)} className="rounded border-slate-300" />
                 {isZh ? "启用" : "Enabled"}
               </label>
@@ -597,6 +722,14 @@ export function StandaloneApiManagerPanel({
                         {isDefault && <span className="shrink-0 rounded bg-emerald-100 px-1 text-[9.5px] text-emerald-700">{isZh ? "默认" : "Default"}</span>}
                       </button>
                       <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setEditingMetaModel((cur) => (cur === m ? null : m))}
+                          title={isZh ? "配置上下文窗口 / 最大输出 / 视觉能力" : "Configure contextWindow / maxTokens / vision"}
+                          className={`rounded p-0.5 ${editingMetaModel === m || draftModelMeta[m] ? "text-blue-600" : "text-slate-300 hover:text-slate-600"}`}
+                        >
+                          <Settings2 className="h-3 w-3" />
+                        </button>
                         <button type="button" onClick={() => togglePin(m)} title={isZh ? "置顶" : "Pin"} className={`rounded p-0.5 ${isPinned ? "text-amber-500" : "text-slate-300 hover:text-slate-500"}`}>
                           <Star className="h-3 w-3" fill={isPinned ? "currentColor" : "none"} />
                         </button>
@@ -609,6 +742,95 @@ export function StandaloneApiManagerPanel({
                 })
               )}
             </div>
+            {editingMetaModel && (
+              <div className="rounded-lg border border-blue-200/80 bg-blue-50/40 p-2.5 text-[11px]">
+                <div className="mb-1.5 flex items-center justify-between font-medium text-slate-700">
+                  <span className="truncate font-mono">
+                    {isZh ? `单模型参数覆盖：${editingMetaModel}` : `Overrides: ${editingMetaModel}`}
+                  </span>
+                  <button type="button" onClick={() => setEditingMetaModel(null)} className="text-[10.5px] text-slate-400 hover:text-slate-700">
+                    {isZh ? "收起" : "Close"}
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] text-slate-500">Context Window</span>
+                    <input
+                      type="number"
+                      min={1024}
+                      value={draftModelMeta[editingMetaModel]?.contextWindow ?? ""}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        setDraftModelMeta((prev) => ({
+                          ...prev,
+                          [editingMetaModel]: {
+                            ...prev[editingMetaModel],
+                            contextWindow: val > 0 ? Math.floor(val) : undefined,
+                          },
+                        }));
+                      }}
+                      placeholder="128000"
+                      className="w-full rounded border border-slate-200 bg-white px-2 py-1 font-mono text-[11px]"
+                    />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] text-slate-500">Max Tokens</span>
+                    <input
+                      type="number"
+                      min={256}
+                      value={draftModelMeta[editingMetaModel]?.maxTokens ?? ""}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        setDraftModelMeta((prev) => ({
+                          ...prev,
+                          [editingMetaModel]: {
+                            ...prev[editingMetaModel],
+                            maxTokens: val > 0 ? Math.floor(val) : undefined,
+                          },
+                        }));
+                      }}
+                      placeholder="8192"
+                      className="w-full rounded border border-slate-200 bg-white px-2 py-1 font-mono text-[11px]"
+                    />
+                  </label>
+                  <label className="flex items-center gap-1.5 pt-4 text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(draftModelMeta[editingMetaModel]?.reasoning)}
+                      onChange={(e) =>
+                        setDraftModelMeta((prev) => ({
+                          ...prev,
+                          [editingMetaModel]: {
+                            ...prev[editingMetaModel],
+                            reasoning: e.target.checked,
+                          },
+                        }))
+                      }
+                    />
+                    <span>{isZh ? "深度思考" : "Reasoning"}</span>
+                  </label>
+                  <label className="flex items-center gap-1.5 pt-4 text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={
+                        !draftModelMeta[editingMetaModel]?.input ||
+                        draftModelMeta[editingMetaModel]!.input!.includes("image")
+                      }
+                      onChange={(e) =>
+                        setDraftModelMeta((prev) => ({
+                          ...prev,
+                          [editingMetaModel]: {
+                            ...prev[editingMetaModel],
+                            input: e.target.checked ? ["text", "image"] : ["text"],
+                          },
+                        }))
+                      }
+                    />
+                    <span>{isZh ? "支持图片" : "Vision"}</span>
+                  </label>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="rounded-xl border border-slate-200/80 bg-white">
@@ -640,6 +862,59 @@ export function StandaloneApiManagerPanel({
                     <option value="gemini-cli">Gemini CLI</option>
                   </select>
                 </div>
+                <div className="sm:col-span-3 space-y-1.5 border-t border-slate-100 pt-2">
+                  <div className="flex items-center justify-between text-[10.5px] text-slate-500">
+                    <span>
+                      {isZh ? "自定义请求头（Headers）" : "Custom Headers"}
+                      {selectedProvider.headerNames?.length ? (
+                        <span className="ml-1.5 text-emerald-600">
+                          ({isZh ? "已保存：" : "Saved: "}
+                          {selectedProvider.headerNames.join(", ")})
+                        </span>
+                      ) : null}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setDraftHeaderRows((prev) => [...prev, { key: "", value: "" }])}
+                      className="rounded border border-slate-200 px-1.5 py-0.5 text-[10px] text-slate-600 hover:bg-slate-50"
+                    >
+                      + {isZh ? "新增请求头" : "Add Header"}
+                    </button>
+                  </div>
+                  {draftHeaderRows.map((row, idx) => (
+                    <div key={idx} className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={row.key}
+                        onChange={(e) =>
+                          setDraftHeaderRows((prev) =>
+                            prev.map((r, i) => (i === idx ? { ...r, key: e.target.value } : r)),
+                          )
+                        }
+                        placeholder="X-Custom-Header"
+                        className="w-2/5 rounded border border-slate-200 px-2 py-1 font-mono text-[11px]"
+                      />
+                      <input
+                        type="text"
+                        value={row.value}
+                        onChange={(e) =>
+                          setDraftHeaderRows((prev) =>
+                            prev.map((r, i) => (i === idx ? { ...r, value: e.target.value } : r)),
+                          )
+                        }
+                        placeholder="Header Value"
+                        className="flex-1 rounded border border-slate-200 px-2 py-1 font-mono text-[11px]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setDraftHeaderRows((prev) => prev.filter((_, i) => i !== idx))}
+                        className="rounded p-1 text-slate-400 hover:text-rose-500"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>
@@ -660,6 +935,14 @@ export function StandaloneApiManagerPanel({
           <p className="mt-1 text-[11px] text-slate-400">{isZh ? "点击左侧「添加独立 API」即可快速接入" : "Click Add Standalone API on the left to start"}</p>
         </div>
       )}
+    </div>
+    <Agent2ApiCard
+      isZh={isZh}
+      onAdapted={async () => {
+        await fetchList(selectedId);
+        await onSyncComplete?.();
+      }}
+    />
     </div>
   );
 }

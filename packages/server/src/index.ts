@@ -38,7 +38,10 @@ import {
   getPiCapabilitiesSnapshot,
   handleTedcubMcpRequestAsync,
   hasDispatchDailyOverrideToday,
+  GithubMirrorConfigStore,
   IosSimulatorPluginManager,
+  probeGithubMirrors,
+  setGlobalGithubMirrorStore,
   isManagerRoom,
   processGuard,
   resourceGate,
@@ -87,7 +90,18 @@ import { StaticCompressionCache } from "./static-compression.js";
 import { createLlmConfigStore } from "./llm-config.js";
 import { StandaloneProviderManager, toPublicStandaloneProvider } from "./standalone-providers.js";
 import { AsrConfigStore } from "./asr-config.js";
-import { attachAsrWebSocketProxy } from "./asr-proxy.js";
+import { attachAsrWebSocketProxy, testAsrProviderConnection } from "./asr-proxy.js";
+import { AndroidEmulatorPluginManager } from "./android-emulator-plugin.js";
+import { buildHostTelemetrySummary, computeLineDiff } from "./diagnostics-export.js";
+import {
+  AGENT2API_DEFAULT_URL,
+  AGENT2API_REPO,
+  AGENT2API_STANDALONE_ID,
+  detectAndAdaptAgent2Api,
+  downloadAgent2ApiWithMirrors,
+  fetchAgent2ApiLatestRelease,
+  launchDownloadedInstaller,
+} from "./agent2api.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const prototypeRoot = path.resolve(__dirname, "../../..");
@@ -98,8 +112,8 @@ function readAppVersionMeta(): {
   build: string;
   displayVersion: string;
 } {
-  let version = "0.1.38";
-  let build = "046";
+  let version = "0.1.39";
+  let build = "047";
   try {
     const raw = JSON.parse(fs.readFileSync(path.join(prototypeRoot, "package.json"), "utf8")) as {
       version?: string;
@@ -218,12 +232,16 @@ const llmConfigStore = createLlmConfigStore(path.join(defaultDataDir, "tedcub-ll
 const llmConfigFilePath = llmConfigStore.filePath;
 const standaloneProviders = new StandaloneProviderManager(llmConfigStore);
 const asrConfigStore = new AsrConfigStore(path.join(defaultDataDir, "tedcub-asr-config.json"));
+const githubMirrorStore = new GithubMirrorConfigStore(path.join(defaultDataDir, "tedcub-github-mirrors.json"));
+setGlobalGithubMirrorStore(githubMirrorStore);
+const androidEmulatorPlugin = new AndroidEmulatorPluginManager(defaultDataDir);
 
 function normalizeEngineMode(raw: unknown): EngineMode {
   if (
     raw === "gemini-cli" ||
     raw === "deepseek-harness" ||
     raw === "claude-cli" ||
+    raw === "codebuddy-cli" ||
     raw === "codex-cli" ||
     raw === "opencode-cli" ||
     raw === "ninerouter" ||
@@ -2989,6 +3007,11 @@ app.post("/api/rooms/:id/messages/stream", async (c) => {
     body.steerMode === "pause_and_answer" || body.steerMode === "steer_and_continue"
       ? body.steerMode
       : undefined;
+  const reasoningLevelOverride: ReasoningLevel | undefined = isReasoningLevel(
+    body.reasoningLevelOverride,
+  )
+    ? body.reasoningLevelOverride
+    : undefined;
   if (!text) return c.json({ error: "Message text or attachment is required" }, 400);
 
   const existingRun = activeTurnHub.getRunningRun(roomId);
@@ -3042,6 +3065,7 @@ app.post("/api/rooms/:id/messages/stream", async (c) => {
           skipPersistUserMessage,
           steerContinuation,
           steerMode,
+          reasoningLevelOverride,
           origin: "user",
           signal: run.abortController.signal,
         })
@@ -3941,9 +3965,12 @@ function persistEngineLlmSnapshot(): void {
   });
 }
 
-async function syncActiveStandaloneToEngine(provider: ReturnType<StandaloneProviderManager["getById"]>) {
+async function syncActiveStandaloneToEngine(
+  provider: ReturnType<StandaloneProviderManager["getById"]>,
+  options?: { activateMode?: boolean },
+) {
   if (!provider) return;
-  const result = await engine.updateProviderModule("openai-compatible", {
+  await engine.updateProviderModule("openai-compatible", {
     enabled: provider.enabled,
     apiProtocol: provider.apiProtocol,
     apiVersion: provider.apiVersion,
@@ -3956,8 +3983,21 @@ async function syncActiveStandaloneToEngine(provider: ReturnType<StandaloneProvi
     reasoningLevel: provider.reasoningLevel,
     modelMetadata: provider.modelMetadata,
   });
+  if (options?.activateMode && provider.enabled) {
+    await engine.updateLlmConfig({
+      mode: "openai-compatible",
+      apiProtocol: provider.apiProtocol,
+      apiVersion: provider.apiVersion,
+      baseUrl: provider.baseUrl,
+      ...(provider.apiKey !== undefined ? { apiKey: provider.apiKey } : {}),
+      model: provider.defaultModel || provider.models?.[0] || "",
+      clientCompatibility: provider.clientCompatibility,
+      headers: provider.headers,
+      reasoningLevel: provider.reasoningLevel,
+      modelMetadata: provider.modelMetadata,
+    });
+  }
   persistEngineLlmSnapshot();
-  return result;
 }
 
 /** Removes every runtime trace of the standalone slot when the last provider is deleted. */
@@ -4013,7 +4053,7 @@ app.put("/api/config/llm/standalone/:id", async (c) => {
     activeId = id;
   }
   if (activeId === id) {
-    await syncActiveStandaloneToEngine(res.provider);
+    await syncActiveStandaloneToEngine(res.provider, { activateMode: body.activate === true });
   }
   return c.json({
     ok: true,
@@ -4036,14 +4076,420 @@ app.delete("/api/config/llm/standalone/:id", async (c) => {
   return c.json({ ok: true, ...standaloneProviders.listPublic() });
 });
 
+const agent2apiDownloadDir = path.join(defaultDataDir, "downloads", "agent2api");
+
+app.get("/api/settings/github-mirrors", (c) => {
+  return c.json(githubMirrorStore.load());
+});
+
+app.put("/api/settings/github-mirrors", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const saved = githubMirrorStore.save(body);
+  return c.json({ ok: true, config: saved });
+});
+
+app.post("/api/settings/github-mirrors/test", async (c) => {
+  const results = await probeGithubMirrors(githubMirrorStore.load());
+  return c.json({ ok: true, results });
+});
+
+app.post("/api/config/llm/standalone/reorder", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { orderedIds?: string[] };
+  if (!Array.isArray(body.orderedIds)) return c.json({ ok: false, error: "orderedIds 必须为数组" }, 400);
+  standaloneProviders.reorder(body.orderedIds.map(String));
+  return c.json({ ok: true, ...standaloneProviders.listPublic() });
+});
+
+app.post("/api/config/llm/standalone/:id/duplicate", (c) => {
+  const copy = standaloneProviders.duplicate(c.req.param("id"));
+  if (!copy) return c.json({ ok: false, error: "Not found" }, 404);
+  const pub = standaloneProviders.listPublic();
+  return c.json({
+    ok: true,
+    provider: toPublicStandaloneProvider(copy, pub.activeStandaloneProviderId),
+    ...pub,
+  }, 201);
+});
+
+app.get("/api/extensions/agent2api/ping", async (c) => {
+  const saved = standaloneProviders.getById(AGENT2API_STANDALONE_ID);
+  const rawUrl = (c.req.query("url") || saved?.baseUrl || AGENT2API_DEFAULT_URL)
+    .replace(/\/v1\/?$/i, "")
+    .replace(/\/+$/, "");
+  const t0 = Date.now();
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 1800);
+    const res = await fetch(`${rawUrl}/health`, { signal: ctrl.signal });
+    clearTimeout(timer);
+    return c.json({ ok: res.ok, online: res.ok, status: res.status, latencyMs: Date.now() - t0, url: rawUrl });
+  } catch {
+    return c.json({ ok: false, online: false, latencyMs: Date.now() - t0, url: rawUrl });
+  }
+});
+
+// On-Demand Android Emulator Extension Routes
+app.get("/api/plugins/android-emulator/status", async (c) => {
+  const status = await androidEmulatorPlugin.getStatus();
+  return c.json({ ok: true, status });
+});
+
+app.patch("/api/plugins/android-emulator", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { enabled?: boolean };
+  if (typeof body.enabled === "boolean") {
+    androidEmulatorPlugin.setEnabled(body.enabled);
+  }
+  const status = await androidEmulatorPlugin.getStatus();
+  return c.json({ ok: true, status });
+});
+
+app.post("/api/plugins/android-emulator/install", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { mirrorId?: string };
+  c.header("Content-Type", "text/event-stream; charset=utf-8");
+  c.header("Cache-Control", "no-cache, no-transform");
+  return streamSSE(c, async (stream) => {
+    try {
+      const status = await androidEmulatorPlugin.installOnDemand(
+        (ev) => {
+          void stream.writeSSE({ event: "progress", data: JSON.stringify(ev) });
+        },
+        body.mirrorId,
+      );
+      await stream.writeSSE({ event: "status", data: JSON.stringify({ status }) });
+    } catch (err) {
+      await stream.writeSSE({
+        event: "progress",
+        data: JSON.stringify({ stage: "error", message: (err as Error)?.message || "安装失败" }),
+      });
+    }
+  });
+});
+
+app.post("/api/plugins/android-emulator/launch", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as {
+    avdName?: string;
+    serial?: string;
+    mode?: "avd" | "scrcpy";
+  };
+  const res = androidEmulatorPlugin.launch(body);
+  return c.json(res, res.ok ? 200 : 400);
+});
+
+app.delete("/api/plugins/android-emulator", async (c) => {
+  androidEmulatorPlugin.uninstall();
+  const status = await androidEmulatorPlugin.getStatus();
+  return c.json({ ok: true, status });
+});
+
+// True File Diff endpoint (reuses file-rewind backup snapshots)
+app.get("/api/artifacts/diff", (c) => {
+  const targetPath = (c.req.query("path") || "").trim();
+  const backupPath = (c.req.query("backupPath") || "").trim();
+  if (!targetPath) return c.json({ ok: false, error: "Missing path" }, 400);
+  try {
+    const resolvedTarget = path.resolve(targetPath);
+    const afterText = fs.existsSync(resolvedTarget) && fs.statSync(resolvedTarget).isFile()
+      ? fs.readFileSync(resolvedTarget, "utf8")
+      : "";
+    let beforeText = "";
+    if (backupPath) {
+      const resolvedBackup = path.resolve(backupPath);
+      const allowedBackupRoot = path.resolve(path.join(defaultDataDir, "rewind-backups"));
+      if (
+        (resolvedBackup.startsWith(allowedBackupRoot + path.sep) || resolvedBackup === allowedBackupRoot) &&
+        fs.existsSync(resolvedBackup) &&
+        fs.statSync(resolvedBackup).isFile()
+      ) {
+        beforeText = fs.readFileSync(resolvedBackup, "utf8");
+      }
+    }
+    const diff = computeLineDiff(beforeText, afterText);
+    return c.json({
+      ok: true,
+      path: resolvedTarget,
+      hasBackup: Boolean(backupPath && beforeText.length > 0),
+      added: diff.added,
+      removed: diff.removed,
+      lines: diff.lines,
+    });
+  } catch (err) {
+    return c.json({ ok: false, error: (err as Error)?.message || "Diff failed" }, 500);
+  }
+});
+
+// Safe-Boundary /compact endpoint
+app.post("/api/rooms/:id/compact", async (c) => {
+  const roomId = c.req.param("id");
+  const running = activeTurnHub.getRunningRun(roomId);
+  if (running) {
+    return c.json(
+      {
+        ok: false,
+        deferred: true,
+        error: "当前房间正在执行任务/编辑文件，为保证安全子任务边界，请等待本轮落盘后再执行 /compact。",
+      },
+      409,
+    );
+  }
+  try {
+    const res = kernel.forceRollover(roomId);
+    return c.json({ ok: true, rollover: res });
+  } catch (err) {
+    return c.json({ ok: false, error: (err as Error)?.message || "压缩失败" }, 400);
+  }
+});
+
+// Room Conversation Markdown/HTML Export
+app.get("/api/rooms/:id/export", (c) => {
+  const roomId = c.req.param("id");
+  const format = c.req.query("format") === "html" ? "html" : "md";
+  const room = kernel.getRoom(roomId);
+  if (!room) return c.json({ ok: false, error: "Room not found" }, 404);
+  const seg = kernel.getSegmentMessages(roomId, room.activeSegmentId);
+  const lines = [
+    `# ${room.name}`,
+    ``,
+    `> Exported by Tedcub · ${new Date().toISOString()}`,
+    ``,
+    ...seg.messages.map((m) => {
+      const who = m.role === "user" ? "User" : m.personaName || "Assistant";
+      return `## ${who} (${m.createdAt})
+
+${m.content}
+`;
+    }),
+  ];
+  const md = lines.join("\n");
+  if (format === "html") {
+    const escaped = md.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${room.name}</title><style>body{font-family:system-ui,sans-serif;max-width:860px;margin:32px auto;padding:0 20px;line-height:1.7;color:#0f172a}pre{white-space:pre-wrap;background:#f8fafc;padding:20px;border-radius:12px;border:1px solid #e2e8f0}</style></head><body><pre>${escaped}</pre></body></html>`;
+    c.header("Content-Disposition", `attachment; filename="tedcub-${roomId}.html"`);
+    c.header("Content-Type", "text/html; charset=utf-8");
+    return c.body(html);
+  }
+  c.header("Content-Disposition", `attachment; filename="tedcub-${roomId}.md"`);
+  c.header("Content-Type", "text/markdown; charset=utf-8");
+  return c.body(md);
+});
+
+// Sanitized Diagnostics Bundle Export
+app.get("/api/diagnostics/export", (c) => {
+  const bundle = {
+    schema: "tedcub-diagnostics-v1",
+    host: buildHostTelemetrySummary(),
+    llm: engine.getLlmPublicConfig(),
+    modules: engine.getModulesPublicState(),
+    standaloneProviders: standaloneProviders.listPublic(),
+    asr: asrConfigStore.getPublic(),
+    githubMirrors: githubMirrorStore.load(),
+    detectedClis: detectInstalledExternalClis(),
+    contextConfig: kernel.getContextConfig(),
+    recentTraces: kernel.listTraces(30),
+  };
+  c.header("Content-Disposition", `attachment; filename="tedcub-diagnostics-${Date.now()}.json"`);
+  return c.json(bundle);
+});
+
+// Portable Settings Backup Export / Restore (sanitized by default)
+app.get("/api/settings/backup", (c) => {
+  const backup = {
+    schema: "tedcub-settings-backup-v1",
+    exportedAt: new Date().toISOString(),
+    standaloneProviders: standaloneProviders.listPublic(),
+    asr: asrConfigStore.getPublic(),
+    githubMirrors: githubMirrorStore.load(),
+    contextConfig: kernel.getContextConfig(),
+  };
+  c.header("Content-Disposition", `attachment; filename="tedcub-settings-backup-${Date.now()}.json"`);
+  return c.json(backup);
+});
+
+app.post("/api/settings/backup/restore", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as Record<string, any> | null;
+  if (!body || body.schema !== "tedcub-settings-backup-v1") {
+    return c.json({ ok: false, error: "无效的备份文件格式（需要 tedcub-settings-backup-v1）" }, 400);
+  }
+  const restored: string[] = [];
+  if (body.githubMirrors && typeof body.githubMirrors === "object") {
+    githubMirrorStore.save(body.githubMirrors);
+    restored.push("GitHub 加速镜像");
+  }
+  if (body.asr && typeof body.asr === "object") {
+    asrConfigStore.save({
+      activeProvider: body.asr.activeProvider,
+      triggerMode: body.asr.triggerMode,
+      hotwords: body.asr.hotwords,
+      autoStopSilenceSec: body.asr.autoStopSilenceSec,
+      autoSendOnFinish: body.asr.autoSendOnFinish,
+    });
+    restored.push("语音识别偏好");
+  }
+  if (Array.isArray(body.standaloneProviders?.providers)) {
+    for (const item of body.standaloneProviders.providers) {
+      if (item && typeof item.id === "string" && typeof item.baseUrl === "string") {
+        standaloneProviders.upsert({
+          id: item.id,
+          name: item.name,
+          enabled: item.enabled,
+          isBackup: item.isBackup,
+          apiProtocol: item.apiProtocol,
+          apiVersion: item.apiVersion,
+          baseUrl: item.baseUrl,
+          defaultModel: item.defaultModel,
+          models: item.models,
+          pinnedModels: item.pinnedModels,
+          clientCompatibility: item.clientCompatibility,
+          reasoningLevel: item.reasoningLevel,
+          modelMetadata: item.modelMetadata,
+        });
+      }
+    }
+    restored.push(`独立 API 结构（${body.standaloneProviders.providers.length} 项，密钥需按需补填）`);
+  }
+  return c.json({ ok: true, restored });
+});
+
+app.get("/api/extensions/agent2api/status", (c) => {
+  const saved = standaloneProviders.getById(AGENT2API_STANDALONE_ID);
+  const { activeStandaloneProviderId } = standaloneProviders.list();
+  const mirrorCfg = githubMirrorStore.load();
+  let downloadedFiles: Array<{ name: string; path: string; size: number; mtimeMs: number }> = [];
+  try {
+    if (fs.existsSync(agent2apiDownloadDir)) {
+      downloadedFiles = fs
+        .readdirSync(agent2apiDownloadDir)
+        .filter((f) => !f.endsWith(".downloading"))
+        .map((name) => {
+          const full = path.join(agent2apiDownloadDir, name);
+          const st = fs.statSync(full);
+          return { name, path: full, size: st.size, mtimeMs: st.mtimeMs };
+        })
+        .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    }
+  } catch {
+    // ignore
+  }
+  return c.json({
+    repo: AGENT2API_REPO,
+    defaultGatewayUrl: AGENT2API_DEFAULT_URL,
+    preferredMirrorId: mirrorCfg.preferredMirrorId,
+    mirrors: [
+      ...(mirrorCfg.customPrefix
+        ? [{ id: "custom", label: `自定义镜像 (${mirrorCfg.customPrefix})`, prefix: mirrorCfg.customPrefix }]
+        : []),
+      ...mirrorCfg.mirrors.filter((m) => m.enabled),
+    ],
+    provider: saved ? toPublicStandaloneProvider(saved, activeStandaloneProviderId) : null,
+    latestDownload: downloadedFiles[0] || null,
+  });
+});
+
+app.get("/api/extensions/agent2api/latest", async (c) => {
+  try {
+    const release = await fetchAgent2ApiLatestRelease();
+    return c.json({ ok: true, release });
+  } catch (err) {
+    return c.json({ ok: false, error: (err as Error)?.message || "获取版本失败" }, 502);
+  }
+});
+
+app.post("/api/extensions/agent2api/download", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { mirrorId?: string };
+  c.header("Content-Type", "text/event-stream; charset=utf-8");
+  c.header("Cache-Control", "no-cache, no-transform");
+  return streamSSE(c, async (stream) => {
+    try {
+      await downloadAgent2ApiWithMirrors(
+        agent2apiDownloadDir,
+        (ev) => {
+          void stream.writeSSE({ event: "progress", data: JSON.stringify(ev) });
+        },
+        body.mirrorId,
+      );
+    } catch (err) {
+      await stream.writeSSE({
+        event: "progress",
+        data: JSON.stringify({
+          stage: "error",
+          message: (err as Error)?.message || "下载失败",
+        }),
+      });
+    }
+  });
+});
+
+app.post("/api/extensions/agent2api/install", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as {
+    filePath?: string;
+    mode?: "run" | "reveal";
+  };
+  if (!body.filePath) return c.json({ ok: false, error: "缺少 filePath 参数" }, 400);
+  try {
+    launchDownloadedInstaller(
+      body.filePath,
+      agent2apiDownloadDir,
+      body.mode === "reveal" ? "reveal" : "run",
+    );
+    return c.json({ ok: true });
+  } catch (err) {
+    return c.json({ ok: false, error: (err as Error)?.message || "启动安装程序失败" }, 400);
+  }
+});
+
+app.post("/api/extensions/agent2api/adapt", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as {
+    gatewayUrl?: string;
+    gatewayKey?: string;
+  };
+  const result = await detectAndAdaptAgent2Api({
+    gatewayUrl: body.gatewayUrl,
+    gatewayKey: typeof body.gatewayKey === "string" ? body.gatewayKey : "",
+    standaloneProviders,
+  });
+  return c.json(
+    {
+      ...result,
+      standalone: standaloneProviders.listPublic(),
+    },
+    result.ok ? 200 : 400,
+  );
+});
+
 app.get("/api/settings/asr", (c) => {
   return c.json(asrConfigStore.getPublic());
+});
+
+app.post("/api/config/llm/standalone/:id/activate", async (c) => {
+  const id = c.req.param("id");
+  const body = (await c.req.json().catch(() => ({}))) as { model?: string };
+  const target = standaloneProviders.setActive(id);
+  if (!target) return c.json({ ok: false, error: "Standalone provider not found" }, 404);
+  const chosenModel = typeof body.model === "string" && body.model.trim() ? body.model.trim() : target.defaultModel;
+  if (chosenModel && chosenModel !== target.defaultModel) {
+    standaloneProviders.upsert({ id, defaultModel: chosenModel });
+  }
+  const latest = standaloneProviders.getById(id) ?? target;
+  await syncActiveStandaloneToEngine(latest, { activateMode: true });
+  return c.json({
+    ok: true,
+    llm: engine.getLlmPublicConfig(),
+    ...standaloneProviders.listPublic(),
+  });
 });
 
 app.put("/api/settings/asr", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
   const updated = asrConfigStore.save(body);
   return c.json({ ok: true, config: updated });
+});
+
+app.post("/api/settings/asr/test", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { provider?: string };
+  const raw = body.provider || asrConfigStore.load().activeProvider;
+  const provider =
+    raw === "tencent" || raw === "xfyun" || raw === "doubao" || raw === "browser" ? raw : "browser";
+  const result = await testAsrProviderConnection(provider, asrConfigStore);
+  return c.json(result, result.ok ? 200 : 400);
 });
 
 app.put("/api/config/llm/fallback", async (c) => {
@@ -5138,6 +5584,8 @@ app.get("*", (c) => {
     headers,
   });
 });
+
+engine.setStandaloneBackupResolver(() => standaloneProviders.getBackup());
 
 const httpServer = serve({ fetch: app.fetch, port, hostname: bindHost }, (info) => {
   attachAsrWebSocketProxy(httpServer, asrConfigStore, {

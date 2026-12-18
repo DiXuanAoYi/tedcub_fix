@@ -73,34 +73,67 @@ export function optionLetterAt(idx: number): string {
   return String.fromCharCode(65 + idx);
 }
 
+const COMMON_SHORT_EN_WORDS = new Set([
+  "am", "an", "as", "at", "be", "by", "do", "go", "he", "hi", "if", "in", "is", "it",
+  "me", "my", "no", "of", "ok", "on", "or", "so", "to", "up", "us", "we",
+  "add", "age", "all", "and", "any", "are", "bad", "bag", "bed", "big", "but", "cab",
+  "can", "dad", "day", "did", "end", "fed", "for", "get", "had", "has", "her", "his",
+  "how", "not", "now", "off", "one", "out", "run", "see", "set", "the", "too", "try",
+  "two", "use", "way", "who", "why", "yes", "yet", "you",
+]);
+
 export function resolveReferencedOptions(
   q: InteractiveQuestion,
   customText: string,
-): Array<{ letter: string; label: string }> {
+): Array<{ letter: string; label: string; description?: string }> {
   if (!customText.trim() || q.options.length === 0) return [];
   const maxLetterCode = 65 + Math.min(q.options.length, 26) - 1;
-  const found = new Map<string, string>();
-  const re = /(?:^|[\s,，、.;；:+/／(（【\[选项案和与及或])([A-Za-z])(?=$|[\s,，、.;；:+/／)）】\]方案选项和与及或，。！!？?])/g;
+  const found = new Map<string, { label: string; description?: string }>();
+  // Match 1-4 consecutive ASCII letters not embedded inside longer English identifiers,
+  // so Chinese-mixed combos like "我要AC结合，A为主，C要某个方面" or "A+C" or "选B" all match.
+  const re = /(?<![A-Za-z0-9_])([A-Za-z]{1,4})(?![A-Za-z0-9_])/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(customText)) !== null) {
-    const letter = m[1].toUpperCase();
-    const code = letter.charCodeAt(0);
-    if (code >= 65 && code <= maxLetterCode) {
-      const opt = q.options[code - 65];
+    const rawToken = m[1];
+    const upper = rawToken.toUpperCase();
+    // Skip common English words when lowercase (e.g. "add", "be", "do")
+    if (rawToken.length > 1 && rawToken === rawToken.toLowerCase() && COMMON_SHORT_EN_WORDS.has(rawToken)) {
+      continue;
+    }
+    const chars = upper.split("");
+    const allValidOptionLetters = chars.every((ch) => {
+      const code = ch.charCodeAt(0);
+      return code >= 65 && code <= maxLetterCode;
+    });
+    if (!allValidOptionLetters) continue;
+    for (const letter of chars) {
+      const idx = letter.charCodeAt(0) - 65;
+      const opt = q.options[idx];
       if (opt && !found.has(letter)) {
-        found.set(letter, opt.label);
+        found.set(letter, { label: opt.label, description: opt.description });
       }
     }
   }
-  return Array.from(found.entries()).map(([letter, label]) => ({ letter, label }));
+  return Array.from(found.entries()).map(([letter, info]) => ({
+    letter,
+    label: info.label,
+    ...(info.description ? { description: info.description } : {}),
+  }));
 }
 
 function buildOptionLegend(q: InteractiveQuestion, isEn: boolean): string {
   if (!q.options.length) return "";
-  const pairs = q.options.map((opt, idx) => `${optionLetterAt(idx)}=${opt.label}`);
+  const lines = q.options.map((opt, idx) => {
+    const lt = optionLetterAt(idx);
+    return opt.description ? `${lt}. ${opt.label}（${opt.description}）` : `${lt}. ${opt.label}`;
+  });
   return isEn
-    ? `[Options reference: ${pairs.join("; ")}. If the custom reply mentions A/B/C..., map directly to the corresponding option(s) without asking the user to repeat.]`
-    : `（选项对照：${pairs.join("；")}。若自定义回复中提及 A/B/C 等字母，请直接按上方对应选项内容理解并执行，无需让用户复述。）`;
+    ? `[Original question options:
+${lines.join("\n")}
+Map any referenced letters (e.g. A, C, AC) directly to the full option details above and proceed immediately without asking the user to repeat.]`
+    : `【原问题完整选项对照】
+${lines.join("\n")}
+（请直接依据上方各选项的完整内容理解用户自定义回复中的 A/B/C 或组合引用，无需让用户复述，直接按合并后的方案执行。）`;
 }
 
 function summarizeQuestionAnswer(

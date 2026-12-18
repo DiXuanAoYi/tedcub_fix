@@ -43,7 +43,7 @@
 | 功能模块 | Tedcub 的核心能力与痛点解决 |
 | :--- | :--- |
 | **内置免费模型聚合器 & 刚性保底链** | **没有付费订阅也能直接开聊**。内置 **9Router → ZenGate** 双路零成本在线免费聚合保底链（按实盘推理质量优选免费模型），支持在线故障自动接力代答、受管服务自动清理，以及**全局至少保留 1 个可用 AI** 的刚性防死锁保护。 |
-| **四象限模块化按房自由路由** | 清晰划分 **免费保底模型（`9Router` / `ZenGate`）**、**本机外接 CLI（`Antigravity agy` 20 模型含 `xhigh` / `Claude Code` / `Codex` / `OpenCode`，开启前自动体检）**、**独立模型 API**（四条线协议：OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Google Generative AI，支持后端模型发现）与 **离线本地模型（纯 CLI 懒启停 `Ollama`，专供断网场景且不混入在线保底）**。每个聊天窗独立热切「模块 + 模型」，多房并发互不串流。 |
+| **四象限模块化按房自由路由** | 清晰划分 **免费保底模型（`9Router` / `ZenGate`）**、**本机外接 CLI（`Antigravity agy` 20 模型含 `xhigh` / `Claude Code` / `CodeBuddy Code` / `Codex` / `OpenCode` / `DeepSeek Harness`，开启前自动体检）**、**独立模型 API**（四条线协议：OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Google Generative AI，支持后端模型发现）与 **离线本地模型（纯 CLI 懒启停 `Ollama`，专供断网场景且不混入在线保底）**。每个聊天窗独立热切「模块 + 模型」，多房并发互不串流。 |
 | **10 秒单按钮自驱动引导 + 单页管控** | 欢迎页点击 **「一键自动配置并启动」** 即可自动扫描本机 CLI、配通 **9Router → ZenGate** 免费保底链并输出实时终端进度；所有模型开关、体检与复制运维提示词收敛于极简单页 **「模型与上下文」**。 |
 | **多角色像素群聊 + 任务脑图 + DAG 并发** | 对话中随时拉起像素头像 AI 搭档群聊分工，右侧任务脑图实时呈现待命 / 运行 / 完成状态；支持无依赖步骤 **DAG 并发波次执行**、中途暂停、插话纠偏与断点续传，绝不推倒重来。 |
 | **Token 优化与 API 等价市值用量账单** | 左侧主导航轨直达独立全屏 **Token 优化** 工作台：支持**按当前模型自动匹配最佳分段甜点区**、与官方客户端实时省流对比仪表盘与每日曲线，并将包括免费模型 / 本地 Ollama 在内的全部消耗统一折算为**官方 API 等价市值**与模型/通道明细。 |
@@ -53,8 +53,9 @@
 | **SOP.md 原生内核 & 沉浸阅读体验** | 原生内嵌 **[SOP.md](https://github.com/hooosberg/SOP.md)**（`sop-md`），搭配全宽对称正文、Markdown 内嵌图片与窄栏高清视频预览、内置零隐私 `app-screenshot-studio` 截屏技能及本机 SQLite 存档与回收站恢复。 |
 
 <details>
-<summary><strong>近期重要版本演进（v0.1.1 – v0.1.38）</strong></summary>
+<summary><strong>近期重要版本演进（v0.1.1 – v0.1.39）</strong></summary>
 
+- **v0.1.39 — v4/v5 体验闭环：模型通道故障转移、GitHub 全局镜像、代码审阅与多端效率增强**：独立模型 API 新增主备通道自动故障转移、上下排序 / 一键复制、自定义请求头与按模型的上下文 / 输出 / 推理 / 图片能力覆盖；聊天框一键激活任意独立 API 通道及其模型，并新增可临时覆盖当前房间的思考强度胶囊与 `/compact`、`/think`、`/export`、`/preset` 斜杠命令。右侧栏的新版 HTML 预览支持适应窗口 / 缩放 / 预览-源码切换，大段代码折叠为文件名胶囊，并用真实行级 Diff 与划词引用形成审阅闭环；执行步骤在正文开始后自动折叠。新增 **CodeBuddy Code CLI**、Agent2API 本地网关适配卡、安卓模拟器按需扩展（ADB + scrcpy）、全局 GitHub 加速镜像与多镜像下载、一键脱敏诊断包 / 配置备份恢复 / 会话导出，以及语音长按说话和专业热词纠偏、三态插话（调整续跑 / 排队等待 / 仅暂停问答）。本版同时完整保留 v0.1.38 的 DeepSeek Harness ACP、独立 API 持久化 / WebSocket 鉴权 / 语音生命周期加固，以及 Windows、macOS Universal、Linux 三平台自动发布流水线。
 - **v0.1.38 — 多实例独立模型 API、自定义回复智能识别选项、插话续跑守卫与腾讯 / 讯飞 / 豆包实时语音输入**：独立模型 API 管理升级为持久化 Master-Detail 双栏面板，内置一键预设、模型发现 / 过滤 / 手动添加 / 星标置顶、默认模型单选、密钥脱敏保留与主力通道切换，覆盖四种接口协议；模型网关默认传递图片输入、放行本地回环与 Ollama 无密钥接入、自动规范化误粘贴的接口后缀，并在 Base URL 为空时仍校验 API Version；交互询问支持在自定义输入中识别 A / B / C 引用并实时预览映射结果、自动附带选项对照表；运行中插话升级为携带原始目标 / 计划快照 / 已执行摘要的三步续跑协议与连续性守卫，并可在输入框切换「调整续跑」/「仅暂停问答」；新增腾讯云、科大讯飞、豆包大模型的本地 WebSocket 流式语音识别代理，同时支持免配置浏览器语音、静音自动结束、`Alt+V` 快捷键、双端原生壳麦克风权限与设置页实时搜索。
 - **v0.1.37 — 外接 CLI 提前退出稳定性补丁**：为外接 CLI 的 stdin 注册异步 `error` 监听，修复子进程未读取输入即退出时 `EPIPE` 未被 `try/catch` 捕获、可能导致主进程异常退出的问题；该修复同步纳入 Windows 便携包。
 - **v0.1.36 — 独立模型 API 四协议、模型网关加固与安全边界修复**：独立 API 新增 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Google Gemini 原生 generateContent 四协议，支持后端模型发现、兼容 UA 预设/自定义请求头、显式密钥清除与跨 origin 不复用、协议感知探活；加固 LAN 会话鉴权与 Origin/CORS、MCP 房间绑定令牌、外接 CLI 按房 full-auto 门槛及命令白名单；修复工具执行后回退重放、截断误判成功、禁用模块回退；补齐 cacheWrite 用量口径、设置页保存与并发状态修复、共享原生桥生成器、Windows 回归与 PR/push CI，并迁移 Pi 运行时至 `@earendil-works` 1.10.0。

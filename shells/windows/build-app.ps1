@@ -16,8 +16,8 @@ Write-Host "[tedcub-win] Root: $RootDir"
 
 # 1. Read version & build from package.json
 $PkgJson = Get-Content (Join-Path $RootDir "package.json") -Raw | ConvertFrom-Json
-$AppVersion = if ($PkgJson.version) { [string]$PkgJson.version } else { "0.1.38" }
-$AppBuild = if ($PkgJson.tedcubBuild) { [string]$PkgJson.tedcubBuild } else { "046" }
+$AppVersion = if ($PkgJson.version) { [string]$PkgJson.version } else { "0.1.39" }
+$AppBuild = if ($PkgJson.tedcubBuild) { [string]$PkgJson.tedcubBuild } else { "047" }
 Write-Host "[tedcub-win] Version: v$AppVersion ($AppBuild)"
 
 # 1b. Generate the host-embedded native bridge source from shells/shared/native-bridge.js

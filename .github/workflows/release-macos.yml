@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and attach Tedcub-macOS.dmg (e.g. v0.1.38)"
+        description: "Release tag to build and attach Tedcub-macOS.dmg (e.g. v0.1.39)"
         required: true
         type: string
       source_ref:

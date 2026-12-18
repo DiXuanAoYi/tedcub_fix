@@ -523,6 +523,15 @@ export const ExecutionTimeline = React.memo(function ExecutionTimeline({
     }
   }, [renderWaterfall, wantWaterfall, waterfallLinesCount, maxWaterfallHeightPx]);
 
+  // Auto-collapse expanded execution steps as soon as final answer text begins streaming
+  const prevHasStartedTextRef = useRef(hasStartedText);
+  useEffect(() => {
+    if (!prevHasStartedTextRef.current && hasStartedText) {
+      setOpen(false);
+    }
+    prevHasStartedTextRef.current = hasStartedText;
+  }, [hasStartedText]);
+
   const phase = useMemo(
     () =>
       classifyExecutionPhase({

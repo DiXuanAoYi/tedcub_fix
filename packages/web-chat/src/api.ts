@@ -1,3 +1,4 @@
+import { createSseReadWatchdog } from "./utils/sse-watchdog";
 import {
   ALL_PERSONA_AVATARS,
   buildPixelAvatarUri,
@@ -296,6 +297,7 @@ export interface DetectedCliRuntime {
     | "gemini-cli"
     | "deepseek-harness"
     | "claude-cli"
+    | "codebuddy-cli"
     | "codex-cli"
     | "opencode-cli"
     | "ninerouter"
@@ -310,6 +312,7 @@ export type LlmProviderMode =
   | "gemini-cli"
   | "deepseek-harness"
   | "claude-cli"
+  | "codebuddy-cli"
   | "codex-cli"
   | "opencode-cli"
   | "ninerouter"
@@ -1086,9 +1089,11 @@ async function consumeRawSseStream(
     }
   };
 
+  const readWithWatchdog = createSseReadWatchdog(reader, 35_000);
+
   try {
     while (true) {
-      const { value, done } = await reader.read();
+      const { value, done } = await readWithWatchdog();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       const chunks = buffer.split(/\r?\n\r?\n/);
@@ -1714,6 +1719,7 @@ export const api = {
       skipPersistUserMessage?: boolean;
       steerContinuation?: boolean;
       steerMode?: "steer_and_continue" | "pause_and_answer";
+      reasoningLevelOverride?: "off" | "low" | "medium" | "high";
     },
   ) =>
     consumeSseStream(
@@ -1730,6 +1736,7 @@ export const api = {
         skipPersistUserMessage: options?.skipPersistUserMessage,
         steerContinuation: options?.steerContinuation,
         steerMode: options?.steerMode,
+        reasoningLevelOverride: options?.reasoningLevelOverride,
       },
       handlers,
       options?.signal,

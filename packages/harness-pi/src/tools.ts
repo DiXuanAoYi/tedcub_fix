@@ -180,7 +180,7 @@ const FULL_PROFILE_RE =
   /(?:\bsop\b|trails?|避坑|冷却|抑制|封号|渠道|推广|发布|上架|提审|全库|跨房|审计|校验图|backprop|validate|channel|campaign|dataset|syndicat)/i;
 
 const WORK_PROFILE_RE =
-  /(?:~\/|\/[\w.-]+\/|代码|文件|目录|脚本|渲染|剪辑|配音|分镜|视频|宣传片|编译|构建|报错|修复|重构|测试|表格|文档|方案|计划|拆解|截图|截屏|录屏|教程|演示|写一个|改一下|定时|提醒|备忘|记一下|闹钟|日程|到时候|每天|每周|每月|明天|后天|下周|点钟|几点|分钟后|小时后|周期|轮询|模拟器|真机|cron|schedule|timer|remind|memo|alarm|read|write|edit|file|folder|code|script|build|render|debug|plan|project|screenshot|tutorial|walkthrough|capture|ios|simulator|xcode|simctl|iphone)/i;
+  /(?:~\/|\/[\w.-]+\/|做一个|做个|帮我做|开发|实现|搭建|创建|新建|生成|编写|设计|功能|任务|需求|页面|界面|组件|工具|应用|程序|系统|接口|优化|改进|升级|接入|集成|排查|检查|分析|调研|制作|代码|文件|目录|脚本|渲染|剪辑|配音|分镜|视频|宣传片|编译|构建|报错|修复|重构|测试|表格|文档|方案|计划|拆解|截图|截屏|录屏|教程|演示|写一个|改一下|定时|提醒|备忘|记一下|闹钟|日程|到时候|每天|每周|每月|明天|后天|下周|点钟|几点|分钟后|小时后|周期|轮询|模拟器|真机|cron|schedule|timer|remind|memo|alarm|read|write|edit|file|folder|code|script|build|render|debug|plan|project|screenshot|tutorial|walkthrough|capture|ios|simulator|xcode|simctl|iphone|create|implement|develop|feature|task|app|page|component|tool|optimize|integrate|analyze|fix|refactor)/i;
 
 /**
  * Classifies a turn into a 3-tier tool loading profile for Tedcub-owned runtimes (API / ZenGate / Ollama).

@@ -36,10 +36,11 @@ test("custom replies recognize single, Chinese-prefixed, combined and annotated 
   );
 });
 
-test("letter references are de-duplicated, bounded to real options, and ignore bare words", () => {
+test("letter references are de-duplicated, bounded to real options, and ignore ordinary words", () => {
   assert.deepEqual(letters("A 和 A 和 B"), ["A", "B"]);
   assert.deepEqual(letters("E、F"), [], "letters beyond the option count are not mapped");
-  assert.deepEqual(letters("AB"), [], "letters inside a word are not mapped");
+  assert.deepEqual(letters("我要AC结合，A为主"), ["A", "C"], "compact option combinations are mapped");
+  assert.deepEqual(letters("about"), [], "letters inside an English word are not mapped");
   assert.deepEqual(letters("all good"), [], "ordinary English words do not produce references");
   assert.deepEqual(letters(""), []);
   assert.deepEqual(letters("   "), []);

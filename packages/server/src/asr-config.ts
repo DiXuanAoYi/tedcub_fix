@@ -22,8 +22,25 @@ export interface DoubaoAsrCredentials {
   resourceId?: string;
 }
 
+export type AsrTriggerMode = "toggle" | "hold";
+
+export const DEFAULT_ASR_HOTWORDS: readonly string[] = [
+  "PySide6",
+  "FastAPI",
+  "WebView2",
+  "CodeBuddy",
+  "Agent2API",
+  "TypeScript",
+  "React",
+  "Ollama",
+  "FFmpeg",
+  "Tedcub",
+];
+
 export interface PersistedAsrConfig {
   activeProvider: AsrProviderId;
+  triggerMode: AsrTriggerMode;
+  hotwords: string[];
   autoStopSilenceSec: number;
   autoSendOnFinish: boolean;
   tencent: TencentAsrCredentials;
@@ -106,6 +123,8 @@ export const ASR_PROVIDER_SIGNUP_INFO: readonly AsrProviderSignupInfo[] = [
 
 export interface PublicAsrConfig {
   activeProvider: AsrProviderId;
+  triggerMode: AsrTriggerMode;
+  hotwords: string[];
   autoStopSilenceSec: number;
   autoSendOnFinish: boolean;
   providers: {
@@ -134,6 +153,8 @@ export interface PublicAsrConfig {
 function defaultAsrConfig(): PersistedAsrConfig {
   return {
     activeProvider: "browser",
+    triggerMode: "toggle",
+    hotwords: [...DEFAULT_ASR_HOTWORDS],
     autoStopSilenceSec: 5,
     autoSendOnFinish: false,
     tencent: {
@@ -177,6 +198,10 @@ export class AsrConfigStore {
       if (!raw || typeof raw !== "object") return base;
       return {
         activeProvider: isAsrProviderId(raw.activeProvider) ? raw.activeProvider : base.activeProvider,
+        triggerMode: raw.triggerMode === "hold" ? "hold" : "toggle",
+        hotwords: Array.isArray(raw.hotwords)
+          ? raw.hotwords.map((w: unknown) => String(w).trim()).filter(Boolean).slice(0, 100)
+          : base.hotwords,
         autoStopSilenceSec:
           typeof raw.autoStopSilenceSec === "number" && raw.autoStopSilenceSec >= 2 && raw.autoStopSilenceSec <= 30
             ? Math.round(raw.autoStopSilenceSec)
@@ -215,6 +240,8 @@ export class AsrConfigStore {
     const cfg = this.load();
     return {
       activeProvider: cfg.activeProvider,
+      triggerMode: cfg.triggerMode,
+      hotwords: cfg.hotwords,
       autoStopSilenceSec: cfg.autoStopSilenceSec,
       autoSendOnFinish: cfg.autoSendOnFinish,
       providers: {
@@ -245,6 +272,13 @@ export class AsrConfigStore {
     const prev = this.load();
     const next: PersistedAsrConfig = {
       activeProvider: isAsrProviderId(patch.activeProvider) ? patch.activeProvider : prev.activeProvider,
+      triggerMode:
+        patch.triggerMode === "hold" || patch.triggerMode === "toggle"
+          ? patch.triggerMode
+          : prev.triggerMode,
+      hotwords: Array.isArray(patch.hotwords)
+        ? Array.from(new Set(patch.hotwords.map((w: unknown) => String(w).trim()).filter(Boolean))).slice(0, 100)
+        : prev.hotwords,
       autoStopSilenceSec:
         typeof patch.autoStopSilenceSec === "number" &&
         Number.isFinite(patch.autoStopSilenceSec) &&

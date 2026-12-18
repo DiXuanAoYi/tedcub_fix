@@ -57,6 +57,7 @@ import {
   applyHealthMutationPatch as applyHealthMutationPatchToHealth,
   type LlmHealthMutationPatch,
 } from "./components/llm-settings-form";
+import { getRoomReasoningOverride } from "./utils/room-reasoning";
 import { shellBridge, type AppUpdateState } from "./shell-bridge";
 import { triggerDevReload } from "./utils/dev-reload";
 import {
@@ -4631,6 +4632,7 @@ export default function App() {
             window.localStorage.getItem("tedcub_steer_mode") === "pause_and_answer"
               ? "pause_and_answer"
               : "steer_and_continue",
+          reasoningLevelOverride: getRoomReasoningOverride(effectiveTargetRoom.id),
           signal: streamController.signal,
           locale: language,
           runId: clientRunId,

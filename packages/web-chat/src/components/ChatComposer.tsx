@@ -3,6 +3,7 @@ import * as Popover from "@radix-ui/react-popover";
 import {
   ArrowUp,
   AtSign,
+  Brain,
   Check,
   ChevronDown,
   Download,
@@ -43,6 +44,11 @@ import { useAppPreferences } from "../preferences";
 import { shellBridge, type NativePickedLocalPathItem } from "../shell-bridge";
 import { computeScrollIntoContainerTop } from "../utils/room-status";
 import { PersonaAvatar } from "./PersonaAvatar";
+import {
+  getRoomReasoningOverride,
+  setRoomReasoningOverride,
+  type ReasoningLevelValue,
+} from "../utils/room-reasoning";
 import { RealtimeAsrRecorder, type AsrProviderId } from "../audio/asr-recorder";
 
 const MAX_TEXTAREA_HEIGHT_PX = 180;
@@ -66,6 +72,8 @@ function getProviderShortLabelForMode(
       return "DeepSeek Harness";
     case "claude-cli":
       return "Claude";
+    case "codebuddy-cli":
+      return "CodeBuddy";
     case "codex-cli":
       return "Codex";
     case "opencode-cli":
@@ -293,10 +301,30 @@ export function ChatComposer({
     () => new Map(),
   );
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [reasoningPickerOpen, setReasoningPickerOpen] = useState(false);
+  const [syncingReasoningDefault, setSyncingReasoningDefault] = useState(false);
+  const [roomReasoningState, setRoomReasoningState] = useState<ReasoningLevelValue | undefined>(
+    () => getRoomReasoningOverride(currentRoomId),
+  );
+
+  useEffect(() => {
+    setRoomReasoningState(getRoomReasoningOverride(currentRoomId));
+  }, [currentRoomId]);
   const [switchingModel, setSwitchingModel] = useState(false);
   const [authPickerOpen, setAuthPickerOpen] = useState(false);
   const [switchingAuth, setSwitchingAuth] = useState(false);
   const [pickerModuleId, setPickerModuleId] = useState<LlmProviderMode | null>(null);
+  const [standalonePickerList, setStandalonePickerList] = useState<
+    Array<{
+      id: string;
+      name: string;
+      enabled: boolean;
+      isActive: boolean;
+      isBackup?: boolean;
+      defaultModel?: string;
+      models?: string[];
+    }>
+  >([]);
   const [ollamaPullState, setOllamaPullState] = useState<{
     model: string;
     status: string;
@@ -312,6 +340,7 @@ export function ChatComposer({
   const [asrError, setAsrError] = useState<string | null>(null);
   const asrRecorderRef = useRef<RealtimeAsrRecorder | null>(null);
   const asrStartingRef = useRef(false);
+  const asrCancelStartRef = useRef(false);
   const asrUnmountedRef = useRef(false);
   const latestValueRef = useRef(value);
   latestValueRef.current = value;
@@ -321,14 +350,21 @@ export function ChatComposer({
   latestOnChangeRef.current = onChange;
   const latestOnSubmitRef = useRef(onSubmit);
   latestOnSubmitRef.current = onSubmit;
-  const [steerMode, setSteerMode] = useState<"steer_and_continue" | "pause_and_answer">(() =>
-    window.localStorage.getItem("tedcub_steer_mode") === "pause_and_answer"
-      ? "pause_and_answer"
-      : "steer_and_continue",
-  );
+  const [steerMode, setSteerMode] = useState<"steer_and_continue" | "queue" | "pause_and_answer">(() => {
+    const saved = window.localStorage.getItem("tedcub_steer_mode");
+    if (saved === "pause_and_answer" || saved === "queue") return saved;
+    return "steer_and_continue";
+  });
+  const [queuedFollowUp, setQueuedFollowUp] = useState<string | null>(null);
+  const prevStreamingRef = useRef(streaming);
 
   const toggleSteerMode = () => {
-    const next = steerMode === "steer_and_continue" ? "pause_and_answer" : "steer_and_continue";
+    const next =
+      steerMode === "steer_and_continue"
+        ? "queue"
+        : steerMode === "queue"
+          ? "pause_and_answer"
+          : "steer_and_continue";
     setSteerMode(next);
     try {
       window.localStorage.setItem("tedcub_steer_mode", next);
@@ -337,23 +373,107 @@ export function ChatComposer({
     }
   };
 
-  const stopVoiceInput = () => {
-    asrRecorderRef.current?.stop();
+  useEffect(() => {
+    if (prevStreamingRef.current && !streaming && queuedFollowUp) {
+      const pending = queuedFollowUp;
+      setQueuedFollowUp(null);
+      onChange(pending);
+      window.setTimeout(() => onSubmit(), 60);
+    }
+    prevStreamingRef.current = streaming;
+  }, [streaming, queuedFollowUp]);
+
+  useEffect(() => {
+    const onInsertQuote = (ev: Event) => {
+      const text = (ev as CustomEvent<{ text?: string }>).detail?.text || "";
+      if (!text) return;
+      const cur = latestValueRef.current;
+      onChange(cur ? `${cur}
+${text}` : text);
+      textareaRef.current?.focus();
+    };
+    window.addEventListener("tedcub:insert-composer-quote", onInsertQuote);
+    return () => window.removeEventListener("tedcub:insert-composer-quote", onInsertQuote);
+  }, [onChange]);
+
+  const executeComposerSubmit = async () => {
+    const trimmed = latestValueRef.current.trim();
+    if (trimmed === "/compact") {
+      onChange("");
+      if (!currentRoomId) {
+        onNotice?.(isZh ? "请先进入一个会话再执行 /compact" : "Open a room before running /compact");
+        return;
+      }
+      try {
+        const res = await fetch(`/api/rooms/${encodeURIComponent(currentRoomId)}/compact`, { method: "POST" });
+        const data = await res.json();
+        onNotice?.(
+          data.ok
+            ? isZh ? "已完成安全子任务边界上下文压缩（/compact）" : "Context compacted cleanly"
+            : data.error || "压缩失败",
+        );
+      } catch {
+        onNotice?.(isZh ? "/compact 请求失败" : "/compact failed");
+      }
+      return;
+    }
+    const thinkMatch = /^\/think\s+(off|low|medium|high)$/i.exec(trimmed);
+    if (thinkMatch) {
+      const lvl = thinkMatch[1].toLowerCase() as ReasoningLevelValue;
+      setRoomReasoningOverride(currentRoomId || "__draft__", lvl);
+      setRoomReasoningState(lvl);
+      onChange("");
+      onNotice?.(isZh ? `当前房间思考强度已临时切换为：${lvl}` : `Room reasoning set to ${lvl}`);
+      return;
+    }
+    if (trimmed === "/export") {
+      onChange("");
+      if (currentRoomId) {
+        window.open(`/api/rooms/${encodeURIComponent(currentRoomId)}/export?format=md`, "_blank");
+        onNotice?.(isZh ? "正在导出当前会话 Markdown 文档…" : "Exporting chat as Markdown…");
+      }
+      return;
+    }
+    if (streaming && steerMode === "queue" && trimmed) {
+      setQueuedFollowUp(trimmed);
+      onChange("");
+      onNotice?.(isZh ? "已加入队列，当前轮次完成后将自动发送" : "Queued — will auto-send when current turn finishes");
+      return;
+    }
+    onSubmit();
   };
 
-  const toggleVoiceInput = async () => {
+  const stopVoiceInput = () => {
     if (asrRecorderRef.current) {
       asrRecorderRef.current.stop();
       return;
     }
-    if (asrStartingRef.current) return;
+    if (asrStartingRef.current) {
+      // The user released the hold key / clicked cancel while config was still loading.
+      asrCancelStartRef.current = true;
+      setAsrStatus("idle");
+    }
+  };
+
+  const toggleVoiceInput = async () => {
+    if (asrRecorderRef.current || asrStatus !== "idle") {
+      stopVoiceInput();
+      return;
+    }
+    if (asrStartingRef.current) {
+      asrCancelStartRef.current = true;
+      stopVoiceInput();
+      return;
+    }
     asrStartingRef.current = true;
+    asrCancelStartRef.current = false;
     setAsrError(null);
     setAsrStatus("connecting");
     try {
       let provider: AsrProviderId = "browser";
       let autoStopSilenceSec = 5;
       let autoSendOnFinish = false;
+      let hotwords: string[] = [];
       try {
         const res = await fetch("/api/settings/asr");
         if (res.ok) {
@@ -361,11 +481,16 @@ export function ChatComposer({
           provider = cfg.activeProvider || "browser";
           autoStopSilenceSec = cfg.autoStopSilenceSec || 5;
           autoSendOnFinish = Boolean(cfg.autoSendOnFinish);
+          hotwords = Array.isArray(cfg.hotwords) ? cfg.hotwords : [];
+          window.localStorage.setItem("tedcub_asr_trigger_mode", cfg.triggerMode === "hold" ? "hold" : "toggle");
         }
       } catch {
         // fallback to browser speech
       }
-      if (asrUnmountedRef.current) return;
+      if (asrUnmountedRef.current || asrCancelStartRef.current) {
+        if (!asrUnmountedRef.current) setAsrStatus("idle");
+        return;
+      }
 
       const recorder = new RealtimeAsrRecorder(
         { provider, autoStopSilenceSec, language: isZh ? "zh-CN" : "en-US" },
@@ -392,8 +517,14 @@ export function ChatComposer({
           },
           onFinal: (text) => {
             if (asrRecorderRef.current !== recorder) return;
-            const clean = text.trim();
+            let clean = text.trim();
             if (!clean) return;
+            for (const hw of hotwords) {
+              if (hw.length >= 3) {
+                const escaped = hw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+                clean = clean.replace(new RegExp(escaped, "gi"), hw);
+              }
+            }
             const cur = latestValueRef.current;
             const sep = cur && !/[\s\n]$/.test(cur) ? " " : "";
             const next = `${cur}${sep}${clean}`;
@@ -414,19 +545,37 @@ export function ChatComposer({
       else setAsrStatus("idle");
     } finally {
       asrStartingRef.current = false;
+      asrCancelStartRef.current = false;
     }
   };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.altKey && (e.key === "v" || e.key === "V")) {
+      if (e.altKey && (e.key === "v" || e.key === "V") && !e.repeat) {
         e.preventDefault();
-        void toggleVoiceInput();
+        const mode = window.localStorage.getItem("tedcub_asr_trigger_mode") || "toggle";
+        if (mode === "hold") {
+          if (asrStatus === "idle" && !asrStartingRef.current && !asrRecorderRef.current) {
+            void toggleVoiceInput();
+          }
+        } else {
+          void toggleVoiceInput();
+        }
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if ((e.key === "v" || e.key === "V" || e.key === "Alt") && asrStatus !== "idle") {
+        const mode = window.localStorage.getItem("tedcub_asr_trigger_mode") || "toggle";
+        if (mode === "hold") {
+          stopVoiceInput();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
     };
   }, [asrStatus, language]);
 
@@ -434,6 +583,7 @@ export function ChatComposer({
     asrUnmountedRef.current = false;
     return () => {
       asrUnmountedRef.current = true;
+      asrCancelStartRef.current = true;
       const recorder = asrRecorderRef.current;
       asrRecorderRef.current = null;
       recorder?.stop();
@@ -473,11 +623,12 @@ export function ChatComposer({
     return pluginRegistry.resolveAtCaret(value, activeCaret, {
       isGroup,
       currentRoomId,
+      language,
       groupMembers,
       rooms,
       runningRoomIds,
     });
-  }, [enableMentions, activeCaret, value, pluginRegistry, isGroup, currentRoomId, groupMembers, rooms, runningRoomIds]);
+  }, [enableMentions, activeCaret, value, pluginRegistry, isGroup, currentRoomId, language, groupMembers, rooms, runningRoomIds]);
 
   const suggestions = activeTrigger?.suggestions ?? [];
   const isZh = language === "zh-CN";
@@ -522,9 +673,17 @@ export function ChatComposer({
     [effectiveMode, health, isZh],
   );
 
-  // Synchronize picker tab to current room's active module whenever opened
+  // Synchronize picker tab to current room's active module whenever opened & load multi standalone APIs
   useEffect(() => {
     if (!modelPickerOpen) return;
+    fetch("/api/config/llm/standalone")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data && Array.isArray(data.providers)) {
+          setStandalonePickerList(data.providers.filter((p: any) => p && p.enabled !== false));
+        }
+      })
+      .catch(() => {});
     if (enabledModules.some((m) => m.id === effectiveMode)) {
       setPickerModuleId(effectiveMode);
     } else if (enabledModules.length > 0) {
@@ -1013,7 +1172,9 @@ export function ChatComposer({
                       </span>
                     ) : (
                       <span className="shrink-0 rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-600">
-                        {isZh ? "全员并行" : "All"}
+                        {activeTrigger.plugin.trigger === "/"
+                          ? isZh ? "插入" : "Insert"
+                          : isZh ? "全员并行" : "All"}
                       </span>
                     )}
                   </button>
@@ -1022,7 +1183,11 @@ export function ChatComposer({
             </div>
           ) : (
             <div className="flex items-center gap-2 px-3 py-2.5 text-xs text-slate-500">
-              <AtSign className="h-3.5 w-3.5 text-slate-400" />
+              {activeTrigger.plugin.trigger === "/" ? (
+                <span className="flex h-3.5 w-3.5 items-center justify-center font-mono text-[13px] font-semibold text-slate-400">/</span>
+              ) : (
+                <AtSign className="h-3.5 w-3.5 text-slate-400" />
+              )}
               <span>{activeTrigger.plugin.emptyText(activeTrigger.match.query)}</span>
             </div>
           )}
@@ -1198,6 +1363,25 @@ export function ChatComposer({
           </div>
         )}
 
+        {/* Queued Follow-Up Banner */}
+        {queuedFollowUp && (
+          <div className="mx-3 mt-2 flex items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50/80 px-2.5 py-1 text-[11px] text-sky-800">
+            <span className="truncate">
+              {isZh ? `已排队（本轮完成后自动发送）：${queuedFollowUp}` : `Queued: ${queuedFollowUp}`}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                onChange(queuedFollowUp);
+                setQueuedFollowUp(null);
+              }}
+              className="shrink-0 font-medium text-sky-600 hover:underline"
+            >
+              {isZh ? "撤回编辑" : "Edit"}
+            </button>
+          </div>
+        )}
+
         {/* Live Voice Input Preview / Error Banner */}
         {(asrStatus !== "idle" || asrInterim || asrError) && (
           <div className="mx-3 mt-2 flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-1 text-[11.5px]">
@@ -1294,7 +1478,7 @@ export function ChatComposer({
                 e.preventDefault();
                 if (canSend) {
                   setActiveCaret(null);
-                  onSubmit();
+                  void executeComposerSubmit();
                 }
               }
             }}
@@ -1532,7 +1716,73 @@ export function ChatComposer({
                       </div>
                     )}
                     <div className="max-h-60 space-y-0.5 overflow-y-auto">
-                      {viewingModuleModels.map((m) => {
+                      {viewingModuleId === "openai-compatible" && standalonePickerList.length > 0 ? (
+                        standalonePickerList.map((sp) => {
+                          const spModels = Array.from(
+                            new Set([
+                              ...(sp.defaultModel ? [sp.defaultModel] : []),
+                              ...(Array.isArray(sp.models) ? sp.models : []),
+                            ].filter(Boolean)),
+                          );
+                          return (
+                            <div key={sp.id} className="mb-1.5 last:mb-0">
+                              <div className="flex items-center justify-between px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                                <span className="truncate">{sp.name}</span>
+                                <span className="ml-1 shrink-0">
+                                  {sp.isActive
+                                    ? isZh ? "主力" : "Active"
+                                    : sp.isBackup
+                                      ? isZh ? "备用" : "Backup"
+                                      : ""}
+                                </span>
+                              </div>
+                              {spModels.length === 0 ? (
+                                <div className="px-2.5 py-1 text-[11px] text-slate-400">
+                                  {isZh ? "暂无已配置模型" : "No models"}
+                                </div>
+                              ) : (
+                                spModels.map((m) => {
+                                  const selected =
+                                    effectiveMode === "openai-compatible" &&
+                                    sp.isActive &&
+                                    m === activeModelId;
+                                  return (
+                                    <button
+                                      key={`${sp.id}:${m}`}
+                                      type="button"
+                                      onClick={async () => {
+                                        setModelPickerOpen(false);
+                                        setSwitchingModel(true);
+                                        try {
+                                          await fetch(
+                                            `/api/config/llm/standalone/${encodeURIComponent(sp.id)}/activate`,
+                                            {
+                                              method: "POST",
+                                              headers: { "Content-Type": "application/json" },
+                                              body: JSON.stringify({ model: m }),
+                                            },
+                                          );
+                                          await onSelectModel?.(m, "openai-compatible");
+                                        } finally {
+                                          setSwitchingModel(false);
+                                        }
+                                      }}
+                                      className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left transition ${
+                                        selected
+                                          ? "bg-slate-100 font-medium text-slate-900"
+                                          : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                                      }`}
+                                    >
+                                      <span className="truncate font-mono text-[11.5px]">{m}</span>
+                                      {selected && <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600" />}
+                                    </button>
+                                  );
+                                })
+                              )}
+                            </div>
+                          );
+                        })
+                      ) : viewingModuleModels.map((m) => {
                         const selected = viewingModuleId === effectiveMode && m === activeModelId;
                         const isOllamaCloud =
                           viewingModuleId === "ollama" && m.toLowerCase().endsWith(":cloud");
@@ -1817,8 +2067,145 @@ export function ChatComposer({
             )}
           </div>
 
-          {/* Right: Voice Mic + Steer Mode + Send / Stop Button */}
+          {/* Right: Reasoning Pill + Voice Mic + Steer Mode + Send / Stop Button */}
           <div className="flex shrink-0 items-center gap-1.5">
+            {(() => {
+              const providerDefaultReasoning: ReasoningLevelValue =
+                (health?.llm?.reasoningLevel as ReasoningLevelValue | undefined) || "off";
+              const effectiveReasoning: ReasoningLevelValue =
+                roomReasoningState ?? providerDefaultReasoning;
+              const isTempOverride = Boolean(roomReasoningState && roomReasoningState !== providerDefaultReasoning);
+              const reasoningSupported = effectiveMode !== "demo";
+              const levelLabels: Record<ReasoningLevelValue, { zh: string; en: string }> = {
+                off: { zh: "关", en: "Off" },
+                low: { zh: "低", en: "Low" },
+                medium: { zh: "中", en: "Med" },
+                high: { zh: "高", en: "High" },
+              };
+
+              const handlePickReasoning = (lvl: ReasoningLevelValue) => {
+                setRoomReasoningOverride(currentRoomId || "__draft__", lvl);
+                setRoomReasoningState(lvl);
+                setReasoningPickerOpen(false);
+              };
+
+              const handleSyncReasoningToDefault = async () => {
+                setSyncingReasoningDefault(true);
+                try {
+                  if (effectiveMode === "openai-compatible") {
+                    const listRes = await fetch("/api/config/llm/standalone");
+                    const listData = listRes.ok ? await listRes.json() : null;
+                    const activeId = listData?.activeStandaloneProviderId;
+                    if (activeId) {
+                      await fetch(`/api/config/llm/standalone/${encodeURIComponent(activeId)}`, {
+                        method: "PUT",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ reasoningLevel: effectiveReasoning, activate: true }),
+                      });
+                    }
+                  } else {
+                    await fetch(`/api/config/llm/modules/${encodeURIComponent(effectiveMode)}`, {
+                      method: "PATCH",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ reasoningLevel: effectiveReasoning }),
+                    });
+                  }
+                  onNotice?.(
+                    isZh
+                      ? `已将思考强度「${levelLabels[effectiveReasoning].zh}」同步为当前通道默认`
+                      : `Synced reasoning "${levelLabels[effectiveReasoning].en}" as provider default`,
+                  );
+                  setReasoningPickerOpen(false);
+                } catch {
+                  onNotice?.(isZh ? "同步通道默认失败" : "Failed to sync default reasoning");
+                } finally {
+                  setSyncingReasoningDefault(false);
+                }
+              };
+
+              return (
+                <Popover.Root open={reasoningPickerOpen} onOpenChange={setReasoningPickerOpen}>
+                  <Popover.Trigger asChild>
+                    <button
+                      type="button"
+                      disabled={!reasoningSupported}
+                      title={
+                        !reasoningSupported
+                          ? isZh ? "当前演示模式不支持调节思考强度" : "Reasoning not supported in demo mode"
+                          : isTempOverride
+                            ? isZh
+                              ? `思考强度：${levelLabels[effectiveReasoning].zh}（仅当前房间临时生效，刷新/切房不影响全局）`
+                              : `Reasoning: ${levelLabels[effectiveReasoning].en} (room-only override)`
+                            : isZh
+                              ? "调节思考强度（默认仅当前房间临时生效）"
+                              : "Adjust reasoning effort (room-only by default)"
+                      }
+                      className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                        effectiveReasoning !== "off"
+                          ? "border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100"
+                          : "border-slate-200 bg-white text-slate-500 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-800"
+                      }`}
+                    >
+                      <Brain className="h-3.5 w-3.5" />
+                      <span>
+                        {isZh
+                          ? `思考:${levelLabels[effectiveReasoning].zh}`
+                          : levelLabels[effectiveReasoning].en}
+                      </span>
+                      {isTempOverride && (
+                        <span className="h-1.5 w-1.5 rounded-full bg-violet-500" />
+                      )}
+                    </button>
+                  </Popover.Trigger>
+                  <Popover.Portal>
+                    <Popover.Content
+                      side="top"
+                      align="end"
+                      sideOffset={8}
+                      className="z-50 w-52 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl"
+                    >
+                      <div className="px-2 py-1 text-[10.5px] font-medium text-slate-400">
+                        {isZh ? "思考强度（仅当前房间临时生效）" : "Reasoning (Room-only override)"}
+                      </div>
+                      <div className="space-y-0.5">
+                        {(["off", "low", "medium", "high"] as ReasoningLevelValue[]).map((lvl) => {
+                          const active = effectiveReasoning === lvl;
+                          return (
+                            <button
+                              key={lvl}
+                              type="button"
+                              onClick={() => handlePickReasoning(lvl)}
+                              className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[11.5px] transition ${
+                                active
+                                  ? "bg-violet-50 font-medium text-violet-800"
+                                  : "text-slate-700 hover:bg-slate-50"
+                              }`}
+                            >
+                              <span>
+                                {isZh
+                                  ? `${levelLabels[lvl].zh} (${lvl})`
+                                  : `${levelLabels[lvl].en} (${lvl})`}
+                              </span>
+                              {active && <Check className="h-3.5 w-3.5 text-violet-600" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="my-1 border-t border-slate-100" />
+                      <button
+                        type="button"
+                        disabled={syncingReasoningDefault}
+                        onClick={() => void handleSyncReasoningToDefault()}
+                        className="flex w-full items-center justify-center gap-1 rounded-lg bg-slate-100 px-2 py-1.5 text-[11px] font-medium text-slate-700 transition hover:bg-slate-200 disabled:opacity-50"
+                      >
+                        {syncingReasoningDefault && <Loader2 className="h-3 w-3 animate-spin" />}
+                        <span>{isZh ? "同步为当前通道默认" : "Sync as Provider Default"}</span>
+                      </button>
+                    </Popover.Content>
+                  </Popover.Portal>
+                </Popover.Root>
+              );
+            })()}
             <button
               type="button"
               onClick={() => void toggleVoiceInput()}
@@ -1867,7 +2254,7 @@ export function ChatComposer({
                 disabled={!canSend}
                 onClick={() => {
                   setActiveCaret(null);
-                  onSubmit();
+                  void executeComposerSubmit();
                 }}
                 title={
                   language === "en"
@@ -1926,7 +2313,7 @@ export function ChatComposer({
                 disabled={!canSend}
                 onClick={() => {
                   setActiveCaret(null);
-                  onSubmit();
+                  void executeComposerSubmit();
                 }}
                 title={isZh ? "发送 (Enter)" : "Send (Enter)"}
                 className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-900 text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"

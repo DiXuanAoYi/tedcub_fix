@@ -66,6 +66,12 @@ const CLI_META_MAP: Record<
     installCommand: "npm install -g @anthropic-ai/claude-code",
     loginCommand: "claude login",
   },
+  "codebuddy-cli": {
+    label: "CodeBuddy Code CLI (codebuddy)",
+    binary: "codebuddy",
+    installCommand: "npm install -g @tencent-ai/codebuddy-code",
+    loginCommand: "codebuddy login",
+  },
   "codex-cli": {
     label: "Codex CLI (codex)",
     binary: "codex",
@@ -120,7 +126,8 @@ export async function probeExternalCliHealth(
         timeout: 4000,
         shell: launch.shell,
         windowsHide: true,
-        env: { ...process.env, NO_COLOR: "1" },
+        env: { ...process.env,
+        ...(provider === "codebuddy-cli" ? { CODEBUDDY_CODE_DISABLE_BACKGROUND_TASKS: "1" } : {}), NO_COLOR: "1" },
       },
       (err, stdout, stderr) => {
         const versionLine =
@@ -177,6 +184,7 @@ export async function probeExternalCliHealth(
 
 const SESSION_PREFIX_MAP: Record<GenericExternalCliProvider, string> = {
   "claude-cli": "claude:",
+  "codebuddy-cli": "codebuddy:",
   "codex-cli": "codex:",
   "opencode-cli": "opencode:",
 };
@@ -284,7 +292,9 @@ export function resolveExternalCliBinary(
         ? process.env.DSH_CLI_BIN || process.env.DEEPSEEK_HARNESS_BIN
       : provider === "claude-cli"
         ? process.env.CLAUDE_CLI_BIN
-        : provider === "codex-cli"
+        : provider === "codebuddy-cli"
+          ? process.env.CODEBUDDY_CLI_BIN
+          : provider === "codex-cli"
           ? process.env.CODEX_CLI_BIN
           : provider === "opencode-cli"
             ? process.env.OPENCODE_CLI_BIN
@@ -434,6 +444,20 @@ export function resolveExternalCliBinary(
     }
     return findExecutableInPath("dsh");
   }
+  if (provider === "codebuddy-cli") {
+    const found = findExecutableInPath("codebuddy") || findExecutableInPath("cbc");
+    if (found) return found;
+    if (process.platform === "darwin") {
+      const macCandidates = [
+        "/Applications/WorkBuddy.app/Contents/Resources/app/bin/codebuddy",
+        path.join(os.homedir(), ".codebuddy/bin/codebuddy"),
+      ];
+      for (const c of macCandidates) {
+        if (fs.existsSync(c)) return c;
+      }
+    }
+    return null;
+  }
   const binaryName =
     provider === "gemini-cli"
       ? "agy"
@@ -450,6 +474,7 @@ export function detectInstalledExternalClis(): DetectedCliRuntime[] {
     { id: "gemini-cli", binary: "agy" },
     { id: "deepseek-harness", binary: "dsh" },
     { id: "claude-cli", binary: "claude" },
+    { id: "codebuddy-cli", binary: "codebuddy" },
     { id: "codex-cli", binary: "codex" },
     { id: "opencode-cli", binary: "opencode" },
     { id: "ninerouter", binary: "9router" },
@@ -500,8 +525,11 @@ function buildCliInvocation(
       ? cleanModel
       : "";
 
-  if (provider === "claude-cli") {
+  if (provider === "claude-cli" || provider === "codebuddy-cli") {
     const args = ["-p", "--output-format", "stream-json", "--verbose"];
+    if (provider === "codebuddy-cli") {
+      args.push("-y");
+    }
     if (useModel) {
       args.push("--model", useModel);
     }
@@ -712,7 +740,7 @@ export async function runExternalCliTurn(
         String((obj.session as Record<string, unknown>).id));
     if (sid) capturedSessionId = sid;
 
-    if (provider === "claude-cli") {
+    if (provider === "claude-cli" || provider === "codebuddy-cli") {
       if (obj.type === "stream_event" && obj.event && typeof obj.event === "object") {
         const ev = obj.event as Record<string, unknown>;
         const delta = ev.delta as Record<string, unknown> | undefined;

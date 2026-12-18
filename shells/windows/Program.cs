@@ -29,6 +29,12 @@ namespace TedcubWindowsShell
         [DllImport("user32.dll")]
         internal static extern bool SetForegroundWindow(IntPtr hWnd);
 
+        [DllImport("user32.dll")]
+        internal static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+        [DllImport("user32.dll")]
+        internal static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
         [DllImport("shcore.dll")]
         internal static extern int SetProcessDpiAwareness(int awareness);
 
@@ -207,6 +213,208 @@ namespace TedcubWindowsShell
             };
             Activated += OnFormActivated;
             FormClosing += OnFormClosing;
+            InitializeSystemTray();
+            CheckForUpdatesSilentlyAsync();
+        }
+
+        private NotifyIcon _trayIcon;
+        private bool _forceExitFromTray = false;
+        private const int HOTKEY_SUMMON_ID = 0x5443; // 'TC'
+        private const int WM_HOTKEY = 0x0312;
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == HOTKEY_SUMMON_ID)
+            {
+                if (Visible && WindowState != FormWindowState.Minimized && ContainsFocus)
+                {
+                    Hide();
+                }
+                else
+                {
+                    RestoreFromTray();
+                }
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
+        private void InitializeSystemTray()
+        {
+            try
+            {
+                ContextMenuStrip menu = new ContextMenuStrip();
+                menu.Items.Add("显示 Tedcub 主窗口", null, delegate { RestoreFromTray(); });
+                menu.Items.Add("检查新版本更新", null, delegate { CheckForUpdatesAsync(true); });
+                menu.Items.Add(new ToolStripSeparator());
+                menu.Items.Add("彻底退出 Tedcub", null, delegate
+                {
+                    _forceExitFromTray = true;
+                    Close();
+                });
+
+                _trayIcon = new NotifyIcon
+                {
+                    Icon = Icon ?? SystemIcons.Application,
+                    Text = "Tedcub AI 工作台",
+                    ContextMenuStrip = menu,
+                    Visible = true
+                };
+                _trayIcon.DoubleClick += delegate { RestoreFromTray(); };
+            }
+            catch
+            {
+                // Ignore tray initialization error on headless sessions
+            }
+        }
+
+        private void RestoreFromTray()
+        {
+            Show();
+            WindowState = FormWindowState.Normal;
+            NativeMethods.ShowWindow(Handle, 5);
+            NativeMethods.SetForegroundWindow(Handle);
+            Activate();
+        }
+
+        private async Task CheckForUpdatesSilentlyAsync()
+        {
+            await Task.Delay(8000);
+            await CheckForUpdatesAsync(false);
+        }
+
+        private async Task CheckForUpdatesAsync(bool notifyIfLatest)
+        {
+            try
+            {
+                using (HttpClient client = new HttpClient())
+                {
+                    client.Timeout = TimeSpan.FromSeconds(8);
+                    client.DefaultRequestHeaders.UserAgent.ParseAdd("Tedcub-Windows-Shell/1.0");
+                    string rawApi = "https://api.github.com/repos/DiXuanAoYi/tedcub_fix/releases/latest";
+                    string[] mirrorPrefixes = new string[] {
+                        "https://ghfast.top/",
+                        "https://gh-proxy.com/",
+                        "https://ghproxy.net/",
+                        ""
+                    };
+                    string json = null;
+                    Exception lastEx = null;
+                    foreach (string prefix in mirrorPrefixes)
+                    {
+                        try
+                        {
+                            json = await client.GetStringAsync(prefix + rawApi);
+                            if (!string.IsNullOrWhiteSpace(json) && json.TrimStart().StartsWith("{")) break;
+                        }
+                        catch (Exception exMirror)
+                        {
+                            lastEx = exMirror;
+                        }
+                    }
+                    if (string.IsNullOrWhiteSpace(json)) throw (lastEx ?? new Exception("所有 GitHub 镜像源均不可用"));
+                    JavaScriptSerializer serializer = new JavaScriptSerializer();
+                    Dictionary<string, object> data = serializer.Deserialize<Dictionary<string, object>>(json);
+                    string tag = data != null && data.ContainsKey("tag_name") ? Convert.ToString(data["tag_name"]) : "";
+                    string htmlUrl = data != null && data.ContainsKey("html_url") ? Convert.ToString(data["html_url"]) : "";
+                    string winAssetUrl = "";
+                    string winAssetName = "";
+                    ArrayList assetList = data != null && data.ContainsKey("assets") ? data["assets"] as ArrayList : null;
+                    if (assetList != null)
+                    {
+                        foreach (object item in assetList)
+                        {
+                            var a = item as Dictionary<string, object>;
+                            if (a == null) continue;
+                            string n = a.ContainsKey("name") ? Convert.ToString(a["name"]) : "";
+                            string u = a.ContainsKey("browser_download_url") ? Convert.ToString(a["browser_download_url"]) : "";
+                            string nl = n.ToLowerInvariant();
+                            if ((nl.EndsWith(".exe") || nl.EndsWith(".msi") || (nl.Contains("win") && nl.EndsWith(".zip"))) && !string.IsNullOrWhiteSpace(u))
+                            {
+                                winAssetName = n;
+                                winAssetUrl = u;
+                                break;
+                            }
+                        }
+                    }
+                    if (!string.IsNullOrWhiteSpace(tag) && notifyIfLatest)
+                    {
+                        string prompt = !string.IsNullOrWhiteSpace(winAssetUrl)
+                            ? "检测到最新版本：" + tag + " (" + winAssetName + ")\n点击「是」通过多镜像源直接下载安装包，点击「否」取消。"
+                            : "检测到最新版本：" + tag + "\n是否打开 GitHub 发布页查看或下载更新？";
+                        DialogResult r = MessageBox.Show(prompt, "Tedcub 更新检查", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+                        if (r == DialogResult.Yes)
+                        {
+                            if (!string.IsNullOrWhiteSpace(winAssetUrl))
+                            {
+                                await DownloadUpdatePackageViaMirrorsAsync(winAssetUrl, winAssetName, mirrorPrefixes);
+                            }
+                            else if (!string.IsNullOrWhiteSpace(htmlUrl))
+                            {
+                                Process.Start(new ProcessStartInfo(htmlUrl) { UseShellExecute = true });
+                            }
+                        }
+                    }
+                    else if (!string.IsNullOrWhiteSpace(tag) && _trayIcon != null)
+                    {
+                        _trayIcon.ShowBalloonTip(4000, "Tedcub 发现新版本", "最新版本 " + tag + " 已发布，右键托盘可前往下载。", ToolTipIcon.Info);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                if (notifyIfLatest)
+                {
+                    MessageBox.Show("检查更新失败：" + ex.Message, "Tedcub 更新检查", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            }
+        }
+
+        private async Task DownloadUpdatePackageViaMirrorsAsync(string assetUrl, string fileName, string[] mirrorPrefixes)
+        {
+            string updateDir = Path.Combine(Path.GetTempPath(), "TedcubUpdate");
+            Directory.CreateDirectory(updateDir);
+            string destPath = Path.Combine(updateDir, fileName);
+            using (HttpClient dlClient = new HttpClient { Timeout = TimeSpan.FromMinutes(5) })
+            {
+                dlClient.DefaultRequestHeaders.UserAgent.ParseAdd("Tedcub-Windows-Updater/1.0");
+                foreach (string prefix in mirrorPrefixes)
+                {
+                    try
+                    {
+                        using (var resp = await dlClient.GetAsync(prefix + assetUrl, HttpCompletionOption.ResponseHeadersRead))
+                        {
+                            if (!resp.IsSuccessStatusCode) continue;
+                            using (var fs = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                            {
+                                await resp.Content.CopyToAsync(fs);
+                            }
+                            if (new FileInfo(destPath).Length > 50000)
+                            {
+                                DialogResult runNow = MessageBox.Show(
+                                    "更新包已下载完成：\n" + destPath + "\n\n是否立即打开安装包/所在文件夹？",
+                                    "Tedcub 更新下载完成",
+                                    MessageBoxButtons.YesNo,
+                                    MessageBoxIcon.Information
+                                );
+                                if (runNow == DialogResult.Yes)
+                                {
+                                    if (destPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || destPath.EndsWith(".msi", StringComparison.OrdinalIgnoreCase))
+                                        Process.Start(new ProcessStartInfo(destPath) { UseShellExecute = true });
+                                    else
+                                        Process.Start("explorer.exe", "/select,\"" + destPath + "\"");
+                                }
+                                return;
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        // try next mirror
+                    }
+                }
+            }
+            MessageBox.Show("所有镜像源均下载失败，请稍后重试或前往 GitHub 手动下载。", "Tedcub 更新失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
 
         private static int ResolvePort()
@@ -271,6 +479,15 @@ namespace TedcubWindowsShell
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            try
+            {
+                // Global hotkey Alt + Space to summon / toggle Tedcub from anywhere
+                NativeMethods.RegisterHotKey(Handle, HOTKEY_SUMMON_ID, 0x0001 /* MOD_ALT */, 0x20 /* VK_SPACE */);
+            }
+            catch
+            {
+                // Ignore if hotkey already claimed by another app
+            }
             string effective = _appearanceMode == "system" ? GetSystemAppearance() : _appearanceMode;
             NativeMethods.ApplyTitlebarTheme(Handle, effective == "dark");
         }
@@ -1072,7 +1289,21 @@ namespace TedcubWindowsShell
 
         private void OnFormClosing(object sender, FormClosingEventArgs e)
         {
+            if (!_forceExitFromTray && e.CloseReason == CloseReason.UserClosing && _trayIcon != null && _trayIcon.Visible)
+            {
+                e.Cancel = true;
+                Hide();
+                _trayIcon.ShowBalloonTip(2500, "Tedcub 已最小化到托盘", "后台服务仍在运行，双击托盘图标可随时恢复窗口。", ToolTipIcon.Info);
+                return;
+            }
             _isClosing = true;
+            try { NativeMethods.UnregisterHotKey(Handle, HOTKEY_SUMMON_ID); } catch { }
+            if (_trayIcon != null)
+            {
+                _trayIcon.Visible = false;
+                _trayIcon.Dispose();
+                _trayIcon = null;
+            }
             SystemEvents.UserPreferenceChanged -= OnSystemPreferenceChanged;
             TerminateSpawnedServer();
         }

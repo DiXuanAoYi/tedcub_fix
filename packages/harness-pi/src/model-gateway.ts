@@ -14,7 +14,7 @@ import {
  * package.json; intentionally a plain constant so the gateway has no file-system
  * dependency and can be bundled safely.
  */
-export const TEDCUB_GATEWAY_VERSION = "0.1.38";
+export const TEDCUB_GATEWAY_VERSION = "0.1.39";
 
 export const DEFAULT_CONTEXT_WINDOW = 128_000;
 export const DEFAULT_MAX_TOKENS = 8_192;

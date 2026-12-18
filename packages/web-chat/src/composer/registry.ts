@@ -5,6 +5,7 @@ import type {
   ComposerTriggerPlugin,
 } from "./types";
 import { personaMentionPlugin } from "./plugins/persona-mention-plugin";
+import { slashCommandPlugin } from "./plugins/slash-command-plugin";
 
 export interface ActiveTriggerResolution {
   plugin: ComposerTriggerPlugin;
@@ -55,4 +56,5 @@ export class ComposerPluginRegistry {
 
 export const defaultComposerPluginRegistry = new ComposerPluginRegistry([
   personaMentionPlugin,
+  slashCommandPlugin,
 ]);

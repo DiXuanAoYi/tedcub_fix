@@ -65,6 +65,19 @@ const RIGHT_PANE_RECENT_STORAGE_KEY = "tedcub_right_pane_recent_v1";
 const MAX_RECENT_ITEMS = 12;
 
 export function inferTabTitle(targetPath: string, label?: string): string {
+  if (/^diff-preview:\/\//i.test(targetPath.trim())) {
+    if (label && label.trim()) return `Diff · ${label.trim()}`;
+    return "Diff";
+  }
+  if (/^code-preview:\/\//i.test(targetPath.trim())) {
+    if (label && label.trim()) return label.trim();
+    const tail = targetPath.trim().split("/").pop() || "code.txt";
+    try {
+      return decodeURIComponent(tail);
+    } catch {
+      return tail;
+    }
+  }
   if (/^data:image\//i.test(targetPath.trim())) {
     const cleanLabel = label?.trim();
     return cleanLabel && !/^data:image\//i.test(cleanLabel) ? cleanLabel : "Image";

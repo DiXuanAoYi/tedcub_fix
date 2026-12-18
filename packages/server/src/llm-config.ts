@@ -47,6 +47,7 @@ const PROVIDER_PLUGIN_IDS: readonly ProviderPluginId[] = [
   "gemini-cli",
   "deepseek-harness",
   "claude-cli",
+  "codebuddy-cli",
   "codex-cli",
   "opencode-cli",
   "ninerouter",
@@ -177,6 +178,7 @@ export function normalizePersistedLlmConfig(raw: unknown): PersistedLlmConfig | 
             ? item.name.trim().slice(0, 64)
             : id,
         enabled: item.enabled !== false,
+        ...(item.isBackup === true ? { isBackup: true } : {}),
         apiProtocol: base.apiProtocol ?? "openai-completions",
         ...(base.apiVersion ? { apiVersion: base.apiVersion } : {}),
         baseUrl: base.baseUrl ?? "",

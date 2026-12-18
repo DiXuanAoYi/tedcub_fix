@@ -28,6 +28,7 @@ import {
   type UiPluginStateMap,
 } from "../plugins";
 import { shellBridge, type OsPermissionCheckItem } from "../shell-bridge";
+import { AndroidEmulatorCard } from "./AndroidEmulatorCard";
 
 const CHROME_STORE_URL =
   "https://chromewebstore.google.com/detail/agentlimb/hldldfepjhljhbcneojddjkkodkjglof";
@@ -680,7 +681,7 @@ Walk me through in 3 short, plain steps (no need to pop up a folder window autom
 
       <div className="border-t border-slate-100" />
 
-      {/* 3. On-Demand Tool Plugins (iOS Simulator) */}
+      {/* 3. On-Demand Tool Plugins (Android Emulator + macOS iOS Simulator) */}
       <section className="space-y-2.5">
         <div>
           <h3 className="text-[13.5px] font-semibold text-slate-900">
@@ -688,11 +689,15 @@ Walk me through in 3 short, plain steps (no need to pop up a folder window autom
           </h3>
           <p className="mt-0.5 text-[12px] text-slate-500">
             {isZh
-              ? "未安装或关闭时零内存占用，需要时再按需启用。"
+              ? "未安装或关闭时零内存占用，需要时再按需下载与启用。"
               : "Zero background footprint when disabled or not installed."}
           </p>
         </div>
 
+        <AndroidEmulatorCard isZh={isZh} />
+
+        {(iosSimStatus?.platformSupported !== false ||
+          (typeof navigator !== "undefined" && /mac/i.test(navigator.platform || ""))) && (
         <div className="rounded-xl border border-slate-200/90 bg-white p-4">
           <div className="flex items-start justify-between gap-4">
             <div className="min-w-0 flex-1">
@@ -879,6 +884,7 @@ Walk me through in 3 short, plain steps (no need to pop up a folder window autom
             </div>
           </div>
         </div>
+              )}
       </section>
 
       {/* Subtle link to Read-Only Kernel Skeleton */}

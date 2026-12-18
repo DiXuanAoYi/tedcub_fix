@@ -16,6 +16,7 @@ export type ExternalCliPluginId =
   | "gemini-cli"
   | "deepseek-harness"
   | "claude-cli"
+  | "codebuddy-cli"
   | "codex-cli"
   | "opencode-cli";
 
@@ -32,6 +33,7 @@ export function isExternalCliMode(mode: string | undefined | null): mode is Exte
     mode === "gemini-cli" ||
     mode === "deepseek-harness" ||
     mode === "claude-cli" ||
+    mode === "codebuddy-cli" ||
     mode === "codex-cli" ||
     mode === "opencode-cli"
   );
@@ -110,6 +112,7 @@ export interface StandaloneApiProviderConfig {
   id: string;
   name: string;
   enabled: boolean;
+  isBackup?: boolean;
   apiProtocol: ApiProtocol;
   apiVersion?: string;
   baseUrl: string;

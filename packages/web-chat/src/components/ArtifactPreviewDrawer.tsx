@@ -31,6 +31,12 @@ import { getFileExt, isImageFilePath } from "../utils/file-link";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ImageReadOnlyPreview } from "./ImageReadOnlyPreview";
 import { PdfReadOnlyPreview } from "./PdfReadOnlyPreview";
+import { HtmlPreviewViewport } from "./HtmlPreviewViewport";
+import { DiffViewerPane } from "./DiffViewerPane";
+import {
+  getVirtualCodeArtifact,
+  isVirtualCodeArtifactPath,
+} from "../utils/code-artifact-store";
 
 export interface PreviewTargetItem {
   path: string;
@@ -1158,6 +1164,23 @@ export function ArtifactTabContent({
   }, []);
 
   const trimmedTarget = targetPath.trim();
+  const isDiffPreviewTarget = /^diff-preview:\/\//i.test(trimmedTarget);
+  const parsedDiffParams = React.useMemo(() => {
+    if (!isDiffPreviewTarget) return null;
+    try {
+      const qs = trimmedTarget.slice("diff-preview://".length);
+      const sp = new URLSearchParams(qs);
+      return {
+        filePath: sp.get("path") || "",
+        backupPath: sp.get("backupPath") || undefined,
+      };
+    } catch {
+      return null;
+    }
+  }, [isDiffPreviewTarget, trimmedTarget]);
+  const [selectedQuoteText, setSelectedQuoteText] = useState("");
+  const isVirtualCodeTarget = isVirtualCodeArtifactPath(trimmedTarget);
+  const virtualCodeItem = isVirtualCodeTarget ? getVirtualCodeArtifact(trimmedTarget) : null;
   const isDataImageTarget = /^data:image\//i.test(trimmedTarget);
   const isRemoteHttpImageTarget =
     /^https?:\/\//i.test(trimmedTarget) && isImageFilePath(trimmedTarget);
@@ -1169,6 +1192,49 @@ export function ArtifactTabContent({
     setFailed(false);
     setFailReason(null);
     setRevealError(null);
+
+    if (isDiffPreviewTarget && parsedDiffParams?.filePath) {
+      const base = parsedDiffParams.filePath.replace(/\\/g, "/").split("/").pop() || parsedDiffParams.filePath;
+      setArtifact({
+        name: `Diff · ${base}`,
+        path: parsedDiffParams.filePath,
+        dirPath: "",
+        ext: ".diff",
+        isDirectory: false,
+        size: 0,
+        mtime: "",
+        mimeType: "text/x-diff",
+        previewKind: "text",
+        rawUrl: "",
+      } as ArtifactMeta);
+      setLoading(false);
+      return;
+    }
+
+    if (isVirtualCodeTarget) {
+      if (virtualCodeItem) {
+        const extMatch = virtualCodeItem.filename.match(/(\.[A-Za-z0-9]+)$/);
+        const ext = extMatch ? extMatch[1].toLowerCase() : ".txt";
+        setArtifact({
+          name: virtualCodeItem.filename,
+          path: virtualCodeItem.virtualPath,
+          dirPath: "",
+          ext,
+          isDirectory: false,
+          size: virtualCodeItem.content.length,
+          mtime: "",
+          mimeType: ext === ".html" || ext === ".htm" ? "text/html" : "text/plain",
+          previewKind: ext === ".html" || ext === ".htm" ? "html" : "code",
+          rawUrl: "",
+          content: virtualCodeItem.content,
+        } as ArtifactMeta);
+      } else {
+        setFailed(true);
+        setFailReason(isEn ? "Code snippet expired from session memory." : "该代码片段已从当前会话内存释放。");
+      }
+      setLoading(false);
+      return;
+    }
 
     if (isExternalImageTarget) {
       const ext = getFileExt(trimmedTarget) || ".png";
@@ -1604,13 +1670,19 @@ export function ArtifactTabContent({
             expanded={expanded}
             onFailed={handleRenderFailure}
           />
+        ) : isDiffPreviewTarget && parsedDiffParams?.filePath ? (
+          <DiffViewerPane
+            filePath={parsedDiffParams.filePath}
+            backupPath={parsedDiffParams.backupPath}
+            isEn={isEn}
+          />
         ) : artifact.previewKind === "html" ? (
-          <iframe
+          <HtmlPreviewViewport
             key={artifact.path}
             title={artifact.name}
-            src={artifact.rawUrl}
-            sandbox="allow-scripts allow-forms"
-            className="h-full w-full border-0 bg-white"
+            src={artifact.rawUrl || undefined}
+            srcDoc={!artifact.rawUrl ? (artifact.textContent || "") : undefined}
+            isEn={isEn}
           />
         ) : artifact.previewKind === "docx" ? (
           <DocxReadOnlyPreview
@@ -1643,7 +1715,30 @@ export function ArtifactTabContent({
             </div>
           </div>
         ) : artifact.textContent !== undefined ? (
-          <div className="min-h-[calc(100%+1px)] p-3.5">
+          <div
+            className="relative min-h-[calc(100%+1px)] p-3.5"
+            onMouseUp={() => {
+              const sel = window.getSelection()?.toString().trim() || "";
+              setSelectedQuoteText(sel.length >= 2 ? sel.slice(0, 1200) : "");
+            }}
+          >
+            {selectedQuoteText && (
+              <div className="sticky top-2 z-20 mb-2 flex items-center justify-end">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const snippet = `关于 \`${artifact.name}\` 选中片段：\n\`\`\`${extToFenceLang(artifact.ext)}\n${selectedQuoteText}\n\`\`\`\n`;
+                    window.dispatchEvent(
+                      new CustomEvent("tedcub:insert-composer-quote", { detail: { text: snippet } }),
+                    );
+                    setSelectedQuoteText("");
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-slate-900 px-3 py-1 text-[11px] font-medium text-white shadow-md hover:bg-slate-800"
+                >
+                  <span>{isEn ? "Quote Selection to Chat →" : "引用选中代码到对话框 →"}</span>
+                </button>
+              </div>
+            )}
             <MarkdownRenderer
               text={`\`\`\`${extToFenceLang(artifact.ext)}\n${artifact.textContent}\n\`\`\``}
               softWrap

@@ -7,6 +7,60 @@ import { createXfyunAsrSession } from "./asr-providers/xfyun.js";
 import { createDoubaoAsrSession } from "./asr-providers/doubao.js";
 import type { AsrUpstreamSession } from "./asr-providers/types.js";
 
+export async function testAsrProviderConnection(
+  provider: AsrProviderId,
+  asrConfigStore: AsrConfigStore,
+): Promise<{ ok: boolean; latencyMs: number; message: string }> {
+  const t0 = Date.now();
+  if (provider === "browser") {
+    return {
+      ok: true,
+      latencyMs: 0,
+      message: "浏览器内置语音无需服务端密钥，可直接在聊天框点击麦克风试用。",
+    };
+  }
+  const cfg = asrConfigStore.load();
+  return new Promise((resolve) => {
+    let settled = false;
+    let session: AsrUpstreamSession | null = null;
+    const finish = (ok: boolean, message: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        session?.close();
+      } catch {
+        // ignore
+      }
+      resolve({ ok, latencyMs: Date.now() - t0, message });
+    };
+    const timer = setTimeout(() => {
+      finish(false, "握手连接超时（6s），请检查网络或代理设置");
+    }, 6000);
+
+    try {
+      const cb = {
+        onReady: () => finish(true, "鉴权与实时 WebSocket 握手成功，可以正常使用！"),
+        onInterim: () => {},
+        onFinal: () => {},
+        onError: (msg: string) => finish(false, msg),
+        onClose: () => finish(false, "服务端提前关闭了连接，请核对 AppId / 密钥或服务开通状态"),
+      };
+      if (provider === "tencent") {
+        session = createTencentAsrSession(cfg.tencent, cb);
+      } else if (provider === "xfyun") {
+        session = createXfyunAsrSession(cfg.xfyun, cb);
+      } else if (provider === "doubao") {
+        session = createDoubaoAsrSession(cfg.doubao, cb);
+      } else {
+        finish(false, `不支持的语音服务商：${provider}`);
+      }
+    } catch (err) {
+      finish(false, (err as Error)?.message || "参数校验失败");
+    }
+  });
+}
+
 export interface AsrWebSocketProxyOptions {
   /** Mirrors the HTTP API's loopback / LAN-session gate for WebSocket upgrades. */
   authorizeUpgrade?: (req: IncomingMessage) => boolean;

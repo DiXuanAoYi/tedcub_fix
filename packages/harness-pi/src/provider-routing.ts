@@ -132,6 +132,7 @@ export function collectFallbackCandidates(
     for (const cliId of [
       "gemini-cli",
       "claude-cli",
+      "codebuddy-cli",
       "codex-cli",
       "opencode-cli",
       "deepseek-harness",
