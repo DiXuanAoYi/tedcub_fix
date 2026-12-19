@@ -20,6 +20,14 @@ import {
   rewriteBareLocalPathsForDisplay,
 } from "../utils/file-link";
 import { splitStreamTokens } from "../utils/streaming-motion";
+import {
+  FileRefChip,
+  FileRefsContext,
+  buildFileRefs,
+  linkifyMarkdownFileRefs,
+  parseFileRef,
+  parseFileRefHref,
+} from "../utils/file-refs";
 
 const InTableContext = React.createContext(false);
 const InLinkContext = React.createContext(false);
@@ -28,6 +36,7 @@ function safeMarkdownUrlTransform(url: string): string {
   const trimmed = (url || "").trim();
   if (
     trimmed.startsWith("file://") ||
+    trimmed.startsWith("fileref://") ||
     trimmed.startsWith("/api/uploads/") ||
     trimmed.startsWith("/api/artifacts/raw") ||
     trimmed.startsWith("~/")
@@ -626,9 +635,26 @@ function MarkdownCode({
   onOpenArtifact?: (path: string, label?: string) => void;
 }) {
   const inTable = useContext(InTableContext);
+  const fileRefs = useContext(FileRefsContext);
   const rawStr = String(children).trim();
   const isBlock = Boolean(className) || String(children).includes("\n");
   if (!isBlock) {
+    // Inline code that is exactly a known file of this reply (e.g. `Foo.tsx:132`) → clickable chip
+    if (fileRefs) {
+      const parsed = parseFileRef(rawStr);
+      const abs = parsed ? fileRefs.byName.get(parsed.base.toLowerCase()) : null;
+      if (parsed && abs) {
+        return (
+          <FileRefChip
+            absPath={abs}
+            shownPath={parsed.rawPath}
+            line={parsed.line}
+            showDir={parsed.hasDir}
+            roundPaths={fileRefs.roundPaths}
+          />
+        );
+      }
+    }
     if (isLikelyLocalFilePath(rawStr)) {
       if (isImageFilePath(rawStr)) {
         return (
@@ -753,9 +779,25 @@ function MarkdownLink({
   onOpenArtifact?: (path: string, label?: string) => void;
 }) {
   const inTable = useContext(InTableContext);
+  const fileRefs = useContext(FileRefsContext);
   const labelText = extractNodePlainText(children).trim();
   const containsImage = hasImageDescendant(children);
   const rawHref = (href || "").trim();
+  // Auto-linkified file mention from prose (`Foo.tsx:132` → fileref://locate?…) → chip
+  if (fileRefs) {
+    const refHit = parseFileRefHref(rawHref);
+    if (refHit) {
+      return (
+        <FileRefChip
+          absPath={refHit.absPath}
+          shownPath={refHit.shownPath}
+          line={refHit.line}
+          showDir={refHit.showDir}
+          roundPaths={fileRefs.roundPaths}
+        />
+      );
+    }
+  }
   const resolvedHref = rawHref ? resolveRelativeLocalPath(rawHref, baseDir) : "";
   const isRelativeLocalFromDoc = Boolean(
     baseDir &&
@@ -1043,6 +1085,7 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
   baseDir,
   onDark = false,
   onOpenArtifact,
+  fileRefPaths,
 }: {
   text: string;
   streaming?: boolean;
@@ -1052,11 +1095,15 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
   baseDir?: string;
   onDark?: boolean;
   onOpenArtifact?: (path: string, label?: string) => void;
+  /** Files touched by this reply (absolute paths) — enables inline `path:line` file-reference chips */
+  fileRefPaths?: string[];
 }) {
-  const preparedText = useMemo(
-    () => (onOpenArtifact ? rewriteBareLocalPathsForDisplay(text) : text),
-    [text, Boolean(onOpenArtifact)],
-  );
+  const fileRefs = useMemo(() => buildFileRefs(fileRefPaths), [fileRefPaths]);
+
+  const preparedText = useMemo(() => {
+    const rewritten = onOpenArtifact ? rewriteBareLocalPathsForDisplay(text) : text;
+    return fileRefs ? linkifyMarkdownFileRefs(rewritten, fileRefs) : rewritten;
+  }, [text, Boolean(onOpenArtifact), fileRefs]);
 
   const blocks = useMemo(
     () => (streaming ? splitStreamingMarkdownBlocks(preparedText) : [preparedText]),
@@ -1064,25 +1111,27 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
   );
 
   return (
-    <div
-      className={`chat-markdown ${allowHtml ? "chat-markdown--doc" : ""} min-w-0 max-w-full ${
-        onDark ? "chat-markdown--on-dark" : ""
-      } ${softWrap ? "break-words [overflow-wrap:anywhere]" : ""}`}
-    >
-      {blocks.map((blockText, idx) => (
-        <MarkdownSegment
-          key={streaming ? `sb_${idx}` : "static"}
-          text={blockText}
-          streaming={streaming}
-          softWrap={softWrap}
-          allowHtml={allowHtml}
-          preserveLineBreaks={preserveLineBreaks}
-          baseDir={baseDir}
-          onDark={onDark}
-          onOpenArtifact={onOpenArtifact}
-        />
-      ))}
-      {streaming && <span className="chat-typing-cursor" aria-hidden="true" />}
-    </div>
+    <FileRefsContext.Provider value={fileRefs}>
+      <div
+        className={`chat-markdown ${allowHtml ? "chat-markdown--doc" : ""} min-w-0 max-w-full ${
+          onDark ? "chat-markdown--on-dark" : ""
+        } ${softWrap ? "break-words [overflow-wrap:anywhere]" : ""}`}
+      >
+        {blocks.map((blockText, idx) => (
+          <MarkdownSegment
+            key={streaming ? `sb_${idx}` : "static"}
+            text={blockText}
+            streaming={streaming}
+            softWrap={softWrap}
+            allowHtml={allowHtml}
+            preserveLineBreaks={preserveLineBreaks}
+            baseDir={baseDir}
+            onDark={onDark}
+            onOpenArtifact={onOpenArtifact}
+          />
+        ))}
+        {streaming && <span className="chat-typing-cursor" aria-hidden="true" />}
+      </div>
+    </FileRefsContext.Provider>
   );
 });

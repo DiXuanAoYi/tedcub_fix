@@ -8,15 +8,18 @@ import {
   FolderSearch,
   RefreshCw,
   Search,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, type WorkspaceTreeNode } from "../api";
 import {
   FILETREE_FOCUS_EVENT,
+  clearFileTreeFocus,
   getFileTreeFocus,
   type FileTreeFilter,
   type FileTreeFocusRequest,
 } from "../utils/filetree-bus";
+import { getFileExtMeta } from "../utils/file-ext-meta";
 
 export interface FileTreeRoundFile {
   path: string;
@@ -61,30 +64,8 @@ function baseName(p: string): string {
   return norm(p).split("/").pop() || p;
 }
 
-function extInfo(name: string): { color: string; label: string } {
-  const m = /\.([a-z0-9]+)$/i.exec(name);
-  const ext = m ? m[1].toLowerCase() : "";
-  const map: Record<string, [string, string]> = {
-    ts: ["#3b82f6", "TS"],
-    tsx: ["#0ea5e9", "TX"],
-    js: ["#f59e0b", "JS"],
-    mjs: ["#f59e0b", "MJ"],
-    cjs: ["#f59e0b", "CJ"],
-    md: ["#64748b", "MD"],
-    json: ["#a16207", "{}"],
-    css: ["#8b5cf6", "CS"],
-    html: ["#ef4444", "HT"],
-    png: ["#ec4899", "PN"],
-    jpg: ["#ec4899", "JPG"],
-    jpeg: ["#ec4899", "JPG"],
-    svg: ["#f97316", "SV"],
-    py: ["#22c55e", "PY"],
-    yml: ["#0f766e", "YM"],
-    yaml: ["#0f766e", "YM"],
-  };
-  const hit = map[ext];
-  return hit ? { color: hit[0], label: hit[1] } : { color: "#94a3b8", label: ext ? ext.slice(0, 2).toUpperCase() : "·" };
-}
+/** Shared with inline file-reference chips (utils/file-ext-meta) so badges match everywhere. */
+const extInfo = getFileExtMeta;
 
 function formatSize(bytes?: number): string {
   if (!bytes || bytes < 0) return "";
@@ -165,6 +146,16 @@ export function FileTreePanel({
   const [cursor, setCursor] = useState<string | null>(null);
   const [flashPath, setFlashPath] = useState<string | null>(null);
   const [roundOverride, setRoundOverride] = useState<FileTreeRoundFile[] | null>(null);
+  // Inline file-reference focus (chip click in a chat bubble): which file + which line to peek
+  const [focusPath, setFocusPath] = useState<string | null>(null);
+  const [focusLine, setFocusLine] = useState<number | null>(null);
+  const [peekState, setPeekState] = useState<{
+    path: string;
+    loading: boolean;
+    error?: string;
+    lines: string[];
+  } | null>(null);
+  const peekHitRef = useRef<HTMLDivElement | null>(null);
 
   const searchRef = useRef<HTMLInputElement | null>(null);
   const treeScrollRef = useRef<HTMLDivElement | null>(null);
@@ -275,10 +266,17 @@ export function FileTreePanel({
       if (!normalizedRoot) return;
       if (req.seq === appliedSeqRef.current) return;
       appliedSeqRef.current = req.seq;
+      const targetAbs = req.path ? resolveAgainstRoot(normalizedRoot, req.path) : null;
+      const targetLine =
+        typeof req.line === "number" && Number.isFinite(req.line) && req.line > 0
+          ? Math.floor(req.line)
+          : null;
       setFilter(req.filter || "round");
       setQ("");
-      setCursor(req.path ? keyOf(req.path) : null);
-      setFlashPath(req.path ? keyOf(req.path) : null);
+      setCursor(targetAbs ? keyOf(targetAbs) : null);
+      setFlashPath(targetAbs ? keyOf(targetAbs) : null);
+      setFocusPath(targetAbs);
+      setFocusLine(targetAbs ? targetLine : null);
       if (req.roundPaths && req.roundPaths.length > 0 && normalizedRoot) {
         setRoundOverride(
           req.roundPaths.map((p) => ({
@@ -287,9 +285,9 @@ export function FileTreePanel({
           })),
         );
       }
-      if (req.path) {
+      if (targetAbs) {
         // expand ancestors of the target path
-        const parts = norm(req.path).split("/");
+        const parts = norm(targetAbs).split("/");
         setExpanded((prev) => {
           const next = new Set(prev);
           for (let i = 1; i < parts.length - 1; i++) {
@@ -298,7 +296,8 @@ export function FileTreePanel({
           return next;
         });
       }
-      void loadTree();
+      // Clearing a focus (✕ / Esc / chip toggle-off) keeps the current tree without a rescan
+      if (targetAbs || (req.roundPaths && req.roundPaths.length > 0)) void loadTree();
     };
     apply(getFileTreeFocus());
     const onEvt = (ev: Event) => {
@@ -307,6 +306,84 @@ export function FileTreePanel({
     window.addEventListener(FILETREE_FOCUS_EVENT, onEvt);
     return () => window.removeEventListener(FILETREE_FOCUS_EVENT, onEvt);
   }, [loadTree, normalizedRoot]);
+
+  // Peek card: load the focused file's text so the referenced line can be highlighted
+  useEffect(() => {
+    if (!focusPath) {
+      setPeekState(null);
+      return;
+    }
+    let cancelled = false;
+    setPeekState({ path: focusPath, loading: true, lines: [] });
+    void api
+      .getArtifactMeta(focusPath)
+      .then((res) => {
+        if (cancelled) return;
+        const text = res?.artifact?.textContent ?? "";
+        setPeekState({
+          path: focusPath,
+          loading: false,
+          lines: text ? text.split(/\r?\n/) : [],
+          error: text
+            ? undefined
+            : isEn
+              ? "No text preview available for this file"
+              : "该文件暂无可显示的文本内容",
+        });
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        setPeekState({
+          path: focusPath,
+          loading: false,
+          lines: [],
+          error: (e as Error)?.message || (isEn ? "Failed to read file" : "读取文件失败"),
+        });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [focusPath, isEn]);
+
+  const peekWindow = useMemo(() => {
+    if (
+      !focusPath ||
+      !peekState ||
+      peekState.path !== focusPath ||
+      peekState.loading ||
+      peekState.error
+    ) {
+      return null;
+    }
+    const all = peekState.lines;
+    if (all.length === 0) return null;
+    let start = 1;
+    let end = Math.min(all.length, 16);
+    if (focusLine != null) {
+      start = Math.max(1, focusLine - 5);
+      end = Math.min(all.length, focusLine + 8);
+    }
+    const rows: [number, string][] = [];
+    for (let i = start; i <= end; i++) rows.push([i, all[i - 1] ?? ""]);
+    return { rows, total: all.length, start, end, hit: focusLine };
+  }, [focusPath, focusLine, peekState]);
+
+  // Scroll the highlighted line inside the peek card into view
+  useEffect(() => {
+    if (!peekWindow) return;
+    const t = window.setTimeout(() => {
+      try {
+        peekHitRef.current?.scrollIntoView({ block: "nearest" });
+      } catch {
+        // ignore
+      }
+    }, 30);
+    return () => window.clearTimeout(t);
+  }, [peekWindow]);
+
+  const handleClearFocus = useCallback(() => {
+    clearFileTreeFocus();
+  }, []);
 
   // Expand ancestors for round files when switching to「本轮」
   useEffect(() => {
@@ -373,6 +450,13 @@ export function FileTreePanel({
       if (el) el.scrollIntoView({ block: "nearest" });
     });
   }, []);
+
+  // Keep the focused row visible after chip clicks / filter switches (rows render next frame)
+  useEffect(() => {
+    if (!cursor) return;
+    const t = window.setTimeout(() => scrollCursorIntoView(), 50);
+    return () => window.clearTimeout(t);
+  }, [cursor, filter, focusPath, focusLine, expanded, scrollCursorIntoView]);
 
   const handleToggleDir = useCallback(
     (pathKey: string) => {
@@ -480,6 +564,11 @@ export function FileTreePanel({
         searchRef.current?.blur();
         return;
       }
+      if (e.key === "Escape" && !typing && focusPath) {
+        e.preventDefault();
+        clearFileTreeFocus();
+        return;
+      }
       if (typing) return;
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -498,7 +587,7 @@ export function FileTreePanel({
         activateCursor();
       }
     },
-    [moveCursor, foldOrExpandCursor, activateCursor],
+    [moveCursor, foldOrExpandCursor, activateCursor, focusPath],
   );
 
   const handleCollapseAll = useCallback(() => {
@@ -506,8 +595,9 @@ export function FileTreePanel({
     setQ("");
     setFilter("all");
     setCursor(null);
+    if (focusPath) clearFileTreeFocus();
     toast(isEn ? "All folders collapsed" : "已全部折叠");
-  }, [isEn]);
+  }, [isEn, focusPath]);
 
   const t = {
     searchPlaceholder: isEn ? "Filter file name…" : "过滤文件名…",
@@ -698,6 +788,14 @@ export function FileTreePanel({
                     </span>
                   )}
                   <span className="min-w-0 truncate">{nameNode}</span>
+                  {isCursor && focusLine != null && (
+                    <span
+                      className="shrink-0 rounded border border-blue-200 bg-blue-100 px-1 text-[9.5px] font-bold leading-4 text-blue-700"
+                      title={isEn ? `Referenced line ${focusLine}` : `正文引用的第 ${focusLine} 行`}
+                    >
+                      :{focusLine}
+                    </span>
+                  )}
                   {row.round && (
                     <span
                       className="ml-0.5 h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500"
@@ -804,6 +902,112 @@ export function FileTreePanel({
           </div>
         )}
       </div>
+
+      {/* Peek card: inline file reference (chip click) → file path + highlighted target line */}
+      {focusPath && (() => {
+        const peekName = baseName(focusPath);
+        const peekMeta = extInfo(peekName);
+        return (
+          <div
+            data-fileref-peek="1"
+            className="flex-shrink-0 border-t border-slate-200 bg-slate-50/80 px-3 pb-2 pt-2"
+          >
+            <div className="flex items-center gap-1.5">
+              <span
+                className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] text-[7px] font-bold tracking-tight text-white"
+                style={{ backgroundColor: peekMeta.color }}
+              >
+                {peekMeta.label}
+              </span>
+              <div className="min-w-0 flex-1">
+                <div
+                  className="truncate font-mono text-[11.5px] font-semibold text-slate-900"
+                  title={focusPath}
+                >
+                  {peekName}
+                  {focusLine != null ? `:${focusLine}` : ""}
+                </div>
+                <div className="truncate text-[10px] text-slate-400" title={focusPath}>
+                  {focusPath}
+                </div>
+              </div>
+              <button
+                type="button"
+                title={isEn ? "Open the full file in a right-pane tab" : "在标签页中打开完整文件"}
+                onClick={() => onOpenArtifact(focusPath, peekName)}
+                className="shrink-0 rounded-md border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[10.5px] font-medium text-blue-700 transition hover:bg-blue-100"
+              >
+                {isEn ? "Open" : "打开"}
+              </button>
+              <button
+                type="button"
+                data-fileref-clear="1"
+                title={isEn ? "Clear focus (Esc)" : "取消定位（Esc）"}
+                onClick={handleClearFocus}
+                className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-200 hover:text-slate-900"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+            <div className="mt-1.5 max-h-[150px] overflow-auto rounded-lg border border-slate-200 bg-white">
+              {peekState?.loading ? (
+                <div className="px-2 py-3 text-center text-[11px] text-slate-400">
+                  {isEn ? "Reading…" : "读取中…"}
+                </div>
+              ) : peekState?.error ? (
+                <div className="px-2 py-3 text-center text-[11px] text-rose-500">{peekState.error}</div>
+              ) : peekWindow ? (
+                <div className="py-1 font-mono text-[11px] leading-[1.55]">
+                  {peekWindow.start > 1 && (
+                    <div className="px-2 text-[10px] text-slate-400">… 前 {peekWindow.start - 1} 行</div>
+                  )}
+                  {peekWindow.rows.map(([ln, codeText]) => {
+                    const isHit = peekWindow.hit === ln;
+                    return (
+                      <div
+                        key={ln}
+                        ref={isHit ? peekHitRef : undefined}
+                        className={`flex whitespace-pre px-2 ${
+                          isHit ? "bg-amber-100 text-amber-950" : "text-slate-700"
+                        }`}
+                      >
+                        <span
+                          className={`w-9 shrink-0 select-none pr-2 text-right ${
+                            isHit ? "font-bold text-amber-700" : "text-slate-400"
+                          }`}
+                        >
+                          {ln}
+                        </span>
+                        <span className="min-w-0 flex-1 overflow-hidden text-ellipsis">
+                          {codeText || " "}
+                        </span>
+                      </div>
+                    );
+                  })}
+                  {peekWindow.end < peekWindow.total && (
+                    <div className="px-2 text-[10px] text-slate-400">
+                      … 后 {peekWindow.total - peekWindow.end} 行
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="px-2 py-3 text-center text-[11px] text-slate-400">
+                  {isEn ? "No preview" : "暂无预览"}
+                </div>
+              )}
+            </div>
+            <div className="mt-1 truncate text-[10px] text-slate-400">
+              {focusLine != null
+                ? isEn
+                  ? `Line ${focusLine} highlighted · ✕ or Esc to clear`
+                  : `已定位到第 ${focusLine} 行 · 该行黄色高亮 · 点 ✕ 或 Esc 取消`
+                : isEn
+                  ? "No line specified · opens at top · ✕ or Esc to clear"
+                  : "未指定行号 · 打开文件头部 · 点 ✕ 或 Esc 取消"}
+            </div>
+          </div>
+        );
+      })()}
 
       <div className="flex flex-shrink-0 items-center gap-2 border-t border-slate-100 px-3 py-1.5 text-[10.5px] text-slate-400">
         <span>{t.footKeys}</span>

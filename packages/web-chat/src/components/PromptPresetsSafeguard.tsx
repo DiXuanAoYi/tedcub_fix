@@ -15,14 +15,20 @@ import {
   Trash2,
   Wand2,
   X,
+  Zap,
 } from "lucide-react";
 import {
   buildOptimizedPrompt,
+  createPromptGroup,
+  createPromptPreset,
   inferPromptModelFamily,
+  loadPromptGroups,
   PROMPT_MODIFIER_CHIPS,
+  resetPromptGroups,
   resetPromptPresets,
+  savePromptGroups,
   savePromptPresets,
-  type PromptModelFamily,
+  type PromptPresetGroup,
   type PromptPresetItem,
 } from "../utils/prompt-presets";
 import {
@@ -36,13 +42,6 @@ import {
   type SafeguardConfig,
   type SafeguardScanResult,
 } from "../utils/safeguard-engine";
-
-const FAMILY_LABELS: Record<PromptModelFamily, string> = {
-  deepseek: "DeepSeek",
-  codex: "GPT Codex",
-  claude: "Claude Code",
-  gemini: "Gemini",
-};
 
 interface PromptOptimizerPopoverProps {
   rawInput: string;
@@ -77,19 +76,53 @@ export function PromptOptimizerPopover({
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<"optimize" | "presets">("optimize");
   const detectedFamily = inferPromptModelFamily(mode, model);
-  const [selectedFamily, setSelectedFamily] = useState<PromptModelFamily>(detectedFamily);
+  const [groups, setGroups] = useState<PromptPresetGroup[]>(() => loadPromptGroups());
+  const [selectedFamily, setSelectedFamily] = useState<string>(detectedFamily);
   const [selectedModifiers, setSelectedModifiers] = useState<string[]>(["conclusion-first"]);
   const [selectedPresetId, setSelectedPresetId] = useState<string>("");
   const [editingPresetId, setEditingPresetId] = useState<string | null>(null);
+  const initializedRef = useRef(false);
+
+  // 管理态：分组新增/重命名/删除、预设新增/删除（删除统一走两步确认）
+  const [addingGroup, setAddingGroup] = useState(false);
+  const [newGroupName, setNewGroupName] = useState("");
+  const [groupError, setGroupError] = useState("");
+  const [renamingGroupId, setRenamingGroupId] = useState<string | null>(null);
+  const [renamingGroupLabel, setRenamingGroupLabel] = useState("");
+  const [confirmDeleteGroupId, setConfirmDeleteGroupId] = useState<string | null>(null);
+  const [addingToFamily, setAddingToFamily] = useState<string | null>(null);
+  const [newPresetName, setNewPresetName] = useState("");
+  const [newPresetTemplate, setNewPresetTemplate] = useState("");
+  const [newPresetError, setNewPresetError] = useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmResetAll, setConfirmResetAll] = useState(false);
+
+  const activeFamilyId = useMemo(() => {
+    if (groups.some((g) => g.id === selectedFamily)) return selectedFamily;
+    return groups[0]?.id || "";
+  }, [groups, selectedFamily]);
 
   const familyPresets = useMemo(
-    () => presets.filter((p) => p.family === selectedFamily),
-    [presets, selectedFamily],
+    () => presets.filter((p) => p.family === activeFamilyId),
+    [presets, activeFamilyId],
   );
-  const activePreset =
-    familyPresets.find((p) => p.id === selectedPresetId) ||
-    familyPresets.find((p) => p.isDefault) ||
-    familyPresets[0];
+  /** 只认“显式选中”的预设：清空或再点一次已选中的预设后为 null，不再自动兜底。 */
+  const activePreset = useMemo(
+    () => familyPresets.find((p) => p.id === selectedPresetId) || null,
+    [familyPresets, selectedPresetId],
+  );
+  /** 预设默认不选中：切换分组只切列表，不自动挑任何预设。 */
+  const pickFamily = (family: string) => {
+    setSelectedFamily(family);
+    setSelectedPresetId("");
+    setConfirmDeleteId(null);
+    setConfirmDeleteGroupId(null);
+  };
+
+  const DEFAULT_MODIFIERS = ["conclusion-first"];
+  const isModifiersDirty =
+    selectedModifiers.length !== DEFAULT_MODIFIERS.length ||
+    DEFAULT_MODIFIERS.some((id) => !selectedModifiers.includes(id));
 
   const [optStatus, setOptStatus] = useState<"idle" | "loading" | "done" | "error">("idle");
   const [optResult, setOptResult] = useState("");
@@ -98,17 +131,19 @@ export function PromptOptimizerPopover({
   const [optSig, setOptSig] = useState("");
   const abortRef = useRef<AbortController | null>(null);
 
-  const currentSig = `${rawInput.trim()}||${selectedFamily}||${activePreset?.id || ""}||${[...selectedModifiers].sort().join(",")}`;
+  const currentSig = `${rawInput.trim()}||${activeFamilyId}||${activePreset?.id || ""}||${activePreset?.template || ""}||${[...selectedModifiers].sort().join(",")}`;
   const isStale = optStatus === "done" && optSig !== currentSig;
+  const canTemplateFill = Boolean(activePreset?.template.trim()) || selectedModifiers.length > 0;
 
-  const previewText = useMemo(() => {
-    if (!activePreset) return rawInput;
-    return buildOptimizedPrompt({
-      rawInput,
-      preset: activePreset,
-      modifierIds: selectedModifiers,
-    });
-  }, [rawInput, activePreset, selectedModifiers]);
+  const previewText = useMemo(
+    () =>
+      buildOptimizedPrompt({
+        rawInput,
+        preset: activePreset,
+        modifierIds: selectedModifiers,
+      }),
+    [rawInput, activePreset, selectedModifiers],
+  );
 
   useEffect(() => {
     if (!open) abortRef.current?.abort();
@@ -156,8 +191,24 @@ export function PromptOptimizerPopover({
     }
   };
 
+  /** 重置：取消已选预设与附加要求、清掉优化结果，回到“原始输入”状态。 */
+  const resetOptimize = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setSelectedPresetId("");
+    setSelectedModifiers(DEFAULT_MODIFIERS);
+    setOptStatus("idle");
+    setOptResult("");
+    setOptError("");
+    setOptMeta(null);
+    setOptSig("");
+  };
+
   const exportPresetsJson = () => {
-    const blob = new Blob([JSON.stringify(presets, null, 2)], { type: "application/json" });
+    const blob = new Blob(
+      [JSON.stringify({ groups, presets }, null, 2)],
+      { type: "application/json" },
+    );
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -171,18 +222,117 @@ export function PromptOptimizerPopover({
     savePromptPresets(next);
   };
 
+  const patchGroups = (next: PromptPresetGroup[]) => {
+    setGroups(next);
+    savePromptGroups(next);
+  };
+
   const setDefaultPreset = (item: PromptPresetItem) => {
     patchPresets(
       presets.map((p) => (p.family === item.family ? { ...p, isDefault: p.id === item.id } : p)),
     );
   };
 
-  const updatePresetTemplate = (id: string, template: string) => {
-    patchPresets(presets.map((p) => (p.id === id ? { ...p, template } : p)));
+  const updatePreset = (id: string, patch: Partial<PromptPresetItem>) => {
+    patchPresets(presets.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+  };
+
+  const deletePreset = (item: PromptPresetItem) => {
+    let next = presets.filter((p) => p.id !== item.id);
+    // 删掉默认预设时，把同组第一套顶上，避免该组失去默认。
+    if (item.isDefault) {
+      const heir = next.find((p) => p.family === item.family);
+      if (heir) next = next.map((p) => (p.id === heir.id ? { ...p, isDefault: true } : p));
+    }
+    patchPresets(next);
+    if (selectedPresetId === item.id) setSelectedPresetId("");
+    if (editingPresetId === item.id) setEditingPresetId(null);
+    setConfirmDeleteId(null);
+  };
+
+  const submitNewPreset = (family: string) => {
+    const name = newPresetName.trim();
+    const template = newPresetTemplate.trim();
+    if (!name) {
+      setNewPresetError(isZh ? "请填写预设名称" : "Enter a preset name");
+      return;
+    }
+    if (!template) {
+      setNewPresetError(isZh ? "请填写提示词模板内容" : "Enter the template");
+      return;
+    }
+    if (presets.some((p) => p.family === family && p.name.trim() === name)) {
+      setNewPresetError(isZh ? "该分组下已有同名预设" : "A preset with this name already exists");
+      return;
+    }
+    const item = createPromptPreset(family, name, template);
+    patchPresets([...presets, item]);
+    setAddingToFamily(null);
+    setNewPresetName("");
+    setNewPresetTemplate("");
+    setNewPresetError("");
+  };
+
+  const submitNewGroup = () => {
+    const label = newGroupName.trim();
+    if (!label) {
+      setGroupError(isZh ? "请输入分组名称" : "Enter a group name");
+      return;
+    }
+    if (groups.some((g) => g.label.toLowerCase() === label.toLowerCase())) {
+      setGroupError(isZh ? "已存在同名分组" : "A group with this name already exists");
+      return;
+    }
+    const group = createPromptGroup(label, groups);
+    patchGroups([...groups, group]);
+    setAddingGroup(false);
+    setNewGroupName("");
+    setGroupError("");
+  };
+
+  const submitRenameGroup = (id: string) => {
+    const label = renamingGroupLabel.trim();
+    if (!label) {
+      setRenamingGroupId(null);
+      return;
+    }
+    patchGroups(groups.map((g) => (g.id === id ? { ...g, label } : g)));
+    setRenamingGroupId(null);
+  };
+
+  const deleteGroup = (id: string) => {
+    const nextGroups = groups.filter((g) => g.id !== id);
+    const remainingPresets = presets.filter((p) => p.family !== id);
+    patchGroups(nextGroups);
+    patchPresets(remainingPresets);
+    if (presets.some((p) => p.family === id && p.id === selectedPresetId)) setSelectedPresetId("");
+    if (selectedFamily === id) {
+      const fallback = nextGroups[0]?.id || "";
+      setSelectedFamily(fallback);
+      setSelectedPresetId("");
+    }
+    if (addingToFamily === id) setAddingToFamily(null);
+    if (renamingGroupId === id) setRenamingGroupId(null);
+    setConfirmDeleteGroupId(null);
   };
 
   const resetAllPresets = () => {
-    onPresetsChange(resetPromptPresets());
+    const freshPresets = resetPromptPresets();
+    onPresetsChange(freshPresets);
+    const freshGroups = resetPromptGroups();
+    setGroups(freshGroups);
+    const nextFamily = freshGroups.some((g) => g.id === detectedFamily)
+      ? detectedFamily
+      : freshGroups[0]?.id || "";
+    setSelectedFamily(nextFamily);
+    setSelectedPresetId("");
+    setEditingPresetId(null);
+    setAddingToFamily(null);
+    setAddingGroup(false);
+    setRenamingGroupId(null);
+    setConfirmDeleteId(null);
+    setConfirmDeleteGroupId(null);
+    setConfirmResetAll(false);
   };
 
   const tabCls = (active: boolean) =>
@@ -196,9 +346,15 @@ export function PromptOptimizerPopover({
       onOpenChange={(next) => {
         setOpen(next);
         if (next) {
-          setSelectedFamily(detectedFamily);
-          const def = presets.find((p) => p.family === detectedFamily && p.isDefault);
-          setSelectedPresetId(def?.id || "");
+          // 预设默认不选中：首次打开只对齐当前模型族的分组，保留用户后续的手动选择。
+          if (!initializedRef.current) {
+            initializedRef.current = true;
+            const openFamily = groups.some((g) => g.id === detectedFamily)
+              ? detectedFamily
+              : groups[0]?.id || "";
+            setSelectedFamily(openFamily);
+            setSelectedPresetId("");
+          }
           if (optStatus === "error") setOptStatus("idle");
         }
       }}
@@ -240,26 +396,28 @@ export function PromptOptimizerPopover({
           <div className="max-h-[68vh] overflow-y-auto p-3.5 text-slate-800">
             {view === "optimize" ? (
               <>
-                <div className="mb-2 flex items-center gap-1 rounded-lg bg-slate-100 p-0.5 text-[11px]">
-                  {(["deepseek", "codex", "claude", "gemini"] as PromptModelFamily[]).map((fam) => (
+                <div className="mb-2 flex items-center gap-0.5 overflow-x-auto rounded-lg bg-slate-100 p-0.5 text-[11px]">
+                  {groups.map((group) => (
                     <button
-                      key={fam}
+                      key={group.id}
                       type="button"
-                      onClick={() => {
-                        setSelectedFamily(fam);
-                        const def = presets.find((p) => p.family === fam && p.isDefault);
-                        setSelectedPresetId(def?.id || "");
-                      }}
-                      className={`flex-1 rounded-md py-1 font-medium transition ${
-                        selectedFamily === fam
+                      onClick={() => pickFamily(group.id)}
+                      className={`shrink-0 rounded-md px-2.5 py-1 font-medium transition ${
+                        activeFamilyId === group.id
                           ? "bg-white text-slate-900 shadow-2xs"
                           : "text-slate-500 hover:text-slate-800"
                       }`}
                     >
-                      {FAMILY_LABELS[fam]}
+                      {group.label}
                     </button>
                   ))}
                 </div>
+
+                {groups.length === 0 && (
+                  <div className="mb-2 rounded-lg border border-dashed border-slate-200 px-2.5 py-2 text-[11px] text-slate-500">
+                    {isZh ? "还没有预设分组，去「预设管理」新建分组并添加预设。" : "No preset groups yet — create one in Presets."}
+                  </div>
+                )}
 
                 <div className="mb-2 flex flex-wrap gap-1">
                   {familyPresets.map((p) => {
@@ -268,7 +426,9 @@ export function PromptOptimizerPopover({
                       <button
                         key={p.id}
                         type="button"
-                        onClick={() => setSelectedPresetId(p.id)}
+                        aria-pressed={active}
+                        title={active ? (isZh ? "再点一次取消该预设" : "Click again to deselect") : undefined}
+                        onClick={() => setSelectedPresetId((prev) => (prev === p.id ? "" : p.id))}
                         className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
                           active
                             ? "border-blue-500 bg-blue-50 text-blue-800"
@@ -279,9 +439,19 @@ export function PromptOptimizerPopover({
                         {p.badge && (
                           <span className="rounded bg-blue-100 px-1 text-[9.5px] text-blue-700">{p.badge}</span>
                         )}
+                        {p.builtin === false && (
+                          <span className="rounded bg-slate-100 px-1 text-[9.5px] text-slate-500">
+                            {isZh ? "自定义" : "custom"}
+                          </span>
+                        )}
                       </button>
                     );
                   })}
+                  {groups.length > 0 && familyPresets.length === 0 && (
+                    <span className="text-[11px] text-slate-400">
+                      {isZh ? "该分组暂无预设，可在「预设管理」里添加。" : "No presets in this group yet."}
+                    </span>
+                  )}
                 </div>
 
                 <div className="mb-2 flex flex-wrap gap-1">
@@ -308,14 +478,19 @@ export function PromptOptimizerPopover({
                   })}
                 </div>
 
-                <div className="mb-2 rounded-xl border border-slate-200 bg-slate-50/80 p-2.5">
-                  <div className="mb-1 flex items-center justify-between text-[10.5px] font-semibold text-slate-500">
-                    <span>{isZh ? "你的原始输入" : "Your draft"}</span>
-                    <span className="font-normal text-slate-400">
-                      {rawInput.trim().length} {isZh ? "字" : "chars"}
-                    </span>
-                  </div>
-                  <div className="max-h-20 overflow-y-auto whitespace-pre-wrap break-words text-[11px] leading-relaxed text-slate-600">
+                <div
+                  data-testid="optimize-source-box"
+                  className={`mb-2 max-h-52 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] rounded-xl border p-2.5 transition ${
+                    activePreset ? "border-blue-200 bg-blue-50/30" : "border-slate-200 bg-slate-50/80"
+                  }`}
+                >
+                  {activePreset?.template.trim() && (
+                    <div className="mb-1.5 whitespace-pre-wrap break-words rounded-lg border border-blue-100 bg-blue-50/60 px-2 py-1 text-[10.5px] leading-relaxed text-blue-700">
+                      <span className="font-semibold text-blue-800">{isZh ? "模板：" : "Template: "}</span>
+                      {activePreset.template.trim()}
+                    </div>
+                  )}
+                  <div className="whitespace-pre-wrap break-words text-[11px] leading-relaxed text-slate-600">
                     {rawInput.trim() || (isZh ? "（输入框为空，请先写下你的需求）" : "(Composer is empty)")}
                   </div>
                 </div>
@@ -362,12 +537,41 @@ export function PromptOptimizerPopover({
                       onApplyOptimized(previewText);
                       setOpen(false);
                     }}
-                    title={isZh ? "不调用模型，直接把所选预设模板拼接到原文前面填入" : "Merge the selected template without calling a model"}
-                    className="text-[10.5px] font-medium text-slate-500 hover:text-slate-800 hover:underline"
+                    disabled={!canTemplateFill}
+                    title={
+                      canTemplateFill
+                        ? isZh
+                          ? "不调用模型，直接把所选预设模板拼接到原文前面填入"
+                          : "Merge the selected template without calling a model"
+                        : isZh
+                          ? "请先选择一套预设或附加要求"
+                          : "Select a preset or modifier first"
+                    }
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                      canTemplateFill
+                        ? "border-amber-300 bg-amber-50 text-amber-800 shadow-2xs hover:border-amber-400 hover:bg-amber-100 hover:text-amber-900"
+                        : "cursor-not-allowed border-slate-200 bg-slate-50 text-slate-400"
+                    }`}
                   >
-                    {isZh ? "不想等？仅套模板填入" : "Skip: merge template only"}
+                    <Zap
+                      className={`h-3.5 w-3.5 shrink-0 ${
+                        canTemplateFill ? "text-amber-500" : "text-slate-300"
+                      }`}
+                    />
+                    <span>{isZh ? "不想等？仅套模板填入" : "Skip: merge template only"}</span>
                   </button>
                   <div className="flex items-center gap-1.5">
+                    {(Boolean(activePreset) || isModifiersDirty || optStatus !== "idle") && (
+                      <button
+                        type="button"
+                        onClick={resetOptimize}
+                        title={isZh ? "重置：取消已选预设与附加要求，回到原始输入" : "Reset to the original input"}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11.5px] font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                        <span>{isZh ? "重置" : "Reset"}</span>
+                      </button>
+                    )}
                     {optStatus === "done" && (
                       <button
                         type="button"
@@ -419,9 +623,23 @@ export function PromptOptimizerPopover({
               <>
                 <div className="mb-2 flex items-center justify-between gap-2">
                   <span className="text-[11.5px] font-semibold text-slate-700">
-                    {isZh ? `共 ${presets.length} 套分模型预设（可编辑模板 / 设为默认）` : `${presets.length} model presets`}
+                    {isZh
+                      ? `共 ${presets.length} 套预设 · ${groups.length} 个分组`
+                      : `${presets.length} presets · ${groups.length} groups`}
                   </span>
                   <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAddingGroup(true);
+                        setGroupError("");
+                        setConfirmDeleteGroupId(null);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2 py-1 text-[10.5px] font-medium text-blue-700 hover:bg-blue-100"
+                    >
+                      <Plus className="h-3 w-3" />
+                      {isZh ? "新建分组" : "New group"}
+                    </button>
                     <button
                       type="button"
                       onClick={exportPresetsJson}
@@ -430,39 +648,294 @@ export function PromptOptimizerPopover({
                       <Download className="h-3 w-3" />
                       {isZh ? "导出 JSON" : "Export"}
                     </button>
-                    <button
-                      type="button"
-                      onClick={resetAllPresets}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-[10.5px] text-slate-600 hover:bg-slate-50"
-                    >
-                      <RotateCcw className="h-3 w-3" />
-                      {isZh ? "恢复出厂" : "Reset"}
-                    </button>
+                    {confirmResetAll ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={resetAllPresets}
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-rose-50 px-2 py-1 text-[10.5px] font-semibold text-rose-700 hover:bg-rose-100"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          {isZh ? "确认恢复出厂？" : "Confirm reset?"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmResetAll(false)}
+                          className="rounded-lg border border-slate-200 px-2 py-1 text-[10.5px] text-slate-600 hover:bg-slate-50"
+                        >
+                          {isZh ? "取消" : "Cancel"}
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmResetAll(true)}
+                        title={isZh ? "恢复到内置的 13 套预设与 4 个模型分组（自定义内容会清空）" : "Restore built-in presets and groups"}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-[10.5px] text-slate-600 hover:bg-slate-50"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        {isZh ? "恢复出厂" : "Reset"}
+                      </button>
+                    )}
                   </div>
                 </div>
+
+                {addingGroup && (
+                  <div className="mb-2 rounded-xl border border-blue-200 bg-blue-50/50 p-2.5">
+                    <div className="mb-1 text-[10.5px] font-semibold text-blue-800">
+                      {isZh ? "新建预设分组（新建后可在该分组下添加预设）" : "New preset group"}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        autoFocus
+                        value={newGroupName}
+                        onChange={(e) => {
+                          setNewGroupName(e.target.value);
+                          if (groupError) setGroupError("");
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") submitNewGroup();
+                          if (e.key === "Escape") {
+                            setAddingGroup(false);
+                            setNewGroupName("");
+                            setGroupError("");
+                          }
+                        }}
+                        placeholder={isZh ? "分组名称，如：Kimi / GLM / 团队规范" : "Group name"}
+                        className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] outline-none focus:border-blue-400"
+                      />
+                      <button
+                        type="button"
+                        onClick={submitNewGroup}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1 text-[10.5px] font-semibold text-white hover:bg-blue-700"
+                      >
+                        <Check className="h-3 w-3" />
+                        {isZh ? "添加" : "Add"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAddingGroup(false);
+                          setNewGroupName("");
+                          setGroupError("");
+                        }}
+                        className="shrink-0 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px] text-slate-600 hover:bg-slate-50"
+                      >
+                        {isZh ? "取消" : "Cancel"}
+                      </button>
+                    </div>
+                    {groupError && <div className="mt-1 text-[10.5px] text-rose-600">{groupError}</div>}
+                  </div>
+                )}
+
                 <div className="space-y-2">
-                  {(["deepseek", "codex", "claude", "gemini"] as PromptModelFamily[]).map((fam) => {
-                    const group = presets.filter((p) => p.family === fam);
+                  {groups.map((group) => {
+                    const groupPresets = presets.filter((p) => p.family === group.id);
+                    const isRenaming = renamingGroupId === group.id;
+                    const isConfirmingGroupDelete = confirmDeleteGroupId === group.id;
                     return (
-                      <div key={fam} className="space-y-1.5 rounded-xl border border-slate-200 p-2.5">
-                        <div className="text-[11px] font-bold text-slate-900">
-                          {FAMILY_LABELS[fam]}（{group.length} 套）
+                      <div key={group.id} className="space-y-1.5 rounded-xl border border-slate-200 p-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          {isRenaming ? (
+                            <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                              <input
+                                autoFocus
+                                value={renamingGroupLabel}
+                                onChange={(e) => setRenamingGroupLabel(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") submitRenameGroup(group.id);
+                                  if (e.key === "Escape") setRenamingGroupId(null);
+                                }}
+                                className="min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] font-semibold outline-none focus:border-blue-400"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => submitRenameGroup(group.id)}
+                                className="shrink-0 text-[10.5px] font-medium text-blue-600 hover:underline"
+                              >
+                                {isZh ? "保存" : "Save"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setRenamingGroupId(null)}
+                                className="shrink-0 text-[10.5px] text-slate-500 hover:underline"
+                              >
+                                {isZh ? "取消" : "Cancel"}
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <span className="truncate text-[11px] font-bold text-slate-900">{group.label}</span>
+                              <span className="shrink-0 text-[10px] text-slate-400">
+                                {isZh ? `${groupPresets.length} 套` : `${groupPresets.length}`}
+                              </span>
+                              {group.builtin === false && (
+                                <span className="shrink-0 rounded bg-slate-100 px-1 text-[9.5px] text-slate-500">
+                                  {isZh ? "自定义" : "custom"}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                          {!isRenaming && (
+                            <div className="flex shrink-0 items-center gap-1.5 text-[10.5px]">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAddingToFamily(group.id);
+                                  setNewPresetName("");
+                                  setNewPresetTemplate("");
+                                  setNewPresetError("");
+                                  setConfirmDeleteGroupId(null);
+                                }}
+                                className="inline-flex items-center gap-0.5 text-blue-600 hover:underline"
+                              >
+                                <Plus className="h-3 w-3" />
+                                {isZh ? "添加预设" : "Add preset"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRenamingGroupId(group.id);
+                                  setRenamingGroupLabel(group.label);
+                                }}
+                                className="text-slate-600 hover:text-slate-900"
+                              >
+                                {isZh ? "重命名" : "Rename"}
+                              </button>
+                              {isConfirmingGroupDelete ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => deleteGroup(group.id)}
+                                    className="font-semibold text-rose-600 hover:underline"
+                                  >
+                                    {groupPresets.length > 0
+                                      ? isZh
+                                        ? `确认删除（含 ${groupPresets.length} 套预设）`
+                                        : `Confirm (removes ${groupPresets.length})`
+                                      : isZh
+                                        ? "确认删除分组"
+                                        : "Confirm delete"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteGroupId(null)}
+                                    className="text-slate-500 hover:underline"
+                                  >
+                                    {isZh ? "取消" : "Cancel"}
+                                  </button>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteGroupId(group.id)}
+                                  title={isZh ? "删除分组（连带该分组下的预设）" : "Delete group and its presets"}
+                                  className="inline-flex items-center gap-0.5 text-slate-500 hover:text-rose-600"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                  {isZh ? "删除分组" : "Delete"}
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
-                        {group.map((item) => {
+
+                        {addingToFamily === group.id && (
+                          <div className="rounded-lg border border-blue-200 bg-blue-50/50 p-2">
+                            <div className="mb-1 text-[10.5px] font-semibold text-blue-800">
+                              {isZh ? `在「${group.label}」下添加预设` : `New preset in ${group.label}`}
+                            </div>
+                            <input
+                              autoFocus
+                              value={newPresetName}
+                              onChange={(e) => {
+                                setNewPresetName(e.target.value);
+                                if (newPresetError) setNewPresetError("");
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === "Escape") {
+                                  setAddingToFamily(null);
+                                  setNewPresetError("");
+                                }
+                              }}
+                              placeholder={isZh ? "预设名称，如：极简交付" : "Preset name"}
+                              className="mb-1.5 w-full rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] outline-none focus:border-blue-400"
+                            />
+                            <textarea
+                              rows={4}
+                              value={newPresetTemplate}
+                              onChange={(e) => {
+                                setNewPresetTemplate(e.target.value);
+                                if (newPresetError) setNewPresetError("");
+                              }}
+                              placeholder={
+                                isZh
+                                  ? "提示词模板内容（优化时作为风格指令传给模型）"
+                                  : "Template text used as style instruction"
+                              }
+                              className="w-full rounded-md border border-slate-200 bg-white p-2 text-[11px] leading-relaxed outline-none focus:border-blue-400"
+                            />
+                            {newPresetError && <div className="mt-1 text-[10.5px] text-rose-600">{newPresetError}</div>}
+                            <div className="mt-1.5 flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAddingToFamily(null);
+                                  setNewPresetError("");
+                                }}
+                                className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px] text-slate-600 hover:bg-slate-50"
+                              >
+                                {isZh ? "取消" : "Cancel"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => submitNewPreset(group.id)}
+                                className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1 text-[10.5px] font-semibold text-white hover:bg-blue-700"
+                              >
+                                <Check className="h-3 w-3" />
+                                {isZh ? "保存预设" : "Save preset"}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {groupPresets.length === 0 && addingToFamily !== group.id && (
+                          <div className="rounded-lg border border-dashed border-slate-200 px-2 py-2 text-center text-[10.5px] text-slate-400">
+                            {isZh ? "该分组还没有预设，点右上「添加预设」新建。" : "No presets in this group yet."}
+                          </div>
+                        )}
+
+                        {groupPresets.map((item) => {
                           const isEditing = editingPresetId === item.id;
+                          const isConfirmingDelete = confirmDeleteId === item.id;
                           return (
                             <div key={item.id} className="rounded-lg border border-slate-100 bg-slate-50/70 p-2">
                               <div className="flex items-center justify-between gap-2">
-                                <div className="flex items-center gap-1.5 font-semibold text-slate-800">
-                                  <span>{item.name}</span>
+                                <div className="flex min-w-0 items-center gap-1.5 font-semibold text-slate-800">
+                                  {isEditing ? (
+                                    <input
+                                      autoFocus
+                                      value={item.name}
+                                      onChange={(e) => updatePreset(item.id, { name: e.target.value })}
+                                      placeholder={isZh ? "预设名称" : "Preset name"}
+                                      className="min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] font-semibold outline-none focus:border-blue-400"
+                                    />
+                                  ) : (
+                                    <span className="truncate text-[11.5px]">{item.name}</span>
+                                  )}
                                   {item.isDefault && (
-                                    <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[9.5px] text-blue-700">
+                                    <span className="shrink-0 rounded bg-blue-100 px-1.5 py-0.5 text-[9.5px] text-blue-700">
                                       默认
                                     </span>
                                   )}
+                                  {item.builtin === false && (
+                                    <span className="shrink-0 rounded bg-slate-100 px-1 text-[9.5px] text-slate-500">
+                                      自定义
+                                    </span>
+                                  )}
                                 </div>
-                                <div className="flex items-center gap-1.5 text-[10.5px]">
-                                  {!item.isDefault && (
+                                <div className="flex shrink-0 items-center gap-1.5 text-[10.5px]">
+                                  {!item.isDefault && !isEditing && (
                                     <button
                                       type="button"
                                       onClick={() => setDefaultPreset(item)}
@@ -473,18 +946,49 @@ export function PromptOptimizerPopover({
                                   )}
                                   <button
                                     type="button"
-                                    onClick={() => setEditingPresetId(isEditing ? null : item.id)}
+                                    onClick={() => {
+                                      setEditingPresetId(isEditing ? null : item.id);
+                                      setConfirmDeleteId(null);
+                                    }}
                                     className="text-slate-600 hover:text-slate-900"
                                   >
-                                    {isEditing ? "收起" : "编辑"}
+                                    {isEditing ? "完成" : "编辑"}
                                   </button>
+                                  {isConfirmingDelete ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => deletePreset(item)}
+                                        className="font-semibold text-rose-600 hover:underline"
+                                      >
+                                        确认删除
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteId(null)}
+                                        className="text-slate-500 hover:underline"
+                                      >
+                                        取消
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteId(item.id)}
+                                      className="inline-flex items-center gap-0.5 text-slate-500 hover:text-rose-600"
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                      删除
+                                    </button>
+                                  )}
                                 </div>
                               </div>
                               {isEditing && (
                                 <textarea
                                   rows={5}
                                   value={item.template}
-                                  onChange={(e) => updatePresetTemplate(item.id, e.target.value)}
+                                  onChange={(e) => updatePreset(item.id, { template: e.target.value })}
+                                  placeholder={isZh ? "提示词模板内容" : "Template"}
                                   className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white p-2 text-[11px] leading-relaxed outline-none focus:border-blue-400"
                                 />
                               )}
@@ -495,6 +999,11 @@ export function PromptOptimizerPopover({
                     );
                   })}
                 </div>
+                {groups.length === 0 && (
+                  <div className="rounded-xl border border-dashed border-slate-200 px-3 py-4 text-center text-[11px] text-slate-400">
+                    {isZh ? "还没有任何预设分组，点上方「新建分组」开始。" : "No groups yet — create one above."}
+                  </div>
+                )}
                 {onOpenConfigDrawer && (
                   <div className="mt-2.5 text-right">
                     <button

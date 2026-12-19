@@ -1198,7 +1198,7 @@ ${text}` : text);
 
         {/* Undo Prompt Optimization Banner */}
         {originalBeforeOptimize !== null && (
-          <div className="mx-3 mt-2 flex items-center justify-between gap-2 rounded-lg border border-violet-200 bg-violet-50/75 px-2.5 py-1 text-[11px] text-violet-900">
+          <div className="mx-3 mt-2 flex items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50/70 px-2.5 py-1 text-[11px] text-blue-900">
             <span>{isZh ? "已优化提示词，确认无误可直接发送（可一键还原原文）" : "Prompt optimized — review before sending"}</span>
             <button
               type="button"
@@ -1206,7 +1206,7 @@ ${text}` : text);
                 onChange(originalBeforeOptimize);
                 setOriginalBeforeOptimize(null);
               }}
-              className="shrink-0 font-semibold text-violet-700 hover:underline"
+              className="shrink-0 font-semibold text-blue-700 hover:underline"
             >
               {isZh ? "↶ 还原原文" : "↶ Restore Original"}
             </button>

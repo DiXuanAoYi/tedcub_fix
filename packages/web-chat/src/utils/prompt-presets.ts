@@ -1,8 +1,23 @@
 export type PromptModelFamily = "deepseek" | "codex" | "claude" | "gemini";
 
+/** 预设分组：内置 4 个模型族分组，用户可再新建/重命名/删除自定义分组。 */
+export interface PromptPresetGroup {
+  id: string;
+  label: string;
+  builtin?: boolean;
+}
+
+export const BUILTIN_PROMPT_GROUPS: readonly PromptPresetGroup[] = [
+  { id: "deepseek", label: "DeepSeek", builtin: true },
+  { id: "codex", label: "GPT Codex", builtin: true },
+  { id: "claude", label: "Claude Code", builtin: true },
+  { id: "gemini", label: "Gemini", builtin: true },
+];
+
 export interface PromptPresetItem {
   id: string;
-  family: PromptModelFamily;
+  /** 所属分组 id：内置模型族（deepseek/codex/claude/gemini）或用户自建分组。 */
+  family: string;
   name: string;
   badge?: string;
   isDefault?: boolean;
@@ -142,6 +157,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
 ];
 
 const PRESETS_STORAGE_KEY = "tedcub_prompt_presets_v1";
+const GROUPS_STORAGE_KEY = "tedcub_prompt_groups_v1";
 
 export function inferPromptModelFamily(mode?: string | null, model?: string | null): PromptModelFamily {
   const m = `${mode || ""} ${model || ""}`.toLowerCase();
@@ -152,17 +168,44 @@ export function inferPromptModelFamily(mode?: string | null, model?: string | nu
   return "deepseek";
 }
 
+function isPresetLike(item: unknown): item is PromptPresetItem {
+  if (!item || typeof item !== "object") return false;
+  const p = item as Record<string, unknown>;
+  return (
+    typeof p.id === "string" &&
+    p.id.length > 0 &&
+    typeof p.family === "string" &&
+    p.family.length > 0 &&
+    typeof p.name === "string" &&
+    typeof p.template === "string"
+  );
+}
+
+function isGroupLike(item: unknown): item is PromptPresetGroup {
+  if (!item || typeof item !== "object") return false;
+  const g = item as Record<string, unknown>;
+  return typeof g.id === "string" && g.id.length > 0 && typeof g.label === "string" && g.label.trim().length > 0;
+}
+
+export function cloneBuiltinPromptPresets(): PromptPresetItem[] {
+  return BUILTIN_PROMPT_PRESETS.map((p) => ({ ...p }));
+}
+
+export function cloneBuiltinPromptGroups(): PromptPresetGroup[] {
+  return BUILTIN_PROMPT_GROUPS.map((g) => ({ ...g }));
+}
+
 export function loadPromptPresets(): PromptPresetItem[] {
   try {
     const raw = typeof window !== "undefined" ? window.localStorage.getItem(PRESETS_STORAGE_KEY) : null;
-    if (!raw) return BUILTIN_PROMPT_PRESETS.map((p) => ({ ...p }));
+    if (!raw) return cloneBuiltinPromptPresets();
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed) || parsed.length === 0) {
-      return BUILTIN_PROMPT_PRESETS.map((p) => ({ ...p }));
-    }
-    return parsed as PromptPresetItem[];
+    if (!Array.isArray(parsed)) return cloneBuiltinPromptPresets();
+    const valid = parsed.filter(isPresetLike).map((p) => ({ ...p }));
+    // 允许用户删空预设；只有存储损坏（无任何合法条目）时才回退内置。
+    return parsed.length > 0 && valid.length === 0 ? cloneBuiltinPromptPresets() : valid;
   } catch {
-    return BUILTIN_PROMPT_PRESETS.map((p) => ({ ...p }));
+    return cloneBuiltinPromptPresets();
   }
 }
 
@@ -177,21 +220,78 @@ export function savePromptPresets(list: PromptPresetItem[]): void {
 }
 
 export function resetPromptPresets(): PromptPresetItem[] {
-  const fresh = BUILTIN_PROMPT_PRESETS.map((p) => ({ ...p }));
+  const fresh = cloneBuiltinPromptPresets();
   savePromptPresets(fresh);
   return fresh;
 }
 
+export function loadPromptGroups(): PromptPresetGroup[] {
+  try {
+    const raw = typeof window !== "undefined" ? window.localStorage.getItem(GROUPS_STORAGE_KEY) : null;
+    if (!raw) return cloneBuiltinPromptGroups();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return cloneBuiltinPromptGroups();
+    const valid = parsed.filter(isGroupLike).map((g) => ({ ...g }));
+    return parsed.length > 0 && valid.length === 0 ? cloneBuiltinPromptGroups() : valid;
+  } catch {
+    return cloneBuiltinPromptGroups();
+  }
+}
+
+export function savePromptGroups(list: PromptPresetGroup[]): void {
+  try {
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(GROUPS_STORAGE_KEY, JSON.stringify(list));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function resetPromptGroups(): PromptPresetGroup[] {
+  const fresh = cloneBuiltinPromptGroups();
+  savePromptGroups(fresh);
+  return fresh;
+}
+
+function randomSuffix(): string {
+  return Math.random().toString(36).slice(2, 7);
+}
+
+/** 新建一个自定义分组（id 以 grp_ 开头，与内置模型族 id 不冲突）。 */
+export function createPromptGroup(
+  label: string,
+  existing: readonly { id: string }[] = [],
+): PromptPresetGroup {
+  let id = "";
+  do {
+    id = `grp_${Date.now().toString(36)}${randomSuffix()}`;
+  } while (existing.some((g) => g.id === id));
+  return { id, label: label.trim() || "自定义分组", builtin: false };
+}
+
+/** 新建一套自定义预设（id 以 usr_ 开头，builtin=false）。 */
+export function createPromptPreset(family: string, name: string, template: string): PromptPresetItem {
+  return {
+    id: `usr_${Date.now().toString(36)}${randomSuffix()}`,
+    family,
+    name: name.trim(),
+    builtin: false,
+    template: template.trim(),
+  };
+}
+
 export function buildOptimizedPrompt(params: {
   rawInput: string;
-  preset: PromptPresetItem;
+  preset?: PromptPresetItem | null;
   modifierIds: string[];
 }): string {
   const raw = params.rawInput.trim();
   const mods = PROMPT_MODIFIER_CHIPS.filter((c) => params.modifierIds.includes(c.id));
   const sections: string[] = [];
-  if (params.preset.template.trim()) {
-    sections.push(`【协作指引 · ${params.preset.name}】\n${params.preset.template.trim()}`);
+  const template = params.preset?.template.trim() || "";
+  if (params.preset && template) {
+    sections.push(`【协作指引 · ${params.preset.name}】\n${template}`);
   }
   if (mods.length > 0) {
     sections.push(`【附加要求】\n${mods.map((m) => `- ${m.snippet}`).join("\n")}`);

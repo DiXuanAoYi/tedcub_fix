@@ -127,6 +127,31 @@ import {
   type UnreadEntrySignal,
 } from "../utils/scroll-anchor";
 
+/**
+ * Files touched by a single AI reply: `meta.fileMutations` + tool-step artifacts.
+ * Cached per message object (WeakMap) so the array identity stays stable across re-renders —
+ * MarkdownRenderer is memoized and uses it to turn `path:line` mentions into clickable chips.
+ */
+const NO_FILE_REFS: string[] = [];
+const roundPathsByMessage = new WeakMap<object, string[]>();
+
+function collectRoundPathsForMessage(msg: ChatMessage): string[] {
+  const cached = roundPathsByMessage.get(msg);
+  if (cached) return cached;
+  const paths = Array.from(
+    new Set(
+      [
+        ...(msg.meta?.fileMutations ?? []).map((m) => m?.path || ""),
+        ...extractArtifactsFromMessage(msg)
+          .filter((a) => a.source === "tool-step")
+          .map((a) => a.path),
+      ].filter((p) => Boolean(p) && !/^(data:|diff-preview:|code-preview:|https?:)/i.test(p)),
+    ),
+  );
+  roundPathsByMessage.set(msg, paths);
+  return paths;
+}
+
 interface ChatStageProps {
   room: VirtualRoom;
   /** Live pixel width of the center column; triggers pre-paint reading-anchor lock on pane toggle/resize */
@@ -805,6 +830,8 @@ const ChatMessageList = React.memo(function ChatMessageList({
         const isAbortedReply = !isUser && Boolean(msg.meta?.aborted) && !isRestartRecovered;
         const isTempMsg =
           msg.id.startsWith("temp_") || msg.id.startsWith("reattach_temp_");
+        const bubbleRoundPaths =
+          !isUser && !isTempMsg ? collectRoundPathsForMessage(msg) : NO_FILE_REFS;
         const isLatestMessage = idx === messages.length - 1 && !isViewingHistoricalSegment;
         const msgPersona = !isUser ? resolvePersonaForMessage(msg) : null;
         const isUnknownMsgPersona = !isGroup && msgPersona?.profileInitialized === false;
@@ -990,6 +1017,7 @@ const ChatMessageList = React.memo(function ChatMessageList({
                         <MarkdownRenderer
                           text={displayMarkdown}
                           onOpenArtifact={onOpenArtifact}
+                          fileRefPaths={bubbleRoundPaths}
                         />
                       )}
                       {hasSquadCard && squadParsed.plan && (
@@ -1062,6 +1090,10 @@ const ChatMessageList = React.memo(function ChatMessageList({
                           : [".png", ".jpg", ".jpeg", ".webp", ".gif"].includes(ext)
                             ? "image"
                             : "code";
+                    // Output dedupe: code files (.ts/.tsx/.js/.mjs/.css/…) never become deliverable
+                    // cards — they are surfaced by the right-pane File Tree + Diff instead. Only real
+                    // artifacts (svg / html / image) keep a card here.
+                    if (kind === "code") continue;
                     items.push({
                       key: mut.path,
                       targetPath: mut.path,
@@ -1243,16 +1275,7 @@ ${msg.meta!.fileMutations!.map((f) => `${f.action}: ${f.path}`).join("\n")}
 
                   {/* Jump into the right-pane File Tree filtered to this reply's files (dedupes the old「相关文件」list) */}
                   {!isUser && !isTempMsg && (() => {
-                    const roundPaths = Array.from(
-                      new Set(
-                        [
-                          ...(msg.meta?.fileMutations ?? []).map((m) => m?.path || ""),
-                          ...extractArtifactsFromMessage(msg)
-                            .filter((a) => a.source === "tool-step")
-                            .map((a) => a.path),
-                        ].filter((p) => Boolean(p) && !/^(data:|diff-preview:|code-preview:|https?:)/i.test(p)),
-                      ),
-                    );
+                    const roundPaths = bubbleRoundPaths;
                     if (roundPaths.length === 0) return null;
                     return (
                       <button
