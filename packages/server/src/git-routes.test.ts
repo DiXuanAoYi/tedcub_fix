@@ -16,6 +16,7 @@ test("registerGitRoutes registers the full /api/git surface", () => {
     "POST /api/git/unstage",
     "POST /api/git/discard",
     "GET /api/git/diff",
+    "GET /api/git/diff-all",
     "POST /api/git/suggest-commit",
     "POST /api/git/commit",
     "POST /api/git/pull",

@@ -68,6 +68,9 @@ import { registerGitRoutes } from "./routes/git-routes.js";
 import { registerWorkspaceTreeRoutes } from "./routes/workspace-tree-routes.js";
 import { registerPromptOptimizeRoutes } from "./routes/prompt-optimize-routes.js";
 import { registerPromptNextStepsRoutes } from "./routes/prompt-next-steps-routes.js";
+import { registerUsageDashboardRoutes } from "./routes/usage-dashboard-routes.js";
+import { registerTerminalRoutes } from "./routes/terminal-routes.js";
+import { registerUrlFetchRoutes } from "./routes/url-fetch-routes.js";
 import { registerScheduleRoutes } from "./routes/scheduled-routes.js";
 import { registerTrailsRoutes } from "./routes/trails-routes.js";
 import { registerArchiveRoutes } from "./routes/archive-routes.js";
@@ -1547,6 +1550,13 @@ registerPromptOptimizeRoutes(app, { engine });
 
 // 回复后「推荐下一步」：调用当前激活 API 通道模型生成 3 条智能推荐（失败时前端回退模板）
 registerPromptNextStepsRoutes(app, { engine });
+
+// 用量与成本看板（每日趋势 / 每房间排行 / 缓存命中 / 月度预算）
+registerUsageDashboardRoutes(app, { kernel });
+
+// 输入框 `@` 上下文引用扩容：终端最近输出 / 网页正文抓取
+registerTerminalRoutes(app);
+registerUrlFetchRoutes(app);
 
 // Git Panel Routes
 registerGitRoutes(app, {

@@ -107,11 +107,80 @@ function collectRecentMentionTargets(
   return entries;
 }
 
+/**
+ * Context references (`@终端输出` / `@git diff` / `@历史消息` / `@网页 URL`).
+ * The actual content is fetched by ChatComposer when the item is picked — the plugin only
+ * advertises the entries so they show up in the same `@` popup as partners and files.
+ * `id` prefix `ctx:` is the contract ChatComposer checks before inserting.
+ */
+export const CONTEXT_REF_ITEMS: Array<{
+  id: "ctx:terminal" | "ctx:gitdiff" | "ctx:history" | "ctx:url";
+  label: string;
+  sublabel: string;
+  avatar: string;
+  keywords: string[];
+}> = [
+  {
+    id: "ctx:terminal",
+    label: "终端输出",
+    sublabel: "引用最近一次终端会话的真实输出",
+    avatar: "💻",
+    keywords: ["终端", "终端输出", "terminal", "shell", "命令输出", "@terminal"],
+  },
+  {
+    id: "ctx:gitdiff",
+    label: "git diff",
+    sublabel: "引用工作区未提交的 git 变更（含未跟踪文件清单）",
+    avatar: "🌿",
+    keywords: ["git", "diff", "gitdiff", "变更", "改动", "未提交", "@git", "@diff"],
+  },
+  {
+    id: "ctx:history",
+    label: "历史消息",
+    sublabel: "搜索本会话历史消息并引用为上下文",
+    avatar: "🕘",
+    keywords: ["历史", "历史消息", "history", "搜索", "聊天记录", "@history"],
+  },
+  {
+    id: "ctx:url",
+    label: "网页 URL",
+    sublabel: "抓取网页正文并引用（输入链接后自动提取文本）",
+    avatar: "🌐",
+    keywords: ["网页", "url", "链接", "link", "web", "@url", "http"],
+  },
+];
+
+export function filterContextRefItems(query: string): ComposerSuggestion[] {
+  const q = String(query || "")
+    .trim()
+    .replace(/^@/, "")
+    .toLowerCase();
+  const items = CONTEXT_REF_ITEMS.filter((item) => {
+    if (!q) return true;
+    if (item.label.toLowerCase().includes(q)) return true;
+    return item.keywords.some((k) => {
+      const kw = k.toLowerCase();
+      return kw.includes(q) || q.includes(kw);
+    });
+  });
+  return items.map((item) => ({
+    id: item.id,
+    label: item.label,
+    // Placeholder text; ChatComposer intercepts `ctx:*` ids and replaces the trigger with fetched content.
+    insertText: `@${item.label} `,
+    sublabel: item.sublabel,
+    avatar: item.avatar,
+    badge: "上下文引用",
+    searchText: item.keywords.join(" "),
+    disableMultiSelect: true,
+  }));
+}
+
 export const personaMentionPlugin: ComposerTriggerPlugin = {
   id: "persona-mention",
   trigger: "@",
-  headerText: "勾选对象 · @ 搭档接入摘要 / 输入文件名引用工作区文件",
-  headerTextEn: "Select partners · @ also completes workspace files",
+  headerText: "@ 搭档接入摘要 / 文件名补全 / @终端 · @git diff · @历史 · @网页 引用上下文",
+  headerTextEn: "Select partners · files · @terminal / @git diff / @history / @url context refs",
   multiSelect: true,
   emptyText: (query) =>
     query
@@ -249,7 +318,12 @@ export const personaMentionPlugin: ComposerTriggerPlugin = {
       }
     }
 
-    if (!q) return list;
+    // Context references (`@终端输出` / `@git diff` / `@历史消息` / `@网页 URL`):
+    // - empty query: show the 4 entries up front so they are discoverable without knowing the keywords
+    // - typed query: exact keyword hits rank above partners / files
+    const ctxItems = filterContextRefItems(rawQuery);
+    if (!q) return [...ctxItems, ...list];
+
     const partnerHits = list.filter(
       (c) =>
         c.label.toLowerCase().includes(q) ||
@@ -273,7 +347,7 @@ export const personaMentionPlugin: ComposerTriggerPlugin = {
       }),
     );
 
-    // Partners stay on top; file hits follow (both already filtered by `q`).
-    return [...partnerHits, ...fileHits];
+    // Context-ref keyword hits come first (explicit intent), then partners, then file hits.
+    return [...ctxItems, ...partnerHits, ...fileHits];
   },
 };

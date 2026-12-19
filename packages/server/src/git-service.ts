@@ -385,6 +385,76 @@ export async function gitGetFileDiff(
   return { path: filePath, ...diff };
 }
 
+export interface GitWorktreeDiffResult {
+  ok: boolean;
+  isRepo: boolean;
+  branch: string;
+  /** Unified diff text (tracked changes vs HEAD, staged + unstaged), possibly truncated. */
+  diff: string;
+  truncated: boolean;
+  changedFiles: number;
+  untracked: string[];
+  error?: string;
+}
+
+/**
+ * Whole-worktree unified diff for the composer `@git diff` context reference.
+ * Tries `git diff HEAD` (staged + unstaged vs last commit); falls back to worktree + index diffs
+ * when the repo has no commits yet. Untracked files are returned as a name list (never inlined).
+ */
+export async function gitGetWorktreeDiff(
+  targetDir: string,
+  maxChars = 30000,
+): Promise<GitWorktreeDiffResult> {
+  const dir = path.resolve(targetDir);
+  const status = await getGitStatus(dir);
+  if (!status.isRepo) {
+    return {
+      ok: false,
+      isRepo: false,
+      branch: status.branch || "",
+      diff: "",
+      truncated: false,
+      changedFiles: 0,
+      untracked: [],
+      error: status.error || "当前目录不是 git 仓库",
+    };
+  }
+  let diff = "";
+  try {
+    const head = await runGit(dir, ["-c", "core.quotepath=false", "diff", "HEAD", "--no-color"], 15000);
+    diff = head.stdout;
+  } catch {
+    try {
+      const wt = await runGit(dir, ["-c", "core.quotepath=false", "diff", "--no-color"], 15000);
+      let staged = "";
+      try {
+        staged = (await runGit(dir, ["-c", "core.quotepath=false", "diff", "--cached", "--no-color"], 15000)).stdout;
+      } catch {
+        staged = "";
+      }
+      diff = `${staged}${wt.stdout}`;
+    } catch {
+      diff = "";
+    }
+  }
+  const untracked = status.files.filter((f) => f.untracked).map((f) => f.path);
+  let truncated = false;
+  if (diff.length > maxChars) {
+    diff = `${diff.slice(0, maxChars)}\n…（diff 过长，已截断，仅保留前 ${maxChars} 个字符）`;
+    truncated = true;
+  }
+  return {
+    ok: true,
+    isRepo: true,
+    branch: status.branch,
+    diff,
+    truncated,
+    changedFiles: status.files.length,
+    untracked,
+  };
+}
+
 export async function gitSuggestCommitMessage(targetDir: string): Promise<string> {
   const status = await getGitStatus(targetDir);
   const activeFiles = status.files.filter((f) => f.staged);

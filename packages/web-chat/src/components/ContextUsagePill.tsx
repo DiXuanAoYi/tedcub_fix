@@ -167,6 +167,20 @@ export function ContextUsagePill({
             </button>
           )}
 
+          <button
+            type="button"
+            onClick={() => {
+              try {
+                window.dispatchEvent(new CustomEvent("tedcub:open-usage-dashboard"));
+              } catch {
+                // ignore
+              }
+            }}
+            className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1.5 text-[11px] font-medium text-slate-600 transition hover:border-blue-300 hover:bg-blue-50/60 hover:text-blue-700"
+          >
+            <span>{isZh ? "打开用量与成本看板 →" : "Open usage & cost dashboard →"}</span>
+          </button>
+
           <div className="mt-1.5 text-[10px] leading-snug text-slate-400">
             {isZh
               ? "按本段消息的估算 token 统计，随每轮回复刷新；压缩在安全子任务边界执行。"

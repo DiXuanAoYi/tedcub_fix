@@ -17,6 +17,47 @@ function resolveDefaultShell(): { bin: string; args: string[] } {
   return { bin: userShell, args: ["-i"] };
 }
 
+/* ------------------------------------------------------------------ *
+ * Recent terminal output ring buffer — consumed by the composer
+ * `@终端输出` context reference (GET /api/terminal/recent).
+ * Keeps roughly the last 60K chars of the most recent terminal session
+ * with ANSI escape sequences stripped.
+ * ------------------------------------------------------------------ */
+const MAX_RECENT_TERMINAL_CHARS = 60_000;
+const ANSI_ESCAPE_RE =
+  // eslint-disable-next-line no-control-regex
+  /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[()][A-Za-z0-9]/g;
+
+let recentTerminal: { text: string; updatedAt: number; cwd: string; shell: string } = {
+  text: "",
+  updatedAt: 0,
+  cwd: "",
+  shell: "",
+};
+
+export function stripTerminalAnsi(raw: string): string {
+  return String(raw || "")
+    .replace(ANSI_ESCAPE_RE, "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n");
+}
+
+function appendRecentTerminal(chunk: string): void {
+  const clean = stripTerminalAnsi(chunk);
+  if (!clean) return;
+  const next = recentTerminal.text + clean;
+  recentTerminal.text =
+    next.length > MAX_RECENT_TERMINAL_CHARS
+      ? next.slice(next.length - MAX_RECENT_TERMINAL_CHARS)
+      : next;
+  recentTerminal.updatedAt = Date.now();
+}
+
+/** Latest terminal session output (ANSI-stripped, capped). Empty when the terminal never ran. */
+export function getRecentTerminalOutput(): { text: string; updatedAt: number; cwd: string; shell: string } {
+  return { ...recentTerminal };
+}
+
 export function attachTerminalWebSocket(
   httpServer: { on: (event: string, listener: (...args: any[]) => void) => void },
   defaultCwd: string,
@@ -61,6 +102,9 @@ export function attachTerminalWebSocket(
         stdio: "pipe",
       });
 
+      // A new session becomes the "most recent terminal" for `@终端输出`.
+      recentTerminal = { text: "", updatedAt: Date.now(), cwd, shell: path.basename(bin) };
+
       sendJson({
         type: "ready",
         cwd,
@@ -69,11 +113,15 @@ export function attachTerminalWebSocket(
       });
 
       shellProc.stdout.on("data", (chunk: Buffer) => {
-        sendJson({ type: "stdout", data: chunk.toString("utf8") });
+        const data = chunk.toString("utf8");
+        appendRecentTerminal(data);
+        sendJson({ type: "stdout", data });
       });
 
       shellProc.stderr.on("data", (chunk: Buffer) => {
-        sendJson({ type: "stderr", data: chunk.toString("utf8") });
+        const data = chunk.toString("utf8");
+        appendRecentTerminal(data);
+        sendJson({ type: "stderr", data });
       });
 
       shellProc.on("exit", (code, signal) => {

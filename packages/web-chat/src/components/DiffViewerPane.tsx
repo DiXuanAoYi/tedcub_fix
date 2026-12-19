@@ -105,10 +105,66 @@ export function DiffViewerPane({ filePath, backupPath, isEn = false }: DiffViewe
   } | null>(null);
   const [draftComment, setDraftComment] = useState("");
 
+  /* ---- Range selection: pick several diff lines, write one note, ask the model to change ONLY this range ---- */
+  const [rangeAnchor, setRangeAnchor] = useState<number | null>(null);
+  const [rangeEnd, setRangeEnd] = useState<number | null>(null);
+  const [rangeComment, setRangeComment] = useState("");
+
+  const rangeBounds = useMemo(() => {
+    if (rangeAnchor === null || rangeEnd === null) return null;
+    return { start: Math.min(rangeAnchor, rangeEnd), end: Math.max(rangeAnchor, rangeEnd) };
+  }, [rangeAnchor, rangeEnd]);
+
+  const isLineSelected = (idx: number) =>
+    Boolean(rangeBounds && idx >= rangeBounds.start && idx <= rangeBounds.end);
+
+  const pickRangeLine = (idx: number, extend: boolean) => {
+    if (extend && rangeAnchor !== null) {
+      setRangeEnd(idx);
+    } else if (rangeAnchor === idx && rangeEnd === idx) {
+      // Clicking the only selected line again clears the selection.
+      setRangeAnchor(null);
+      setRangeEnd(null);
+    } else {
+      setRangeAnchor(idx);
+      setRangeEnd(idx);
+    }
+  };
+
+  const clearRangeSelection = () => {
+    setRangeAnchor(null);
+    setRangeEnd(null);
+    setRangeComment("");
+  };
+
+  const submitRangeToAgent = () => {
+    if (!rangeBounds || !rangeComment.trim()) return;
+    const selected = lines.slice(rangeBounds.start, rangeBounds.end + 1);
+    if (selected.length === 0) return;
+    const snippetLines = selected
+      .map((it) => `${it.type === "added" ? "+" : it.type === "removed" ? "-" : " "} ${it.text}`)
+      .join("\n");
+    const newNos = selected.map((i) => i.newLine).filter((n): n is number => typeof n === "number");
+    const oldNos = selected.map((i) => i.oldLine).filter((n): n is number => typeof n === "number");
+    const rangeLabel =
+      newNos.length > 0
+        ? `L${Math.min(...newNos)}–L${Math.max(...newNos)}`
+        : `OLD L${Math.min(...oldNos)}–L${Math.max(...oldNos)}`;
+    const header = isEn
+      ? `Only change \`${filePath}\` ${rangeLabel} (${selected.length} lines selected); leave everything else untouched.`
+      : `请只修改 \`${filePath}\` 的 ${rangeLabel}（选区共 ${selected.length} 行），其余代码保持不动。`;
+    const payload = `${header}\n\n**${isEn ? "Requested change" : "修改意见"}**：${rangeComment.trim()}\n\n\`\`\`diff\n${snippetLines}\n\`\`\`\n`;
+    window.dispatchEvent(new CustomEvent("tedcub:insert-composer-quote", { detail: { text: payload } }));
+    clearRangeSelection();
+  };
+
   useEffect(() => {
     setAnnotations(loadAllAnnotations()[filePath] ?? []);
     setDraftTarget(null);
     setDraftComment("");
+    setRangeAnchor(null);
+    setRangeEnd(null);
+    setRangeComment("");
   }, [filePath]);
 
   useEffect(() => {
@@ -346,7 +402,9 @@ export function DiffViewerPane({ filePath, backupPath, isEn = false }: DiffViewe
             </span>
           ) : (
             <span className="font-sans text-slate-400">
-              {isEn ? "Hover any line to comment or quote" : "悬停任意行可添加行级批注或引用"}
+              {isEn
+                ? "Hover any line to comment or quote · click a line number to select a range"
+                : "悬停任意行可批注或引用 · 点行号可选中多行（Shift 连选）让模型只改这段"}
             </span>
           )}
         </div>
@@ -393,15 +451,31 @@ export function DiffViewerPane({ filePath, backupPath, isEn = false }: DiffViewe
               const lineNo = lineSide === "old" ? item.oldLine : item.newLine ?? item.oldLine;
               const lineAnns = annotationsForLine(lineSide, lineNo);
               const isDraftHere = draftTarget?.idx === idx;
+              const lineSelected = isLineSelected(idx);
               return (
                 <React.Fragment key={idx}>
-                  <div className={`group flex items-start px-2 py-0.5 ${rowBg}`}>
+                  <div
+                    className={`group flex items-start px-2 py-0.5 ${
+                      lineSelected ? "bg-sky-100/80 ring-1 ring-inset ring-sky-300" : rowBg
+                    }`}
+                  >
                     <span className="w-9 shrink-0 select-none pr-2 text-right text-[10px] text-slate-400">
                       {item.oldLine ?? ""}
                     </span>
-                    <span className="w-9 shrink-0 select-none pr-2 text-right text-[10px] text-slate-400">
+                    <button
+                      type="button"
+                      onClick={(e) => pickRangeLine(idx, e.shiftKey)}
+                      title={
+                        isEn
+                          ? "Click to select this line (Shift+click to extend a range)"
+                          : "点击选中该行（Shift + 点击可连选多行）"
+                      }
+                      className={`w-9 shrink-0 cursor-pointer select-none pr-2 text-right text-[10px] transition ${
+                        lineSelected ? "font-semibold text-sky-700" : "text-slate-400 hover:text-sky-600"
+                      }`}
+                    >
                       {item.newLine ?? ""}
-                    </span>
+                    </button>
                     <span className="w-4 shrink-0 select-none font-bold">{sign}</span>
                     <span className="min-w-0 flex-1 whitespace-pre-wrap break-all">{item.text}</span>
                     <div className="ml-1 flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
@@ -437,16 +511,29 @@ export function DiffViewerPane({ filePath, backupPath, isEn = false }: DiffViewe
                   <React.Fragment key={`L-${idx}`}>
                     <div
                       className={`group flex px-2 py-0.5 ${
-                        item.type === "removed"
-                          ? "bg-rose-50 text-rose-950"
-                          : item.type === "added"
-                            ? "bg-slate-50/50 text-transparent select-none"
-                            : "bg-white text-slate-700"
+                        isLineSelected(idx)
+                          ? "bg-sky-100/80 ring-1 ring-inset ring-sky-300"
+                          : item.type === "removed"
+                            ? "bg-rose-50 text-rose-950"
+                            : item.type === "added"
+                              ? "bg-slate-50/50 text-transparent select-none"
+                              : "bg-white text-slate-700"
                       }`}
                     >
-                      <span className="w-8 shrink-0 select-none pr-1.5 text-right text-[10px] text-slate-400">
+                      <button
+                        type="button"
+                        onClick={(e) => pickRangeLine(idx, e.shiftKey)}
+                        title={
+                          isEn
+                            ? "Click to select this line (Shift+click to extend a range)"
+                            : "点击选中该行（Shift + 点击可连选多行）"
+                        }
+                        className={`w-8 shrink-0 cursor-pointer select-none pr-1.5 text-right text-[10px] transition ${
+                          isLineSelected(idx) ? "font-semibold text-sky-700" : "text-slate-400 hover:text-sky-600"
+                        }`}
+                      >
                         {item.type !== "added" ? (item.oldLine ?? "") : ""}
-                      </span>
+                      </button>
                       <span className="min-w-0 flex-1 whitespace-pre-wrap break-all">
                         {item.type !== "added" ? item.text : " "}
                       </span>
@@ -471,16 +558,29 @@ export function DiffViewerPane({ filePath, backupPath, isEn = false }: DiffViewe
                   <React.Fragment key={`R-${idx}`}>
                     <div
                       className={`group flex px-2 py-0.5 ${
-                        item.type === "added"
-                          ? "bg-emerald-50 text-emerald-950"
-                          : item.type === "removed"
-                            ? "bg-slate-50/50 text-transparent select-none"
-                            : "bg-white text-slate-700"
+                        isLineSelected(idx)
+                          ? "bg-sky-100/80 ring-1 ring-inset ring-sky-300"
+                          : item.type === "added"
+                            ? "bg-emerald-50 text-emerald-950"
+                            : item.type === "removed"
+                              ? "bg-slate-50/50 text-transparent select-none"
+                              : "bg-white text-slate-700"
                       }`}
                     >
-                      <span className="w-8 shrink-0 select-none pr-1.5 text-right text-[10px] text-slate-400">
+                      <button
+                        type="button"
+                        onClick={(e) => pickRangeLine(idx, e.shiftKey)}
+                        title={
+                          isEn
+                            ? "Click to select this line (Shift+click to extend a range)"
+                            : "点击选中该行（Shift + 点击可连选多行）"
+                        }
+                        className={`w-8 shrink-0 cursor-pointer select-none pr-1.5 text-right text-[10px] transition ${
+                          isLineSelected(idx) ? "font-semibold text-sky-700" : "text-slate-400 hover:text-sky-600"
+                        }`}
+                      >
                         {item.type !== "removed" ? (item.newLine ?? "") : ""}
-                      </span>
+                      </button>
                       <span className="min-w-0 flex-1 whitespace-pre-wrap break-all">
                         {item.type !== "removed" ? item.text : " "}
                       </span>
@@ -513,6 +613,62 @@ export function DiffViewerPane({ filePath, backupPath, isEn = false }: DiffViewe
           </div>
         )}
       </div>
+
+      {rangeBounds && (
+        <div className="shrink-0 border-t border-sky-200 bg-sky-50 px-3 py-2 font-sans">
+          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-sky-900">
+              <MessageSquarePlus className="h-3.5 w-3.5" />
+              {isEn
+                ? `Selected ${rangeBounds.end - rangeBounds.start + 1} line(s) · rows ${rangeBounds.start + 1}–${rangeBounds.end + 1}`
+                : `已选 ${rangeBounds.end - rangeBounds.start + 1} 行 · 第 ${rangeBounds.start + 1}–${rangeBounds.end + 1} 行`}
+            </span>
+            <button
+              type="button"
+              onClick={clearRangeSelection}
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] text-slate-500 hover:bg-white hover:text-slate-800"
+            >
+              <X className="h-3 w-3" />
+              <span>{isEn ? "Clear selection" : "取消选择"}</span>
+            </button>
+          </div>
+          <textarea
+            rows={2}
+            value={rangeComment}
+            onChange={(e) => setRangeComment(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                e.preventDefault();
+                submitRangeToAgent();
+              } else if (e.key === "Escape") {
+                clearRangeSelection();
+              }
+            }}
+            placeholder={
+              isEn
+                ? "Describe how these lines should change — the model will only touch this range (Ctrl+Enter to send)…"
+                : "写下这几行要怎么改，模型只会改这一段（Ctrl+Enter 发送）…"
+            }
+            className="w-full resize-none rounded-lg border border-sky-200 bg-white px-2.5 py-1.5 text-[11.5px] text-slate-800 outline-none focus:border-sky-500"
+          />
+          <div className="mt-1.5 flex items-center justify-between gap-2">
+            <span className="text-[10px] leading-snug text-slate-400">
+              {isEn
+                ? "Shift+click a line number to extend the range; the quoted diff snippet is sent to the composer."
+                : "Shift + 点击行号可连选；插入输入框的是一条带选区 diff 的完整指令。"}
+            </span>
+            <button
+              type="button"
+              disabled={!rangeComment.trim()}
+              onClick={submitRangeToAgent}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-[11.5px] font-semibold text-white shadow-xs transition hover:bg-sky-700 disabled:opacity-45"
+            >
+              <Send className="h-3.5 w-3.5" />
+              <span>{isEn ? "Ask model to change only this range" : "让模型只改这段"}</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {annotations.length > 0 && (
         <div className="flex shrink-0 items-center justify-between gap-2 border-t border-blue-200 bg-blue-50/90 px-3 py-2 text-[11.5px]">

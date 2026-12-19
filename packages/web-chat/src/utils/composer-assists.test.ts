@@ -153,8 +153,13 @@ test("persona @ plugin appends workspace files for a matching query", () => {
   assert.equal(hits[0].insertText, "`packages/web-chat/src/styles.css` ");
   assert.equal(hits[0].sublabel, "packages/web-chat/src/");
 
-  // bare `@` still shows no files
-  assert.deepEqual(personaMentionPlugin.getSuggestions("", ctx), []);
+  // bare `@` shows no files — only the 4 `@` context references (terminal / git diff / history / url)
+  const bare = personaMentionPlugin.getSuggestions("", ctx);
+  assert.equal(bare.some((s) => s.id.startsWith("file:")), false);
+  assert.deepEqual(
+    bare.map((s) => s.id),
+    ["ctx:terminal", "ctx:gitdiff", "ctx:history", "ctx:url"],
+  );
   // no workspace files → no crash
   assert.deepEqual(personaMentionPlugin.getSuggestions("styles", { ...ctx, workspaceFiles: undefined }), []);
 });

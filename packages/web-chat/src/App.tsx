@@ -81,6 +81,7 @@ import {
   type CommandPaletteView,
   type ShortcutHelpRow,
 } from "./components/CommandPalette";
+import { UsageDashboard } from "./components/UsageDashboard";
 import { LanAuthGate } from "./components/LanAuthGate";
 import { MobileNavDrawer } from "./components/MobileNavDrawer";
 import { PersonaAvatar } from "./components/PersonaAvatar";
@@ -3323,6 +3324,13 @@ export default function App() {
   /* ---------------- Command Palette (Ctrl/⌘+K) + Shortcut Cheat Sheet ---------------- */
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteView, setPaletteView] = useState<CommandPaletteView>("actions");
+  const [usageDashOpen, setUsageDashOpen] = useState(false);
+
+  useEffect(() => {
+    const onOpenUsage = () => setUsageDashOpen(true);
+    window.addEventListener("tedcub:open-usage-dashboard", onOpenUsage);
+    return () => window.removeEventListener("tedcub:open-usage-dashboard", onOpenUsage);
+  }, []);
 
   useEffect(() => {
     const onPaletteKey = (e: KeyboardEvent) => {
@@ -3516,6 +3524,14 @@ export default function App() {
       title: "/usage · " + (uiZh ? "查看上下文用量" : "Context usage"),
       icon: "📊",
       run: () => runComposerCommand("/usage"),
+    },
+    {
+      id: "view-usage-dashboard",
+      group: uiZh ? "用量与成本" : "Usage & cost",
+      title: uiZh ? "用量与成本看板" : "Usage & cost dashboard",
+      subtitle: uiZh ? "每日趋势 · 每房间排行 · 缓存命中 · 月度预算提醒" : "Daily trend · per-room ranking · cache hit · monthly budget",
+      icon: "💳",
+      run: () => setUsageDashOpen(true),
     },
     {
       id: "cmd-think-high",
@@ -4139,6 +4155,8 @@ export default function App() {
         shortcuts={shortcutRows}
         initialView={paletteView}
       />
+
+      <UsageDashboard open={usageDashOpen} onClose={() => setUsageDashOpen(false)} isZh={uiZh} />
     </>
   );
 }

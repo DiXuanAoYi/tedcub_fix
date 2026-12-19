@@ -4,6 +4,7 @@ import {
   gitCommit,
   gitDiscardFile,
   gitGetFileDiff,
+  gitGetWorktreeDiff,
   gitInitRepo,
   gitPull,
   gitPush,
@@ -119,6 +120,24 @@ export function registerGitRoutes(app: Hono, deps: GitRouteDeps): void {
       return c.json({ ok: true, ...diff });
     } catch (err) {
       return c.json({ ok: false, error: (err as Error)?.message || "读取 Diff 失败" }, 400);
+    }
+  });
+
+  // Whole-worktree diff text — consumed by the composer `@git diff` context reference.
+  app.get("/api/git/diff-all", async (c) => {
+    const dir = (c.req.query("dir") || "").trim();
+    const roomId = (c.req.query("roomId") || "").trim();
+    const maxRaw = Number(c.req.query("maxChars"));
+    const maxChars = Number.isFinite(maxRaw) ? Math.max(2000, Math.min(120000, Math.floor(maxRaw))) : 30000;
+    const target = dir || (roomId ? deps.resolveDefaultWorkDir(roomId) : deps.defaultDir);
+    try {
+      const res = await gitGetWorktreeDiff(target, maxChars);
+      return c.json(res, res.ok ? 200 : 400);
+    } catch (err) {
+      return c.json(
+        { ok: false, isRepo: false, error: (err as Error)?.message || "读取工作区 diff 失败" },
+        500,
+      );
     }
   });
 
