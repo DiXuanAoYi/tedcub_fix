@@ -214,27 +214,13 @@ namespace TedcubWindowsShell
             Activated += OnFormActivated;
             FormClosing += OnFormClosing;
             InitializeSystemTray();
-            _ = CheckForUpdatesSilentlyAsync();
+            CheckForUpdatesSilentlyAsync();
         }
 
         private NotifyIcon _trayIcon;
         private bool _forceExitFromTray = false;
         private const int HOTKEY_SUMMON_ID = 0x5443; // 'TC'
         private const int WM_HOTKEY = 0x0312;
-
-        protected override void OnHandleCreated(EventArgs e)
-        {
-            base.OnHandleCreated(e);
-            try
-            {
-                // Global hotkey Alt + Space to summon / toggle Tedcub from anywhere
-                NativeMethods.RegisterHotKey(Handle, HOTKEY_SUMMON_ID, 0x0001 /* MOD_ALT */, 0x20 /* VK_SPACE */);
-            }
-            catch
-            {
-                // Ignore if hotkey already claimed by another app
-            }
-        }
 
         protected override void WndProc(ref Message m)
         {
@@ -259,7 +245,7 @@ namespace TedcubWindowsShell
             {
                 ContextMenuStrip menu = new ContextMenuStrip();
                 menu.Items.Add("显示 Tedcub 主窗口", null, delegate { RestoreFromTray(); });
-                menu.Items.Add("检查新版本更新", null, delegate { _ = CheckForUpdatesAsync(true); });
+                menu.Items.Add("检查新版本更新", null, delegate { CheckForUpdatesAsync(true); });
                 menu.Items.Add(new ToolStripSeparator());
                 menu.Items.Add("彻底退出 Tedcub", null, delegate
                 {
@@ -306,12 +292,11 @@ namespace TedcubWindowsShell
                     client.Timeout = TimeSpan.FromSeconds(8);
                     client.DefaultRequestHeaders.UserAgent.ParseAdd("Tedcub-Windows-Shell/1.0");
                     string rawApi = "https://api.github.com/repos/DiXuanAoYi/tedcub_fix/releases/latest";
-                    // Default to GitHub Direct first (friendly to proxy users), then fallback to domestic mirrors
                     string[] mirrorPrefixes = new string[] {
-                        "",
                         "https://ghfast.top/",
                         "https://gh-proxy.com/",
-                        "https://ghproxy.net/"
+                        "https://ghproxy.net/",
+                        ""
                     };
                     string json = null;
                     Exception lastEx = null;
@@ -334,7 +319,8 @@ namespace TedcubWindowsShell
                     string htmlUrl = data != null && data.ContainsKey("html_url") ? Convert.ToString(data["html_url"]) : "";
                     string winAssetUrl = "";
                     string winAssetName = "";
-                    if (data != null && data.ContainsKey("assets") && data["assets"] is ArrayList assetList)
+                    ArrayList assetList = data != null && data.ContainsKey("assets") ? data["assets"] as ArrayList : null;
+                    if (assetList != null)
                     {
                         foreach (object item in assetList)
                         {
@@ -403,7 +389,7 @@ namespace TedcubWindowsShell
                             {
                                 await resp.Content.CopyToAsync(fs);
                             }
-                            if (new FileInfo(destPath).Length > 50_000)
+                            if (new FileInfo(destPath).Length > 50000)
                             {
                                 DialogResult runNow = MessageBox.Show(
                                     "更新包已下载完成：\n" + destPath + "\n\n是否立即打开安装包/所在文件夹？",
@@ -493,6 +479,15 @@ namespace TedcubWindowsShell
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            try
+            {
+                // Global hotkey Alt + Space to summon / toggle Tedcub from anywhere
+                NativeMethods.RegisterHotKey(Handle, HOTKEY_SUMMON_ID, 0x0001 /* MOD_ALT */, 0x20 /* VK_SPACE */);
+            }
+            catch
+            {
+                // Ignore if hotkey already claimed by another app
+            }
             string effective = _appearanceMode == "system" ? GetSystemAppearance() : _appearanceMode;
             NativeMethods.ApplyTitlebarTheme(Handle, effective == "dark");
         }
