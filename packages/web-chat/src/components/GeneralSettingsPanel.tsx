@@ -20,6 +20,7 @@ import {
   type AppThemeMode,
 } from "../preferences";
 import { SoundSettingsSection } from "./SoundSettingsSection";
+import { NextStepSettingsSection } from "./NextStepSettingsSection";
 import { AsrSettingsSection } from "./AsrSettingsSection";
 import { GithubMirrorsSettingsSection } from "./GithubMirrorsSettingsSection";
 
@@ -401,6 +402,11 @@ export function GeneralSettingsPanel() {
           })}
         </div>
       </section>
+
+      <div className="border-t border-slate-100" />
+
+      {/* Post-Reply Next-Step Suggestions Switch & Mode */}
+      <NextStepSettingsSection />
 
       <div className="border-t border-slate-100" />
 

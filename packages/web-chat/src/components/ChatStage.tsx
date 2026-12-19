@@ -3014,6 +3014,15 @@ export function ChatStage({
             }
             visible={!sending && !reviewRunning && !isViewingHistoricalSegment && !interactivePrompt}
             isEn={language === "en"}
+            roomId={room.id}
+            previousUserMessage={
+              messages.length >= 2
+                ? messages
+                    .slice(0, -1)
+                    .reverse()
+                    .find((m) => m.role === "user")?.content || ""
+                : ""
+            }
             onFillPrompt={(prompt) => {
               onInputChange(prompt);
               requestAnimationFrame(() => composerRef?.current?.focus());

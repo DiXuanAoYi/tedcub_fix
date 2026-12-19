@@ -67,6 +67,7 @@ import { RoomWorkspaceStore } from "./room-workspace.js";
 import { registerGitRoutes } from "./routes/git-routes.js";
 import { registerWorkspaceTreeRoutes } from "./routes/workspace-tree-routes.js";
 import { registerPromptOptimizeRoutes } from "./routes/prompt-optimize-routes.js";
+import { registerPromptNextStepsRoutes } from "./routes/prompt-next-steps-routes.js";
 import { registerScheduleRoutes } from "./routes/scheduled-routes.js";
 import { registerTrailsRoutes } from "./routes/trails-routes.js";
 import { registerArchiveRoutes } from "./routes/archive-routes.js";
@@ -1543,6 +1544,9 @@ registerWorkspaceTreeRoutes(app, {
 
 // Composer「优化」按钮：调用当前激活 API 通道模型做真实提示词改写
 registerPromptOptimizeRoutes(app, { engine });
+
+// 回复后「推荐下一步」：调用当前激活 API 通道模型生成 3 条智能推荐（失败时前端回退模板）
+registerPromptNextStepsRoutes(app, { engine });
 
 // Git Panel Routes
 registerGitRoutes(app, {

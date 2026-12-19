@@ -99,6 +99,11 @@ import {
   type SteerMode,
 } from "./steer-handler.js";
 import {
+  buildNextStepPrompts,
+  parseNextStepSuggestions,
+  type NextStepSuggestionItem,
+} from "./next-step-suggestions.js";
+import {
   disposeAgyAcpDaemonForRoom,
   disposeAgyAcpDaemons,
   getAgyCliModels,
@@ -3483,6 +3488,93 @@ export class ChatSopEngine {
         throw new Error("优化超时，请稍后重试或改用「套模板填入」");
       }
       if ((err as Error)?.name === "AbortError") throw new Error("优化已取消");
+      throw err;
+    } finally {
+      clearTimeout(timer);
+      timeoutController.signal.removeEventListener("abort", onAbort);
+      options.signal?.removeEventListener("abort", onAbort);
+    }
+  }
+
+  /**
+   * 回复后「推荐下一步」：调用当前激活的 API 通道模型，基于本轮提问 + 回复摘要 + 改动文件生成 3 条可一键发送的下一步指令。
+   * 前端先渲染零延迟的模板推荐（已按本轮文件名具体化），本接口返回后再替换为智能推荐；失败时前端静默保留模板。
+   */
+  async suggestNextSteps(options: {
+    summary: string;
+    userPrompt?: string;
+    files?: string[];
+    isEn?: boolean;
+    roomId?: string;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+  }): Promise<{ items: NextStepSuggestionItem[]; model: string; mode: EngineMode }> {
+    const summary = String(options.summary || "").trim();
+    if (!summary) throw new Error("缺少本轮回复内容，无法生成推荐");
+    const llmConfig = await this.resolveTurnLlmConfig(options.roomId);
+    if (!isLiveModelApiConfig(llmConfig)) {
+      throw new Error("当前通道不支持智能推荐（仅 API 通道可用）");
+    }
+    const prompts = buildNextStepPrompts({
+      summary,
+      userPrompt: options.userPrompt,
+      files: options.files,
+      isEn: options.isEn,
+    });
+    const model = buildPiModel(llmConfig);
+    const agent = new Agent({
+      sessionId: `next-steps:${Date.now()}`,
+      initialState: {
+        systemPrompt: prompts.systemPrompt,
+        model,
+        thinkingLevel: "off",
+        tools: [],
+        messages: [],
+      },
+      getApiKey: () => llmConfig.apiKey,
+      // pi-agent-core 1.x no longer defaults to pi-ai's `streamSimple`; pass it explicitly.
+      streamFn: streamSimple,
+    });
+
+    const timeoutMs =
+      typeof options.timeoutMs === "number" && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+        ? options.timeoutMs
+        : 25_000;
+    const timeoutController = new AbortController();
+    const timer = setTimeout(() => timeoutController.abort(), timeoutMs);
+    const onAbort = () => {
+      try {
+        agent.abort();
+      } catch {
+        // ignore
+      }
+    };
+    timeoutController.signal.addEventListener("abort", onAbort, { once: true });
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+
+    try {
+      await agent.prompt(prompts.userPrompt);
+      if (options.signal?.aborted) throw new Error("已取消");
+      const assistants = agent.state.messages.filter(
+        (m): m is AssistantMessage => m.role === "assistant",
+      );
+      const last = assistants[assistants.length - 1];
+      if (!last) throw new Error("模型未返回内容");
+      if (last.errorMessage) throw new Error(`模型调用失败：${last.errorMessage}`);
+      const text = last.content
+        .filter((c): c is { type: "text"; text: string } => c.type === "text")
+        .map((c) => c.text)
+        .join("\n")
+        .trim();
+      if (!text) throw new Error("模型返回内容为空");
+      const items = parseNextStepSuggestions(text);
+      if (items.length === 0) throw new Error("模型未返回可用的推荐");
+      return { items, model: llmConfig.model, mode: llmConfig.mode };
+    } catch (err) {
+      if (timeoutController.signal.aborted && !options.signal?.aborted) {
+        throw new Error("推荐生成超时");
+      }
+      if ((err as Error)?.name === "AbortError") throw new Error("已取消");
       throw err;
     } finally {
       clearTimeout(timer);
