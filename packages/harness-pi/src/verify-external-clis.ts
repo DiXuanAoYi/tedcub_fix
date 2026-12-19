@@ -182,7 +182,7 @@ out({ type: "step_finish", sessionID: sid, part: { tokens: { input: 95, output: 
 
     // C. Live CLI detector check
     const detected = detectInstalledExternalClis();
-    assert.equal(detected.length, 7);
+    assert.equal(detected.length, 8);
     assert.ok(detected.every((d) => typeof d.installed === "boolean"));
 
     console.log(
