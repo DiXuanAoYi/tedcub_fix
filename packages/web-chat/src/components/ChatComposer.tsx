@@ -1199,7 +1199,7 @@ ${text}` : text);
         {/* Undo Prompt Optimization Banner */}
         {originalBeforeOptimize !== null && (
           <div className="mx-3 mt-2 flex items-center justify-between gap-2 rounded-lg border border-violet-200 bg-violet-50/75 px-2.5 py-1 text-[11px] text-violet-900">
-            <span>{isZh ? "已按分模型预设优化提示词，确认无误可直接发送" : "Prompt optimized with model preset"}</span>
+            <span>{isZh ? "已优化提示词，确认无误可直接发送（可一键还原原文）" : "Prompt optimized — review before sending"}</span>
             <button
               type="button"
               onClick={() => {
@@ -1819,7 +1819,7 @@ ${text}` : text);
                         ? reasoningCap.reasonZh || "当前 CLI / 模型不支持调节思考强度"
                         : reasoningCap.reasonEn || "Reasoning effort not adjustable for this model"
                     }
-                    className="inline-flex h-8 shrink-0 cursor-not-allowed items-center gap-1 rounded-full px-2 text-[11.5px] font-medium text-slate-400 opacity-55"
+                    className="inline-flex h-8 shrink-0 cursor-not-allowed items-center gap-1 rounded-full border border-slate-200 bg-white px-2 text-[11.5px] font-medium text-slate-400 opacity-55"
                   >
                     <Brain className="h-3.5 w-3.5" />
                     <span>{isZh ? "思考:不支持" : "Think: N/A"}</span>
@@ -1881,10 +1881,10 @@ ${text}` : text);
                             ? `调节思考强度（当前模型支持 ${reasoningCap.levels.length} 档，默认本房临时生效）`
                             : `Adjust reasoning (${reasoningCap.levels.length} tiers supported)`
                       }
-                      className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-2.5 text-[11.5px] font-medium transition ${
+                      className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-full border px-2.5 text-[11.5px] font-medium transition ${
                         effectiveReasoning !== "off"
-                          ? "bg-violet-50/90 text-violet-700 hover:bg-violet-100/80"
-                          : "text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                          ? "border-blue-200 bg-blue-50 text-blue-700 hover:border-blue-300 hover:bg-blue-100/80"
+                          : "border-slate-200 bg-white text-slate-500 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-800"
                       }`}
                     >
                       <Brain className="h-3.5 w-3.5 shrink-0" />
@@ -1894,7 +1894,7 @@ ${text}` : text);
                           : levelLabels[effectiveReasoning].en}
                       </span>
                       {isTempOverride && (
-                        <span className="h-1.5 w-1.5 rounded-full bg-violet-500" />
+                        <span className="h-1.5 w-1.5 rounded-full bg-blue-500" />
                       )}
                     </button>
                   </Popover.Trigger>
@@ -1920,7 +1920,7 @@ ${text}` : text);
                               onClick={() => handlePickReasoning(lvl)}
                               className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[11.5px] transition ${
                                 active
-                                  ? "bg-violet-50 font-medium text-violet-800"
+                                  ? "bg-blue-50 font-medium text-blue-800"
                                   : "text-slate-700 hover:bg-slate-50"
                               }`}
                             >
@@ -1929,7 +1929,7 @@ ${text}` : text);
                                   ? `${levelLabels[lvl].zh} (${lvl})`
                                   : `${levelLabels[lvl].en} (${lvl})`}
                               </span>
-                              {active && <Check className="h-3.5 w-3.5 text-violet-600" />}
+                              {active && <Check className="h-3.5 w-3.5 text-blue-600" />}
                             </button>
                           );
                         })}
@@ -2129,8 +2129,10 @@ ${text}` : text);
               rawInput={value}
               mode={effectiveMode}
               model={activeModelId}
+              roomId={currentRoomId}
               isZh={isZh}
               presets={promptPresets}
+              onPresetsChange={setPromptPresets}
               onApplyOptimized={(optimized) => {
                 if (originalBeforeOptimize === null) setOriginalBeforeOptimize(value);
                 onChange(optimized);
@@ -2327,8 +2329,6 @@ ${text}` : text);
         isZh={isZh}
         config={safeguardConfig}
         onConfigChange={setSafeguardConfig}
-        presets={promptPresets}
-        onPresetsChange={setPromptPresets}
       />
     </div>
   );

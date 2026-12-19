@@ -83,6 +83,7 @@ import {
   InlineFileLink,
   resolveInlineImageUrl,
 } from "../utils/file-link";
+import { requestFileTreeFocus } from "../utils/filetree-bus";
 import {
   extractGroupReviewFromMessage,
   extractSquadPlanFromMessage,
@@ -1239,6 +1240,40 @@ ${msg.meta!.fileMutations!.map((f) => `${f.action}: ${f.path}`).join("\n")}
                     </button>
                     </>
                   )}
+
+                  {/* Jump into the right-pane File Tree filtered to this reply's files (dedupes the old「相关文件」list) */}
+                  {!isUser && !isTempMsg && (() => {
+                    const roundPaths = Array.from(
+                      new Set(
+                        [
+                          ...(msg.meta?.fileMutations ?? []).map((m) => m?.path || ""),
+                          ...extractArtifactsFromMessage(msg)
+                            .filter((a) => a.source === "tool-step")
+                            .map((a) => a.path),
+                        ].filter((p) => Boolean(p) && !/^(data:|diff-preview:|code-preview:|https?:)/i.test(p)),
+                      ),
+                    );
+                    if (roundPaths.length === 0) return null;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => requestFileTreeFocus({ filter: "round", roundPaths })}
+                        title={
+                          language === "en"
+                            ? "Reveal this reply's files in the right-pane File Tree (This turn)"
+                            : "在右栏「文件树 › 本轮」里定位这条回复涉及的文件"
+                        }
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10.5px] font-medium text-slate-600 transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
+                      >
+                        <Folder className="h-2.5 w-2.5" />
+                        <span>
+                          {language === "en"
+                            ? `${roundPaths.length} file(s) · File Tree`
+                            : `在文件树查看 ${roundPaths.length} 个文件`}
+                        </span>
+                      </button>
+                    );
+                  })()}
 
                   {/* Unified Rewind button on both User and AI messages */}
                   {!isTempMsg && !sending && !reviewRunning && (

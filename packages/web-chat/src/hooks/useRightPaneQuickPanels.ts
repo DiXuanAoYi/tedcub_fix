@@ -4,7 +4,7 @@ import { type RightPaneQuickPanelItem } from "../components/RightPaneHost";
 import { type AppLanguage } from "../i18n";
 import { type UiPluginStateMap } from "../plugins";
 import { IOS_SIMULATOR_PLUGIN_ID } from "../plugins/ios-simulator";
-import { BUILTIN_BROWSER_PLUGIN_ID, BUILTIN_GIT_PLUGIN_ID, BUILTIN_TERMINAL_PLUGIN_ID, CHAT_INFO_PLUGIN_ID } from "../plugins/right-pane-tabs";
+import { BUILTIN_BROWSER_PLUGIN_ID, BUILTIN_FILETREE_PLUGIN_ID, BUILTIN_GIT_PLUGIN_ID, BUILTIN_TERMINAL_PLUGIN_ID, CHAT_INFO_PLUGIN_ID } from "../plugins/right-pane-tabs";
 import { SCHEDULER_PLUGIN_ID } from "../plugins/scheduler";
 import { type ScheduleIndicatorState } from "../plugins/scheduler/scheduleDisplay";
 import { SQUAD_BOARD_PLUGIN_ID, type SquadLiveFlowSnapshot } from "../plugins/squad-board";
@@ -68,6 +68,11 @@ export function useRightPaneQuickPanels(options: UseRightPaneQuickPanelsOptions)
       pluginId: BUILTIN_TERMINAL_PLUGIN_ID,
       title: isEn ? "Terminal" : "交互终端",
       subtitle: isEn ? "Run commands & send logs to AI" : "本机交互终端 · 报错一键发AI",
+    });
+    items.push({
+      pluginId: BUILTIN_FILETREE_PLUGIN_ID,
+      title: isEn ? "File Tree" : "文件树",
+      subtitle: isEn ? "Workspace files · this turn · changes" : "工作区文件 · 本轮涉及 · 改动标记",
     });
     items.push({
       pluginId: BUILTIN_GIT_PLUGIN_ID,

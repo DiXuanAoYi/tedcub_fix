@@ -12,6 +12,7 @@ import { IOS_SIMULATOR_PLUGIN_ID, IOS_SIMULATOR_TAB_ID, IosSimulatorTab } from "
 import {
   BUILTIN_BROWSER_PLUGIN_ID,
   BUILTIN_BROWSER_TAB_ID,
+  BUILTIN_FILETREE_PLUGIN_ID,
   BUILTIN_GIT_PLUGIN_ID,
   BUILTIN_TERMINAL_PLUGIN_ID,
   CHAT_INFO_PLUGIN_ID,
@@ -27,6 +28,7 @@ import { writeDraftText } from "../utils/composer-drafts";
 import { buildRoomActivityStatusMap, type LiveRoomTurnStatus } from "../utils/room-status";
 import { BrowserPaneTab } from "./BrowserPaneTab";
 import { ChatInfoSheet } from "./ChatInfoSheet";
+import { FileTreePanel, type FileTreeRoundFile } from "./FileTreePanel";
 import { GitPaneTab } from "./GitPaneTab";
 import { ResizableDivider } from "./ResizableDivider";
 import {
@@ -75,6 +77,7 @@ export interface AppRightColumnProps {
   handleToggleArtifactDrawer: () => void;
   handleIosSimulatorStatusChange: (next: IosSimulatorPluginStatus) => void;
   roomArtifactSuggestions: SuggestedArtifactItem[];
+  roomRoundFiles: FileTreeRoundFile[];
   roomMediaItems: ReturnType<typeof extractRoomMediaSequence>;
   rightPaneQuickPanels: RightPaneQuickPanelItem[];
   selectedRoom: VirtualRoom | null;
@@ -152,6 +155,7 @@ export function AppRightColumn({
   handleToggleArtifactDrawer,
   handleIosSimulatorStatusChange,
   roomArtifactSuggestions,
+  roomRoundFiles,
   roomMediaItems,
   rightPaneQuickPanels,
   selectedRoom,
@@ -260,6 +264,17 @@ export function AppRightColumn({
                 <TerminalPaneTab
                   cwd={tab.targetPath}
                   isEn={language === "en"}
+                />
+              );
+            }
+            if (tab.pluginId === BUILTIN_FILETREE_PLUGIN_ID) {
+              return (
+                <FileTreePanel
+                  roomId={selectedRoom?.id}
+                  rootDir={tab.targetPath}
+                  roundFiles={roomRoundFiles}
+                  isEn={language === "en"}
+                  onOpenArtifact={handleOpenArtifact}
                 />
               );
             }

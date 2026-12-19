@@ -1001,6 +1001,17 @@ export interface GlobalTurnEventsHandlers {
   onTrafficLightUpdated?: (snapshot: TrafficLightSnapshot) => void;
 }
 
+export interface WorkspaceTreeNode {
+  name: string;
+  path: string;
+  type: "dir" | "file";
+  ignored?: boolean;
+  size?: number;
+  mtime?: number;
+  change?: "A" | "M" | "D";
+  children?: WorkspaceTreeNode[];
+}
+
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     cache: "no-store",
@@ -2490,6 +2501,34 @@ export const api = {
         body: JSON.stringify({ path: filePath }),
       },
     ),
+
+  getRoomWorkspace: (roomId: string) =>
+    jsonFetch<{
+      ok: boolean;
+      workspace: { effectiveDir?: string; mode?: string; projectDir?: string | null };
+    }>(`/api/rooms/${encodeURIComponent(roomId)}/workspace`),
+
+  getWorkspaceTree: (params: {
+    dir?: string;
+    roomId?: string;
+    showIgnored?: boolean;
+    depth?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params.dir) qs.set("dir", params.dir);
+    if (params.roomId) qs.set("roomId", params.roomId);
+    if (params.showIgnored) qs.set("showIgnored", "1");
+    if (params.depth) qs.set("depth", String(params.depth));
+    return jsonFetch<{
+      ok: boolean;
+      error?: string;
+      root: { name: string; path: string };
+      git: { isRepo: boolean };
+      counts: { files: number; changed: number };
+      truncated: boolean;
+      tree: WorkspaceTreeNode;
+    }>(`/api/workspace/tree?${qs.toString()}`);
+  },
 
   listSchedules: (roomId?: string) =>
     jsonFetch<{ tasks: ScheduledTask[] }>(

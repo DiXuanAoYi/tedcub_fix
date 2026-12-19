@@ -1,10 +1,11 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import {
   AlertTriangle,
   Check,
   Copy,
   Download,
+  Loader2,
   Plus,
   RotateCcw,
   Shield,
@@ -12,6 +13,7 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  Wand2,
   X,
 } from "lucide-react";
 import {
@@ -46,36 +48,58 @@ interface PromptOptimizerPopoverProps {
   rawInput: string;
   mode?: string | null;
   model?: string | null;
+  roomId?: string | null;
   isZh: boolean;
   presets: PromptPresetItem[];
+  onPresetsChange: (next: PromptPresetItem[]) => void;
   onApplyOptimized: (optimizedText: string) => void;
-  onOpenConfigDrawer: () => void;
+  onOpenConfigDrawer?: () => void;
+}
+
+/** 模型偶尔会把整段结果包在 ``` 围栏里，填入输入框前剥掉最外层围栏。 */
+function stripOuterCodeFence(raw: string): string {
+  const text = raw.trim();
+  const matched = text.match(/^```[a-zA-Z0-9_-]*\n([\s\S]*?)\n```$/);
+  return matched ? matched[1].trim() : text;
 }
 
 export function PromptOptimizerPopover({
   rawInput,
   mode,
   model,
+  roomId,
   isZh,
   presets,
+  onPresetsChange,
   onApplyOptimized,
   onOpenConfigDrawer,
 }: PromptOptimizerPopoverProps) {
   const [open, setOpen] = useState(false);
+  const [view, setView] = useState<"optimize" | "presets">("optimize");
   const detectedFamily = inferPromptModelFamily(mode, model);
   const [selectedFamily, setSelectedFamily] = useState<PromptModelFamily>(detectedFamily);
   const [selectedModifiers, setSelectedModifiers] = useState<string[]>(["conclusion-first"]);
+  const [selectedPresetId, setSelectedPresetId] = useState<string>("");
+  const [editingPresetId, setEditingPresetId] = useState<string | null>(null);
 
   const familyPresets = useMemo(
     () => presets.filter((p) => p.family === selectedFamily),
     [presets, selectedFamily],
   );
-  const [selectedPresetId, setSelectedPresetId] = useState<string>("");
-
   const activePreset =
     familyPresets.find((p) => p.id === selectedPresetId) ||
     familyPresets.find((p) => p.isDefault) ||
     familyPresets[0];
+
+  const [optStatus, setOptStatus] = useState<"idle" | "loading" | "done" | "error">("idle");
+  const [optResult, setOptResult] = useState("");
+  const [optError, setOptError] = useState("");
+  const [optMeta, setOptMeta] = useState<{ model: string; truncated: boolean } | null>(null);
+  const [optSig, setOptSig] = useState("");
+  const abortRef = useRef<AbortController | null>(null);
+
+  const currentSig = `${rawInput.trim()}||${selectedFamily}||${activePreset?.id || ""}||${[...selectedModifiers].sort().join(",")}`;
+  const isStale = optStatus === "done" && optSig !== currentSig;
 
   const previewText = useMemo(() => {
     if (!activePreset) return rawInput;
@@ -86,6 +110,86 @@ export function PromptOptimizerPopover({
     });
   }, [rawInput, activePreset, selectedModifiers]);
 
+  useEffect(() => {
+    if (!open) abortRef.current?.abort();
+  }, [open]);
+
+  const runOptimize = async () => {
+    const raw = rawInput.trim();
+    if (!raw) {
+      setOptStatus("error");
+      setOptError(isZh ? "请先在输入框写下你的需求，再点「开始优化」" : "Type your request in the composer first");
+      return;
+    }
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setOptStatus("loading");
+    setOptError("");
+    try {
+      const res = await fetch("/api/prompt/optimize", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          rawInput: raw,
+          instruction: activePreset?.template || "",
+          instructionName: activePreset?.name || "",
+          modifiers: PROMPT_MODIFIER_CHIPS.filter((m) => selectedModifiers.includes(m.id)).map((m) => m.snippet),
+          roomId: roomId || undefined,
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as
+        | { ok?: boolean; text?: string; error?: string; model?: string; truncated?: boolean }
+        | null;
+      if (!res.ok || !data?.ok || !data?.text) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      setOptResult(stripOuterCodeFence(String(data.text)));
+      setOptMeta({ model: String(data.model || model || ""), truncated: Boolean(data.truncated) });
+      setOptSig(currentSig);
+      setOptStatus("done");
+    } catch (err) {
+      if ((err as Error)?.name === "AbortError") return;
+      setOptError((err as Error)?.message || (isZh ? "优化失败，请重试" : "Optimize failed"));
+      setOptStatus("error");
+    }
+  };
+
+  const exportPresetsJson = () => {
+    const blob = new Blob([JSON.stringify(presets, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "tedcub-prompt-presets.json";
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const patchPresets = (next: PromptPresetItem[]) => {
+    onPresetsChange(next);
+    savePromptPresets(next);
+  };
+
+  const setDefaultPreset = (item: PromptPresetItem) => {
+    patchPresets(
+      presets.map((p) => (p.family === item.family ? { ...p, isDefault: p.id === item.id } : p)),
+    );
+  };
+
+  const updatePresetTemplate = (id: string, template: string) => {
+    patchPresets(presets.map((p) => (p.id === id ? { ...p, template } : p)));
+  };
+
+  const resetAllPresets = () => {
+    onPresetsChange(resetPromptPresets());
+  };
+
+  const tabCls = (active: boolean) =>
+    `rounded-md px-2 py-1 text-[11px] font-medium transition ${
+      active ? "bg-white text-slate-900 shadow-2xs" : "text-slate-500 hover:text-slate-800"
+    }`;
+
   return (
     <Popover.Root
       open={open}
@@ -95,16 +199,17 @@ export function PromptOptimizerPopover({
           setSelectedFamily(detectedFamily);
           const def = presets.find((p) => p.family === detectedFamily && p.isDefault);
           setSelectedPresetId(def?.id || "");
+          if (optStatus === "error") setOptStatus("idle");
         }
       }}
     >
       <Popover.Trigger asChild>
         <button
           type="button"
-          title={isZh ? "按需提示词优化（13 套分模型预设，答案落回输入框且可还原）" : "On-demand Prompt Optimizer"}
-          className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 text-[11.5px] font-medium text-slate-600 transition hover:border-violet-300 hover:bg-violet-50/70 hover:text-violet-700"
+          title={isZh ? "提示词优化（调用当前通道模型真实改写，可一键还原原文）" : "Prompt optimizer (rewrites with your current channel model)"}
+          className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 text-[11.5px] font-medium text-slate-600 transition hover:border-blue-300 hover:bg-blue-50/70 hover:text-blue-700"
         >
-          <Sparkles className="h-3.5 w-3.5 text-violet-500" />
+          <Sparkles className="h-3.5 w-3.5 text-blue-500" />
           <span>{isZh ? "优化" : "Optimize"}</span>
         </button>
       </Popover.Trigger>
@@ -113,114 +218,299 @@ export function PromptOptimizerPopover({
           side="top"
           align="end"
           sideOffset={8}
-          className="z-50 w-[400px] max-w-[92vw] rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xl"
+          className="z-50 w-[460px] max-w-[94vw] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl"
         >
-          <div className="mb-2 flex items-center justify-between gap-2">
+          <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-3.5 py-2.5">
             <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-slate-900">
-              <Sparkles className="h-3.5 w-3.5 text-violet-600" />
-              <span>{isZh ? "按需提示词优化（分模型预设）" : "Model Prompt Optimizer"}</span>
+              <Sparkles className="h-3.5 w-3.5 text-blue-600" />
+              <span>{isZh ? "提示词优化" : "Prompt Optimizer"}</span>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                setOpen(false);
-                onOpenConfigDrawer();
-              }}
-              className="text-[11px] font-medium text-blue-600 hover:underline"
-            >
-              {isZh ? "管理 13 套预设 →" : "Manage 13 presets →"}
-            </button>
+            <div className="flex items-center gap-1">
+              <div className="flex items-center gap-0.5 rounded-lg bg-slate-100 p-0.5">
+                <button type="button" onClick={() => setView("optimize")} className={tabCls(view === "optimize")}>
+                  {isZh ? "✨ 优化" : "✨ Optimize"}
+                </button>
+                <button type="button" onClick={() => setView("presets")} className={tabCls(view === "presets")}>
+                  {isZh ? `预设管理 ${presets.length}` : `Presets ${presets.length}`}
+                </button>
+              </div>
+            </div>
           </div>
 
-          <div className="mb-2 flex items-center gap-1 rounded-lg bg-slate-100 p-0.5 text-[11px]">
-            {(["deepseek", "codex", "claude", "gemini"] as PromptModelFamily[]).map((fam) => (
-              <button
-                key={fam}
-                type="button"
-                onClick={() => {
-                  setSelectedFamily(fam);
-                  const def = presets.find((p) => p.family === fam && p.isDefault);
-                  setSelectedPresetId(def?.id || "");
-                }}
-                className={`flex-1 rounded-md py-1 font-medium transition ${
-                  selectedFamily === fam
-                    ? "bg-white text-slate-900 shadow-2xs"
-                    : "text-slate-500 hover:text-slate-800"
-                }`}
-              >
-                {FAMILY_LABELS[fam]}
-              </button>
-            ))}
-          </div>
+          <div className="max-h-[68vh] overflow-y-auto p-3.5 text-slate-800">
+            {view === "optimize" ? (
+              <>
+                <div className="mb-2 flex items-center gap-1 rounded-lg bg-slate-100 p-0.5 text-[11px]">
+                  {(["deepseek", "codex", "claude", "gemini"] as PromptModelFamily[]).map((fam) => (
+                    <button
+                      key={fam}
+                      type="button"
+                      onClick={() => {
+                        setSelectedFamily(fam);
+                        const def = presets.find((p) => p.family === fam && p.isDefault);
+                        setSelectedPresetId(def?.id || "");
+                      }}
+                      className={`flex-1 rounded-md py-1 font-medium transition ${
+                        selectedFamily === fam
+                          ? "bg-white text-slate-900 shadow-2xs"
+                          : "text-slate-500 hover:text-slate-800"
+                      }`}
+                    >
+                      {FAMILY_LABELS[fam]}
+                    </button>
+                  ))}
+                </div>
 
-          <div className="mb-2 flex flex-wrap gap-1">
-            {familyPresets.map((p) => {
-              const active = activePreset?.id === p.id;
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => setSelectedPresetId(p.id)}
-                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
-                    active
-                      ? "border-violet-500 bg-violet-50 text-violet-800"
-                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-                  }`}
-                >
-                  <span>{p.name}</span>
-                  {p.badge && (
-                    <span className="rounded bg-violet-100 px-1 text-[9.5px] text-violet-700">
-                      {p.badge}
+                <div className="mb-2 flex flex-wrap gap-1">
+                  {familyPresets.map((p) => {
+                    const active = activePreset?.id === p.id;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => setSelectedPresetId(p.id)}
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+                          active
+                            ? "border-blue-500 bg-blue-50 text-blue-800"
+                            : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                        }`}
+                      >
+                        <span>{p.name}</span>
+                        {p.badge && (
+                          <span className="rounded bg-blue-100 px-1 text-[9.5px] text-blue-700">{p.badge}</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="mb-2 flex flex-wrap gap-1">
+                  {PROMPT_MODIFIER_CHIPS.map((mod) => {
+                    const on = selectedModifiers.includes(mod.id);
+                    return (
+                      <button
+                        key={mod.id}
+                        type="button"
+                        onClick={() =>
+                          setSelectedModifiers((prev) =>
+                            prev.includes(mod.id) ? prev.filter((x) => x !== mod.id) : [...prev, mod.id],
+                          )
+                        }
+                        className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium transition ${
+                          on
+                            ? "bg-blue-600 text-white"
+                            : "border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+                        }`}
+                      >
+                        {mod.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="mb-2 rounded-xl border border-slate-200 bg-slate-50/80 p-2.5">
+                  <div className="mb-1 flex items-center justify-between text-[10.5px] font-semibold text-slate-500">
+                    <span>{isZh ? "你的原始输入" : "Your draft"}</span>
+                    <span className="font-normal text-slate-400">
+                      {rawInput.trim().length} {isZh ? "字" : "chars"}
                     </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
+                  </div>
+                  <div className="max-h-20 overflow-y-auto whitespace-pre-wrap break-words text-[11px] leading-relaxed text-slate-600">
+                    {rawInput.trim() || (isZh ? "（输入框为空，请先写下你的需求）" : "(Composer is empty)")}
+                  </div>
+                </div>
 
-          <div className="mb-2 flex flex-wrap gap-1">
-            {PROMPT_MODIFIER_CHIPS.map((mod) => {
-              const on = selectedModifiers.includes(mod.id);
-              return (
-                <button
-                  key={mod.id}
-                  type="button"
-                  onClick={() =>
-                    setSelectedModifiers((prev) =>
-                      prev.includes(mod.id) ? prev.filter((x) => x !== mod.id) : [...prev, mod.id],
-                    )
-                  }
-                  className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium transition ${
-                    on
-                      ? "bg-slate-900 text-white"
-                      : "border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
-                  }`}
-                >
-                  {mod.label}
-                </button>
-              );
-            })}
-          </div>
+                {optStatus === "loading" && (
+                  <div className="mb-2 flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50/70 p-2.5 text-[11.5px] text-blue-800">
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                    <span>
+                      {isZh ? `正在调用 ${model || "当前通道"} 改写提示词…` : "Rewriting with the current channel model…"}
+                    </span>
+                  </div>
+                )}
+                {optStatus === "error" && (
+                  <div className="mb-2 rounded-xl border border-rose-200 bg-rose-50/70 p-2.5 text-[11.5px] leading-relaxed text-rose-800">
+                    {optError}
+                  </div>
+                )}
+                {optStatus === "done" && (
+                  <div className="mb-2 rounded-xl border border-blue-200 bg-blue-50/40 p-2.5">
+                    <div className="mb-1 flex items-center justify-between gap-2 text-[10.5px] font-semibold text-blue-700">
+                      <span>{isZh ? "优化结果" : "Optimized"}</span>
+                      <span className="truncate font-normal text-blue-600/80">{optMeta?.model}</span>
+                    </div>
+                    {isStale && (
+                      <div className="mb-1 text-[10.5px] text-amber-700">
+                        {isZh ? "草稿或选项已改动，点「重新优化」可刷新结果" : "Draft changed — re-run to refresh"}
+                      </div>
+                    )}
+                    {optMeta?.truncated && (
+                      <div className="mb-1 text-[10.5px] text-amber-700">
+                        {isZh ? "模型输出触达上限被截断，建议重试或调高 maxTokens" : "Model output was truncated"}
+                      </div>
+                    )}
+                    <div className="max-h-44 overflow-y-auto whitespace-pre-wrap break-words text-[11.5px] leading-relaxed text-slate-800">
+                      {optResult}
+                    </div>
+                  </div>
+                )}
 
-          <div className="mb-2.5 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-xl border border-slate-200 bg-slate-50/80 p-2.5 text-[11px] leading-relaxed text-slate-700">
-            {previewText}
-          </div>
-
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[10.5px] text-slate-400">
-              {isZh ? "填入后支持一键「还原原文」" : "Can undo to original draft after filling"}
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                onApplyOptimized(previewText);
-                setOpen(false);
-              }}
-              className="inline-flex items-center gap-1 rounded-lg bg-violet-600 px-3 py-1.5 text-[11.5px] font-semibold text-white hover:bg-violet-700"
-            >
-              <Check className="h-3.5 w-3.5" />
-              <span>{isZh ? "填入输入框" : "Fill Composer"}</span>
-            </button>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onApplyOptimized(previewText);
+                      setOpen(false);
+                    }}
+                    title={isZh ? "不调用模型，直接把所选预设模板拼接到原文前面填入" : "Merge the selected template without calling a model"}
+                    className="text-[10.5px] font-medium text-slate-500 hover:text-slate-800 hover:underline"
+                  >
+                    {isZh ? "不想等？仅套模板填入" : "Skip: merge template only"}
+                  </button>
+                  <div className="flex items-center gap-1.5">
+                    {optStatus === "done" && (
+                      <button
+                        type="button"
+                        onClick={() => void runOptimize()}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11.5px] font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        <span>{isZh ? "重新优化" : "Re-run"}</span>
+                      </button>
+                    )}
+                    {optStatus === "done" ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onApplyOptimized(optResult);
+                          setOpen(false);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-[11.5px] font-semibold text-white hover:bg-blue-700"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                        <span>{isZh ? "填入输入框" : "Fill Composer"}</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={optStatus === "loading" || !rawInput.trim()}
+                        onClick={() => void runOptimize()}
+                        className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-[11.5px] font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {optStatus === "loading" ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Wand2 className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {optStatus === "loading"
+                            ? isZh ? "优化中…" : "Optimizing…"
+                            : isZh ? "开始优化" : "Optimize"}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="mt-1.5 text-right text-[10px] text-slate-400">
+                  {isZh ? "由当前通道模型真实改写；填入后可一键「还原原文」" : "Rewritten by your current channel model; undo available"}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="text-[11.5px] font-semibold text-slate-700">
+                    {isZh ? `共 ${presets.length} 套分模型预设（可编辑模板 / 设为默认）` : `${presets.length} model presets`}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={exportPresetsJson}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-[10.5px] text-slate-600 hover:bg-slate-50"
+                    >
+                      <Download className="h-3 w-3" />
+                      {isZh ? "导出 JSON" : "Export"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={resetAllPresets}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-[10.5px] text-slate-600 hover:bg-slate-50"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      {isZh ? "恢复出厂" : "Reset"}
+                    </button>
+                  </div>
+                </div>
+                <div className="space-y-2">
+                  {(["deepseek", "codex", "claude", "gemini"] as PromptModelFamily[]).map((fam) => {
+                    const group = presets.filter((p) => p.family === fam);
+                    return (
+                      <div key={fam} className="space-y-1.5 rounded-xl border border-slate-200 p-2.5">
+                        <div className="text-[11px] font-bold text-slate-900">
+                          {FAMILY_LABELS[fam]}（{group.length} 套）
+                        </div>
+                        {group.map((item) => {
+                          const isEditing = editingPresetId === item.id;
+                          return (
+                            <div key={item.id} className="rounded-lg border border-slate-100 bg-slate-50/70 p-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-1.5 font-semibold text-slate-800">
+                                  <span>{item.name}</span>
+                                  {item.isDefault && (
+                                    <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[9.5px] text-blue-700">
+                                      默认
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-1.5 text-[10.5px]">
+                                  {!item.isDefault && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setDefaultPreset(item)}
+                                      className="text-blue-600 hover:underline"
+                                    >
+                                      设为默认
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingPresetId(isEditing ? null : item.id)}
+                                    className="text-slate-600 hover:text-slate-900"
+                                  >
+                                    {isEditing ? "收起" : "编辑"}
+                                  </button>
+                                </div>
+                              </div>
+                              {isEditing && (
+                                <textarea
+                                  rows={5}
+                                  value={item.template}
+                                  onChange={(e) => updatePresetTemplate(item.id, e.target.value)}
+                                  className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white p-2 text-[11px] leading-relaxed outline-none focus:border-blue-400"
+                                />
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })}
+                </div>
+                {onOpenConfigDrawer && (
+                  <div className="mt-2.5 text-right">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpen(false);
+                        onOpenConfigDrawer();
+                      }}
+                      className="text-[10.5px] font-medium text-slate-500 hover:text-slate-800 hover:underline"
+                    >
+                      {isZh ? "需要 Claude 防封安检配置？打开检验中心 →" : "Claude safeguard settings →"}
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
           </div>
         </Popover.Content>
       </Popover.Portal>
@@ -369,8 +659,6 @@ interface SafeguardConfigDrawerProps {
   isZh: boolean;
   config: SafeguardConfig;
   onConfigChange: (next: SafeguardConfig) => void;
-  presets: PromptPresetItem[];
-  onPresetsChange: (next: PromptPresetItem[]) => void;
 }
 
 const HEALTH_CHECK_ITEMS = [
@@ -387,14 +675,11 @@ export function SafeguardConfigDrawer({
   isZh,
   config,
   onConfigChange,
-  presets,
-  onPresetsChange,
 }: SafeguardConfigDrawerProps) {
-  const [tab, setTab] = useState<"safeguard" | "presets" | "payment" | "audit">("safeguard");
+  const [tab, setTab] = useState<"safeguard" | "payment" | "audit">("safeguard");
   const [customWordInput, setCustomWordInput] = useState("");
   const [whitelistInput, setWhitelistInput] = useState("");
   const [taintedInput, setTaintedInput] = useState("");
-  const [editingPresetId, setEditingPresetId] = useState<string | null>(null);
   const [copiedCleanup, setCopiedCleanup] = useState(false);
   const [auditLogs, setAuditLogs] = useState<SafeguardAuditEntry[]>(() => loadSafeguardAuditLog());
   const [healthChecked, setHealthChecked] = useState<Record<string, boolean>>({
@@ -416,23 +701,13 @@ export function SafeguardConfigDrawer({
     0,
   );
 
-  const exportPresetsJson = () => {
-    const blob = new Blob([JSON.stringify(presets, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "tedcub-prompt-presets.json";
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/30 backdrop-blur-[1px]">
       <div className="flex h-full w-full max-w-[460px] flex-col border-l border-slate-200 bg-white shadow-2xl">
         <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-4 py-3">
           <div className="flex items-center gap-2 text-[13.5px] font-bold text-slate-900">
             <Shield className="h-4 w-4 text-emerald-600" />
-            <span>{isZh ? "安检引擎与 13 套预设中心" : "Safeguard & 13 Presets Hub"}</span>
+            <span>{isZh ? "检验中心 · 安检 / 支付体检 / 审计" : "Inspection Hub"}</span>
           </div>
           <button
             type="button"
@@ -443,10 +718,9 @@ export function SafeguardConfigDrawer({
           </button>
         </div>
 
-        <div className="grid shrink-0 grid-cols-4 gap-1 border-b border-slate-100 bg-slate-50 px-3 py-2 text-[11px] font-medium">
+        <div className="grid shrink-0 grid-cols-3 gap-1 border-b border-slate-100 bg-slate-50 px-3 py-2 text-[11px] font-medium">
           {[
             { id: "safeguard", label: "🛡 12维安检" },
-            { id: "presets", label: "✨ 13套预设" },
             { id: "payment", label: "💳 支付体检" },
             { id: "audit", label: "📋 审计日志" },
           ].map((t) => (
@@ -669,98 +943,6 @@ export function SafeguardConfigDrawer({
             </>
           )}
 
-          {tab === "presets" && (
-            <>
-              <div className="flex items-center justify-between">
-                <span className="font-semibold text-slate-700">共 {presets.length} 套分模型预设（可编辑）</span>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={exportPresetsJson}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-[10.5px] text-slate-600 hover:bg-slate-50"
-                  >
-                    <Download className="h-3 w-3" />
-                    导出 JSON
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onPresetsChange(resetPromptPresets())}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-[10.5px] text-slate-600 hover:bg-slate-50"
-                  >
-                    <RotateCcw className="h-3 w-3" />
-                    恢复出厂
-                  </button>
-                </div>
-              </div>
-
-              {(["deepseek", "codex", "claude", "gemini"] as PromptModelFamily[]).map((fam) => {
-                const group = presets.filter((p) => p.family === fam);
-                return (
-                  <div key={fam} className="space-y-1.5 rounded-xl border border-slate-200 p-2.5">
-                    <div className="text-[11px] font-bold text-slate-900">
-                      {FAMILY_LABELS[fam]}（{group.length} 套）
-                    </div>
-                    {group.map((item) => {
-                      const isEditing = editingPresetId === item.id;
-                      return (
-                        <div key={item.id} className="rounded-lg border border-slate-100 bg-slate-50/70 p-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-1.5 font-semibold text-slate-800">
-                              <span>{item.name}</span>
-                              {item.isDefault && (
-                                <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[9.5px] text-blue-700">
-                                  默认
-                                </span>
-                              )}
-                            </div>
-                            <div className="flex items-center gap-1 text-[10.5px]">
-                              {!item.isDefault && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const next = presets.map((p) =>
-                                      p.family === item.family ? { ...p, isDefault: p.id === item.id } : p,
-                                    );
-                                    onPresetsChange(next);
-                                    savePromptPresets(next);
-                                  }}
-                                  className="text-blue-600 hover:underline"
-                                >
-                                  设为默认
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => setEditingPresetId(isEditing ? null : item.id)}
-                                className="text-slate-600 hover:text-slate-900"
-                              >
-                                {isEditing ? "收起" : "编辑"}
-                              </button>
-                            </div>
-                          </div>
-                          {isEditing && (
-                            <textarea
-                              rows={5}
-                              value={item.template}
-                              onChange={(e) => {
-                                const next = presets.map((p) =>
-                                  p.id === item.id ? { ...p, template: e.target.value } : p,
-                                );
-                                onPresetsChange(next);
-                                savePromptPresets(next);
-                              }}
-                              className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white p-2 text-[11px] leading-relaxed"
-                            />
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                );
-              })}
-            </>
-          )}
-
           {tab === "payment" && (
             <>
               <div className="rounded-xl border-2 border-red-500 bg-red-50/90 p-3 text-red-950">
@@ -867,8 +1049,8 @@ export function SafeguardStatusPill({
       onClick={onClick}
       title={
         isClaude
-          ? "Claude Code 12 维防封安检配置与 13 套预设中心"
-          : "分模型 13 套预设与 Claude 防封安检配置"
+          ? "检验：Claude 12 维防封安检预警与配置"
+          : "检验：Claude 防封安检 / 支付体检 / 审计（切换 Claude 通道自动生效）"
       }
       className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-full border px-2.5 text-[11.5px] font-medium transition ${
         !isClaude
@@ -891,7 +1073,7 @@ export function SafeguardStatusPill({
       ) : (
         <Shield className="h-3.5 w-3.5" />
       )}
-      <span>{isClaude ? (riskScore > 0 ? `安检:${riskScore}` : "安检") : "预设"}</span>
+      <span>{riskScore > 0 ? `检验:${riskScore}` : "检验"}</span>
     </button>
   );
 }

@@ -2,12 +2,14 @@ import { useCallback, useMemo, useState } from "react";
 import { api, type IosSimulatorPluginStatus, type VirtualRoom } from "../api";
 import {
   BUILTIN_BROWSER_TAB_ID,
+  BUILTIN_FILETREE_TAB_ID,
   BUILTIN_GIT_TAB_ID,
   BUILTIN_TERMINAL_TAB_ID,
   CHAT_INFO_TAB_ID,
   createArtifactTab,
   createBrowserTab,
   createChatInfoTab,
+  createFileTreeTab,
   createGitTab,
   createTerminalTab,
   loadRightPaneRecent,
@@ -291,6 +293,26 @@ export function useRightPaneTabs({
     [activeRail, setActiveRail, language, setRightPaneOpen],
   );
 
+  const handleOpenBuiltinFileTree = useCallback(
+    (dir?: string) => {
+      if (activeRail !== "chats") setActiveRail("chats");
+      const nextTab = createFileTreeTab(dir, language);
+      setRightPaneTabs((prev) => {
+        const idx = prev.findIndex((t) => t.id === BUILTIN_FILETREE_TAB_ID);
+        if (idx >= 0) {
+          const copy = [...prev];
+          if (dir) copy[idx] = { ...copy[idx], targetPath: dir, subtitle: nextTab.subtitle };
+          return copy;
+        }
+        return [...prev, nextTab];
+      });
+      setActiveRightTabId(BUILTIN_FILETREE_TAB_ID);
+      setRightPaneRevealSeq((n) => n + 1);
+      setRightPaneOpen(true);
+    },
+    [activeRail, setActiveRail, language, setRightPaneOpen],
+  );
+
   return {
     rightPaneTabs,
     setRightPaneTabs,
@@ -317,5 +339,6 @@ export function useRightPaneTabs({
     handleOpenBuiltinBrowser,
     handleOpenBuiltinTerminal,
     handleOpenBuiltinGit,
+    handleOpenBuiltinFileTree,
   };
 }

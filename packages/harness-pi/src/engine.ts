@@ -3391,6 +3391,107 @@ export class ChatSopEngine {
   }
 
   /**
+   * 输入框「优化」按钮的一次性提示词改写：用当前激活的 API 通道做一次非流式单轮调用。
+   * 与正常回合共用同一套模型工厂（四协议映射、modelMetadata 上限覆盖、客户端请求头）。
+   */
+  async optimizePromptText(options: {
+    rawInput: string;
+    instruction?: string;
+    instructionName?: string;
+    modifiers?: string[];
+    roomId?: string;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+  }): Promise<{ text: string; model: string; mode: EngineMode; truncated: boolean }> {
+    const rawInput = String(options.rawInput || "").trim();
+    if (!rawInput) throw new Error("请先在输入框写下需求，再开始优化");
+    const llmConfig = await this.resolveTurnLlmConfig(options.roomId);
+    if (!isLiveModelApiConfig(llmConfig)) {
+      throw new Error("当前通道不支持在线改写（仅 API 通道可用），请改用「套模板填入」");
+    }
+    const instruction = String(options.instruction || "").trim();
+    const instructionName = String(options.instructionName || "").trim();
+    const modifiers = (options.modifiers || []).map((m) => String(m || "").trim()).filter(Boolean);
+    const systemPrompt = [
+      "你是一位提示词改写专家：把用户的原始输入改写成一份更清晰、更具体、可直接交给 AI 执行的提示词。",
+      "硬性规则：",
+      "1. 只输出改写后的提示词正文，不要任何解释、前言、结语或代码块围栏。",
+      "2. 完整保留用户原意与全部关键事实（路径、文件名、命令、数字、约束条件不得改动或遗漏），绝不编造用户没提过的需求。",
+      "3. 只做结构化、去歧义、补足可执行细节（目标、范围、验收标准），语言与用户原文保持一致。",
+      "4. 若附带了风格预设或附加要求，把它们自然融入提示词，而不是原样粘贴。",
+    ].join("\n");
+    const sections: string[] = [];
+    if (instruction) {
+      sections.push(`【风格预设${instructionName ? `：${instructionName}` : ""}】\n${instruction}`);
+    }
+    if (modifiers.length > 0) {
+      sections.push(`【附加要求】\n${modifiers.map((m) => `- ${m}`).join("\n")}`);
+    }
+    sections.push(`【用户原始输入】\n"""\n${rawInput}\n"""`);
+    sections.push("请直接输出改写后的最终提示词：");
+
+    const model = buildPiModel(llmConfig);
+    const agent = new Agent({
+      sessionId: `prompt-optimize:${Date.now()}`,
+      initialState: {
+        systemPrompt,
+        model,
+        thinkingLevel: "off",
+        tools: [],
+        messages: [],
+      },
+      getApiKey: () => llmConfig.apiKey,
+      // pi-agent-core 1.x no longer defaults to pi-ai's `streamSimple`; pass it explicitly.
+      streamFn: streamSimple,
+    });
+
+    const timeoutMs =
+      typeof options.timeoutMs === "number" && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+        ? options.timeoutMs
+        : 60_000;
+    const timeoutController = new AbortController();
+    const timer = setTimeout(() => timeoutController.abort(), timeoutMs);
+    const onAbort = () => {
+      try {
+        agent.abort();
+      } catch {
+        // ignore
+      }
+    };
+    timeoutController.signal.addEventListener("abort", onAbort, { once: true });
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+
+    try {
+      await agent.prompt(sections.join("\n\n"));
+      if (options.signal?.aborted) throw new Error("优化已取消");
+      const assistants = agent.state.messages.filter(
+        (m): m is AssistantMessage => m.role === "assistant",
+      );
+      const last = assistants[assistants.length - 1];
+      if (!last) throw new Error("模型未返回内容");
+      if (last.errorMessage) throw new Error(`模型调用失败：${last.errorMessage}`);
+      const text = last.content
+        .filter((c): c is { type: "text"; text: string } => c.type === "text")
+        .map((c) => c.text)
+        .join("\n")
+        .trim();
+      if (!text) throw new Error("模型返回内容为空");
+      const truncated = (last as { stopReason?: string }).stopReason === "length";
+      return { text, model: llmConfig.model, mode: llmConfig.mode, truncated };
+    } catch (err) {
+      if (timeoutController.signal.aborted && !options.signal?.aborted) {
+        throw new Error("优化超时，请稍后重试或改用「套模板填入」");
+      }
+      if ((err as Error)?.name === "AbortError") throw new Error("优化已取消");
+      throw err;
+    } finally {
+      clearTimeout(timer);
+      timeoutController.signal.removeEventListener("abort", onAbort);
+      options.signal?.removeEventListener("abort", onAbort);
+    }
+  }
+
+  /**
    * When a segment rollover has just triggered and `autoRolloverBaton` is enabled:
    * 1. Synchronously pins a deterministic zero-latency Structured Baton (< 5ms) so the turn returns
    *    immediately with zero blocking and next-turn context already has all hard path/constraint anchors.
@@ -5528,7 +5629,7 @@ export class ChatSopEngine {
       const schedulerEnabled = !options?.disabledContextPlugins?.includes("scheduler");
       const piInteractiveHint = isZhTurn
         ? [
-            "【输出与排版规范】保留自然、直接的协作语气；长篇创作、深度方案与写入本地文件的完整交付物自动豁免篇幅压缩。其余对话严格遵循：1) 结论先行与防粘连：首句直出核心结论，省去开场铺垫、过程旁白与结尾复述；单段不超过 3 行；短要点（单条≤2行）用紧凑列表，长要点改用空行短段或小标题；超过 3 列或单元格较长的表格改用「**加粗标签**：一句话说明」的空行短段。2) 绘画与可视化创作先规划：当用户要求画图、设计海报、绘制 SVG 或制作 HTML 可视化时，必须先简述构图层次、色彩光影与提示词设计规划，再生成成品（优先落盘 .svg / .html 或输出带文件名的标准代码块），严禁无规划直接甩大段裸代码。3) 链接与文件归集：严禁输出 vertexaisearch、t.co、google.com/url 等重定向长链；正文少嵌冗长绝对路径（改用文件名或极短路径如 `app.py:42`）；文末按固定顺序做紧凑归集（无对应项则省略）：`### 交付成果`（图片/SVG/HTML/核心成品）→ `### 相关文件`（可点击路径）→ `### 参考来源`（`- [1] https://...` 裸规范直链）。",
+            "【输出与排版规范】保留自然、直接的协作语气；长篇创作、深度方案与写入本地文件的完整交付物自动豁免篇幅压缩。其余对话严格遵循：1) 结论先行与防粘连：首句直出核心结论，省去开场铺垫、过程旁白与结尾复述；单段不超过 3 行；短要点（单条≤2行）用紧凑列表，长要点改用空行短段或小标题；超过 3 列或单元格较长的表格改用「**加粗标签**：一句话说明」的空行短段。2) 绘画与可视化创作先规划：当用户要求画图、设计海报、绘制 SVG 或制作 HTML 可视化时，必须先简述构图层次、色彩光影与提示词设计规划，再生成成品（优先落盘 .svg / .html 或输出带文件名的标准代码块），严禁无规划直接甩大段裸代码。3) 链接与文件归集（同一份清单只出现一次）：严禁输出 vertexaisearch、t.co、google.com/url 等重定向长链；正文少嵌冗长绝对路径（改用文件名或极短路径如 `app.py:42`）；**不要输出 `### 相关文件` 清单**——改动/涉及的文件由系统自动汇总到右栏「文件树 › 本轮」，再列一遍就是重复；文末按需只保留两块（无对应项整块省略，两块都没有就不留归集）：`### 交付成果`（仅当有图片/SVG/HTML/核心成品文件，紧凑列表最多 3 个文件名）→ `### 参考来源`（仅当引用了外部网页，最多 3 条 `- [1] https://...` 裸规范直链）。",
             "【交互确认工具】当需求存在关键分叉需要用户从 2–4 个选项中选择、需要「是/否」执行前确认、或在计划模式下需要分步收集多个确认项时，优先调用 `ask_user_question` 工具，调用后简洁说明即可结束本轮等待用户选择。",
             "【算力与检索纪律】搜索代码优先用 `rg` 或窄子目录，禁止对宽父目录跑裸 `grep -rn`/`find`；严禁在同一对话或跨房并发拉起多个重视频渲染/编译任务（后端算力红绿灯会自动排队，忙时会在尾部播报占用实况）。",
             ...(schedulerEnabled

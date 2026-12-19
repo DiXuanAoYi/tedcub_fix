@@ -19,6 +19,8 @@ export const BUILTIN_TERMINAL_PLUGIN_ID = "builtin-terminal";
 export const BUILTIN_TERMINAL_TAB_ID = "plugin:builtin-terminal";
 export const BUILTIN_GIT_PLUGIN_ID = "builtin-git";
 export const BUILTIN_GIT_TAB_ID = "plugin:builtin-git";
+export const BUILTIN_FILETREE_PLUGIN_ID = "builtin-filetree";
+export const BUILTIN_FILETREE_TAB_ID = "plugin:builtin-filetree";
 
 export interface RightPaneTab {
   /** Stable unique tab id, e.g. `artifact:/abs/path`, `system:chat-info`, or `plugin:<pluginId>` */
@@ -108,6 +110,23 @@ export function createGitTab(
     pluginId: BUILTIN_GIT_PLUGIN_ID,
     title: isEn ? "Git & GitHub" : "Git 面板",
     subtitle: dir || (isEn ? "Diff, commit, branch & push" : "分支、暂存、提交与推送 GitHub"),
+    targetPath: dir,
+    openedAt: Date.now(),
+  };
+}
+
+export function createFileTreeTab(
+  dir?: string,
+  language: "en" | "zh-CN" = "zh-CN",
+): RightPaneTab {
+  const isEn = language === "en";
+  const base = dir ? dir.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "" : "";
+  return {
+    id: BUILTIN_FILETREE_TAB_ID,
+    kind: "plugin",
+    pluginId: BUILTIN_FILETREE_PLUGIN_ID,
+    title: isEn ? "File Tree" : "文件树",
+    subtitle: base || (isEn ? "Workspace files & changes" : "工作区文件与改动"),
     targetPath: dir,
     openedAt: Date.now(),
   };

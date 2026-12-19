@@ -100,6 +100,7 @@ import {
   type UnreadEntrySignal,
 } from "./utils/scroll-anchor";
 import type { LiveTaskPlanState } from "./components/TaskPlanTray";
+import { OPEN_FILETREE_EVENT } from "./utils/filetree-bus";
 import {
   BUILTIN_UI_PLUGINS,
   loadUiPluginStates,
@@ -114,6 +115,7 @@ import {
 import {
   BUILTIN_BROWSER_PLUGIN_ID,
   BUILTIN_BROWSER_TAB_ID,
+  BUILTIN_FILETREE_PLUGIN_ID,
   BUILTIN_GIT_PLUGIN_ID,
   BUILTIN_GIT_TAB_ID,
   BUILTIN_TERMINAL_PLUGIN_ID,
@@ -514,6 +516,7 @@ export default function App() {
     handleOpenBuiltinBrowser,
     handleOpenBuiltinTerminal,
     handleOpenBuiltinGit,
+    handleOpenBuiltinFileTree,
   } = useRightPaneTabs({
     initialWorkspace,
     legacyInfoOpen,
@@ -2827,6 +2830,33 @@ export default function App() {
     selectedRoom,
   });
 
+  // 「本轮涉及」文件：从最新一条用户消息之后的所有 AI 消息里汇总（文件变更 + 工具步骤产物），供右栏文件树与气泡入口共用
+  const roomRoundFiles = useMemo<{ path: string; label: string }[]>(() => {
+    const out: { path: string; label: string }[] = [];
+    const seen = new Set<string>();
+    const push = (rawPath?: string, label?: string) => {
+      const clean = (rawPath || "").trim();
+      if (!clean || /^(data:|diff-preview:|code-preview:|https?:)/i.test(clean)) return;
+      const key = clean.replace(/\\/g, "/").toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      const base = clean.replace(/\\/g, "/").split("/").pop() || clean;
+      out.push({ path: clean, label: label || base });
+    };
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (!m) continue;
+      if (m.role === "user") break;
+      for (const mut of m.meta?.fileMutations ?? []) {
+        if (mut?.path) push(mut.path);
+      }
+      for (const art of extractArtifactsFromMessage(m)) {
+        if (art.source === "tool-step") push(art.path, art.label);
+      }
+    }
+    return out;
+  }, [messages]);
+
   const roomMediaItems = useMemo(
     () =>
       !draftMode && activeRoomId && messagesRoomId === activeRoomId
@@ -3120,6 +3150,7 @@ export default function App() {
     handleOpenBuiltinBrowser,
     handleOpenBuiltinTerminal,
     handleOpenBuiltinGit,
+    handleOpenBuiltinFileTree,
     handleToggleSchedulerFromRail,
     openSettingsWindow,
     applyExternalRoomUpdated,
@@ -3142,6 +3173,7 @@ export default function App() {
     handleOpenBuiltinBrowser,
     handleOpenBuiltinTerminal,
     handleOpenBuiltinGit,
+    handleOpenBuiltinFileTree,
     handleToggleSchedulerFromRail,
     openSettingsWindow,
     applyExternalRoomUpdated,
@@ -3266,7 +3298,18 @@ export default function App() {
       cur.handleOpenBuiltinTerminal();
     } else if (pluginId === BUILTIN_GIT_PLUGIN_ID) {
       cur.handleOpenBuiltinGit();
+    } else if (pluginId === BUILTIN_FILETREE_PLUGIN_ID) {
+      cur.handleOpenBuiltinFileTree();
     }
+  }, []);
+
+  // Chat bubbles / other surfaces ask for the「文件树」tab via the filetree bus
+  useEffect(() => {
+    const onOpenFileTree = () => {
+      latestUiActionsRef.current.handleOpenBuiltinFileTree();
+    };
+    window.addEventListener(OPEN_FILETREE_EVENT, onOpenFileTree);
+    return () => window.removeEventListener(OPEN_FILETREE_EVENT, onOpenFileTree);
   }, []);
 
   const handleToggleRightExpandStable = useCallback(() => {
@@ -3665,6 +3708,7 @@ export default function App() {
               handleToggleArtifactDrawer={handleToggleArtifactDrawer}
               handleIosSimulatorStatusChange={handleIosSimulatorStatusChange}
               roomArtifactSuggestions={roomArtifactSuggestions}
+          roomRoundFiles={roomRoundFiles}
               roomMediaItems={roomMediaItems}
               rightPaneQuickPanels={rightPaneQuickPanels}
               selectedRoom={selectedRoom}

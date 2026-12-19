@@ -65,6 +65,8 @@ import { handleBuiltInBrowserProxy } from "./browser-proxy.js";
 import { attachTerminalWebSocket } from "./terminal-ws.js";
 import { RoomWorkspaceStore } from "./room-workspace.js";
 import { registerGitRoutes } from "./routes/git-routes.js";
+import { registerWorkspaceTreeRoutes } from "./routes/workspace-tree-routes.js";
+import { registerPromptOptimizeRoutes } from "./routes/prompt-optimize-routes.js";
 import { registerScheduleRoutes } from "./routes/scheduled-routes.js";
 import { registerTrailsRoutes } from "./routes/trails-routes.js";
 import { registerArchiveRoutes } from "./routes/archive-routes.js";
@@ -1533,6 +1535,14 @@ app.post("/api/rooms/:id/workspace/reveal", (c) => {
     return c.json({ ok: false, error: (err as Error)?.message || "打开目录失败" }, 500);
   }
 });
+
+// Workspace File Tree Route (right-pane 文件树 tab)
+registerWorkspaceTreeRoutes(app, {
+  resolveDefaultWorkDir: (roomId) => kernel.resolveDefaultWorkDir(roomId),
+});
+
+// Composer「优化」按钮：调用当前激活 API 通道模型做真实提示词改写
+registerPromptOptimizeRoutes(app, { engine });
 
 // Git Panel Routes
 registerGitRoutes(app, {
