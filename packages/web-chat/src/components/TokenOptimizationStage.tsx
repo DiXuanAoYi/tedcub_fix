@@ -31,7 +31,7 @@ interface TokenOptimizationStageProps {
   onStartCalibration?: () => Promise<void> | void;
 }
 
-const DEFAULT_PRESETS = [16000, 32000, 60000, 90000, 120000];
+const DEFAULT_PRESETS = [32000, 64000, 128000, 256000, 500000, 1000000];
 
 const BENCHMARK_OPTIONS: Array<{
   id: TokenBenchmarkId;
@@ -80,6 +80,10 @@ function formatCompactTokens(tokens: number): string {
 }
 
 function formatPresetLabel(limit: number): string {
+  if (limit >= 1_000_000) {
+    const m = limit / 1_000_000;
+    return `${Number.isInteger(m) ? m : m.toFixed(1)}M`;
+  }
   return `${Math.round(limit / 1000)}K`;
 }
 
@@ -243,7 +247,7 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
   const ctx = data?.context ?? health?.kernelConfig ?? null;
 
   const currentMode = tokenOpt?.mode ?? (ctx?.rolloverSoftTokenMode === "manual" ? "manual" : "auto");
-  const effectiveLimit = tokenOpt?.effectiveLimit ?? ctx?.rolloverSoftTokenLimit ?? 60000;
+  const effectiveLimit = tokenOpt?.effectiveLimit ?? ctx?.rolloverSoftTokenLimit ?? 128000;
   const activeOverride = tokenOpt?.activeOverride ?? null;
   const effectiveSource =
     tokenOpt?.effectiveSource ??
@@ -1426,7 +1430,7 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
               </div>
             </div>
 
-            <div className="mt-3 grid grid-cols-5 gap-1.5">
+            <div className="mt-3 grid grid-cols-3 gap-1.5 sm:grid-cols-6">
               {presets.map((limit) => {
                 const isSelected = effectiveLimit === limit;
                 const isRec = recommendedLimit === limit;
@@ -1493,6 +1497,8 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
                   <option value={1}>{isZh ? "最近 1 轮" : "1 turn"}</option>
                   <option value={2}>{isZh ? "最近 2 轮（推荐）" : "2 turns (Rec)"}</option>
                   <option value={4}>{isZh ? "最近 4 轮" : "4 turns"}</option>
+                  <option value={8}>{isZh ? "最近 8 轮" : "8 turns"}</option>
+                  <option value={16}>{isZh ? "最近 16 轮" : "16 turns"}</option>
                 </select>
               </div>
             </div>

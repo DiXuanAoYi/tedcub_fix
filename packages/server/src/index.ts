@@ -203,7 +203,7 @@ const sopCoreDir = process.env.SOP_CORE_DIR?.trim() || null;
 
 const kernel = new SopKernel({
   dataDir: defaultDataDir,
-  rolloverSoftTokenLimit: Number.isFinite(softLimit) && softLimit > 0 ? softLimit : 60000,
+  rolloverSoftTokenLimit: Number.isFinite(softLimit) && softLimit > 0 ? softLimit : 128000,
   rolloverWindowTurns: Number.isFinite(windowTurns) && windowTurns > 0 ? windowTurns : 6,
   sopHubDir,
   sopCoreDir,
@@ -1475,8 +1475,12 @@ app.put("/api/rooms/:id/workspace", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as {
     mode?: "auto" | "project" | "temp";
     projectDir?: string;
+    rulesDisabled?: boolean;
   };
   try {
+    if (typeof body.rulesDisabled === "boolean") {
+      roomWorkspaceStore.setRulesDisabled(roomId, body.rulesDisabled);
+    }
     if (body.mode === "project") {
       if (!body.projectDir || !body.projectDir.trim()) {
         return c.json({ ok: false, error: "请提供有效的本地项目目录路径" }, 400);
@@ -1497,7 +1501,7 @@ app.put("/api/rooms/:id/workspace", async (c) => {
       } catch {
         // ignore
       }
-    } else {
+    } else if (body.mode === "auto") {
       roomWorkspaceStore.resetAuto(roomId);
     }
     const autoDir = kernel.resolveDefaultWorkDir(roomId);
@@ -1778,6 +1782,7 @@ app.get("*", (c) => {
 });
 
 engine.setStandaloneBackupResolver(() => standaloneProviders.getBackup());
+engine.setProjectRulesDisabledResolver((roomId) => roomWorkspaceStore.isRulesDisabled(roomId));
 
 const httpServer = serve({ fetch: app.fetch, port, hostname: bindHost }, (info) => {
   attachAsrWebSocketProxy(httpServer, asrConfigStore);

@@ -51,6 +51,21 @@ import {
   setRoomReasoningOverride,
   type ReasoningLevelValue,
 } from "../utils/room-reasoning";
+import { loadPromptPresets, type PromptPresetItem } from "../utils/prompt-presets";
+import {
+  appendSafeguardAudit,
+  isClaudeTarget,
+  loadSafeguardConfig,
+  scanClaudeSafeguard,
+  type SafeguardConfig,
+  type SafeguardScanResult,
+} from "../utils/safeguard-engine";
+import {
+  PromptOptimizerPopover,
+  SafeguardConfigDrawer,
+  SafeguardInterceptModal,
+  SafeguardStatusPill,
+} from "./PromptPresetsSafeguard";
 import { RealtimeAsrRecorder, type AsrProviderId } from "../audio/asr-recorder";
 import {
   AUTH_PRESET_OPTIONS,
@@ -201,6 +216,11 @@ export function ChatComposer({
     return "steer_and_continue";
   });
   const [queuedFollowUp, setQueuedFollowUp] = useState<string | null>(null);
+  const [promptPresets, setPromptPresets] = useState<PromptPresetItem[]>(() => loadPromptPresets());
+  const [safeguardConfig, setSafeguardConfig] = useState<SafeguardConfig>(() => loadSafeguardConfig());
+  const [safeguardDrawerOpen, setSafeguardDrawerOpen] = useState(false);
+  const [pendingSafeguardScan, setPendingSafeguardScan] = useState<SafeguardScanResult | null>(null);
+  const [originalBeforeOptimize, setOriginalBeforeOptimize] = useState<string | null>(null);
   const prevStreamingRef = useRef(streaming);
 
   const toggleSteerMode = () => {
@@ -285,6 +305,33 @@ ${text}` : text);
       onNotice?.(isZh ? "已加入队列，当前轮次完成后将自动发送" : "Queued — will auto-send when current turn finishes");
       return;
     }
+    if (isClaudeTarget(effectiveMode, activeModelId) && safeguardConfig.enabled && trimmed) {
+      const scan = scanClaudeSafeguard({
+        text: latestValueRef.current,
+        attachments: attachments.map((a) => ({ name: a.name, localPath: a.localPath })),
+        config: safeguardConfig,
+      });
+      if (scan.level === "block" || scan.level === "warn") {
+        appendSafeguardAudit({
+          model: activeModelId || effectiveMode,
+          score: scan.score,
+          decision: scan.level,
+          hitCount: scan.hits.length + scan.riskyAttachments.length,
+          summary: scan.hits.map((h) => h.label).slice(0, 3).join(" / ") || "高危附件拦截",
+        });
+        setPendingSafeguardScan(scan);
+        return;
+      }
+      if (
+        (scan.watermarkCount > 0 && safeguardConfig.autoStripWatermarks) ||
+        (scan.hits.some((h) => h.dimId === "D3_TIME_LOCALE") && safeguardConfig.autoStripTimeFingerprint)
+      ) {
+        onChange(scan.sanitizedText);
+        window.setTimeout(() => onSubmit(), 20);
+        return;
+      }
+    }
+    setOriginalBeforeOptimize(null);
     onSubmit();
   };
 
@@ -1148,6 +1195,61 @@ ${text}` : text);
             )}
           </div>
         )}
+
+        {/* Undo Prompt Optimization Banner */}
+        {originalBeforeOptimize !== null && (
+          <div className="mx-3 mt-2 flex items-center justify-between gap-2 rounded-lg border border-violet-200 bg-violet-50/75 px-2.5 py-1 text-[11px] text-violet-900">
+            <span>{isZh ? "已按分模型预设优化提示词，确认无误可直接发送" : "Prompt optimized with model preset"}</span>
+            <button
+              type="button"
+              onClick={() => {
+                onChange(originalBeforeOptimize);
+                setOriginalBeforeOptimize(null);
+              }}
+              className="shrink-0 font-semibold text-violet-700 hover:underline"
+            >
+              {isZh ? "↶ 还原原文" : "↶ Restore Original"}
+            </button>
+          </div>
+        )}
+
+        {/* Real-Time Claude Safeguard Risk Progress Strip */}
+        {(() => {
+          if (!isClaudeTarget(effectiveMode, activeModelId) || !safeguardConfig.enabled || !value.trim()) {
+            return null;
+          }
+          const liveScan = scanClaudeSafeguard({
+            text: value,
+            attachments: attachments.map((a) => ({ name: a.name, localPath: a.localPath })),
+            config: safeguardConfig,
+          });
+          if (liveScan.score === 0) return null;
+          return (
+            <div className="mx-3 mt-2 flex items-center justify-between gap-2 rounded-lg border border-amber-200/90 bg-amber-50/75 px-2.5 py-1 text-[10.5px] text-amber-900">
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <span className="shrink-0 font-semibold">
+                  {liveScan.level === "block" ? "🛡 Claude 强拦截预警" : "🛡 Claude 风险提示"} ({liveScan.score}/100)
+                </span>
+                <div className="h-1.5 w-20 shrink-0 overflow-hidden rounded-full bg-amber-200">
+                  <div
+                    className={`h-full ${liveScan.level === "block" ? "bg-red-600" : "bg-amber-500"}`}
+                    style={{ width: `${Math.max(10, liveScan.score)}%` }}
+                  />
+                </div>
+                <span className="truncate text-amber-800/90">
+                  {liveScan.hits.map((h) => h.label).slice(0, 2).join(" · ") || "存在高危附件"}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingSafeguardScan(liveScan)}
+                className="shrink-0 font-semibold text-red-700 hover:underline"
+              >
+                {isZh ? "查看并净化" : "Inspect"}
+              </button>
+            </div>
+          );
+        })()}
 
         {/* Queued Follow-Up Banner */}
         {queuedFollowUp && (
@@ -2021,8 +2123,35 @@ ${text}` : text);
             )}
           </div>
 
-          {/* Right: Voice Mic + Steer Mode + Send / Stop Button */}
+          {/* Right: Prompt Optimizer + Safeguard + Voice Mic + Steer Mode + Send / Stop Button */}
           <div className="flex shrink-0 items-center gap-1.5">
+            <PromptOptimizerPopover
+              rawInput={value}
+              mode={effectiveMode}
+              model={activeModelId}
+              isZh={isZh}
+              presets={promptPresets}
+              onApplyOptimized={(optimized) => {
+                if (originalBeforeOptimize === null) setOriginalBeforeOptimize(value);
+                onChange(optimized);
+                textareaRef.current?.focus();
+              }}
+              onOpenConfigDrawer={() => setSafeguardDrawerOpen(true)}
+            />
+            <SafeguardStatusPill
+              isClaude={isClaudeTarget(effectiveMode, activeModelId)}
+              enabled={safeguardConfig.enabled}
+              riskScore={
+                isClaudeTarget(effectiveMode, activeModelId) && value.trim()
+                  ? scanClaudeSafeguard({
+                      text: value,
+                      attachments: attachments.map((a) => ({ name: a.name, localPath: a.localPath })),
+                      config: safeguardConfig,
+                    }).score
+                  : 0
+              }
+              onClick={() => setSafeguardDrawerOpen(true)}
+            />
             <button
               type="button"
               onClick={() => void toggleVoiceInput()}
@@ -2047,21 +2176,29 @@ ${text}` : text);
                 title={
                   steerMode === "steer_and_continue"
                     ? isZh
-                      ? "当前模式：插话后根据新情况调整方案并自动继续推进（点击切换为仅暂停问答）"
-                      : "Mode: Adjust plan & auto-continue (click to switch to Pause & Answer)"
-                    : isZh
-                      ? "当前模式：插话后先暂停并仅回答问题（点击切换为自动调整继续）"
-                      : "Mode: Pause & answer only (click to switch to Auto-Continue)"
+                      ? "插话并调整方案续跑（点击切换为：排队等待）"
+                      : "Steer & auto-continue (click to switch to Queue)"
+                    : steerMode === "queue"
+                      ? isZh
+                        ? "排队等待：不打断当前任务，完成后自动发送（点击切换为：仅暂停问答）"
+                        : "Queue: wait for turn end (click to switch to Pause Only)"
+                      : isZh
+                        ? "仅暂停问答（点击切换为：调整续跑）"
+                        : "Pause & answer only (click to switch to Steer & Go)"
                 }
                 className={`h-8 shrink-0 rounded-full border px-2.5 text-[11px] font-medium transition ${
                   steerMode === "steer_and_continue"
                     ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
-                    : "border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100"
+                    : steerMode === "queue"
+                      ? "border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100"
+                      : "border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100"
                 }`}
               >
                 {steerMode === "steer_and_continue"
                   ? isZh ? "调整续跑" : "Steer & Go"
-                  : isZh ? "仅暂停问答" : "Pause Only"}
+                  : steerMode === "queue"
+                    ? isZh ? "排队等待" : "Queue"
+                    : isZh ? "仅暂停问答" : "Pause Only"}
               </button>
             )}
 
@@ -2141,6 +2278,58 @@ ${text}` : text);
           </div>
         </div>
       </div>
+
+      <SafeguardInterceptModal
+        scan={pendingSafeguardScan}
+        isZh={isZh}
+        onClose={() => setPendingSafeguardScan(null)}
+        onApplySanitized={(cleanText, dropRiskyAtts) => {
+          onChange(cleanText);
+          if (dropRiskyAtts && pendingSafeguardScan?.riskyAttachments.length) {
+            const riskyNames = new Set(pendingSafeguardScan.riskyAttachments.map((a) => a.name));
+            onAttachmentsChange((prev) => prev.filter((a) => !riskyNames.has(a.name)));
+          }
+          appendSafeguardAudit({
+            model: activeModelId || effectiveMode,
+            score: pendingSafeguardScan?.score ?? 0,
+            decision: "sanitized",
+            hitCount: pendingSafeguardScan?.hits.length ?? 0,
+            summary: "已一键净化脱敏并填入输入框",
+          });
+          setPendingSafeguardScan(null);
+          onNotice?.(isZh ? "已完成脱敏净化与水印清除，核对后即可安全发送" : "Input sanitized — review before sending");
+        }}
+        onForceSend={() => {
+          setPendingSafeguardScan(null);
+          setOriginalBeforeOptimize(null);
+          onSubmit();
+        }}
+        onRerouteNonClaude={
+          onOpenModelSettings
+            ? () => {
+                appendSafeguardAudit({
+                  model: activeModelId || effectiveMode,
+                  score: pendingSafeguardScan?.score ?? 0,
+                  decision: "rerouted",
+                  hitCount: pendingSafeguardScan?.hits.length ?? 0,
+                  summary: "打开通道设置切换非 Claude 模型",
+                });
+                setPendingSafeguardScan(null);
+                setModelPickerOpen(true);
+              }
+            : undefined
+        }
+      />
+
+      <SafeguardConfigDrawer
+        open={safeguardDrawerOpen}
+        onClose={() => setSafeguardDrawerOpen(false)}
+        isZh={isZh}
+        config={safeguardConfig}
+        onConfigChange={setSafeguardConfig}
+        presets={promptPresets}
+        onPresetsChange={setPromptPresets}
+      />
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { loadProjectRules } from "@chat-sop/harness-pi";
 
 export type RoomWorkspaceMode = "auto" | "project" | "temp";
 
@@ -8,6 +9,7 @@ export interface RoomWorkspaceBinding {
   roomId: string;
   mode: RoomWorkspaceMode;
   projectDir?: string;
+  rulesDisabled?: boolean;
   updatedAt: string;
 }
 
@@ -20,6 +22,14 @@ export interface RoomWorkspaceSnapshot {
   exists: boolean;
   isGitRepo: boolean;
   tempFileCount: number;
+  rulesDisabled?: boolean;
+  rulesFile?: {
+    fileName: string;
+    filePath: string;
+    originalChars: number;
+    truncated: boolean;
+    preview: string;
+  } | null;
   updatedAt?: string;
 }
 
@@ -117,6 +127,25 @@ export class RoomWorkspaceStore {
     return binding;
   }
 
+  setRulesDisabled(roomId: string, disabled: boolean): void {
+    const all = this.readAll();
+    const prev = all[roomId] ?? {
+      roomId,
+      mode: "auto" as RoomWorkspaceMode,
+      updatedAt: new Date().toISOString(),
+    };
+    all[roomId] = {
+      ...prev,
+      rulesDisabled: disabled,
+      updatedAt: new Date().toISOString(),
+    };
+    this.writeAll(all);
+  }
+
+  isRulesDisabled(roomId: string): boolean {
+    return this.getBinding(roomId)?.rulesDisabled === true;
+  }
+
   resetAuto(roomId: string): void {
     const all = this.readAll();
     if (all[roomId]) {
@@ -156,6 +185,8 @@ export class RoomWorkspaceStore {
     const effectiveDir = explicit || autoResolvedDir;
     const exists = Boolean(effectiveDir && fs.existsSync(effectiveDir));
     const isGitRepo = Boolean(exists && fs.existsSync(path.join(effectiveDir, ".git")));
+    const rulesDisabled = binding?.rulesDisabled === true;
+    const loadedRules = exists ? loadProjectRules(effectiveDir, { disabled: false }) : null;
     return {
       roomId,
       mode,
@@ -165,6 +196,16 @@ export class RoomWorkspaceStore {
       exists,
       isGitRepo,
       tempFileCount,
+      rulesDisabled,
+      rulesFile: loadedRules
+        ? {
+            fileName: loadedRules.fileName,
+            filePath: loadedRules.filePath,
+            originalChars: loadedRules.originalChars,
+            truncated: loadedRules.truncated,
+            preview: loadedRules.content.slice(0, 600),
+          }
+        : null,
       updatedAt: binding?.updatedAt,
     };
   }

@@ -1,8 +1,8 @@
 {
   "name": "tedcub",
-  "version": "0.1.40",
-  "tedcubBuild": "048",
-  "tedcubReleaseNote": "build 048 自研主线 + v7 P6 hook/route 拆分收敛 + 0.1.39 远端独有能力保留",
+  "version": "0.1.41",
+  "tedcubBuild": "049",
+  "tedcubReleaseNote": "build 049 全量规划落地：128K-1M上下文 + 9Router防自启 + 轻量Subagent + 断网续跑 + 项目规范 + Diff行级批注 + JumpRail + 推荐下一步 + 13套分模型预设与Claude12维安检",
   "description": "Tedcub — Bring-Your-Own-AI SOP-native desktop chat OS powered by Pi Agent Core & SOP.md.",
   "license": "MIT",
   "private": true,

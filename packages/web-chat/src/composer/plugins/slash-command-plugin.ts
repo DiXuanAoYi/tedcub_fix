@@ -63,6 +63,30 @@ const SLASH_COMMANDS: SlashCmdDef[] = [
     descEn: "Draft a step-by-step plan before editing",
     insertText: "先不动代码，请分析需求边界、潜在风险并列出分阶段执行方案，等我确认后再实施：\n",
   },
+  {
+    cmd: "/subagent explore",
+    labelZh: "/subagent explore · 派只读探索子代理并发查仓库",
+    labelEn: "/subagent explore · Spawn read-only Explore subagent",
+    descZh: "调用无状态 Explore 子代理搜代码/调用链/日志，不污染主上下文",
+    descEn: "Dispatch ephemeral read-only Explore subagent",
+    insertText: "请调用 dispatch_subagent 派生只读 Explore 子代理并行探索并只回传精简结论与行号：",
+  },
+  {
+    cmd: "/subagent verify",
+    labelZh: "/subagent verify · 派独立验证子代理跑检与审阅",
+    labelEn: "/subagent verify · Spawn Verify subagent",
+    descZh: "干净上下文独立跑 typecheck/测试并审查高置信度 Bug",
+    descEn: "Independent verification and review in a clean context",
+    insertText: "请调用 dispatch_subagent 派生 Verify 子代理独立运行检查并审查本次改动的潜在 Bug 与边界风险：",
+  },
+  {
+    cmd: "/subagent parallel",
+    labelZh: "/subagent parallel · 手动指定多子代理并发任务",
+    labelEn: "/subagent parallel · Dispatch parallel subagents",
+    descZh: "一次并行派生 2–3 个轻量无状态子代理（Explore/Verify/Worker）",
+    descEn: "Dispatch 2–3 concurrent stateless subagents",
+    insertText: "请调用 dispatch_subagent 并行派生多个子代理分别处理以下子任务，汇总结果后向我汇报：\n1. [explore] \n2. [verify] ",
+  },
 ];
 
 export const slashCommandPlugin: ComposerTriggerPlugin = {

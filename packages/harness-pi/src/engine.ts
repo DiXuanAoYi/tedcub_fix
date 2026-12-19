@@ -160,6 +160,9 @@ import { sumTurnUsage, type StepUsage } from "./usage-accounting.js";
 import { grantHolderRoomId, grantRoomRead, tierOfRoom } from "./room-access.js";
 import { canUseProviderInRoom, launchGenericExternalCliInRoom } from "./provider-access.js";
 import { createNativeSopTools, resolveToolProfile } from "./tools.js";
+import { loadProjectRules } from "./project-rules.js";
+import { isLikelyNetworkDisconnectError, waitForNetworkRecovery } from "./network-recovery.js";
+import { runStatelessSubagents } from "./subagent-runner.js";
 import { ensureNineRouterRunning, stopNineRouterService } from "./ninerouter.js";
 import { ensureZenGateRunning, stopZenGateService, type ZenGateModelInfo } from "./zengate.js";
 import {
@@ -399,6 +402,11 @@ export class ChatSopEngine {
   private lastWorkingRoute: { mode: EngineMode; model: string; updatedAt: string } | null = null;
   private onLastWorkingChanged?: (route: { mode: EngineMode; model: string; updatedAt: string } | null) => void;
   private onActiveLlmChanged?: () => void;
+  private isProjectRulesDisabledForRoom?: (roomId: string) => boolean;
+
+  setProjectRulesDisabledResolver(resolver: ((roomId: string) => boolean) | null): void {
+    this.isProjectRulesDisabledForRoom = resolver ?? undefined;
+  }
   private nineRouterState: {
     running: boolean;
     managedByTedcub: boolean;
@@ -1154,11 +1162,11 @@ export class ChatSopEngine {
           this.activateNextEnabledOrDefault("openai-compatible");
         }
       }
-      // Warm enabled gateway modules (and fallback gateway if configured) in parallel
+      // Warm ONLY explicitly enabled gateway modules (never resurrect a disabled 9Router daemon)
       const warms: Promise<void>[] = [];
-      if (this.moduleConfigs.ninerouter?.enabled || this.fallbackModuleId === "ninerouter") {
+      if (this.moduleConfigs.ninerouter?.enabled === true) {
         warms.push(
-          this.ensureGatewayModuleReady("ninerouter")
+          this.ensureGatewayModuleReady("ninerouter", { autoStart: true })
             .then((ok) => {
               if (ok && this.llmConfig.mode === "ninerouter") {
                 this.llmConfig.apiProtocol = "openai-completions";
@@ -1170,9 +1178,9 @@ export class ChatSopEngine {
             .catch(() => {}),
         );
       }
-      if (this.moduleConfigs.zengate?.enabled || this.fallbackModuleId === "zengate") {
+      if (this.moduleConfigs.zengate?.enabled === true) {
         warms.push(
-          this.ensureGatewayModuleReady("zengate")
+          this.ensureGatewayModuleReady("zengate", { autoStart: true })
             .then((ok) => {
               if (ok && this.llmConfig.mode === "zengate") {
                 this.llmConfig.apiProtocol = "anthropic-messages";
@@ -2363,12 +2371,19 @@ export class ChatSopEngine {
     emit?: (event: AutoBootstrapEvent) => void,
   ): Promise<AutoBootstrapSummary> {
     const isZh = options.lang !== "en";
-    const raw = await executeAutoBootstrapProbe(options, emit);
+    const nineRouterExplicitlyDisabled = this.moduleConfigs.ninerouter?.enabled === false;
+    const raw = await executeAutoBootstrapProbe(
+      {
+        ...options,
+        skipNineRouterAutoStart: options.skipNineRouterAutoStart ?? nineRouterExplicitlyDisabled,
+      },
+      emit,
+    );
 
-    // 1. Sync live gateway states into engine memory
+    // 1. Sync live gateway states into engine memory (respect explicit disable toggle)
     if (raw.nineRouter) {
       this.syncModuleStateFromNineRouter(raw.nineRouter);
-      if (raw.nineRouter.running && raw.nineRouter.apiKey) {
+      if (!nineRouterExplicitlyDisabled && raw.nineRouter.running && raw.nineRouter.apiKey) {
         this.moduleConfigs.ninerouter = {
           ...this.moduleConfigs.ninerouter,
           enabled: true,
@@ -2566,8 +2581,9 @@ export class ChatSopEngine {
         continue;
       }
       if (cand.mode === "ninerouter") {
+        if (this.moduleConfigs.ninerouter?.enabled !== true) continue;
         if (!this.nineRouterState.running || !this.nineRouterState.apiKey) {
-          const ok = await this.ensureGatewayModuleReady("ninerouter").catch(() => false);
+          const ok = await this.ensureGatewayModuleReady("ninerouter", { autoStart: true }).catch(() => false);
           if (!ok) continue;
         }
         const cfg = this.buildRuntimeConfigForMode("ninerouter", cand.model);
@@ -2628,8 +2644,12 @@ export class ChatSopEngine {
       targetModel = override.model.trim();
     }
 
-    if (targetMode === "ninerouter" && (!this.nineRouterState.running || !this.nineRouterState.apiKey)) {
-      await this.ensureGatewayModuleReady("ninerouter").catch(() => false);
+    if (
+      targetMode === "ninerouter" &&
+      this.moduleConfigs.ninerouter?.enabled === true &&
+      (!this.nineRouterState.running || !this.nineRouterState.apiKey)
+    ) {
+      await this.ensureGatewayModuleReady("ninerouter", { autoStart: true }).catch(() => false);
     } else if (targetMode === "zengate" && (!this.zenGateState.running || !this.zenGateState.apiKey)) {
       await this.ensureGatewayModuleReady("zengate").catch(() => false);
     } else if (targetMode === "ollama" && (!this.ollamaState.running || this.ollamaState.models.length === 0)) {
@@ -5527,10 +5547,16 @@ export class ChatSopEngine {
               : []),
           ].join("\n");
 
+      const activeWorkDirForPi = this.kernel.resolveDefaultWorkDir(roomId, userText);
+      const loadedProjectRules = loadProjectRules(activeWorkDirForPi, {
+        disabled: this.isProjectRulesDisabledForRoom?.(roomId) === true,
+      });
+
       // Keep piSystemPrompt 100% static across turns within a segment to preserve Prefix KV Cache;
       // inject per-turn dynamic runtime state & context plugin blocks at turn tail.
       const piSystemPrompt = [
         context.systemPrompt,
+        loadedProjectRules?.promptBlock || "",
         builtinSkillsCatalogBlock,
         piInteractiveHint,
       ]
@@ -5589,7 +5615,7 @@ export class ChatSopEngine {
       let piResourceDeferred = false;
       let piResourceDeferredKind: "heavy" | "scan" | undefined;
 
-      const agent = new Agent({
+      const agent: Agent = new Agent({
         sessionId: `${roomId}:${context.segmentId}`,
         initialState: {
           systemPrompt: piSystemPrompt,
@@ -5607,6 +5633,31 @@ export class ChatSopEngine {
             coreCapabilities: this.coreCapabilities || undefined,
             workspaceHost: this.workspaceHost || undefined,
             runtimeHost: this.runtimeHost || undefined,
+            onDispatchSubagents: async (tasks) => {
+              const allCurrentTools = agent.state.tools;
+              return runStatelessSubagents({
+                tasks,
+                model: agent.state.model,
+                getApiKey: useLive ? () => turnLlmConfig.apiKey : undefined,
+                allTools: allCurrentTools,
+                workDir: activeWorkDirForPi,
+                signal: turnSignal,
+                onProgress: (ev) => {
+                  const roleTag = ev.role === "explore" ? "Explore" : ev.role === "verify" ? "Verify" : "Worker";
+                  onEvent?.({
+                    type: "status",
+                    text:
+                      ev.state === "started"
+                        ? `[子代理 ${roleTag}] 启动：${ev.goal.slice(0, 60)}`
+                        : ev.state === "done"
+                          ? `[子代理 ${roleTag}] 完成（${ev.detail || "OK"}）`
+                          : ev.state === "error"
+                            ? `[子代理 ${roleTag}] 异常：${ev.detail || "failed"}`
+                            : `[子代理 ${roleTag}] ${ev.detail || "运行中…"}`,
+                  });
+                },
+              });
+            },
           }),
           messages: toPiHistory(
             context.windowMessages,
@@ -6159,16 +6210,67 @@ export class ChatSopEngine {
                 touchPiActivity();
                 await agent.prompt(piTurnPrompt);
               } else {
+                pausePiIdleWatchdog();
+                const recovery = await waitForNetworkRecovery({
+                  probeUrl: turnLlmConfig.baseUrl,
+                  signal: turnSignal,
+                  maxWaitMs: 90_000,
+                  onProgress: ({ attempt, waitSec }) => {
+                    onEvent?.({
+                      type: "status",
+                      text: isZhUi
+                        ? `检测到断网/连接波动，${waitSec}s 后自动检测网络恢复（第 ${attempt} 次）…`
+                        : `Network interrupted; probing recovery in ${waitSec}s (attempt ${attempt})…`,
+                    });
+                  },
+                });
+                if (!recovery.recovered) {
+                  throw firstErr;
+                }
                 onEvent?.({
                   type: "status",
                   text: isZhUi
-                    ? "检测到上游网络瞬断，正在自动重连重试（1/1）…"
-                    : "Transient network drop detected, retrying once…",
+                    ? `网络已恢复（等待 ${(recovery.waitedMs / 1000).toFixed(1)}s），正在自动续跑当前任务…`
+                    : `Network restored (${(recovery.waitedMs / 1000).toFixed(1)}s); resuming task…`,
                 });
-                await new Promise((r) => setTimeout(r, 1200));
                 touchPiActivity();
                 await agent.prompt(piTurnPrompt);
               }
+            } else if (
+              !piTimedOut &&
+              !turnSignal.aborted &&
+              !piAndonTrippedReason &&
+              isLikelyNetworkDisconnectError(firstErr)
+            ) {
+              pausePiIdleWatchdog();
+              const recovery = await waitForNetworkRecovery({
+                probeUrl: turnLlmConfig.baseUrl,
+                signal: turnSignal,
+                maxWaitMs: 120_000,
+                onProgress: ({ attempt, waitSec }) => {
+                  onEvent?.({
+                    type: "status",
+                    text: isZhUi
+                      ? `任务执行中断网，${waitSec}s 后自动检测网络恢复并断点续跑（第 ${attempt} 次）…`
+                      : `Disconnected mid-turn; probing recovery in ${waitSec}s (attempt ${attempt})…`,
+                  });
+                },
+              });
+              if (!recovery.recovered) {
+                throw firstErr;
+              }
+              onEvent?.({
+                type: "status",
+                text: isZhUi
+                  ? `网络已恢复（耗时 ${(recovery.waitedMs / 1000).toFixed(1)}s），保留已完成工具结果继续推进…`
+                  : `Network restored; continuing from last completed step…`,
+              });
+              touchPiActivity();
+              await agent.prompt(
+                isZhTurn
+                  ? "刚才网络短暂中断现已恢复。请承接你之前已完成的工具调用与上下文，继续推进未完成步骤并给出最终结果（不要重复已经成功执行的写操作）。"
+                  : "Network briefly disconnected and has now recovered. Continue seamlessly from your completed tool results without repeating already-applied edits.",
+              );
             } else {
               throw firstErr;
             }

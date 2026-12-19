@@ -647,7 +647,7 @@ export class SopKernel {
         Number.isFinite(raw.rolloverSoftTokenLimit) &&
         raw.rolloverSoftTokenLimit >= 4000
       ) {
-        this.config.rolloverSoftTokenLimit = Math.min(128000, Math.round(raw.rolloverSoftTokenLimit));
+        this.config.rolloverSoftTokenLimit = Math.min(1_000_000, Math.round(raw.rolloverSoftTokenLimit));
       }
       if (
         typeof raw.rolloverWindowTurns === "number" &&
@@ -670,7 +670,7 @@ export class SopKernel {
         Number.isFinite(raw.rolloverCarryoverTurns) &&
         raw.rolloverCarryoverTurns >= 0
       ) {
-        this.config.rolloverCarryoverTurns = Math.min(6, Math.round(raw.rolloverCarryoverTurns));
+        this.config.rolloverCarryoverTurns = Math.min(16, Math.round(raw.rolloverCarryoverTurns));
       }
       if (Object.prototype.hasOwnProperty.call(raw, "sopHubDir")) {
         if (typeof raw.sopHubDir === "string" && raw.sopHubDir.trim()) {
@@ -730,7 +730,7 @@ export class SopKernel {
     ) {
       this.config.rolloverSoftTokenLimit = Math.max(
         4000,
-        Math.min(128000, Math.round(patch.rolloverSoftTokenLimit)),
+        Math.min(1_000_000, Math.round(patch.rolloverSoftTokenLimit)),
       );
     }
     if (
@@ -748,7 +748,7 @@ export class SopKernel {
     ) {
       this.config.rolloverCarryoverTurns = Math.max(
         0,
-        Math.min(6, Math.round(patch.rolloverCarryoverTurns)),
+        Math.min(16, Math.round(patch.rolloverCarryoverTurns)),
       );
     }
     if (patch.sopHubDir !== undefined) {
@@ -797,7 +797,7 @@ export class SopKernel {
       Number.isFinite(params.softTokenLimit) &&
       params.softTokenLimit >= 4000
     ) {
-      const clamped = Math.max(4000, Math.min(128000, Math.round(params.softTokenLimit)));
+      const clamped = Math.max(4000, Math.min(1_000_000, Math.round(params.softTokenLimit)));
       const note = params.note?.trim() ? params.note.trim().slice(0, 160) : undefined;
       nextMap[key] = {
         softTokenLimit: clamped,

@@ -2,6 +2,37 @@
 
 ---
 
+## 〇、v0.1.41（build 049 · 完整规划全量落地：批次 1–3）
+
+> 版本口径：`package.json` = `0.1.41 / tedcubBuild 049`。在 `v0.1.40`（P6 拆分收敛基线）之上完整落齐批次 1–3 全部规划能力，根目录附完整规划文档 `TEDCUB_SUBAGENT_ARCHITECTURE.md`。
+
+### 批次 1 · 基础修补与上下文分段升级
+- **Windows 桌面壳直连优先恢复**（`shells/windows/Program.cs`）：更新器镜像列表恢复 GitHub 官方直连（`""`）为首位。
+- **9Router（Port 20128）关闭彻底不自启**（`ninerouter.ts` / `auto-bootstrap.ts` / `engine.ts`）：收口启动热身、备用回退、单轮路由与自动引导为严格校验 `enabled === true`，并补充 Windows/POSIX 端口安全兜底停服。
+- **上下文分段升级**（`model-token-profile.ts` / `kernel.ts` / `server/index.ts` / `LlmSettingsDialog.tsx` / `TokenOptimizationStage.tsx` / `SystemDashboardPanel.tsx` / `llmSettingsFormSync.ts`）：默认单段上限升至 **128K**，移除 `16K`，提供 `32K / 64K / 128K / 256K / 500K / 1M` + 自定义输入（4K–1M）；切段衔接原话新增 **8 轮 / 16 轮**（内核硬钳制同步放宽至 1M / 16 轮）。
+
+### 批次 2 · 固定核心工具集 + 轻量 Subagent + 断网续跑 + 项目规范自动加载
+- **稳定核心工具集保护 Prefix KV Cache**（`tools.ts`）：取消易误伤的 `chat / work` 正则降级，以「权限档位 × 工作空间」区分场景，100% 完整保留现有 `Squad` 多角色协作。
+- **轻量无状态 Subagent**（`subagent-runner.ts` / `tools.ts` / `engine.ts` / `slash-command-plugin.ts`）：内置 `Explore`（纯只读）、`Verify`（独立验证审查）、`Worker`（隔离执行）3 角色，支持主 Agent 自动派生与输入框 `/subagent` 手动并发，用完即焚不建侧栏房间。
+- **Claude 风格断网主动探活与断点续跑**（`network-recovery.ts` / `engine.ts`）：区分永久错误与瞬断网络错误，断网后指数退避探活上游，恢复即承接已有工具结果无缝续跑。
+- **项目级规范自动加载**（`project-rules.ts` / `room-workspace.ts` / `WorkspaceCapsule.tsx`）：按 `TEDCUB.md` → `CLAUDE.md` → `AGENTS.md` 优先级加载（4000 字上限 + `<project_conventions>` 安全围栏），顶栏工作空间胶囊支持预览与单房暂停/启用。
+
+### 批次 3 · Diff 行级批注、对话导航刻度条、推荐下一步与分模型防封安检
+- **Diff 行级批注 & 批量回传**（`DiffViewerPane.tsx`）：支持在行内/分栏 Diff 任意行添加锚定批注（含文件变更过期提醒）并一键打包提交给 Agent 修改。
+- **对话导航刻度条 Jump Rail & 回复后推荐下一步**（`JumpRail.tsx` / `NextStepSuggestions.tsx` / `ChatStage.tsx`）：右侧等距融合刻度条（微距放大 + 预览卡 + 拖动快扫 + `Alt+↑/↓` + 目录大纲顶部 5 项语义筛选），最新回复底部智能推荐下一步（直发 + `✎` 填入微调）；同步补齐 `ChatStage` 的 `activeArtifactPath` 成果高亮透传。
+- **分模型 13 套提示词优化预设 & Claude Code 12 维全域防封安检**（`prompt-presets.ts` / `safeguard-engine.ts` / `PromptPresetsSafeguard.tsx` / `ChatComposer.tsx`）：内置 13 套预设与可组合修饰词、按需优化落回输入框并支持 `↶ 还原原文`；Claude 12 维发送前安检覆盖辱骂/越狱/法律政策/黑客破解/CBRN/芯片出口管制/中国高校与名人/时间环境指纹自动剥离/零宽水印清洗/染毒项目隔离防火墙与 **Google Play 唯一支付红框警示**。
+
+### 单测补齐
+- 新增 `packages/harness-pi/src/v8-planning.test.ts` 与 `packages/web-chat/src/utils/safeguard-presets.test.ts`。
+
+### 发版收口修复（合入 main 前 typecheck / 单测把关）
+- `harness-pi/src/tools.ts`：Subagent 汇总模板里的 `.join("…")` 原先写成裸换行导致 TS1002 未闭合字符串，改为 `.join("\n\n---\n\n")`。
+- `harness-pi/src/engine.ts`：`const agent: Agent = new Agent({...})` 显式标注类类型，解除 `onDispatchSubagents` 回调自引用造成的 TS7022/TS7006 隐式 any 链。
+- `web-chat/src/components/ChatStage.tsx`：推荐下一步的聚焦回调改为 `composerRef?.current?.focus()`，消除 TS18048 可能 undefined。
+- `web-chat/src/utils/prompt-presets.ts`：`inferPromptModelFamily` 先识别 `deepseek` 再匹配 `openai`，修正 `openai-compatible + deepseek-chat` 被误判为 `codex` 的问题（`safeguard-presets.test.ts` 13 套预设用例恢复通过）。
+
+---
+
 ## 〇、v0.1.40（build 048）· 自研主线收敛 + 远端独有能力保留
 
 > 版本口径：`package.json` = `0.1.40 / tedcubBuild 048`。主线以 v7 自研线（build 045 + P6 重构）为准，叠在 v0.1.39 历史之上，**保留远端 v0.1.39 独有的 13 个文件**（不覆盖、不删除）。

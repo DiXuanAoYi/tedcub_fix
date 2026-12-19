@@ -344,7 +344,8 @@ export function LlmSettingsDialog({
   });
 
   // Context & workspace settings state
-  const [softTokenLimit, setSoftTokenLimit] = useState(60000);
+  const [softTokenLimit, setSoftTokenLimit] = useState(128000);
+  const [customSoftLimitInput, setCustomSoftLimitInput] = useState("");
   const [autoRolloverBaton, setAutoRolloverBaton] = useState(true);
   const [carryoverTurns, setCarryoverTurns] = useState(2);
   const [sopHubDir, setSopHubDir] = useState("");
@@ -1795,13 +1796,14 @@ export function LlmSettingsDialog({
                     </div>
                   );
                 })()}
-                <div className="grid grid-cols-5 gap-1" role="group" aria-labelledby="llm-context-soft-limit-label">
+                <div className="grid grid-cols-3 gap-1 sm:grid-cols-6" role="group" aria-labelledby="llm-context-soft-limit-label">
                   {[
-                    { value: 16000, label: "16K" },
                     { value: 32000, label: "32K" },
-                    { value: 60000, label: "60K" },
-                    { value: 90000, label: "90K" },
-                    { value: 120000, label: "120K" },
+                    { value: 64000, label: "64K" },
+                    { value: 128000, label: "128K" },
+                    { value: 256000, label: "256K" },
+                    { value: 500000, label: "500K" },
+                    { value: 1000000, label: "1M" },
                   ].map((opt) => {
                     const isRec =
                       health?.tokenOptimization?.profile.matched &&
@@ -1811,7 +1813,10 @@ export function LlmSettingsDialog({
                         key={opt.value}
                         type="button"
                         aria-pressed={softTokenLimit === opt.value}
-                        onClick={() => setSoftTokenLimit(opt.value)}
+                        onClick={() => {
+                          setSoftTokenLimit(opt.value);
+                          setCustomSoftLimitInput("");
+                        }}
                         className={`rounded-lg border px-1.5 py-1.5 text-[11px] font-medium transition ${
                           softTokenLimit === opt.value
                             ? "border-slate-900 bg-slate-900 text-white"
@@ -1822,6 +1827,44 @@ export function LlmSettingsDialog({
                       </button>
                     );
                   })}
+                </div>
+                <div className="mt-1.5 flex items-center gap-1.5">
+                  <span className="shrink-0 text-[10.5px] text-slate-500">
+                    {isZh ? "自定义上限" : "Custom"}
+                  </span>
+                  <input
+                    type="text"
+                    value={customSoftLimitInput}
+                    onChange={(e) => setCustomSoftLimitInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        const raw = customSoftLimitInput.trim().toUpperCase();
+                        const m = /^(\d+(?:\.\d+)?)\s*([KM])?$/.exec(raw);
+                        if (m) {
+                          const num = Number(m[1]);
+                          const mult = m[2] === "M" ? 1_000_000 : m[2] === "K" ? 1_000 : num <= 2000 ? 1_000 : 1;
+                          setSoftTokenLimit(Math.max(4000, Math.min(1_000_000, Math.round(num * mult))));
+                        }
+                      }
+                    }}
+                    placeholder={isZh ? "如 180K、400000 或 1M（4K~1M）" : "e.g. 180K, 400000 or 1M"}
+                    className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-[11px] text-slate-700 outline-none focus:border-blue-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const raw = customSoftLimitInput.trim().toUpperCase();
+                      const m = /^(\d+(?:\.\d+)?)\s*([KM])?$/.exec(raw);
+                      if (!m) return;
+                      const num = Number(m[1]);
+                      const mult = m[2] === "M" ? 1_000_000 : m[2] === "K" ? 1_000 : num <= 2000 ? 1_000 : 1;
+                      setSoftTokenLimit(Math.max(4000, Math.min(1_000_000, Math.round(num * mult))));
+                    }}
+                    className="shrink-0 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-medium text-slate-700 hover:bg-slate-100"
+                  >
+                    {isZh ? "应用" : "Apply"}
+                  </button>
                 </div>
                 {health?.tokenOptimization?.mode === "auto" && (
                   <p className="mt-1 text-[10.5px] leading-relaxed text-slate-500">
@@ -1874,6 +1917,8 @@ export function LlmSettingsDialog({
                   <option value={1}>{isZh ? "1 轮原话" : "1 turn"}</option>
                   <option value={2}>{isZh ? "2 轮原话（推荐）" : "2 turns (Recommended)"}</option>
                   <option value={4}>{isZh ? "4 轮原话" : "4 turns"}</option>
+                  <option value={8}>{isZh ? "8 轮原话" : "8 turns"}</option>
+                  <option value={16}>{isZh ? "16 轮原话" : "16 turns"}</option>
                 </select>
               </div>
 

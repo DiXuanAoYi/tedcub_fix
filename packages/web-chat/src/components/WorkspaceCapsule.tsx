@@ -22,6 +22,14 @@ export interface RoomWorkspaceSnapshot {
   exists: boolean;
   isGitRepo: boolean;
   tempFileCount: number;
+  rulesDisabled?: boolean;
+  rulesFile?: {
+    fileName: string;
+    filePath: string;
+    originalChars: number;
+    truncated: boolean;
+    preview: string;
+  } | null;
   updatedAt?: string;
 }
 
@@ -46,6 +54,7 @@ export function WorkspaceCapsule({
   onOpenTerminal,
 }: WorkspaceCapsuleProps) {
   const [open, setOpen] = useState(false);
+  const [showRulesPreview, setShowRulesPreview] = useState(false);
   const [snap, setSnap] = useState<RoomWorkspaceSnapshot | null>(null);
   const [pathInput, setPathInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -320,6 +329,54 @@ export function WorkspaceCapsule({
               <Sparkles className="h-3 w-3" />
               <span>{isEn ? "Reset to Auto-Detect Mode" : "恢复自动目录识别（跟随对话提到的文件夹）"}</span>
             </button>
+          )}
+
+          {/* Project Conventions Auto-Load Status (TEDCUB.md / CLAUDE.md / AGENTS.md) */}
+          {snap?.rulesFile && (
+            <div className="mt-2 rounded-xl border border-indigo-200/80 bg-indigo-50/50 p-2.5 text-[11px]">
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowRulesPreview((v) => !v)}
+                  className="truncate text-left font-medium text-indigo-900 hover:underline"
+                >
+                  {snap.rulesDisabled
+                    ? isEn ? `Paused: ${snap.rulesFile.fileName}` : `已暂停加载 ${snap.rulesFile.fileName}`
+                    : isEn ? `Loaded: ${snap.rulesFile.fileName}` : `已加载项目规范 ${snap.rulesFile.fileName}`}
+                  {snap.rulesFile.truncated ? " (4K上限)" : ""}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      const res = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/workspace`, {
+                        method: "PUT",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ rulesDisabled: !snap.rulesDisabled }),
+                      });
+                      const data = await res.json();
+                      if (data.workspace) broadcastChange(data.workspace);
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className={`shrink-0 rounded-md px-2 py-0.5 text-[10px] font-medium ${
+                    snap.rulesDisabled
+                      ? "bg-indigo-600 text-white"
+                      : "border border-indigo-200 bg-white text-indigo-700 hover:bg-indigo-100"
+                  }`}
+                >
+                  {snap.rulesDisabled ? (isEn ? "Enable" : "启用") : isEn ? "Disable" : "暂停"}
+                </button>
+              </div>
+              {showRulesPreview && (
+                <pre className="mt-1.5 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-indigo-100 bg-white p-2 font-mono text-[10px] text-slate-600">
+                  {snap.rulesFile.preview}
+                </pre>
+              )}
+            </div>
           )}
 
           {/* Quick Actions: Git Panel + Terminal Sync */}

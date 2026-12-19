@@ -13,6 +13,7 @@ import {
 import { normalizeInteractivePromptPayload } from "./interactive-prompt-parser.js";
 import { normalizePlanPayload } from "./plan-parser.js";
 import type { WorkspaceHost } from "./workspace-tool.js";
+import type { SubagentResult, SubagentTaskSpec } from "./subagent-runner.js";
 import type { RuntimeHost } from "./host-tools.js";
 import type { IosSimulatorPluginManager } from "./ios-simulator-plugin.js";
 import type { CoreCapabilitiesManager } from "./core-capabilities.js";
@@ -174,6 +175,7 @@ export interface NativeSopToolHooks {
   workspaceHost?: WorkspaceHost;
   /** Host runtime callbacks for registry host tools (e.g. tedcub_restart_core). */
   runtimeHost?: RuntimeHost;
+  onDispatchSubagents?: (tasks: SubagentTaskSpec[]) => Promise<SubagentResult[]>;
 }
 
 const FULL_PROFILE_RE =
@@ -199,18 +201,11 @@ export function resolveToolProfile(
     return "full";
   }
 
-  if (
-    options?.fastPath ||
-    options?.hasAttachments ||
-    room?.kind === "group" ||
-    Boolean(room?.parentGroupId) ||
-    (Array.isArray(room?.assets) && room.assets.length > 0) ||
-    WORK_PROFILE_RE.test(text)
-  ) {
-    return "work";
-  }
-
-  return "chat";
+  // Stable core toolset: always keep at least "work" profile so Prefix KV Cache is never
+  // invalidated mid-conversation and first-turn tasks never silently lose file/command tools.
+  void options;
+  void WORK_PROFILE_RE;
+  return "work";
 }
 
 export function createNativeSopTools(
@@ -583,15 +578,58 @@ export function createNativeSopTools(
       },
     }));
 
+  const DispatchSubagentSchema = Type.Object({
+    tasks: Type.Array(
+      Type.Object({
+        role: Type.Union([
+          Type.Literal("explore"),
+          Type.Literal("verify"),
+          Type.Literal("worker"),
+        ]),
+        goal: Type.String({ description: "子代理要独立完成的具体目标" }),
+        scope: Type.Optional(Type.String({ description: "可选的文件或目录范围约束" })),
+      }),
+      { minItems: 1, maxItems: 3 },
+    ),
+  });
+
+  const dispatchSubagentTool: AgentTool<typeof DispatchSubagentSchema> | null = hooks?.onDispatchSubagents
+    ? {
+        name: "dispatch_subagent",
+        label: "派生轻量无状态子代理 (Explore/Verify/Worker)",
+        description:
+          "派生 1–3 个用完即焚的轻量无状态子代理并行工作（不创建聊天室，不污染主上下文）。explore=只读代码/日志探索；verify=独立跑 typecheck/测试/代码审查；worker=限定范围独立修改。",
+        parameters: DispatchSubagentSchema,
+        execute: async (_id, params) => {
+          const results = await hooks.onDispatchSubagents!(params.tasks);
+          const formatted = results
+            .map(
+              (r, idx) =>
+                `[${idx + 1}] ${r.role.toUpperCase()} (${r.ok ? "OK" : "FAIL"}, ${r.toolCalls} tools, ${(r.durationMs / 1000).toFixed(1)}s)
+目标：${r.goal}
+结论：
+${r.summary}`,
+            )
+            .join("\n\n---\n\n");
+          return {
+            content: [{ type: "text", text: formatted || "子代理未返回结果。" }],
+            details: { results },
+          };
+        },
+      }
+    : null;
+
   // 3-tier lazy loading (token budget) only decides HOW MANY tools are shown, never WHICH channel has them.
   const profile: ToolProfile = hooks?.profile || "full";
   if (profile === "chat") {
     return [askUserQuestionTool, ...surfaceTools.filter((t) => CHAT_SURFACE.has(t.name))];
   }
+  const subagentSlot = dispatchSubagentTool ? [dispatchSubagentTool] : [];
   if (profile === "work") {
     return [
       updatePlanTool,
       askUserQuestionTool,
+      ...subagentSlot,
       readFileTool,
       writeFileTool,
       editFileTool,
@@ -604,6 +642,7 @@ export function createNativeSopTools(
   return [
     updatePlanTool,
     askUserQuestionTool,
+    ...subagentSlot,
     readFileTool,
     writeFileTool,
     editFileTool,

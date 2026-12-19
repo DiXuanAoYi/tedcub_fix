@@ -63,6 +63,7 @@ export type AutoBootstrapEvent =
 export interface AutoBootstrapOptions {
   allowAutoInstall?: boolean;
   preserveActiveMode?: boolean;
+  skipNineRouterAutoStart?: boolean;
   lang?: "zh" | "en";
   signal?: AbortSignal;
 }
@@ -340,13 +341,19 @@ export async function executeAutoBootstrapProbe(
 
   let installedNineRouterNow = false;
   let nrInfo: NineRouterRuntimeInfo | null = null;
+  const allowNineRouterStart = options.skipNineRouterAutoStart !== true;
   try {
-    nrInfo = await ensureNineRouterRunning();
+    nrInfo = await ensureNineRouterRunning({ autoStart: allowNineRouterStart });
   } catch {
     nrInfo = null;
   }
 
-  if ((!nrInfo || (!nrInfo.running && !nrInfo.detected)) && allowAutoInstall && !options.signal?.aborted) {
+  if (
+    allowNineRouterStart &&
+    (!nrInfo || (!nrInfo.running && !nrInfo.detected)) &&
+    allowAutoInstall &&
+    !options.signal?.aborted
+  ) {
     log(
       "info",
       "FREE#1",

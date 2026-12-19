@@ -472,7 +472,7 @@ export interface ModelTokenOverride {
 }
 
 export interface ContextStrategyConfig {
-  /** Soft token ceiling per active segment before silent rollover (default 60000). */
+  /** Soft token ceiling per active segment before silent rollover (default 128000). */
   rolloverSoftTokenLimit: number;
   /** Whether soft token limit auto-matches known models ("auto") or stays manually pinned ("manual"). */
   rolloverSoftTokenMode?: "auto" | "manual";

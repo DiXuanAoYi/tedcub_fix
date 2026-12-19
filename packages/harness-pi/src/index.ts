@@ -32,3 +32,6 @@ export * from "./room-access.js";
 export * from "./workspace-tool.js";
 export * from "./github-mirrors.js";
 export * from "./steer-handler.js";
+export * from "./project-rules.js";
+export * from "./network-recovery.js";
+export * from "./subagent-runner.js";

@@ -61,6 +61,8 @@ import { MarkdownRenderer } from "./MarkdownRenderer";
 import { PermissionPromptCard } from "./PermissionPromptCard";
 import { PersonaAvatar } from "./PersonaAvatar";
 import { WorkspaceCapsule } from "./WorkspaceCapsule";
+import { JumpRail } from "./JumpRail";
+import { NextStepSuggestions } from "./NextStepSuggestions";
 import {
   inferCodeBlockFilename,
   registerVirtualCodeArtifact,
@@ -1349,6 +1351,7 @@ export function ChatStage({
   onOpenSquadBoard,
   onExecuteSquadPlan,
   onOpenArtifact,
+  activeArtifactPath = null,
   onSelectModel,
   onOpenModelSettings,
   onSelectAuthPreset,
@@ -2876,6 +2879,14 @@ export function ChatStage({
         </div>
       )}
 
+      {/* Fusion Equidistant Conversation Jump Rail */}
+      <JumpRail
+        roomId={room.id}
+        messages={messages}
+        scrollContainerRef={scrollContainerRef}
+        isEn={language === "en"}
+      />
+
       {/* Message Stream */}
       <section
         ref={scrollContainerRef}
@@ -2929,10 +2940,30 @@ export function ChatStage({
             onOpenOriginRoom={onOpenOriginRoom}
             onPreviewImage={handlePreviewImage}
             onOpenArtifact={onOpenArtifact}
+            activeArtifactPath={activeArtifactPath}
             onOpenSquadBoard={onOpenSquadBoard}
             onExecuteSquadPlan={onExecuteSquadPlan}
             onRewindToMessage={onRewindToMessage}
             onContinueAborted={onContinueAborted}
+          />
+
+          {/* Post-Reply Next-Step Recommendations (Latest Assistant Message Only) */}
+          <NextStepSuggestions
+            latestAssistantMessage={
+              messages.length > 0 && messages[messages.length - 1]?.role === "assistant"
+                ? messages[messages.length - 1]
+                : null
+            }
+            visible={!sending && !reviewRunning && !isViewingHistoricalSegment && !interactivePrompt}
+            isEn={language === "en"}
+            onFillPrompt={(prompt) => {
+              onInputChange(prompt);
+              requestAnimationFrame(() => composerRef?.current?.focus());
+            }}
+            onSendPrompt={(prompt) => {
+              onInputChange(prompt);
+              window.setTimeout(() => handleComposerSend(), 50);
+            }}
           />
 
           {/* Inline Background-Job / Resource-Queue / Waiting-Schedule Stopwatch Capsule under latest reply */}

@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -358,8 +358,65 @@ export async function ensureNineRouterRunning(options?: {
   };
 }
 
+function tryStopDetachedNineRouterByPort(port: number): boolean {
+  try {
+    if (process.platform === "win32") {
+      const psScript = [
+        `$conns = Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue`,
+        `foreach ($c in $conns) {`,
+        `  $p = Get-CimInstance Win32_Process -Filter "ProcessId = $($c.OwningProcess)" -ErrorAction SilentlyContinue`,
+        `  if ($p -and $p.CommandLine -match '9router') {`,
+        `    Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue`,
+        `    Write-Output "STOPPED:$($p.ProcessId)"`,
+        `  }`,
+        `}`,
+      ].join("; ");
+      const out = execFileSync("powershell.exe", ["-NoProfile", "-Command", psScript], {
+        windowsHide: true,
+        timeout: 4_000,
+        encoding: "utf8",
+      });
+      return out.includes("STOPPED:");
+    }
+    const lsofOut = execFileSync("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"], {
+      timeout: 3_000,
+      encoding: "utf8",
+    }).trim();
+    let killed = false;
+    for (const pidStr of lsofOut.split(/\s+/).filter(Boolean)) {
+      const cmd = execFileSync("ps", ["-p", pidStr, "-o", "command="], {
+        timeout: 2_000,
+        encoding: "utf8",
+      }).trim();
+      if (/9router/i.test(cmd)) {
+        try {
+          process.kill(Number(pidStr), "SIGTERM");
+          killed = true;
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return killed;
+  } catch {
+    return false;
+  }
+}
+
 export async function stopNineRouterService(): Promise<ManagedServiceStopResult> {
   const port = getNineRouterPort();
   const origin = `http://127.0.0.1:${port}`;
-  return stopManagedService("ninerouter", () => isNineRouterAlive(origin));
+  const res = await stopManagedService("ninerouter", () => isNineRouterAlive(origin));
+  if (res.stopped) return res;
+
+  const killedByPort = tryStopDetachedNineRouterByPort(port);
+  if (killedByPort) {
+    for (let i = 0; i < 8; i += 1) {
+      await new Promise((r) => setTimeout(r, 200));
+      if (!(await isNineRouterAlive(origin).catch(() => false))) {
+        return { stopped: true, action: "stopped_managed" };
+      }
+    }
+  }
+  return res;
 }

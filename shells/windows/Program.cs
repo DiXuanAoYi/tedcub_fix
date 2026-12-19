@@ -292,11 +292,12 @@ namespace TedcubWindowsShell
                     client.Timeout = TimeSpan.FromSeconds(8);
                     client.DefaultRequestHeaders.UserAgent.ParseAdd("Tedcub-Windows-Shell/1.0");
                     string rawApi = "https://api.github.com/repos/DiXuanAoYi/tedcub_fix/releases/latest";
+                    // Default to GitHub Direct first (friendly to proxy users), then fallback to domestic mirrors
                     string[] mirrorPrefixes = new string[] {
+                        "",
                         "https://ghfast.top/",
                         "https://gh-proxy.com/",
-                        "https://ghproxy.net/",
-                        ""
+                        "https://ghproxy.net/"
                     };
                     string json = null;
                     Exception lastEx = null;
