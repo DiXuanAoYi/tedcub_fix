@@ -17,6 +17,7 @@ import {
   SlidersHorizontal,
   Smartphone,
   Sparkles,
+  Terminal,
   X,
 } from "lucide-react";
 import type { RightPaneRecentItem, RightPaneTab } from "../plugins/right-pane-tabs";
@@ -50,6 +51,15 @@ function inferIcon(targetPath?: string, pluginId?: string) {
   }
   if (pluginId === "ios-simulator") {
     return <Smartphone className="h-3.5 w-3.5 shrink-0 text-sky-600" />;
+  }
+  if (pluginId === "builtin-browser") {
+    return <Globe className="h-3.5 w-3.5 shrink-0 text-blue-600" />;
+  }
+  if (pluginId === "builtin-terminal") {
+    return <Terminal className="h-3.5 w-3.5 shrink-0 text-emerald-600" />;
+  }
+  if (pluginId === "builtin-git") {
+    return <GitBranch className="h-3.5 w-3.5 shrink-0 text-orange-600" />;
   }
   if (pluginId && pluginId !== "artifact-preview") {
     return <Puzzle className="h-3.5 w-3.5 shrink-0 text-indigo-500" />;

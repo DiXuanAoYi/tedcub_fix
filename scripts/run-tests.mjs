@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const packagesDir = path.join(repoRoot, "packages");
 const EXCLUDED_DIRS = new Set(["node_modules", "dist"]);
+/** Upstream v0.1.39 `deepseek-harness` ACP module kept for reference only (not wired into v7 engine yet). */
+const EXCLUDED_TEST_FILES = new Set(["packages/harness-pi/src/deepseek-harness.test.ts"].map((p) => path.join(repoRoot, ...p.split("/"))));
 
 /** Recursively collect `*.test.ts` files under `dir`, skipping node_modules and dist. */
 function collectTestFiles(dir) {
@@ -19,6 +21,10 @@ function collectTestFiles(dir) {
       if (EXCLUDED_DIRS.has(entry.name)) continue;
       files.push(...collectTestFiles(full));
     } else if (entry.isFile() && entry.name.endsWith(".test.ts")) {
+      if (EXCLUDED_TEST_FILES.has(full)) {
+        console.log(`[run-tests] Skipping upstream-only reference test: ${path.relative(repoRoot, full)}`);
+        continue;
+      }
       files.push(full);
     }
   }

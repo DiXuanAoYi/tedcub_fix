@@ -60,6 +60,11 @@ import type { LiveReviewState } from "./GroupReviewStage";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { PermissionPromptCard } from "./PermissionPromptCard";
 import { PersonaAvatar } from "./PersonaAvatar";
+import { WorkspaceCapsule } from "./WorkspaceCapsule";
+import {
+  inferCodeBlockFilename,
+  registerVirtualCodeArtifact,
+} from "../utils/code-artifact-store";
 import {
   InteractivePromptTray,
   type InteractivePromptSubmitDetail,
@@ -176,6 +181,8 @@ interface ChatStageProps {
   onBackToLatestSegment: () => void;
   chatInfoOpen?: boolean;
   onOpenInfoSheet: () => void;
+  onOpenGitPanel?: (dir?: string) => void;
+  onOpenTerminalPanel?: (dir?: string) => void;
   onOpenRenameSheet?: () => void;
   onOpenPersonaProfile: (persona: Persona) => void;
   highlightedMessageId?: string | null;
@@ -200,6 +207,7 @@ interface ChatStageProps {
     selectedRemovals?: SquadRemoveSpec[],
   ) => Promise<void>;
   onOpenArtifact?: (path: string, label?: string) => void;
+  activeArtifactPath?: string | null;
   onSelectModel?: (modelId: string, mode?: LlmProviderMode) => Promise<void> | void;
   onOpenModelSettings?: () => void;
   onSelectAuthPreset?: (preset: PermissionProfilePreset) => Promise<void> | void;
@@ -267,6 +275,7 @@ function CollapsibleUserMessage({
 }: {
   content: string;
   onOpenArtifact?: (path: string, label?: string) => void;
+  activeArtifactPath?: string | null;
 }) {
   const { language, fontScale } = useAppPreferences();
   const isEn = language === "en";
@@ -361,6 +370,7 @@ function MessageAttachments({
   isUser: boolean;
   onPreviewImage: (url: string, name: string) => void;
   onOpenArtifact?: (path: string, label?: string) => void;
+  activeArtifactPath?: string | null;
 }) {
   if (!attachments || attachments.length === 0) return null;
   return (
@@ -499,6 +509,7 @@ function GroupOriginContextCard({
   origin: GroupOriginContext;
   onOpenOriginRoom?: (roomId: string, leadPersonaId?: string) => void;
   onOpenArtifact?: (path: string, label?: string) => void;
+  activeArtifactPath?: string | null;
 }) {
   const { language } = useAppPreferences();
   const isEn = language === "en";
@@ -605,6 +616,7 @@ const LiveStreamingReplyBubble = React.memo(function LiveStreamingReplyBubble({
   language: AppLanguage;
   enableSquadPlugin: boolean;
   onOpenArtifact?: (path: string, label?: string) => void;
+  activeArtifactPath?: string | null;
 }) {
   const smoothStreamingText = useFramePacedText(streamingText, sending, {
     baseCps: 95,
@@ -690,6 +702,7 @@ const ChatMessageList = React.memo(function ChatMessageList({
   onOpenOriginRoom,
   onPreviewImage,
   onOpenArtifact,
+  activeArtifactPath,
   onOpenSquadBoard,
   onExecuteSquadPlan,
   onRewindToMessage,
@@ -710,6 +723,7 @@ const ChatMessageList = React.memo(function ChatMessageList({
   onOpenOriginRoom?: (roomId: string, leadPersonaId?: string) => void;
   onPreviewImage: (url: string, name: string) => void;
   onOpenArtifact?: (path: string, label?: string) => void;
+  activeArtifactPath?: string | null;
   onOpenSquadBoard?: (groupRoomId?: string) => void;
   onExecuteSquadPlan?: (
     plan: SquadPlanSpec,
@@ -1019,6 +1033,147 @@ const ChatMessageList = React.memo(function ChatMessageList({
                   );
                 })()}
 
+                {/* Unified Deliverables Strip at Bottom of AI Message (Filename + Preview Thumb + Right-Pane Highlight Sync) */}
+                {!isUser && !isTempMsg && onOpenArtifact && (() => {
+                  type DeliverableEntry = {
+                    key: string;
+                    targetPath: string;
+                    name: string;
+                    kind: "svg" | "html" | "image" | "code";
+                    thumbUri?: string;
+                    subtitle: string;
+                  };
+                  const items: DeliverableEntry[] = [];
+                  const seen = new Set<string>();
+
+                  for (const mut of msg.meta?.fileMutations ?? []) {
+                    if (!mut?.path || seen.has(mut.path)) continue;
+                    seen.add(mut.path);
+                    const base = mut.path.replace(/\\/g, "/").split("/").pop() || mut.path;
+                    const ext = base.includes(".") ? base.slice(base.lastIndexOf(".")).toLowerCase() : "";
+                    const kind: DeliverableEntry["kind"] =
+                      ext === ".svg"
+                        ? "svg"
+                        : ext === ".html" || ext === ".htm"
+                          ? "html"
+                          : [".png", ".jpg", ".jpeg", ".webp", ".gif"].includes(ext)
+                            ? "image"
+                            : "code";
+                    items.push({
+                      key: mut.path,
+                      targetPath: mut.path,
+                      name: base,
+                      kind,
+                      thumbUri:
+                        kind === "image" || kind === "svg"
+                          ? `/api/artifacts/raw?path=${encodeURIComponent(mut.path)}`
+                          : undefined,
+                      subtitle:
+                        kind === "svg"
+                          ? language === "en" ? "SVG Illustration · Preview & Source" : "矢量图 · 适应窗口 + 源码"
+                          : kind === "html"
+                            ? language === "en" ? "HTML Visual · Preview & Source" : "交互页面 · 预览 + 源码"
+                            : kind === "image"
+                              ? language === "en" ? "Image · Click to inspect" : "图片成果 · 点击右侧栏查看"
+                              : language === "en" ? `${mut.action} file` : "代码文件 · 点击查看",
+                    });
+                  }
+
+                  const fenceRe = /```(svg|html|htm)\s*\n([\s\S]*?)```/gi;
+                  let fm: RegExpExecArray | null;
+                  while ((fm = fenceRe.exec(msg.content || "")) !== null) {
+                    const lang = fm[1].toLowerCase();
+                    const body = fm[2].trim();
+                    if (body.length < 24) continue;
+                    const isSvg = lang === "svg";
+                    const fname = inferCodeBlockFilename(body, isSvg ? "svg" : "html");
+                    const finalName = isSvg
+                      ? fname.endsWith(".svg") ? fname : "illustration.svg"
+                      : fname.endsWith(".html") || fname.endsWith(".htm") ? fname : "preview.html";
+                    const vEntry = registerVirtualCodeArtifact(body, isSvg ? "svg" : "html", finalName);
+                    if (seen.has(vEntry.virtualPath)) continue;
+                    seen.add(vEntry.virtualPath);
+                    items.push({
+                      key: vEntry.virtualPath,
+                      targetPath: vEntry.virtualPath,
+                      name: vEntry.filename,
+                      kind: isSvg ? "svg" : "html",
+                      thumbUri: isSvg
+                        ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(body)}`
+                        : undefined,
+                      subtitle: isSvg
+                        ? language === "en" ? "Inline SVG · Click for Right Pane" : "SVG 成果 · 右侧栏预览/源码"
+                        : language === "en" ? "Inline HTML · Click for Right Pane" : "HTML 成果 · 右侧栏预览/源码",
+                    });
+                  }
+
+                  if (items.length === 0) return null;
+                  const normalizedActive = (activeArtifactPath || "").trim();
+
+                  return (
+                    <div className="mt-2 rounded-xl border border-blue-100 bg-blue-50/40 p-2.5">
+                      <div className="mb-1.5 flex items-center justify-between text-[10.5px] font-semibold text-blue-900">
+                        <span>{language === "en" ? "Deliverables (Click to inspect & highlight)" : "交付成果（点击文件名或预览图 → 右侧栏高亮展示）"}</span>
+                        <span className="font-normal text-slate-400">{items.length}</span>
+                      </div>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {items.slice(0, 6).map((item) => {
+                          const isHighlighted =
+                            Boolean(normalizedActive) &&
+                            (normalizedActive === item.targetPath ||
+                              normalizedActive.endsWith(`/${encodeURIComponent(item.name)}`) ||
+                              normalizedActive.endsWith(`/${item.name}`));
+                          return (
+                            <button
+                              key={item.key}
+                              type="button"
+                              onClick={() => onOpenArtifact(item.targetPath, item.name)}
+                              className={`flex items-center gap-2.5 rounded-xl border p-2 text-left transition ${
+                                isHighlighted
+                                  ? "border-blue-500 bg-blue-50 ring-2 ring-blue-500/20 shadow-xs"
+                                  : "border-slate-200/90 bg-white hover:border-blue-300 hover:bg-blue-50/30"
+                              }`}
+                            >
+                              <div className="flex h-10 w-14 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-200/80 bg-slate-900/95">
+                                {item.thumbUri ? (
+                                  <img
+                                    src={item.thumbUri}
+                                    alt={item.name}
+                                    className="h-full w-full bg-white object-contain"
+                                  />
+                                ) : (
+                                  <span className="font-mono text-[9.5px] font-bold uppercase text-sky-300">
+                                    {item.kind}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5">
+                                  <span
+                                    className={`truncate font-mono text-[11px] font-semibold ${
+                                      isHighlighted ? "text-blue-700" : "text-slate-900"
+                                    }`}
+                                  >
+                                    {item.name}
+                                  </span>
+                                  {isHighlighted && (
+                                    <span className="shrink-0 rounded bg-blue-600 px-1 py-0.5 text-[9px] font-semibold text-white">
+                                      {language === "en" ? "Active" : "预览中"}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="mt-0.5 truncate text-[10px] text-slate-500">
+                                  {item.subtitle}
+                                </div>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 {/* Subtle Footer under EVERY bubble: Timestamp + AI Control Actions */}
                 <div
                   className={`mt-1 flex flex-wrap items-center gap-1.5 px-0.5 text-[10.5px] text-slate-400 ${
@@ -1173,6 +1328,8 @@ export function ChatStage({
   onBackToLatestSegment,
   chatInfoOpen = false,
   onOpenInfoSheet,
+  onOpenGitPanel,
+  onOpenTerminalPanel,
   onOpenRenameSheet,
   onOpenPersonaProfile,
   highlightedMessageId = null,
@@ -2607,6 +2764,12 @@ export function ChatStage({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5" data-no-drag="true">
+          <WorkspaceCapsule
+            roomId={room.id}
+            isEn={language === "en"}
+            onOpenGit={(dir) => onOpenGitPanel?.(dir)}
+            onOpenTerminal={(dir) => onOpenTerminalPanel?.(dir)}
+          />
           {onTogglePreventSleep && (
             <button
               type="button"

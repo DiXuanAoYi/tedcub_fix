@@ -10,7 +10,7 @@ export interface GithubMirrorItem {
 }
 
 export interface PersistedGithubMirrorsConfig {
-  /** Preferred mirror ID to try first; falls back through remaining enabled mirrors automatically. */
+  /** Preferred mirror ID to try first (defaults to "direct" for users with proxies / good network). */
   preferredMirrorId: string;
   /** Optional custom mirror prefix (e.g. https://my-gh-proxy.example.com/) */
   customPrefix?: string;
@@ -18,11 +18,17 @@ export interface PersistedGithubMirrorsConfig {
   updatedAt?: string;
 }
 
+export interface GithubCandidateUrl {
+  mirrorId: string;
+  mirrorLabel: string;
+  url: string;
+}
+
 export const BUILTIN_GITHUB_MIRRORS: readonly GithubMirrorItem[] = [
+  { id: "direct", label: "GitHub 官方直连（默认）", prefix: "", enabled: true, builtin: true },
   { id: "ghfast", label: "国内镜像 1 (ghfast.top)", prefix: "https://ghfast.top/", enabled: true, builtin: true },
   { id: "gh-proxy", label: "国内镜像 2 (gh-proxy.com)", prefix: "https://gh-proxy.com/", enabled: true, builtin: true },
   { id: "ghproxy-net", label: "国内镜像 3 (ghproxy.net)", prefix: "https://ghproxy.net/", enabled: true, builtin: true },
-  { id: "direct", label: "GitHub 官方直连", prefix: "", enabled: true, builtin: true },
 ];
 
 export function normalizeMirrorPrefix(raw?: string): string {
@@ -62,13 +68,18 @@ export function applyGithubMirrorPrefix(rawUrl: string, prefix: string): string 
 
 export function defaultGithubMirrorsConfig(): PersistedGithubMirrorsConfig {
   return {
-    preferredMirrorId: "ghfast",
+    preferredMirrorId: "direct",
     customPrefix: "",
     mirrors: BUILTIN_GITHUB_MIRRORS.map((m) => ({ ...m })),
   };
 }
 
 let globalGithubMirrorStoreRef: GithubMirrorConfigStore | null = null;
+let cachedSpeedRanking: {
+  ts: number;
+  order: string[];
+  latencies: Record<string, { ok: boolean; latencyMs: number }>;
+} | null = null;
 
 export function setGlobalGithubMirrorStore(store: GithubMirrorConfigStore): void {
   globalGithubMirrorStoreRef = store;
@@ -78,15 +89,15 @@ export function getGlobalGithubMirrorStore(): GithubMirrorConfigStore | null {
   return globalGithubMirrorStoreRef;
 }
 
-/**
- * Resolves an ordered list of candidate URLs for any GitHub URL (clone, release asset, API, raw file)
- * using the persisted global mirror settings + optional preferred override.
- */
+export function clearGithubMirrorSpeedCache(): void {
+  cachedSpeedRanking = null;
+}
+
 export function buildGithubCandidateUrls(
   rawUrl: string,
   preferredMirrorId?: string,
   configOverride?: PersistedGithubMirrorsConfig,
-): Array<{ mirrorId: string; mirrorLabel: string; url: string }> {
+): GithubCandidateUrl[] {
   const clean = rawUrl.trim();
   if (!isGithubUrl(clean)) {
     return [{ mirrorId: "direct", mirrorLabel: "直连", url: clean }];
@@ -108,16 +119,14 @@ export function buildGithubCandidateUrls(
   if (enabledList.length === 0) {
     enabledList.push(...BUILTIN_GITHUB_MIRRORS);
   }
-  const prefer = preferredMirrorId || cfg.preferredMirrorId;
-  const ordered = prefer
-    ? [
-        ...enabledList.filter((m) => m.id === prefer),
-        ...enabledList.filter((m) => m.id !== prefer),
-      ]
-    : enabledList;
+  const prefer = preferredMirrorId || cfg.preferredMirrorId || "direct";
+  const ordered = [
+    ...enabledList.filter((m) => m.id === prefer),
+    ...enabledList.filter((m) => m.id !== prefer),
+  ];
 
   const seen = new Set<string>();
-  const out: Array<{ mirrorId: string; mirrorLabel: string; url: string }> = [];
+  const out: GithubCandidateUrl[] = [];
   for (const m of ordered) {
     const candidate = applyGithubMirrorPrefix(clean, m.prefix);
     if (!seen.has(candidate)) {
@@ -126,6 +135,100 @@ export function buildGithubCandidateUrls(
     }
   }
   return out;
+}
+
+/**
+ * Smart GitHub mirror failover iterator:
+ * 1) Always attempts the preferred source first (defaults to GitHub Direct so proxy users stay fast).
+ * 2) If the primary source fails (network timeout, blocked, 404/no resource), automatically runs a
+ *    concurrent speed probe across all remaining enabled mirrors (cached 5 min), sorts reachable
+ *    mirrors fastest-first, and lets the caller try them sequentially until one succeeds.
+ */
+export async function iterateSmartGithubMirrors<T>(
+  rawUrl: string,
+  attempt: (candidate: GithubCandidateUrl, meta: { isPrimary: boolean; speedTested: boolean }) => Promise<T>,
+  options?: {
+    preferredMirrorId?: string;
+    onSpeedTestStart?: () => void;
+    onMirrorFallback?: (failedLabel: string, reason: string, nextLabel?: string) => void;
+  },
+): Promise<{ result: T; used: GithubCandidateUrl }> {
+  const allCandidates = buildGithubCandidateUrls(rawUrl, options?.preferredMirrorId);
+  if (allCandidates.length === 0) {
+    throw new Error("未找到可用的下载源");
+  }
+
+  const primary = allCandidates[0];
+  let lastError: unknown = null;
+
+  try {
+    const result = await attempt(primary, { isPrimary: true, speedTested: false });
+    return { result, used: primary };
+  } catch (err) {
+    lastError = err;
+  }
+
+  const remaining = allCandidates.slice(1);
+  if (remaining.length === 0) {
+    throw lastError instanceof Error ? lastError : new Error(String(lastError || "下载失败"));
+  }
+
+  // Primary failed -> run or reuse 5-minute cached auto-speed-test to sort fallback mirrors fastest-first!
+  let orderedFallbacks = [...remaining];
+  if (isGithubUrl(rawUrl)) {
+    const cacheValid = cachedSpeedRanking && Date.now() - cachedSpeedRanking.ts < 5 * 60_000;
+    let speedMap: Record<string, { ok: boolean; latencyMs: number }>;
+    if (cacheValid && cachedSpeedRanking) {
+      speedMap = cachedSpeedRanking.latencies;
+    } else {
+      options?.onSpeedTestStart?.();
+      const probed = await probeGithubMirrors();
+      speedMap = {};
+      for (const r of probed) {
+        speedMap[r.id] = { ok: r.ok, latencyMs: r.latencyMs };
+      }
+      cachedSpeedRanking = {
+        ts: Date.now(),
+        order: probed
+          .slice()
+          .sort((a, b) => (a.ok === b.ok ? a.latencyMs - b.latencyMs : a.ok ? -1 : 1))
+          .map((r) => r.id),
+        latencies: speedMap,
+      };
+    }
+
+    orderedFallbacks.sort((a, b) => {
+      const sa = speedMap[a.mirrorId];
+      const sb = speedMap[b.mirrorId];
+      const aOk = sa?.ok ? 1 : 0;
+      const bOk = sb?.ok ? 1 : 0;
+      if (aOk !== bOk) return bOk - aOk;
+      return (sa?.latencyMs ?? 99999) - (sb?.latencyMs ?? 99999);
+    });
+  }
+
+  options?.onMirrorFallback?.(
+    primary.mirrorLabel,
+    lastError instanceof Error ? lastError.message : String(lastError || "失败"),
+    orderedFallbacks[0]?.mirrorLabel,
+  );
+
+  for (let i = 0; i < orderedFallbacks.length; i++) {
+    const cand = orderedFallbacks[i];
+    try {
+      const result = await attempt(cand, { isPrimary: false, speedTested: true });
+      return { result, used: cand };
+    } catch (err) {
+      lastError = err;
+      options?.onMirrorFallback?.(
+        cand.mirrorLabel,
+        err instanceof Error ? err.message : String(err || "失败"),
+        orderedFallbacks[i + 1]?.mirrorLabel,
+      );
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error(String(lastError || "所有镜像源均失败"));
 }
 
 export class GithubMirrorConfigStore {
@@ -148,7 +251,6 @@ export class GithubMirrorConfigStore {
               builtin: Boolean(m.builtin),
             }))
         : base.mirrors;
-      // Ensure all builtin mirrors exist
       const merged = [...rawMirrors];
       for (const b of BUILTIN_GITHUB_MIRRORS) {
         if (!merged.some((m) => m.id === b.id)) merged.push({ ...b });
@@ -197,6 +299,7 @@ export class GithubMirrorConfigStore {
       encoding: "utf8",
       mode: 0o600,
     });
+    clearGithubMirrorSpeedCache();
     return next;
   }
 }
@@ -210,7 +313,7 @@ export async function probeGithubMirrors(
     candidates.map(async (c) => {
       const t0 = Date.now();
       const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 6000);
+      const timer = setTimeout(() => ctrl.abort(), 5000);
       try {
         const res = await fetch(c.url, {
           method: "HEAD",

@@ -234,7 +234,7 @@ test("corrupt or damaged llm config files never throw and invalid fields are dro
     const normalized = normalizePersistedLlmConfig(raw);
     assert.deepEqual(normalized, {
       modules: { "openai-compatible": slot },
-      // Legacy single-slot config is migrated into the multi-provider list on read.
+      // Legacy single-slot configs are projected into a virtual standalone provider on read.
       standaloneProviders: [
         {
           id: "legacy-standalone",

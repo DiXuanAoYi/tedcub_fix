@@ -32,6 +32,7 @@ import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ImageReadOnlyPreview } from "./ImageReadOnlyPreview";
 import { PdfReadOnlyPreview } from "./PdfReadOnlyPreview";
 import { HtmlPreviewViewport } from "./HtmlPreviewViewport";
+import { SvgPreviewViewport } from "./SvgPreviewViewport";
 import { DiffViewerPane } from "./DiffViewerPane";
 import {
   getVirtualCodeArtifact,
@@ -1179,6 +1180,7 @@ export function ArtifactTabContent({
     }
   }, [isDiffPreviewTarget, trimmedTarget]);
   const [selectedQuoteText, setSelectedQuoteText] = useState("");
+  const [markdownSourceMode, setMarkdownSourceMode] = useState(false);
   const isVirtualCodeTarget = isVirtualCodeArtifactPath(trimmedTarget);
   const virtualCodeItem = isVirtualCodeTarget ? getVirtualCodeArtifact(trimmedTarget) : null;
   const isDataImageTarget = /^data:image\//i.test(trimmedTarget);
@@ -1215,6 +1217,9 @@ export function ArtifactTabContent({
       if (virtualCodeItem) {
         const extMatch = virtualCodeItem.filename.match(/(\.[A-Za-z0-9]+)$/);
         const ext = extMatch ? extMatch[1].toLowerCase() : ".txt";
+        const isHtmlExt = ext === ".html" || ext === ".htm";
+        const isSvgExt = ext === ".svg";
+        const isMdExt = ext === ".md" || ext === ".markdown";
         setArtifact({
           name: virtualCodeItem.filename,
           path: virtualCodeItem.virtualPath,
@@ -1223,10 +1228,10 @@ export function ArtifactTabContent({
           isDirectory: false,
           size: virtualCodeItem.content.length,
           mtime: "",
-          mimeType: ext === ".html" || ext === ".htm" ? "text/html" : "text/plain",
-          previewKind: ext === ".html" || ext === ".htm" ? "html" : "code",
+          mimeType: isHtmlExt ? "text/html" : isSvgExt ? "image/svg+xml" : "text/plain",
+          previewKind: isHtmlExt ? "html" : isSvgExt ? "svg" : isMdExt ? "markdown" : "code",
           rawUrl: "",
-          content: virtualCodeItem.content,
+          textContent: virtualCodeItem.content,
         } as ArtifactMeta);
       } else {
         setFailed(true);
@@ -1628,12 +1633,20 @@ export function ArtifactTabContent({
             revealError={revealError}
             onOpenFolder={() => void handleOpenFolder()}
           />
-        ) : artifact.previewKind === "image" || artifact.previewKind === "svg" ? (
+        ) : artifact.previewKind === "svg" ? (
+          <SvgPreviewViewport
+            key={artifact.path}
+            src={artifact.rawUrl || undefined}
+            svgCode={!artifact.rawUrl ? (artifact.textContent ?? "") : undefined}
+            name={artifact.name}
+            isEn={isEn}
+          />
+        ) : artifact.previewKind === "image" ? (
           <ImageReadOnlyPreview
             key={artifact.path}
             src={artifact.rawUrl}
             name={artifact.name}
-            isSvg={artifact.previewKind === "svg"}
+            isSvg={false}
             isEn={isEn}
             onFailed={handleRenderFailure}
           />
@@ -1693,18 +1706,40 @@ export function ArtifactTabContent({
         ) : artifact.previewKind === "spreadsheet" ? (
           <SpreadsheetReadOnlyPreview rawUrl={artifact.rawUrl} onFailed={handleRenderFailure} />
         ) : artifact.previewKind === "markdown" ? (
-          <div
-            className={`mx-auto min-h-[calc(100%+1px)] w-full bg-white px-5 py-5 text-[14px] leading-relaxed text-slate-800 ${
-              expanded ? "max-w-4xl" : "max-w-3xl"
-            }`}
-          >
-            <MarkdownRenderer
-              text={artifact.textContent || ""}
-              softWrap
-              allowHtml
-              baseDir={artifact.dirPath}
-              onOpenArtifact={onOpenArtifact}
-            />
+          <div className="flex min-h-full flex-col bg-white">
+            <div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200/80 bg-white/95 px-3 py-1.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setMarkdownSourceMode((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition ${
+                  markdownSourceMode
+                    ? "bg-blue-600 text-white"
+                    : "border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
+                }`}
+              >
+                <span>{markdownSourceMode ? (isEn ? "Preview" : "返回预览") : isEn ? "Source" : "源码"}</span>
+              </button>
+              <span className="font-mono text-[10px] text-slate-400">Markdown</span>
+            </div>
+            {markdownSourceMode ? (
+              <pre className="flex-1 whitespace-pre-wrap break-all p-4 font-mono text-[11.5px] leading-relaxed text-slate-800">
+                {artifact.textContent || ""}
+              </pre>
+            ) : (
+              <div
+                className={`mx-auto min-h-[calc(100%+1px)] w-full bg-white px-5 py-5 text-[14px] leading-relaxed text-slate-800 ${
+                  expanded ? "max-w-4xl" : "max-w-3xl"
+                }`}
+              >
+                <MarkdownRenderer
+                  text={artifact.textContent || ""}
+                  softWrap
+                  allowHtml
+                  baseDir={artifact.dirPath}
+                  onOpenArtifact={onOpenArtifact}
+                />
+              </div>
+            )}
           </div>
         ) : artifact.previewKind === "text" ? (
           <div className="min-h-[calc(100%+1px)] p-4">

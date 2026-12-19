@@ -41,7 +41,7 @@ export function Agent2ApiCard({ isZh, onAdapted }: Agent2ApiCardProps) {
   const [livePing, setLivePing] = useState<{ online: boolean; latencyMs?: number } | null>(null);
 
   const [mirrors, setMirrors] = useState<MirrorOption[]>([]);
-  const [selectedMirrorId, setSelectedMirrorId] = useState<string>("ghfast");
+  const [selectedMirrorId, setSelectedMirrorId] = useState<string>("direct");
   const [latestDownload, setLatestDownload] = useState<DownloadedFileMeta | null>(null);
 
   const [downloading, setDownloading] = useState(false);
@@ -269,13 +269,38 @@ export function Agent2ApiCard({ isZh, onAdapted }: Agent2ApiCardProps) {
 
       {expanded && (
         <div className="space-y-3 rounded-b-xl border-t border-slate-200/80 bg-white p-3">
-          <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-2 text-[11px] leading-relaxed text-amber-900">
-            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
-            <div>
-              <strong>{isZh ? "第三方扩展风险提示：" : "Third-Party Risk Notice: "}</strong>
-              {isZh
-                ? "Agent2API 是独立的第三方开源本地网关，由您自行安装、选择提供商插件、登录上游账号、创建有范围的 Gateway Key 及决定是否开启签到；Tedcub 仅通过标准本地 OpenAI 协议与其通信，且适配时不会更改您当前的主力通道。"
-                : "Agent2API is an independent third-party local gateway. Installing plugins, signing into upstream accounts, scoping Gateway Keys, and enabling check-in are managed solely inside Agent2API. Tedcub only communicates over standard local OpenAI APIs and preserves your active provider."}
+          <div className="flex items-start gap-2.5 rounded-xl border-2 border-red-500 bg-red-50/90 px-3 py-2.5 text-[11.5px] leading-relaxed text-red-950 shadow-2xs">
+            <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-red-600 text-white">
+              <AlertTriangle className="h-3.5 w-3.5" />
+            </span>
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="rounded-md bg-red-600 px-2 py-0.5 text-[10.5px] font-bold tracking-wide text-white">
+                  {isZh ? "⚠ 高危风险提示 · 存在封号风险" : "⚠ HIGH RISK · ACCOUNT BAN WARNING"}
+                </span>
+                <span className="font-bold text-red-800">
+                  {isZh ? "请务必充分评估后再启用" : "Please evaluate carefully before use"}
+                </span>
+              </div>
+              <p>
+                {isZh ? (
+                  <>
+                    Agent2API 为独立第三方开源本地网关。通过插件复用上游平台登录态、非官方中转调用或开启自动签到，可能违反对应平台服务条款，
+                    <mark className="mx-0.5 rounded bg-red-200/90 px-1 py-0.5 font-extrabold text-red-900 underline decoration-red-600 decoration-2 underline-offset-2">
+                      存在触发风控限流、账号冻结甚至永久封号的风险
+                    </mark>
+                    。切勿绑定主力高价值账号，建议仅使用备用账号并创建<strong>有权限范围限制的 Gateway Key</strong>。Tedcub 仅通过标准本地 OpenAI 接口通信，且适配时严格保留当前主力通道不变。
+                  </>
+                ) : (
+                  <>
+                    Agent2API is an independent third-party local gateway. Reusing upstream sessions, unofficial proxying, or auto check-in may violate provider ToS and{" "}
+                    <mark className="rounded bg-red-200/90 px-1 py-0.5 font-extrabold text-red-900 underline decoration-red-600 decoration-2">
+                      carries a serious risk of rate-limiting, suspension, or permanent account ban
+                    </mark>
+                    . Never use primary/high-value accounts and always create scoped Gateway Keys. Tedcub preserves your active provider when adapting.
+                  </>
+                )}
+              </p>
             </div>
           </div>
 

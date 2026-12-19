@@ -54,6 +54,7 @@ const REASONING_LABELS: Record<ReasoningLevel, string> = {
   low: "Low",
   medium: "Medium",
   high: "High",
+  xhigh: "Extra High",
 };
 
 const COMPAT_CAVEAT_ZH = CLIENT_COMPATIBILITY_CAVEAT_ZH;

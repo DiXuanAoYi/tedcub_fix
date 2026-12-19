@@ -68,46 +68,38 @@ const SLASH_COMMANDS: SlashCmdDef[] = [
 export const slashCommandPlugin: ComposerTriggerPlugin = {
   id: "slash-command",
   trigger: "/",
-  headerText: "快捷命令 · 输入筛选，Tab / Enter 插入",
-  headerTextEn: "Quick commands · type to filter, Tab / Enter to insert",
+  headerText: "斜杠命令 · 上下文与模板快捷操作",
+  headerTextEn: "Slash commands · context & prompt shortcuts",
   multiSelect: false,
   emptyText: (query) =>
-    query
-      ? `未找到命令「/${query}」，可输入 / 查看全部命令`
-      : "输入 / 查看可用命令",
-
-  match(textBeforeCaret: string, caretIndex: number): ComposerTriggerMatch | null {
-    // Only match `/` at line start or start of input.
-    const m = /(?:^|\n)(\/[a-zA-Z0-9 _-]{0,24})$/.exec(textBeforeCaret);
+    query ? `未找到匹配「/${query}」的斜杠命令` : "输入 / 选择斜杠命令",
+  match(beforeCaret: string, caretIndex: number): ComposerTriggerMatch | null {
+    // Only match `/` at line start or start of input
+    const m = /(?:^|\n)(\/[a-zA-Z0-9 _-]{0,24})$/.exec(beforeCaret);
     if (!m) return null;
     const token = m[1];
+    const startIndex = caretIndex - token.length;
     return {
       pluginId: this.id,
       trigger: "/",
-      startIndex: caretIndex - token.length,
+      startIndex,
       query: token.slice(1).trim().toLowerCase(),
     };
   },
-
-  getSuggestions(query: string, ctx: ComposerPluginContext): ComposerSuggestion[] {
+  getSuggestions(query: string, _ctx: ComposerPluginContext): ComposerSuggestion[] {
     const q = query.trim().toLowerCase();
-    const isEn = ctx.language === "en";
     return SLASH_COMMANDS.filter(
       (item) =>
         !q ||
         item.cmd.toLowerCase().includes(q) ||
         item.labelZh.toLowerCase().includes(q) ||
-        item.labelEn.toLowerCase().includes(q) ||
-        item.descZh.toLowerCase().includes(q) ||
-        item.descEn.toLowerCase().includes(q),
+        item.descZh.toLowerCase().includes(q),
     ).map((item) => ({
-      id: `slash:${item.cmd.replace(/\s+/g, "_")}`,
-      label: isEn ? item.labelEn : item.labelZh,
+      id: `slash:${item.cmd}`,
+      label: item.labelZh,
+      sublabel: item.descZh,
+      avatar: "⚡",
       insertText: item.insertText,
-      sublabel: isEn ? item.descEn : item.descZh,
-      avatar: "/",
-      badge: isEn ? "Command" : "命令",
-      searchText: `${item.cmd} ${item.labelEn} ${item.descZh}`,
     }));
   },
 };

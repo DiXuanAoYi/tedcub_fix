@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { buildGithubCandidateUrls } from "@chat-sop/harness-pi";
+import { iterateSmartGithubMirrors } from "@chat-sop/harness-pi";
 
 const execFileAsync = promisify(execFile);
 
@@ -197,145 +197,134 @@ export class AndroidEmulatorPluginManager {
       message: "正在通过全局 GitHub 镜像查询安卓投屏与 ADB 运行时（scrcpy）最新版本…",
     });
 
-    const apiCandidates = buildGithubCandidateUrls(
+    const { result: resolvedRelease } = await iterateSmartGithubMirrors(
       `https://api.github.com/repos/${ANDROID_SCRCPY_REPO}/releases/latest`,
-      preferredMirrorId,
-    );
-
-    let releaseTag = "latest";
-    let assetName = "";
-    let assetUrl = "";
-    let assetSize = 0;
-    let lastApiErr = "无法获取 Release 列表";
-
-    for (const cand of apiCandidates) {
-      try {
+      async (cand) => {
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), 10_000);
-        const res = await fetch(cand.url, {
-          headers: { Accept: "application/vnd.github+json", "User-Agent": "Tedcub-Android-Plugin/1.0" },
-          signal: ctrl.signal,
-        });
-        clearTimeout(timer);
-        if (!res.ok) {
-          lastApiErr = `${cand.mirrorLabel}: HTTP ${res.status}`;
-          continue;
+        try {
+          const res = await fetch(cand.url, {
+            headers: { Accept: "application/vnd.github+json", "User-Agent": "Tedcub-Android-Plugin/1.0" },
+            signal: ctrl.signal,
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = (await res.json()) as {
+            tag_name?: string;
+            assets?: Array<{ name?: string; size?: number; browser_download_url?: string }>;
+          };
+          const assets = (data.assets ?? []).filter((a) => a.name && a.browser_download_url);
+          const picked = assets.find((a) => {
+            const n = String(a.name).toLowerCase();
+            if (process.platform === "win32") return n.includes("win64") && n.endsWith(".zip");
+            if (process.platform === "darwin") {
+              return (
+                (process.arch === "arm64" ? n.includes("macos-aarch64") : n.includes("macos-x86_64")) &&
+                (n.endsWith(".tar.gz") || n.endsWith(".zip"))
+              );
+            }
+            return n.includes("linux-x86_64") && n.endsWith(".tar.gz");
+          });
+          if (!picked) throw new Error("未找到适配当前平台的资产");
+          return {
+            releaseTag: data.tag_name || "latest",
+            assetName: String(picked.name),
+            assetUrl: String(picked.browser_download_url),
+            assetSize: Number(picked.size || 0),
+          };
+        } finally {
+          clearTimeout(timer);
         }
-        const data = (await res.json()) as {
-          tag_name?: string;
-          assets?: Array<{ name?: string; size?: number; browser_download_url?: string }>;
-        };
-        releaseTag = data.tag_name || "latest";
-        const assets = (data.assets ?? []).filter((a) => a.name && a.browser_download_url);
-        const picked = assets.find((a) => {
-          const n = String(a.name).toLowerCase();
-          if (process.platform === "win32") return n.includes("win64") && n.endsWith(".zip");
-          if (process.platform === "darwin") {
-            return (
-              (process.arch === "arm64" ? n.includes("macos-aarch64") : n.includes("macos-x86_64")) &&
-              (n.endsWith(".tar.gz") || n.endsWith(".zip"))
-            );
-          }
-          return n.includes("linux-x86_64") && n.endsWith(".tar.gz");
-        });
-        if (picked) {
-          assetName = String(picked.name);
-          assetUrl = String(picked.browser_download_url);
-          assetSize = Number(picked.size || 0);
-          break;
-        }
-      } catch (err) {
-        lastApiErr = `${cand.mirrorLabel}: ${(err as Error)?.message || "超时"}`;
-      }
-    }
-
-    if (!assetUrl) {
-      throw new Error(`未找到适配当前平台（${process.platform}/${process.arch}）的安卓模拟器运行时包：${lastApiErr}`);
-    }
-
-    const archivePath = path.join(this.pluginDir, assetName);
-    const tmpPath = `${archivePath}.downloading`;
-    const downloadCandidates = buildGithubCandidateUrls(assetUrl, preferredMirrorId);
-    let downloaded = false;
-    let lastDlErr = "下载失败";
-
-    for (const cand of downloadCandidates) {
-      onProgress({
-        stage: "downloading",
-        percent: 10,
-        mirrorLabel: cand.mirrorLabel,
-        message: `正在通过「${cand.mirrorLabel}」下载 ${assetName}（内置 ADB + 投屏控制引擎）…`,
-      });
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 20_000);
-      try {
-        const res = await fetch(cand.url, {
-          headers: { "User-Agent": "Tedcub-Android-Plugin/1.0" },
-          redirect: "follow",
-          signal: ctrl.signal,
-        });
-        clearTimeout(timer);
-        if (!res.ok || !res.body) {
-          lastDlErr = `${cand.mirrorLabel}: HTTP ${res.status}`;
+      },
+      {
+        preferredMirrorId,
+        onSpeedTestStart: () =>
           onProgress({
             stage: "mirror_fallback",
-            mirrorLabel: cand.mirrorLabel,
-            message: `${cand.mirrorLabel} 不可用（HTTP ${res.status}），自动切换下一个镜像源…`,
+            message: "官方直连异常，正在自动测速并选择最快镜像源…",
+          }),
+      },
+    );
+    const { releaseTag, assetName, assetUrl, assetSize } = resolvedRelease;
+    const archivePath = path.join(this.pluginDir, assetName);
+    const tmpPath = `${archivePath}.downloading`;
+
+    await iterateSmartGithubMirrors(
+      assetUrl,
+      async (cand) => {
+        onProgress({
+          stage: "downloading",
+          percent: 10,
+          mirrorLabel: cand.mirrorLabel,
+          message: `正在通过「${cand.mirrorLabel}」下载 ${assetName}（内置 ADB + 投屏控制引擎）…`,
+        });
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 18_000);
+        try {
+          const res = await fetch(cand.url, {
+            headers: { "User-Agent": "Tedcub-Android-Plugin/1.0" },
+            redirect: "follow",
+            signal: ctrl.signal,
           });
-          continue;
-        }
-        const total = Number(res.headers.get("content-length") || assetSize || 0);
-        const ws = fs.createWriteStream(tmpPath);
-        const reader = res.body.getReader();
-        let received = 0;
-        let lastTs = 0;
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          if (value) {
-            ws.write(Buffer.from(value));
-            received += value.byteLength;
-            const now = Date.now();
-            if (now - lastTs > 200 || received === total) {
-              lastTs = now;
-              const pct = total > 0 ? Math.min(88, 10 + Math.round((received / total) * 78)) : 45;
-              onProgress({
-                stage: "downloading",
-                percent: pct,
-                mirrorLabel: cand.mirrorLabel,
-                message: `正在下载 ${assetName} (${Math.round(received / 1024)} KB)…`,
-              });
+          clearTimeout(timer);
+          if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+          const total = Number(res.headers.get("content-length") || assetSize || 0);
+          const ws = fs.createWriteStream(tmpPath);
+          const reader = res.body.getReader();
+          let received = 0;
+          let lastTs = 0;
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (value) {
+              ws.write(Buffer.from(value));
+              received += value.byteLength;
+              const now = Date.now();
+              if (now - lastTs > 200 || received === total) {
+                lastTs = now;
+                const pct = total > 0 ? Math.min(88, 10 + Math.round((received / total) * 78)) : 45;
+                onProgress({
+                  stage: "downloading",
+                  percent: pct,
+                  mirrorLabel: cand.mirrorLabel,
+                  message: `正在下载 ${assetName} (${Math.round(received / 1024)} KB)…`,
+                });
+              }
             }
           }
+          await new Promise<void>((resolve, reject) => {
+            ws.on("finish", resolve);
+            ws.on("error", reject);
+            ws.end();
+          });
+          if (received < 50_000) {
+            try { fs.unlinkSync(tmpPath); } catch {}
+            throw new Error("下载包异常偏小或镜像无此资源");
+          }
+          fs.renameSync(tmpPath, archivePath);
+          return true;
+        } catch (err) {
+          clearTimeout(timer);
+          try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
+          throw err;
         }
-        await new Promise<void>((resolve, reject) => {
-          ws.on("finish", resolve);
-          ws.on("error", reject);
-          ws.end();
-        });
-        if (received < 50_000) {
-          try { fs.unlinkSync(tmpPath); } catch {}
-          lastDlErr = `${cand.mirrorLabel}: 下载包异常偏小`;
-          continue;
-        }
-        fs.renameSync(tmpPath, archivePath);
-        downloaded = true;
-        break;
-      } catch (err) {
-        clearTimeout(timer);
-        try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
-        lastDlErr = `${cand.mirrorLabel}: ${(err as Error)?.message || "网络超时"}`;
-        onProgress({
-          stage: "mirror_fallback",
-          mirrorLabel: cand.mirrorLabel,
-          message: `${cand.mirrorLabel} 下载中断，自动切换下一个镜像源…`,
-        });
-      }
-    }
-
-    if (!downloaded) {
-      throw new Error(`安卓模拟器工具包下载失败（${lastDlErr}）`);
-    }
+      },
+      {
+        preferredMirrorId,
+        onSpeedTestStart: () =>
+          onProgress({
+            stage: "mirror_fallback",
+            message: "官方直连异常，正在并发测速并切换至最快镜像源…",
+          }),
+        onMirrorFallback: (failedLabel, reason, nextLabel) =>
+          onProgress({
+            stage: "mirror_fallback",
+            mirrorLabel: failedLabel,
+            message: nextLabel
+              ? `${failedLabel} 不可用（${reason}），切换至「${nextLabel}」…`
+              : `${failedLabel} 失败（${reason}）`,
+          }),
+      },
+    );
 
     onProgress({ stage: "extracting", percent: 92, message: `正在解压 ${assetName} 到按需扩展目录…` });
     const extractDir = path.join(this.pluginDir, "runtime");

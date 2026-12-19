@@ -88,10 +88,8 @@ export class RealtimeAsrRecorder {
   private legacyProcessorNode: ScriptProcessorNode | null = null;
   private recognition: any = null;
   private silenceTimer: number | null = null;
-  private stopTimer: number | null = null;
   private lastVoiceTs = 0;
   private stopped = false;
-  private stopping = false;
 
   constructor(
     private readonly options: AsrRecorderOptions,
@@ -100,7 +98,6 @@ export class RealtimeAsrRecorder {
 
   async start(): Promise<void> {
     this.stopped = false;
-    this.stopping = false;
     this.cb.onStatus?.("connecting");
     if (this.options.provider === "browser") {
       this.startBrowserSpeech();
@@ -143,7 +140,10 @@ export class RealtimeAsrRecorder {
       }
     };
     rec.onend = () => {
-      this.finishStopped();
+      if (!this.stopped) {
+        this.stopped = true;
+        this.cb.onStatus?.("stopped");
+      }
     };
     this.recognition = rec;
     try {
@@ -176,12 +176,6 @@ export class RealtimeAsrRecorder {
       return;
     }
 
-    if (this.stopped || this.stopping) {
-      this.cleanupAudio();
-      if (!this.stopped) this.finishStopped();
-      return;
-    }
-
     const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const wsUrl = `${wsProto}//${window.location.host}/api/asr/stream?provider=${encodeURIComponent(this.options.provider)}`;
     const ws = new WebSocket(wsUrl);
@@ -196,7 +190,7 @@ export class RealtimeAsrRecorder {
           message?: string;
         };
         if (msg.type === "ready") {
-          if (!this.stopping && !this.stopped) this.cb.onStatus?.("recording");
+          this.cb.onStatus?.("recording");
         } else if (msg.type === "interim" && typeof msg.text === "string") {
           this.cb.onInterim?.(msg.text);
         } else if (msg.type === "final" && typeof msg.text === "string") {
@@ -217,24 +211,15 @@ export class RealtimeAsrRecorder {
     };
 
     ws.onclose = () => {
-      this.finishStopped();
+      if (!this.stopped) {
+        this.cleanupAudio();
+        this.stopped = true;
+        this.cb.onStatus?.("stopped");
+      }
     };
 
     ws.onopen = async () => {
-      if (this.stopped) return;
-      if (this.stopping) {
-        // The user ended input while the handshake was still in flight.
-        try {
-          ws.close();
-        } catch {
-          this.finishStopped();
-        }
-        return;
-      }
-      if (!this.mediaStream) {
-        this.finishStopped();
-        return;
-      }
+      if (!this.mediaStream || this.stopped) return;
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
       const ctx = new AudioCtx();
       this.audioCtx = ctx;
@@ -248,18 +233,18 @@ export class RealtimeAsrRecorder {
         }
       }, 500);
 
-      // Prefer modern AudioWorkletNode off-main-thread PCM resampling.
+      // Prefer modern AudioWorkletNode off-main-thread PCM resampling
       if (ctx.audioWorklet && typeof AudioWorkletNode !== "undefined") {
         try {
           const blob = new Blob([PCM_WORKLET_CODE], { type: "application/javascript" });
           const url = URL.createObjectURL(blob);
           this.workletUrl = url;
           await ctx.audioWorklet.addModule(url);
-          if (this.stopped || this.stopping || !this.mediaStream) return;
+          if (this.stopped) return;
           const node = new AudioWorkletNode(ctx, "tedcub-pcm16k-processor");
           this.workletNode = node;
           node.port.onmessage = (ev) => {
-            if (this.stopped || this.stopping || ws.readyState !== WebSocket.OPEN) return;
+            if (this.stopped || ws.readyState !== WebSocket.OPEN) return;
             const { pcm, rms } = ev.data as { pcm: ArrayBuffer; rms: number };
             this.cb.onVolume?.(rms);
             if (rms > 0.012) this.lastVoiceTs = Date.now();
@@ -269,27 +254,23 @@ export class RealtimeAsrRecorder {
           node.connect(ctx.destination);
           return;
         } catch {
-          // Fall through to the legacy processor only if AudioWorklet init fails.
-          if (this.stopped || this.stopping || !this.mediaStream) return;
+          // fall through to legacy processor only if AudioWorklet fails
         }
       }
 
       const processor = ctx.createScriptProcessor(4096, 1, 1);
       this.legacyProcessorNode = processor;
       processor.onaudioprocess = (e) => {
-        if (this.stopped || this.stopping || ws.readyState !== WebSocket.OPEN) return;
+        if (this.stopped || ws.readyState !== WebSocket.OPEN) return;
         const input = e.inputBuffer.getChannelData(0);
         let sumSq = 0;
         for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
         const rms = Math.sqrt(sumSq / input.length);
         this.cb.onVolume?.(rms);
-        if (rms > 0.012) {
-          this.lastVoiceTs = Date.now();
-        }
+        if (rms > 0.012) this.lastVoiceTs = Date.now();
         const pcm16 = downsampleTo16kPcm(input, ctx.sampleRate);
         ws.send(pcm16.buffer);
       };
-
       source.connect(processor);
       processor.connect(ctx.destination);
     };
@@ -326,51 +307,16 @@ export class RealtimeAsrRecorder {
     }
   }
 
-  /**
-   * Terminal transition. Safe to call from onend/onclose/onerror/timers multiple times;
-   * emits `stopped` exactly once, and only after the provider had its chance to deliver
-   * the final transcript for the audio that was sent before `stop()`.
-   */
-  private finishStopped(): void {
+  stop(): void {
     if (this.stopped) return;
     this.stopped = true;
-    this.stopping = false;
-    if (this.stopTimer !== null) {
-      window.clearTimeout(this.stopTimer);
-      this.stopTimer = null;
-    }
-    this.recognition = null;
-    this.cleanupAudio();
-    const ws = this.ws;
-    this.ws = null;
-    if (ws) {
-      ws.onopen = null;
-      ws.onmessage = null;
-      ws.onerror = null;
-      ws.onclose = null;
-      try {
-        ws.close();
-      } catch {
-        // ignore
-      }
-    }
-    this.cb.onStatus?.("stopped");
-  }
-
-  stop(): void {
-    if (this.stopped || this.stopping) return;
-    this.stopping = true;
     if (this.recognition) {
       try {
         this.recognition.stop();
       } catch {
-        this.finishStopped();
-        return;
+        // ignore
       }
-      // Browser engines emit their pending final results before `onend`; give them a
-      // bounded window in case an engine never fires it after stop().
-      this.stopTimer = window.setTimeout(() => this.finishStopped(), 3000);
-      return;
+      this.recognition = null;
     }
     this.cleanupAudio();
     if (this.ws) {
@@ -378,25 +324,19 @@ export class RealtimeAsrRecorder {
         if (this.ws.readyState === WebSocket.OPEN) {
           this.ws.send(JSON.stringify({ type: "stop" }));
         }
-      } catch {
-        // ignore
-      }
-      // Keep the socket open long enough to receive the provider's tail/final frames.
-      // Normal completion arrives via ws.onclose ("closed" from the proxy); this is the
-      // hard upper bound for slow or unresponsive upstreams.
-      this.stopTimer = window.setTimeout(() => {
-        const ws = this.ws;
-        if (ws) {
+        const closingWs = this.ws;
+        window.setTimeout(() => {
           try {
-            ws.close();
+            closingWs.close();
           } catch {
             // ignore
           }
-        }
-        this.finishStopped();
-      }, 2600);
-      return;
+        }, 350);
+      } catch {
+        // ignore
+      }
+      this.ws = null;
     }
-    this.finishStopped();
+    this.cb.onStatus?.("stopped");
   }
 }

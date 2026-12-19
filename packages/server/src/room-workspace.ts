@@ -1,0 +1,185 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+
+export type RoomWorkspaceMode = "auto" | "project" | "temp";
+
+export interface RoomWorkspaceBinding {
+  roomId: string;
+  mode: RoomWorkspaceMode;
+  projectDir?: string;
+  updatedAt: string;
+}
+
+export interface RoomWorkspaceSnapshot {
+  roomId: string;
+  mode: RoomWorkspaceMode;
+  projectDir: string | null;
+  tempDir: string;
+  effectiveDir: string;
+  exists: boolean;
+  isGitRepo: boolean;
+  tempFileCount: number;
+  updatedAt?: string;
+}
+
+export class RoomWorkspaceStore {
+  public readonly filePath: string;
+  public readonly tempRootDir: string;
+
+  constructor(private readonly dataDir: string) {
+    this.filePath = path.join(dataDir, "tedcub-room-workspaces.json");
+    this.tempRootDir = path.join(dataDir, "temp-workspaces");
+  }
+
+  private readAll(): Record<string, RoomWorkspaceBinding> {
+    try {
+      if (!fs.existsSync(this.filePath)) return {};
+      const raw = JSON.parse(fs.readFileSync(this.filePath, "utf8"));
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+      return raw as Record<string, RoomWorkspaceBinding>;
+    } catch {
+      return {};
+    }
+  }
+
+  private writeAll(map: Record<string, RoomWorkspaceBinding>): void {
+    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+    fs.writeFileSync(this.filePath, `${JSON.stringify(map, null, 2)}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+  }
+
+  getTempDirForRoom(roomId: string): string {
+    const safeId = roomId.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 64) || "default";
+    return path.join(this.tempRootDir, safeId);
+  }
+
+  getBinding(roomId: string): RoomWorkspaceBinding | null {
+    const all = this.readAll();
+    return all[roomId] ?? null;
+  }
+
+  /**
+   * Returns explicit bound directory if the room is explicitly set to "project" or "temp",
+   * otherwise `null` (letting kernel fall back to auto-inferred focusDir / fallback workspace).
+   */
+  resolveExplicitDir(roomId?: string): string | null {
+    if (!roomId) return null;
+    const binding = this.getBinding(roomId);
+    if (!binding) return null;
+    if (binding.mode === "project" && binding.projectDir) {
+      const resolved = path.resolve(binding.projectDir);
+      if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
+        return resolved;
+      }
+      return null;
+    }
+    if (binding.mode === "temp") {
+      const tDir = this.getTempDirForRoom(roomId);
+      fs.mkdirSync(tDir, { recursive: true });
+      return tDir;
+    }
+    return null;
+  }
+
+  setProject(roomId: string, dirPath: string): RoomWorkspaceBinding {
+    const resolved = path.resolve(dirPath.trim());
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+      throw new Error(`目录不存在或不是有效文件夹：${resolved}`);
+    }
+    const all = this.readAll();
+    const binding: RoomWorkspaceBinding = {
+      roomId,
+      mode: "project",
+      projectDir: resolved,
+      updatedAt: new Date().toISOString(),
+    };
+    all[roomId] = binding;
+    this.writeAll(all);
+    return binding;
+  }
+
+  setTemp(roomId: string): RoomWorkspaceBinding {
+    const tDir = this.getTempDirForRoom(roomId);
+    fs.mkdirSync(tDir, { recursive: true });
+    const all = this.readAll();
+    const prev = all[roomId];
+    const binding: RoomWorkspaceBinding = {
+      roomId,
+      mode: "temp",
+      ...(prev?.projectDir ? { projectDir: prev.projectDir } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+    all[roomId] = binding;
+    this.writeAll(all);
+    return binding;
+  }
+
+  resetAuto(roomId: string): void {
+    const all = this.readAll();
+    if (all[roomId]) {
+      delete all[roomId];
+      this.writeAll(all);
+    }
+  }
+
+  clearTemp(roomId: string): { clearedCount: number; tempDir: string } {
+    const tDir = this.getTempDirForRoom(roomId);
+    let clearedCount = 0;
+    if (fs.existsSync(tDir)) {
+      const entries = fs.readdirSync(tDir);
+      clearedCount = entries.length;
+      for (const name of entries) {
+        fs.rmSync(path.join(tDir, name), { recursive: true, force: true });
+      }
+    } else {
+      fs.mkdirSync(tDir, { recursive: true });
+    }
+    return { clearedCount, tempDir: tDir };
+  }
+
+  getSnapshot(roomId: string, autoResolvedDir: string): RoomWorkspaceSnapshot {
+    const binding = this.getBinding(roomId);
+    const mode: RoomWorkspaceMode = binding?.mode ?? "auto";
+    const tempDir = this.getTempDirForRoom(roomId);
+    let tempFileCount = 0;
+    try {
+      if (fs.existsSync(tempDir)) {
+        tempFileCount = fs.readdirSync(tempDir).length;
+      }
+    } catch {
+      // ignore
+    }
+    const explicit = this.resolveExplicitDir(roomId);
+    const effectiveDir = explicit || autoResolvedDir;
+    const exists = Boolean(effectiveDir && fs.existsSync(effectiveDir));
+    const isGitRepo = Boolean(exists && fs.existsSync(path.join(effectiveDir, ".git")));
+    return {
+      roomId,
+      mode,
+      projectDir: binding?.projectDir ?? null,
+      tempDir,
+      effectiveDir,
+      exists,
+      isGitRepo,
+      tempFileCount,
+      updatedAt: binding?.updatedAt,
+    };
+  }
+
+  revealDir(targetDir: string): void {
+    const resolved = path.resolve(targetDir);
+    if (!fs.existsSync(resolved)) {
+      fs.mkdirSync(resolved, { recursive: true });
+    }
+    if (process.platform === "win32") {
+      spawn("explorer.exe", [resolved], { detached: true, stdio: "ignore" }).unref();
+    } else if (process.platform === "darwin") {
+      spawn("open", [resolved], { detached: true, stdio: "ignore" }).unref();
+    } else {
+      spawn("xdg-open", [resolved], { detached: true, stdio: "ignore" }).unref();
+    }
+  }
+}

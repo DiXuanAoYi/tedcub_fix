@@ -7,7 +7,6 @@ import {
   formatToolTitle,
   isBenignToolProbeMiss,
   resolveTurnTimeouts,
-  type AcpCliFlavor,
   type AgyCliRunOptions,
   type AgyCliRunResult,
   type RawAgyToolCallEvent,
@@ -29,11 +28,6 @@ import { isPlanToolName, normalizePlanPayload, planSignature } from "./plan-pars
 import { TurnProgressMonitor } from "./turn-progress-monitor.js";
 import { InTurnWatermark, payloadChars } from "./turn-watermark.js";
 import { extractCacheWriteTokens } from "./usage-accounting.js";
-import {
-  DEEPSEEK_HARNESS_DEFAULT_MODEL,
-  mapDshReasoningEffort,
-  toDshModelConfigValue,
-} from "./dsh-protocol.js";
 
 interface PendingRpc {
   method: string;
@@ -58,24 +52,6 @@ const MAX_IDLE_DAEMONS = Math.max(
     : 1,
 );
 const HOST_RULE_FILE_RE = /^(?:gemini|agents)\.md(?:\..+)?$/i;
-
-/**
- * DeepSeek Harness advertises compact tool names (`pwsh`, `write`, `read`, ...).
- * Normalize them to the canonical names Tedcub's titles, guard and resource
- * classifier already understand, while leaving MCP / unknown names untouched.
- */
-export function normalizeDeepSeekHarnessToolName(rawName: string): string {
-  const name = (rawName || "").trim();
-  const key = name.toLowerCase();
-  if (key === "pwsh" || key === "powershell" || key === "shell" || key === "bash") return "run_command";
-  if (key === "write") return "write_file";
-  if (key === "edit") return "edit_file";
-  if (key === "read") return "read_file";
-  if (key === "grep") return "grep_search";
-  if (key === "glob") return "find_by_name";
-  if (key === "ls") return "list_dir";
-  return name;
-}
 
 const TEDCUB_ISOLATED_GEMINI_MD = [
   "# Tedcub Runtime Language, Tool-Routing & SOP Memory Policy",
@@ -137,8 +113,6 @@ export function extractRawPathsFromToolInput(
     "AbsolutePath",
     "Path",
     "path",
-    "file_path",
-    "filePath",
     "TargetFile",
     "file",
     "filePath",
@@ -150,13 +124,7 @@ export function extractRawPathsFromToolInput(
   for (const key of pathKeys) {
     const val = rawInput[key];
     if (typeof val === "string" && val.trim()) {
-      let resolved = resolveCandidate(val, false);
-      // DeepSeek Harness merges relative and absolute `file_path` targets across retries.
-      // An explicit file-path field is safe to resolve against the session cwd regardless
-      // of extension (e.g. a new `.txt` file), so write-policy/pre-image capture covers both.
-      if (!resolved && baseCwd && (key === "file_path" || key === "filePath") && !path.isAbsolute(val.trim())) {
-        resolved = resolveCandidate(path.resolve(baseCwd, val.trim()), false);
-      }
+      const resolved = resolveCandidate(val, false);
       if (resolved) out.add(resolved);
     }
   }
@@ -334,8 +302,6 @@ function formatToolDetail(
     const filePath =
       args.AbsolutePath ||
       args.Path ||
-      args.file_path ||
-      args.filePath ||
       args.TargetFile ||
       args.DirectoryPath ||
       args.SearchPath;
@@ -343,7 +309,7 @@ function formatToolDetail(
       const parts = filePath.split(/[\\/]/).filter(Boolean);
       return parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : filePath;
     }
-    const query = args.Query || args.query || args.Pattern || args.pattern || args.url || args.Url;
+    const query = args.Query || args.query || args.Pattern || args.url || args.Url;
     if (typeof query === "string" && query.trim()) {
       return query.trim().slice(0, 120);
     }
@@ -513,8 +479,6 @@ class WarmAgyAcpDaemon {
   readonly bin: string;
   readonly scopeKey: string;
   readonly roomId: string;
-  readonly flavor: AcpCliFlavor;
-  readonly spawnCwd: string;
   private child: ChildProcessWithoutNullStreams | null = null;
   private initPromise: Promise<void> | null = null;
   private reqId = 1;
@@ -524,7 +488,6 @@ class WarmAgyAcpDaemon {
   private sessionHandlers = new Map<string, SessionUpdateHandler>();
   private permissionHandlers = new Map<string, PermissionRpcHandler>();
   private activeTurns = 0;
-  private knownSessions = new Set<string>();
   private lastActiveAt = Date.now();
   private tainted = false;
   private idleTimer: NodeJS.Timeout | null = null;
@@ -535,26 +498,10 @@ class WarmAgyAcpDaemon {
   } | null = null;
   private cancelKillEscalation: (() => void) | null = null;
 
-  constructor(
-    bin: string,
-    scopeKey: string,
-    roomId: string,
-    flavor: AcpCliFlavor = "agy",
-    spawnCwd?: string,
-  ) {
+  constructor(bin: string, scopeKey: string, roomId: string) {
     this.bin = bin;
     this.scopeKey = scopeKey;
     this.roomId = roomId;
-    this.flavor = flavor;
-    this.spawnCwd = spawnCwd || os.homedir();
-  }
-
-  isKnownSession(sessionId: string): boolean {
-    return this.flavor === "deepseek-harness" && this.knownSessions.has(sessionId);
-  }
-
-  markSessionKnown(sessionId: string): void {
-    if (this.flavor === "deepseek-harness" && sessionId) this.knownSessions.add(sessionId);
   }
 
   isIdle(): boolean {
@@ -610,10 +557,8 @@ class WarmAgyAcpDaemon {
     // Reclaim older idle daemons (and their 3 MCP sub-processes) before spawning a new daemon
     evictExcessIdleDaemons(Math.max(0, MAX_IDLE_DAEMONS - 1), this.scopeKey);
     const detached = process.platform !== "win32";
-    this.knownSessions.clear();
-    const isDsh = this.flavor === "deepseek-harness";
-    const acpArgs = isDsh ? ["--profile", "acp"] : ["acp"];
-    if (!isDsh && isRealAgyBinary(this.bin)) {
+    const acpArgs = ["acp"];
+    if (isRealAgyBinary(this.bin)) {
       const isolatedGeminiDir = prepareIsolatedAgyGeminiDir();
       if (isolatedGeminiDir) {
         acpArgs.push("--gemini-dir", isolatedGeminiDir);
@@ -621,7 +566,7 @@ class WarmAgyAcpDaemon {
     }
     const acpLaunch = resolvePlatformSpawn(this.bin, acpArgs);
     const child = spawn(acpLaunch.command, acpLaunch.args, {
-      cwd: isDsh ? this.spawnCwd : os.homedir(),
+      cwd: os.homedir(),
       detached,
       shell: acpLaunch.shell,
       windowsVerbatimArguments: acpLaunch.windowsVerbatimArguments,
@@ -630,10 +575,6 @@ class WarmAgyAcpDaemon {
       env: {
         ...process.env,
         NO_COLOR: "1",
-        // DSH's shipped sandbox allows in-workspace writes silently. Start in read-only
-        // mode so side-effecting calls escalate through ACP's one-shot permission prompt
-        // into Tedcub's unified authorization gate (reads remain automatic).
-        ...(isDsh ? { DSH_PERMISSION_MODE: "read-only" } : {}),
         ...(this.roomId ? { TEDCUB_ROOM_ID: this.roomId } : {}),
       },
     });
@@ -693,7 +634,6 @@ class WarmAgyAcpDaemon {
       if (this.child === child) {
         this.child = null;
         this.initPromise = null;
-        this.knownSessions.clear();
         this.cancelKillEscalation?.();
         this.cancelKillEscalation = null;
         this.guardHandle?.unregister();
@@ -893,7 +833,6 @@ class WarmAgyAcpDaemon {
     this.failAllPending(new Error("agy acp daemon disposed"));
     this.sessionHandlers.clear();
     this.permissionHandlers.clear();
-    this.knownSessions.clear();
     this.guardHandle?.unregister();
     this.guardHandle = null;
     if (removeFromRegistry && daemonByKey.get(this.scopeKey) === this) {
@@ -944,28 +883,16 @@ function evictExcessIdleDaemons(maxKeep = MAX_IDLE_DAEMONS, excludeScopeKey?: st
   }
 }
 
-function getDaemon(
-  bin: string,
-  roomId?: string,
-  daemonScopeKey?: string,
-  flavor: AcpCliFlavor = "agy",
-  spawnCwd?: string,
-): WarmAgyAcpDaemon {
+function getDaemon(bin: string, roomId?: string, daemonScopeKey?: string): WarmAgyAcpDaemon {
   const effectiveRoomId = roomId || "__shared__";
-  const baseScopeKey = daemonScopeKey
+  const scopeKey = daemonScopeKey
     ? `${bin}::${daemonScopeKey}`
     : roomId
       ? `${bin}::${roomId}`
       : `${bin}::__shared__`;
-  // DSH pins its sandbox workspace root to process.cwd() at boot, so a warm daemon
-  // is only reusable for the same physical working directory. agy keeps its legacy key.
-  const scopeKey =
-    flavor === "deepseek-harness"
-      ? `${baseScopeKey}::cwd=${path.resolve(spawnCwd || os.homedir()).toLowerCase()}`
-      : baseScopeKey;
   let daemon = daemonByKey.get(scopeKey);
   if (!daemon) {
-    daemon = new WarmAgyAcpDaemon(bin, scopeKey, effectiveRoomId, flavor, spawnCwd);
+    daemon = new WarmAgyAcpDaemon(bin, scopeKey, effectiveRoomId);
     daemonByKey.set(scopeKey, daemon);
   }
   return daemon;
@@ -1022,8 +949,6 @@ export async function runAgyAcpTurn(
   const startedAt = Date.now();
   const resumed = Boolean(opts.existingSessionId);
   const cwd = opts.cwd || os.homedir();
-  const flavor = opts.acpFlavor || "agy";
-  const runnerLabel = flavor === "deepseek-harness" ? "DeepSeek Harness" : "agy";
   const { idleTimeoutMs, toolIdleTimeoutMs, maxTimeoutMs } = resolveTurnTimeouts(opts);
 
   if (opts.signal?.aborted) {
@@ -1046,7 +971,7 @@ export async function runAgyAcpTurn(
     };
   }
 
-  const daemon = getDaemon(bin, opts.roomId, opts.daemonScopeKey, flavor, path.resolve(cwd));
+  const daemon = getDaemon(bin, opts.roomId, opts.daemonScopeKey);
   daemon.beginTurn();
 
   const stepsMap = new Map<string, ExecutionStep>();
@@ -1366,16 +1291,7 @@ export async function runAgyAcpTurn(
             headers: srv.headers || [],
           },
     );
-    // DSH rejects `session/resume` for a session that is still active in this daemon.
-    // Reuse it in place; only ask DSH to restore from persistence after a daemon restart.
-    const reuseActiveDshSession =
-      flavor === "deepseek-harness" &&
-      resumed &&
-      Boolean(opts.existingSessionId) &&
-      daemon.isKnownSession(opts.existingSessionId!);
-    if (reuseActiveDshSession && opts.existingSessionId) {
-      conversationId = opts.existingSessionId;
-    } else if (resumed && opts.existingSessionId) {
+    if (resumed && opts.existingSessionId) {
       try {
         const res = await daemon.call(
           "session/resume",
@@ -1387,7 +1303,6 @@ export async function runAgyAcpTurn(
           20_000,
         );
         conversationId = res?.sessionId || opts.existingSessionId;
-        if (flavor === "deepseek-harness") daemon.markSessionKnown(conversationId);
       } catch (resumeErr) {
         // Return clean zero-output failure so ChatSopEngine triggers its lossless sliding-window retry
         return {
@@ -1420,69 +1335,36 @@ export async function runAgyAcpTurn(
       if (!conversationId) {
         throw new Error("ACP session/new 未返回 sessionId");
       }
-      if (flavor === "deepseek-harness") daemon.markSessionKnown(conversationId);
     }
 
     // 2. Pin model & optional reasoning effort
-    const targetModel =
-      flavor === "deepseek-harness"
-        ? opts.model?.trim() || DEEPSEEK_HARNESS_DEFAULT_MODEL
-        : opts.model || "gemini-4-hydrogen-high";
-    if (flavor === "deepseek-harness") {
-      const modelValue = toDshModelConfigValue(targetModel);
-      if (!modelValue) {
-        throw new Error(`DeepSeek Harness 模型标识无效（需为 provider/model）：${targetModel}`);
-      }
-      // DSH only supports opaque JSON-tuple values via the standard config option.
-      // Unlike agy's best-effort `session/set_model`, a failure here is fatal: silently
-      // falling back to DSH's built-in deepseek-official route can hit a broken API-key credential.
+    const targetModel = opts.model || "gemini-4-hydrogen-high";
+    try {
       await daemon.call(
-        "session/set_config_option",
-        { sessionId: conversationId, configId: "model", value: modelValue },
-        20_000,
+        "session/set_model",
+        {
+          sessionId: conversationId,
+          modelId: targetModel,
+        },
+        10_000,
       );
-      if (opts.effort) {
-        const effortValue = mapDshReasoningEffort(opts.effort);
-        if (effortValue) {
-          try {
-            await daemon.call(
-              "session/set_config_option",
-              { sessionId: conversationId, configId: "reasoning_effort", value: effortValue },
-              10_000,
-            );
-          } catch {
-            // Keep the model's current/default effort if this exact route does not offer it.
-          }
-        }
-      }
-    } else {
+    } catch {
+      // Best-effort: continue with session default if custom slug is not recognized
+    }
+
+    if (opts.effort) {
       try {
         await daemon.call(
-          "session/set_model",
+          "session/set_config_option",
           {
             sessionId: conversationId,
-            modelId: targetModel,
+            configId: "thought_level",
+            value: opts.effort,
           },
           10_000,
         );
       } catch {
-        // Best-effort: continue with session default if custom slug is not recognized
-      }
-
-      if (opts.effort) {
-        try {
-          await daemon.call(
-            "session/set_config_option",
-            {
-              sessionId: conversationId,
-              configId: "thought_level",
-              value: opts.effort,
-            },
-            10_000,
-          );
-        } catch {
-          // Ignore if model does not expose thought_level config option
-        }
+        // Ignore if model does not expose thought_level config option
       }
     }
 
@@ -1527,14 +1409,10 @@ export async function runAgyAcpTurn(
         typeof (rawInput.CommandLine || rawInput.command || rawInput.cmd) === "string"
           ? String(rawInput.CommandLine || rawInput.command || rawInput.cmd)
           : undefined;
-      const explicitToolNameRaw =
+      const explicitToolName =
         toolCall._meta?.toolName ||
         toolCall.toolName ||
         (permCallId ? toolNameByCallId.get(permCallId) : undefined);
-      const explicitToolName =
-        flavor === "deepseek-harness" && explicitToolNameRaw
-          ? normalizeDeepSeekHarnessToolName(String(explicitToolNameRaw))
-          : explicitToolNameRaw;
       const rawKind = typeof toolCall.kind === "string" ? toolCall.kind.trim() : "";
       const rawToolName = String(
         explicitToolName ||
@@ -1704,12 +1582,6 @@ export async function runAgyAcpTurn(
       touchActivity();
       applyUsageObj(u.usage || u._meta?.usage);
       const kind = String(u.sessionUpdate || u.type || "");
-      if (flavor === "deepseek-harness" && kind === "usage_update") {
-        // DSH reports live context occupancy (`used`/`size`) instead of token usage tuples.
-        const used = Number((u as Record<string, unknown>).used);
-        if (Number.isFinite(used) && used > 0) inputTokens = Math.max(inputTokens, used);
-        return;
-      }
 
       // Standard ACP native plan notification (`entries: [{ content, status }]`)
       if (kind === "plan") {
@@ -1772,16 +1644,11 @@ export async function runAgyAcpTurn(
       if (kind === "tool_call" || kind === "tool_call_update") {
         if (ttftMs === null) ttftMs = Date.now() - startedAt;
         const callIdKey = String(u.toolCallId || u.id || "");
-        const explicitNameRaw =
+        const explicitName =
           (typeof u._meta?.toolName === "string" && u._meta.toolName.trim()) ||
           (typeof u.name === "string" && u.name.trim()) ||
           (typeof u.toolName === "string" && u.toolName.trim()) ||
-          (flavor === "deepseek-harness" && typeof u.title === "string" ? u.title.trim() : "") ||
           "";
-        const explicitName =
-          flavor === "deepseek-harness" && explicitNameRaw
-            ? normalizeDeepSeekHarnessToolName(explicitNameRaw)
-            : explicitNameRaw;
         if (callIdKey && explicitName) {
           toolNameByCallId.set(callIdKey, explicitName);
         }
@@ -2389,7 +2256,7 @@ export async function runAgyAcpTurn(
         cacheReadTokens,
         cacheWriteTokens,
         steps: finalizeSteps(false),
-        error: `${runnerLabel} ACP 执行失败: ${(err as Error).message}`,
+        error: `agy ACP 执行失败: ${(err as Error).message}`,
       },
     };
   } finally {

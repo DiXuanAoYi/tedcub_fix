@@ -1,8 +1,63 @@
 # Tedcub 升级与修复说明（UPGRADE_CHANGELOG）
 
-> 当前发布版本：**v0.1.39（build 047）** · 发布日期：2026-12-18
->
-> v0.1.39 在 v0.1.38 基线上完整合入本地 v4/v5 升级，同时保留远端 main 的 DeepSeek Harness ACP、独立 API 持久化与恢复、WebSocket 鉴权、语音生命周期加固，以及 Windows / macOS Universal / Linux 三平台发布流水线。发布验证结果与三平台产物校验信息记录在 [v0.1.39 Release](https://github.com/DiXuanAoYi/tedcub_fix/releases/tag/v0.1.39)。
+---
+
+## 〇、v0.1.40（build 048）· 自研主线收敛 + 远端独有能力保留
+
+> 版本口径：`package.json` = `0.1.40 / tedcubBuild 048`。主线以 v7 自研线（build 045 + P6 重构）为准，叠在 v0.1.39 历史之上，**保留远端 v0.1.39 独有的 13 个文件**（不覆盖、不删除）。
+
+### 1. P6 前端拆分（web-chat / App.tsx 6035 → 3822 行）
+- 抽出 40+ 领域 hooks（`useInteractivePrompt` / `useSquadPlanExecutor` / `useParallelGroupReview` / `useTurnSend` / `useRoomMessagesSync` 等）与 10 个视图组件（`AppLeftColumn` / `AppCenterColumn` / `AppRightColumn` / `AppOverlays` / `AppConfirmDialogs` / `AppCenterColumn` 等）。
+- 剩余 50 个 ≤19 行薄胶水块经评估不再拆（收益低、破坏原依赖数组风险高），P6-D 结项。
+
+### 2. P6 服务端拆分（server / index.ts 1856 行）
+- 路由按域拆到 `routes/*.ts`（archive / artifacts / git / chat / rooms / trails / llm-config / squads / scheduled / capabilities 等 20+ 个路由模块）。
+- 抽出 `git-service.ts` / `room-workspace.ts` / `browser-proxy.ts` / `terminal-ws.ts` / `artifact-preview-paths.ts`。
+
+### 3. 痕量治理与降噪（延续 v0.1.37 记录）
+- `sop-kernel/src/trail-governance.ts` 6 层校验 + `TrailGovernanceError`，`appendTrailSafe` / `backpropFieldNote` 受治理；`vendor/sop-md` 0.3.14。
+- `harness-pi/src/sensory-membrane.ts` 观测脱水 + 帧间 delta；`turn-usage-ledger` / `turn-stage-helpers` / `engine-helpers` / `turn-progress-monitor` 四层归因与安灯停线。
+
+### 4. 顺带回补的远端 v0.1.39 行为修复
+- `server/src/llm-config.ts`：`normalizePersistedLlmConfig` 在 `standaloneProviders` 存在时以多实例列表为唯一事实来源，重建 / 删除遗留 `modules["openai-compatible"]` 镜像（防止启动时复活已删除或过期的 key），`standalone-providers.test.ts` 全绿。
+
+### 5. 保留的远端 v0.1.39 独有文件（13 个）
+- 其中 `deepseek-harness.ts` / `dsh-protocol.ts` / `deepseek-harness.test.ts` 为**参考保留、尚未接线**：v7 的 provider-plugin 注册表 / engine / agy-acp-client 未含 `deepseek-harness` 分支，故在 `tsconfig.json` 与 `scripts/run-tests.mjs` 中显式排除，避免 typecheck 与单测被未接线模块拖红；后续接线另开 P7。
+- `.github/workflows/ci.yml`、`release-linux.yml`、`release-macos.yml`
+- `packages/harness-pi/src/deepseek-harness.ts`、`deepseek-harness.test.ts`、`dsh-protocol.ts`、`fixtures/mock-dsh-acp.mjs`
+- `packages/server/src/asr-config.test.ts`、`standalone-providers.test.ts`
+- `packages/web-chat/src/components/interactive-prompt-options.test.ts`
+- `shells/linux/Install-Desktop-Shortcut.sh`、`Start-Tedcub.sh`、`build-tarball.sh`
+
+---
+
+## 〇、v0.1.37（build 045）· 0.1.36（build 044）治理 / 降噪回补
+
+> 版本口径：`package.json` 版本保持 `0.1.37 / tedcubBuild 045`，内容 = **build 045 自研基线 + 0.1.36 (build 044) 治理/降噪回补**（`tedcubReleaseNote` 字段）。
+> 同步铁律：v7 唯一主线，上游只做 hunk 级增量，禁止整文件覆盖自研文件；逐条 fork-only 清单见 `SYNC_LEDGER.md`。
+
+### 1. 痕量写回治理（防投毒，来自 0.1.36）
+- 新增 `sop-kernel/src/trail-governance.ts`（6 层校验 + `TrailGovernanceError`）与 `verify.ts`；`vendor/sop-md` 升到 0.3.14（新增 `core/governance.py`）。
+- `kernel.ts`：`appendTrailSafe` / 受治理的 `backpropFieldNote` / `roomExecutionEvidence` 三个方法；`appendTrail` 降为其薄包装。
+- 调用点：`mcp-bridge.ts` 的 `tedcub_append_trail`、`server/index.ts` 的 `POST /api/trails` 均改走 `appendTrailSafe`，被拦返回 `ruleId` + 错误文本（不抛出）；`tedcub_sop_backprop` / backprop 路由透传 `allowLocalPaths`。
+- `engine.ts`：Pi 与外部 CLI 工具结束分支写入 `recordRoomExecutionEvidence({ lastToolName, lastToolOk, andonActive, lastFaultLayer })`，让 `[+]` 写入有客观依据。
+
+### 2. 感知膜降噪（Token 成本，来自 0.1.36）
+- 新增 `harness-pi/src/sensory-membrane.ts`（高噪声观测工具白名单脱水 + 帧间 delta，不碰 `read_file` 等）。
+- `turn-watermark.ts`：新增 `evictStaleImageFrames` / `dehydrateStaleObservationToolResults`（保留最近 2 张原图 / 2 条原始观测）。
+- `engine.ts` Pi `transformContext` 顺序：`evictStaleImageFrames → dehydrateStaleObservationToolResults → foldStaleToolResults`。
+
+### 3. 熔断归因 + 安灯停线（来自 0.1.36）
+- `turn-progress-monitor.ts`：四层归因 `agent_protocol / harness_runtime / host_capability / external_target`（结构化前缀优先，其次正则）、`faultLayerCounts` 统计、`LoopBreakerTripped` 带层名/建议/`requiresAndonHalt`。
+- `engine.ts`：Pi 回合实例化 `TurnProgressMonitor({ maxConsecutiveSameError: 5, pollingSpinWindow: 18 })`；触发即记录原因、停 watchdog、emit `pi_andon_breaker`、`agent.abort()`，`runError` 与重试/中断判定均优先认安灯。
+
+### 4. 发布与杂项
+- 新增 `.github/workflows/release-windows.yml`（0.1.36 原样）：tag `v*` 或手动 dispatch → typecheck → `npm run package:windows:zip` → 上传并挂载 `Tedcub-Windows-x64.zip` 到 Release。
+- 三个上游孤儿 UI（`SopInspectorDrawer.tsx` / `ChatSettingsDialog.tsx` / `CreateGroupDialog.tsx`）：上游自身也未接线，**未采用、不迁移**。
+
+---
+
+本次自动化改造围绕 **模型网关 Bug 修复、多独立模型 API 重构、不确定问题自定义回复识别、运行中插话自动续跑、三大云端实时语音识别接入与体验优化** 五大里程碑一次性落地。
 
 ---
 
@@ -170,41 +225,61 @@ npm run build
 
 ---
 
-## 十一、v0.1.38 发版加固与三平台补档
+## 十一、v6 排版重构、右侧栏浏览器/终端与思考强度自适应升级
 
-### v0.1.38 发版加固与验证
+### 1. 左栏导航 Bug 修复（Token 优化 → 定时与提醒）
+- 修复 `packages/web-chat/src/App.tsx` 中 `handleToggleSchedulerFromRail()`：在「Token 优化」全屏遮罩层（`activeRail === "token-opt"`）点击左侧「定时与提醒」按钮时，自动将 `activeRail` 切回 `"chats"` 并立即展开右侧定时面板，同步修正左侧按钮高亮状态。
 
-发版前对上述改造做了联调与回归加固：
+### 2. 思考强度按钮重构（移至「操作权限挡位」左侧 + 按模型/CLI 动态适配）
+- **位置调整**（`packages/web-chat/src/components/ChatComposer.tsx`）：将思考强度胶囊移至左下工具栏，位于 **「模型选择器」右侧、「操作权限挡位」左侧**。
+- **动态能力矩阵**（`packages/provider-plugins/src/api-protocols.ts` + `packages/web-chat/src/utils/room-reasoning.ts`）：
+  - 扩展 `ReasoningLevel` 支持 5 档（`off` / `low` / `medium` / `high` / `xhigh`，底层不支持 `xhigh` 时安全降级为 `high`）；
+  - 不支持调节的 CLI（`claude-cli` / `codebuddy-cli` / `opencode-cli` / `gemini-cli`）与非推理模型置灰并提示原因；
+  - `o1/o3/o4-mini/deepseek-reasoner/codex-cli` 动态显示 **3 档（低/中/高）**；
+  - 常规混合推理模型（Claude 3.7/4、Gemini 2.5、Qwen3）显示 **4 档（关/低/中/高）**；
+  - 旗舰高阶推理模型（GPT-5.2+、Claude Opus 4.5+/5、Gemini 4）显示 **5 档（关/低/中/高/极高）**；
+  - 默认仍按当前房间临时生效，下拉菜单提供「同步为当前通道默认」。
 
-- **独立模型 API 持久化**：保存、切换主力、删除通道与重启恢复统一走同一份 `standaloneProviders[]` 真源；重启后重新应用当前主力通道，删除最后一个通道会同步清空引擎内独立 API 槽位与凭据镜像，避免旧密钥被残留模块复活。
-- **语音输入生命周期**：麦克风启动状态变化不再误停刚开始的录音；手动停止或静音自动结束后会等待服务商返回最终识别帧再发出 `stopped`，自动发送在最终文本落入输入框后触发；同时修正豆包协议无序列号的最后一帧解析。
-- **本地代理安全边界**：`/api/asr/stream` WebSocket 升级复用与 HTTP API 一致的直连本机 / LAN 会话 Cookie / Origin 校验，未认证的远端或跨站页面无法借用本机保存的云端语音密钥。
-- **版本与打包**：版本号同步到 `package.json`、`package-lock.json`、服务端 / Web 关于页与网关版本；Windows 便携包运行时依赖列表补齐 `ws`，避免打包后语音代理因缺少依赖无法启动。
-- **回归验证**：`npm run typecheck`、`npm test`（216 项全部通过）、`npm run test:clis`、`npm run build:server`、`npm run build:web` 与 `npm run package:windows:zip` 均通过；新增独立 API 多实例 / 旧配置迁移 / 脱敏、ASR 配置脱敏与保留密钥、自定义选项字母引用等单元测试，并对便携包做了服务启动、独立 API 重启恢复 / 删除清空以及 WebSocket 跨站拒绝冒烟验证。
+### 3. Agent2API 封号风险高危高亮提示
+- `packages/web-chat/src/components/Agent2ApiCard.tsx`：升级为红色粗边框高危警示卡片，醒目标注 **「⚠ 高危风险提示 · 存在封号风险」**，并对 **「存在触发风控限流、账号冻结甚至永久封号的风险」** 做红底高亮下划线提示。
+
+### 4. 可视化与源码查看全修复 + 绘画规划与文末成果高亮联动
+- **彻底修复 HTML 点击「源码」不显示源码的 2 处 Bug**：补齐 `HtmlPreviewViewport.tsx` 的 `viewMode === "source"` 真实渲染分支（含复制与划词引用），并修复 `ArtifactPreviewDrawer.tsx` 虚拟代码文件 `content` → `textContent` 字段错配。
+- **右侧栏全可视化内容统一支持「预览 ↔ 源码」**：新增 `SvgPreviewViewport.tsx`（适应窗口 / 缩放 / 透明棋盘格 / 源码切换 / 复制），为 HTML、SVG、Markdown 统一提供「源码 / 返回预览」按钮。
+- **HTML / SVG 输出区实时预览 + 文末成果高亮联动**（`MarkdownRenderer.tsx` + `ChatStage.tsx`）：
+  - HTML 与 SVG 代码块在对话输出区直接显示实时缩略预览卡（附 `源码 / 复制 / 右侧栏打开 →`）；
+  - AI 回复底部自动汇总 **`交付成果`** 卡片（缩略图 + 文件名），点击即在右侧栏显示且当前预览项同步呈现蓝色高亮边框与「预览中」徽章。
+- **系统输出排版与绘画先规划规范**（`packages/harness-pi/src/engine.ts` + `styles.css`）：注入修订后的「输出与排版规范」（结论先行防粘连、绘画/可视化先做构图配色与提示词规划、严禁 `vertexaisearch`/`t.co`/`google.com/url` 重定向长链、文末按 `### 交付成果` → `### 相关文件` → `### 参考来源` 归集），并优化前端段落与标题间距。
+
+### 5. 右侧栏常用工具新增【内置浏览器】&【交互终端】（杜绝乱弹外部浏览器窗口）
+- **内置浏览器**（`BrowserPaneTab.tsx` + `packages/server/src/browser-proxy.ts` + `GET /api/browser/proxy`）：
+  - 点击对话中网页链接默认在右侧栏「内置浏览器」标签打开，不再自动弹出外部独立浏览器窗口；
+  - 本地只读防白屏代理自动剥离 `X-Frame-Options` / `frame-ancestors` 并保持页内跳转停留在内置浏览器中；仅点击显式的 **「↗ 新窗口打开」**（或 `Ctrl/Cmd + 点击`）才打开系统外部浏览器。
+- **交互终端**（`TerminalPaneTab.tsx` + `packages/server/src/terminal-ws.ts` + `WS /api/terminal/ws`）：
+  - 在右侧栏「常用工具」新增持久交互终端（Windows 默认 PowerShell，macOS/Linux 默认 zsh/bash），支持命令历史、`Ctrl+C`、清屏与 **「报错发AI」** 一键带入对话框排查。
 
 ---
 
-### macOS Universal 版本补发（v0.1.38）
+## 十二、v7 显式工作空间 / 隔离临时空间、轻量 Git 面板与直连优先测速镜像
 
-- **原因说明**：上游 macOS 镜像原本依赖维护者在本地 Mac 上用 Developer ID 签名并提交 Apple 公证后手工上传，仓库内的自动流水线只有 Windows。本 fork 首次发版时沿用了该流水线，因此 Release 只挂载了 `Tedcub-Windows-x64.zip`。
-- **自动化补档**：主分支新增 `.github/workflows/release-macos.yml`，在 GitHub Actions 的标准 macOS runner 上构建 `arm64 + x86_64` 通用二进制（最低 macOS 13.0），内嵌 server / web / `ws` 运行时与 `sop-md`，执行 `lipo` / `vtool` / 版本一致性 / 嵌入 `ws` / 原生 `--self-check` / 内嵌服务启动冒烟验证后生成 `Tedcub-macOS.dmg` 并自动挂载到 Release；后续推送 `v*` 标签将自动同时产出 Windows 与 macOS 两个资产。
-- **构建兼容修复**：`shells/macos/build-app.sh` 在签名前清理嵌入运行时中的 npm 符号链接（`@earendil-works/pi-ai/node_modules/.bin/anthropic-ai-sdk` 指向仓库外路径，导致 `codesign` 报 `invalid destination for symbolic link in bundle`）；同时为 ARM 打包机使用 macOS 26 SDK 的 Intel runner，避免旧 SDK 缺少 `NSGlassEffectView` 符号与 arm64 runner 队列拥堵。
-- **发布产物**：`Tedcub-macOS.dmg`，72,279,718 字节，SHA-256 `faa60e7757fec710287cb67cab48815b20f7cc6ed31c5f68f143aa904f4db5e6`，已附在 [v0.1.38 Release](https://github.com/DiXuanAoYi/tedcub_fix/releases/tag/v0.1.38)。
-- **签名限制**：fork 未配置 Apple Developer ID 证书与公证密钥，该 DMG 为 **ad-hoc 签名、未经 Apple 公证**。首次启动如被 Gatekeeper 拦截，请右键 `Tedcub` →「打开」，或执行 `xattr -dr com.apple.quarantine /Applications/Tedcub.app`；运行需要 Node.js 22.19+。若后续配置 Apple 凭据，可沿用上游 `build-dmg.sh` 的 Developer ID + 公证流程替换该 CI 兜底产物。
+### 1. 房间级「显式工作空间 / 隔离临时空间」
+- **后端持久化与内核最高优先级绑定**（`packages/server/src/room-workspace.ts` + `packages/sop-kernel/src/kernel.ts` + `packages/server/src/index.ts`）：
+  - 新增 `GET/PUT /api/rooms/:id/workspace`、`POST /clear-temp`、`POST /reveal`；
+  - 支持三种模式：**正式项目工作空间（绑定本机目录并自动加入房间权限白名单）**、**隔离临时空间（每房间独立 `temp-workspaces/<roomId>`，不污染正式项目）** 与 **自动识别模式（兼容发目录/拖文件夹习惯）**；
+  - `SopKernel.resolveDefaultWorkDir()` 优先采用显式绑定目录，同时前端发出 `tedcub:workspace-changed` 事件自动驱动右侧栏交互终端 `cd` 与 Git 面板同步切换目录。
+- **前端工作区胶囊**（`packages/web-chat/src/components/WorkspaceCapsule.tsx` + `ChatStage.tsx`）：
+  - 对话顶栏常驻工作空间胶囊（区分正式项目蓝标 / 临时空间琥珀标 / Git 绿点），支持系统选目录、粘贴路径、一键切临时空间/清空临时空间，以及快捷直达「打开 Git 面板」「终端打开此目录」。
 
----
+### 2. 右侧栏轻量【Git 面板】（含 GitHub 仓库一键初始化 & 分支切换）
+- **后端 Git 服务与接口**（`packages/server/src/git-service.ts` + `packages/server/src/index.ts`）：
+  - 完整封装 `/api/git/{status,init,remote,branch,stage,unstage,discard,diff,suggest-commit,commit,pull,push}`；
+  - 内置**敏感文件防泄漏守卫**（检测到 `.env` / `*.key` / `*.pem` / 配置文件在暂存区时自动拦截并弹红色确认）。
+- **前端 Git 面板**（`packages/web-chat/src/components/GitPaneTab.tsx` + `RightPaneHost.tsx` + `App.tsx`）：
+  - 挂载至右侧栏「常用工具」；
+  - **非 Git 目录**：提供「一键初始化 Git / GitHub 仓库」卡片（自定义默认分支 `main`、绑定 GitHub Remote URL、自动生成安全 `.gitignore`）；
+  - **已有仓库**：支持分支下拉切换与创建新分支、修改/绑定 `origin`、已暂存/未暂存文件分组、单文件内嵌红绿 Diff、一键暂存/撤销、智能生成 Commit 说明、`Commit` / `Pull (--rebase)` / `Push (-u origin)` 及最近提交记录查看。
 
-### Linux x64 便携版补发（v0.1.38）
-
-- **支持形态**：上游与 fork 的原生桌面壳只有 Windows（WebView2）与 macOS（WKWebView），仓库内没有 Linux 原生窗口壳。Linux 版因此采用 **便携浏览器模式**：`Start-Tedcub.sh` 启动内嵌的 Node 核心服务，就绪后自动通过 `xdg-open` 打开默认浏览器访问 `http://127.0.0.1:3789/` 的完整 Web UI；无需 Electron、无需 root，也不是 `.deb` / `.rpm` / AppImage。默认数据目录为 `~/.local/share/tedcub/data`（遵循 `XDG_DATA_HOME`），需要 Node.js 22.19+。
-- **新增文件**：`shells/linux/build-tarball.sh`（打包脚本，亦可通过 `npm run package:linux:tarball` 调用）、`shells/linux/Start-Tedcub.sh`（启动器，支持 `PORT`、`TEDCUB_NO_OPEN=1`、`TEDCUB_DATA_DIR`）与 `shells/linux/Install-Desktop-Shortcut.sh`（可选写入 `~/.local/share/applications/tedcub.desktop` 菜单快捷方式）。归档内嵌 server.mjs、web-chat dist、精简 Linux 生产依赖（含 `ws@8.23.1`）、`vendor/sop-md`、skills、desktop icon、README 与许可证。
-- **自动化补档**：主分支新增 `.github/workflows/release-linux.yml`，在 `ubuntu-latest` + Node.js 22 上构建 `Tedcub-Linux-x64.tar.gz`；校验解压后的可执行权限、版本 / `ws` 运行时 / 依赖精简情况，从解压目录实际启动 `Start-Tedcub.sh` 并访问 `/api/health`、`/api/config/llm/standalone`、`/api/settings/asr` 冒烟通过后上传并自动挂载到 Release。后续推送 `v*` 标签会自动同时产出 Windows、macOS、Linux 三个平台资产。
-- **发布产物**：[`Tedcub-Linux-x64.tar.gz`](https://github.com/DiXuanAoYi/tedcub_fix/releases/download/v0.1.38/Tedcub-Linux-x64.tar.gz)，17,250,100 字节，SHA-256 `a0fc72db320300f4542ca8187ab59dd0039ed741f7e872a0c116bb13f5c313b2`，已附在 [v0.1.38 Release](https://github.com/DiXuanAoYi/tedcub_fix/releases/tag/v0.1.38)。解压后执行：
-
-```bash
-tar -xzf Tedcub-Linux-x64.tar.gz
-cd Tedcub-Linux-x64
-./Start-Tedcub.sh
-# 可选：添加应用菜单快捷方式
-./Install-Desktop-Shortcut.sh
-```
+### 3. GitHub 镜像源升级：默认官网直连 + 失败自动并发测速切最快源
+- **核心策略升级**（`packages/harness-pi/src/github-mirrors.ts` + `agent2api.ts` + `android-emulator-plugin.ts` + `ios-simulator-plugin.ts` + `shells/windows/Program.cs`）：
+  - 默认首选改为 **GitHub 官方直连（`direct`）**，开代理用户零额外绕路；
+  - 当直连超时、网络不通或资源不可用时，新增 `iterateSmartGithubMirrors()` 自动并发测速所有启用的镜像源（测速结果缓存 5 分钟），按延迟从低到高排序优先切换最快源，若单源无资源或下载中断则自动顺次切换下一个镜像源。

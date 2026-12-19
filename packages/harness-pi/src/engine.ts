@@ -10,11 +10,9 @@ import {
   detectSingleFileFastPath,
   extractAndStripPersonaInit,
   isDirectFileWriteToolName,
-  isMutatingToolName,
   isScratchScriptPath,
   parsePersonaInitPayload,
   computeEmergencyWatermark,
-  PersonaInitStreamFilter,
   resolveEffectiveSoftTokenLimit,
   resolveTurnLocale,
   type AppLocale,
@@ -70,7 +68,6 @@ import {
   normalizeBaseUrlForProtocol,
   normalizeModelMetadata,
   sanitizeCustomHeaders,
-  toPiProtocolBinding,
   type ModelGatewayConfig,
 } from "./model-gateway.js";
 import {
@@ -147,9 +144,12 @@ import type { RuntimeHost } from "./host-tools.js";
 import {
   buildDeterministicFailureProgressReport,
   buildInTurnRolloverBaton,
+  dehydrateStaleObservationToolResults,
+  evictStaleImageFrames,
   foldStaleToolResults,
   patchCumulativeToolCountInError,
 } from "./turn-watermark.js";
+import { classifyToolFaultLayer, TurnProgressMonitor } from "./turn-progress-monitor.js";
 import {
   buildAutoRecoveryScheduledNotice,
   buildAutoRecoveryTaskPayload,
@@ -189,18 +189,22 @@ import {
   resolveEffectiveFallback,
   type FallbackRouteStatus,
 } from "./provider-routing.js";
-import {
-  DEEPSEEK_HARNESS_DEFAULT_MODEL,
-  runDeepSeekHarnessTurn,
-} from "./deepseek-harness.js";
 
+import {
+  buildPromptTextWithAttachments,
+  pickConnectionFields,
+  resolvePiToolCapabilityAndPaths,
+  stripContextCompactDisclaimers,
+  toPiHistory,
+} from "./engine-helpers.js";
+import { DiscardedUsageLedger } from "./turn-usage-ledger.js";
+import { buildSopActivationStepView } from "./turn-sop-step.js";
+import { TurnStreamDeltaEmitter } from "./turn-stream-delta.js";
+import { TurnFileMutationCollector } from "./turn-file-mutations.js";
+import { TurnToolLedger } from "./turn-tool-ledger.js";
+export { stripContextCompactDisclaimers };
 export type EngineMode = ProviderPluginId;
 export type { ApiProtocol, ClientCompatibilityProfile, ReasoningLevel, ModelMetadataEntry };
-
-/** External CLI engines that speak the shared Agent Client Protocol stdio bridge. */
-function isAcpCliMode(mode: string | undefined | null): mode is "gemini-cli" | "deepseek-harness" {
-  return mode === "gemini-cli" || mode === "deepseek-harness";
-}
 
 /** Public name kept for existing imports; the shape + pure resolver live in provider-routing.ts. */
 export type FallbackPolicyStatus = FallbackRouteStatus;
@@ -244,32 +248,7 @@ export interface EngineModelDiscoveryRequest {
 }
 
 /** Copies only the well-known model-connection fields, cloning mutable maps. */
-function pickConnectionFields(source: {
-  apiProtocol?: unknown;
-  apiVersion?: unknown;
-  clientCompatibility?: unknown;
-  headers?: unknown;
-  reasoningLevel?: unknown;
-  modelMetadata?: unknown;
-}): Partial<ProviderModuleConfig> {
-  const out: Partial<ProviderModuleConfig> = {};
-  if (isApiProtocol(source.apiProtocol)) out.apiProtocol = source.apiProtocol;
-  if (typeof source.apiVersion === "string") {
-    const version = source.apiVersion.trim();
-    if (isValidApiVersion(version)) out.apiVersion = version;
-  }
-  if (isClientCompatibilityProfile(source.clientCompatibility)) {
-    out.clientCompatibility = source.clientCompatibility;
-  }
-  if (source.headers && typeof source.headers === "object" && !Array.isArray(source.headers)) {
-    const sanitized = sanitizeCustomHeaders(source.headers);
-    if (Object.keys(sanitized.headers).length > 0) out.headers = sanitized.headers;
-  }
-  if (isReasoningLevel(source.reasoningLevel)) out.reasoningLevel = source.reasoningLevel;
-  const metadata = normalizeModelMetadata(source.modelMetadata);
-  if (metadata) out.modelMetadata = metadata;
-  return out;
-}
+// Pure helpers moved to ./engine-helpers.ts (P6).
 
 export type StreamTurnEvent =
   | { type: "room_created"; room: VirtualRoom }
@@ -412,144 +391,6 @@ export interface SendMessageResult {
   error?: string;
 }
 
-function toPiHistory(
-  windowMessages: ChatMessage[],
-  currentUserMsgId: string,
-  apiProtocol: ApiProtocol,
-  resolveUploadPath?: (storageName: string) => string | null,
-): Message[] {
-  const history: Message[] = [];
-  const binding = toPiProtocolBinding(apiProtocol);
-  for (const msg of windowMessages) {
-    if (msg.id === currentUserMsgId) continue;
-    if (msg.role === "user") {
-      history.push({
-        role: "user",
-        content: buildPromptTextWithAttachments(msg.content, msg.attachments, resolveUploadPath),
-        timestamp: Date.parse(msg.createdAt) || Date.now(),
-      });
-    } else if (msg.role === "assistant") {
-      history.push({
-        role: "assistant",
-        content: [{ type: "text", text: msg.content }],
-        api: binding.api,
-        provider: binding.provider,
-        model: "history",
-        usage: {
-          input: 0,
-          output: 0,
-          cacheRead: 0,
-          cacheWrite: 0,
-          totalTokens: 0,
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-        },
-        stopReason: "stop",
-        timestamp: Date.parse(msg.createdAt) || Date.now(),
-      });
-    }
-  }
-  return history;
-}
-
-function buildPromptTextWithAttachments(
-  userText: string,
-  attachments?: ChatAttachment[],
-  resolveUploadPath?: (storageName: string) => string | null,
-): string {
-  if (!attachments || attachments.length === 0) return userText;
-  const blocks = attachments.map((a) => {
-    const localPath =
-      (typeof a.localPath === "string" && a.localPath.trim() ? a.localPath.trim() : null) ||
-      (a.storageName && resolveUploadPath ? resolveUploadPath(a.storageName) : null);
-    const pathHint = localPath ? ` · 本地路径: ${localPath}` : "";
-    if (a.kind === "folder") {
-      return `[文件夹路径: ${a.name}${pathHint}]`;
-    }
-    const kbPart = a.size > 0 ? `, ${Math.max(1, Math.round(a.size / 1024))}KB` : "";
-    if (a.kind === "image") {
-      return `[图片附件: ${a.name} (${a.mimeType}${kbPart}${pathHint})]`;
-    }
-    const excerpt = a.textExcerpt?.trim()
-      ? `\n--- 文件内容摘录 (${a.name}) ---\n${a.textExcerpt.trim().slice(0, 3000)}\n--- 结束 ---`
-      : "";
-    return `[文件附件: ${a.name} (${a.mimeType || "file"}${kbPart}${pathHint})]${excerpt}`;
-  });
-  return [userText, "", ...blocks].filter(Boolean).join("\n");
-}
-
-function expandPathForAuth(rawPath: string): string {
-  const trimmed = rawPath.trim();
-  if (trimmed === "~") return os.homedir();
-  if (trimmed.startsWith("~/")) return path.resolve(os.homedir(), trimmed.slice(2));
-  return path.resolve(trimmed);
-}
-
-function resolvePiToolCapabilityAndPaths(
-  toolName: string,
-  args: Record<string, unknown>,
-): { capability: ToolCapability; targetPaths?: string[]; command?: string } {
-  const rawPath = typeof args.path === "string" && args.path.trim() ? expandPathForAuth(args.path) : undefined;
-  if (toolName === "run_command") {
-    // Same bash gate external CLI agents go through: command rules + sensitive-path firewall + approvals.
-    const cwd = typeof args.cwd === "string" && args.cwd.trim() ? expandPathForAuth(args.cwd) : undefined;
-    return {
-      capability: "bash",
-      command: typeof args.command === "string" ? args.command : "",
-      targetPaths: cwd ? [cwd] : undefined,
-    };
-  }
-  if (toolName === "run_channel_action" || toolName === "execute_channel_action") {
-    return { capability: "web" };
-  }
-  if (
-    toolName === "write_file" ||
-    toolName === "edit_file" ||
-    toolName === "append_trail" ||
-    toolName === "sop_backprop" ||
-    toolName === "tedcub_append_trail" ||
-    toolName === "tedcub_sop_backprop"
-  ) {
-    return { capability: "edit", targetPaths: rawPath ? [rawPath] : undefined };
-  }
-  if (toolName === "read_file" || toolName === "list_dir") {
-    return { capability: "read", targetPaths: rawPath ? [rawPath] : undefined };
-  }
-  return { capability: "read" };
-}
-
-const COMPACT_DISCLAIMER_LINE_RE =
-  /^\s*(?:[-*>•💡⚠️📌📝]\s*)*(?:\*\*(?:提示|注意|建议|注|Note|Tip|Reminder)[：:]?\*\*\s*|(?:提示|注意|建议|注|Note|Tip|Reminder)[：:]\s*)?[^\n]*(?:(?:建议|请|可以|推荐|执行|运行|输入|使用|consider|recommend|please|try|run|execute)[^\n]{0,36}`?\/compact`?|压缩上下文|压缩会话|压缩对话历史|新开(?:一个)?(?:会话|对话)[^\n]{0,20}(?:上下文|token)|start(?:ing)? a (?:new|fresh) (?:chat|session|conversation)[^\n]{0,25}(?:context|compact))[^\n]*$/i;
-
-/**
- * Strips unsolicited trailing UX disclaimers advising the user to run `/compact` or open a new session,
- * without disturbing any legitimate mid-message code or technical discussion.
- */
-export function stripContextCompactDisclaimers(text: string): string {
-  if (!text) return text;
-  const lines = text.split("\n");
-  let end = lines.length;
-  let strippedAny = false;
-  while (end > 0) {
-    const line = lines[end - 1];
-    const trimmed = line.trim();
-    if (!trimmed) {
-      end -= 1;
-      continue;
-    }
-    if (COMPACT_DISCLAIMER_LINE_RE.test(trimmed)) {
-      end -= 1;
-      strippedAny = true;
-      continue;
-    }
-    if (strippedAny && /^[-*_]{3,}$/.test(trimmed)) {
-      end -= 1;
-      continue;
-    }
-    break;
-  }
-  if (!strippedAny) return text;
-  return lines.slice(0, end).join("\n").trimEnd();
-}
 
 export class ChatSopEngine {
   private llmConfig: LlmRuntimeConfig;
@@ -755,8 +596,6 @@ export class ChatSopEngine {
     switch (mode) {
       case "gemini-cli":
         return "gemini-4-hydrogen-high";
-      case "deepseek-harness":
-        return DEEPSEEK_HARNESS_DEFAULT_MODEL;
       case "claude-cli":
         return "claude-sonnet-4-5";
       case "codex-cli":
@@ -1457,9 +1296,9 @@ export class ChatSopEngine {
         } else if (this.moduleConfigs.zengate?.enabled && this.zenGateState.running && this.zenGateState.apiKey) {
           this.activateModuleAsDefault("zengate", this.moduleConfigs.zengate.defaultModel);
         } else {
-          const cliFallback = (
-            ["gemini-cli", "claude-cli", "codebuddy-cli", "codex-cli", "opencode-cli", "deepseek-harness"] as const
-          ).find((id) => this.moduleConfigs[id]?.enabled);
+          const cliFallback = (["gemini-cli", "claude-cli", "codex-cli", "opencode-cli"] as const).find(
+            (id) => this.moduleConfigs[id]?.enabled,
+          );
           if (cliFallback) {
             this.activateModuleAsDefault(cliFallback, this.moduleConfigs[cliFallback]?.defaultModel);
           } else if (
@@ -1731,10 +1570,8 @@ export class ChatSopEngine {
       "zengate",
       "gemini-cli",
       "claude-cli",
-      "codebuddy-cli",
       "codex-cli",
       "opencode-cli",
-      "deepseek-harness",
       "openai-compatible",
       "ollama",
     ];
@@ -3129,36 +2966,8 @@ export class ChatSopEngine {
       return { applied: true };
     }
 
-    if (patch.mode === "deepseek-harness") {
-      const probe = await probeExternalCliHealth("deepseek-harness");
-      if (!probe.ok) {
-        return {
-          applied: false,
-          warning:
-            probe.warningZh ||
-            probe.warningEn ||
-            "DeepSeek Harness CLI (dsh) is not installed.",
-        };
-      }
-      const nextModel =
-        patch.model?.trim() ||
-        this.moduleConfigs["deepseek-harness"]?.defaultModel ||
-        DEEPSEEK_HARNESS_DEFAULT_MODEL;
-      this.llmConfig.mode = "deepseek-harness";
-      this.llmConfig.model = nextModel;
-      this.clearCustomRuntimeProjection();
-      this.moduleConfigs["deepseek-harness"] = {
-        ...this.moduleConfigs["deepseek-harness"],
-        enabled: true,
-        defaultModel: nextModel,
-      };
-      await this.maybeStopIdleManagedOllama();
-      return { applied: true };
-    }
-
     if (
       patch.mode === "claude-cli" ||
-      patch.mode === "codebuddy-cli" ||
       patch.mode === "codex-cli" ||
       patch.mode === "opencode-cli"
     ) {
@@ -4352,53 +4161,16 @@ export class ChatSopEngine {
       };
     }
 
-    const sopDetail =
-      sopActivation.mode === "fast_path"
-        ? isZhUi
-          ? `单文件快车道直达（0ms · 保留 ${sopActivation.inhibitedCount} 条 [x] 硬护栏）`
-          : `Single-file Fast-Path (0ms · ${sopActivation.inhibitedCount} [x] guards active)`
-        : sopActivation.mode === "matched"
-        ? isZhUi
-          ? `命中 ${sopActivation.matchedMasterId} (score ${sopActivation.matchScore ?? "-"} · ${sopActivation.unitsCount} 单元 · ${sopActivation.fieldNotesCount} 条经验)`
-          : `Matched ${sopActivation.matchedMasterId} (score ${sopActivation.matchScore ?? "-"} · ${sopActivation.unitsCount} units · ${sopActivation.fieldNotesCount} notes)`
-        : sopActivation.mode === "catalog"
-          ? isZhUi
-            ? `护栏就绪（${sopActivation.inhibitedCount} 条硬抑制 · ${sopActivation.coolingCount} 条冷却 · v${sopActivation.coreVersion || "0.3"}）`
-            : `Guardrails ready (${sopActivation.inhibitedCount} inhibited · ${sopActivation.coolingCount} cooling · v${sopActivation.coreVersion || "0.3"})`
-          : isZhUi
-            ? `本地沙盒护栏（${sopActivation.inhibitedCount} 条硬抑制）`
-            : `Local sandbox guardrails (${sopActivation.inhibitedCount} inhibited)`;
+    const sopStepView = buildSopActivationStepView(sopActivation, isZhUi);
+    const sopDetail = sopStepView.detail;
 
-    const sopPreviewLines: string[] = [];
-    if (sopActivation.matchedMasterTitle) {
-      sopPreviewLines.push(`Master: ${sopActivation.matchedMasterTitle} [gate=${sopActivation.gate || "auto"}]`);
-    }
-    if (sopActivation.units && sopActivation.units.length > 0) {
-      sopPreviewLines.push(`Units: ${sopActivation.units.map((u) => u.ref).join(", ")}`);
-    }
-    if (sopActivation.inhibitedTargets && sopActivation.inhibitedTargets.length > 0) {
-      sopPreviewLines.push(`${isZhUi ? "硬抑制" : "Inhibited"} [x]: ${sopActivation.inhibitedTargets.join(", ")}`);
-    }
-    if (sopActivation.coolingTargets && sopActivation.coolingTargets.length > 0) {
-      sopPreviewLines.push(`${isZhUi ? "冷却中" : "Cooling"} [~]: ${sopActivation.coolingTargets.slice(0, 4).join(" / ")}`);
-    }
-    if (sopActivation.checkReqTargets && sopActivation.checkReqTargets.length > 0) {
-      sopPreviewLines.push(`${isZhUi ? "前置门控" : "Check-req"} [!]: ${sopActivation.checkReqTargets.slice(0, 4).join(" / ")}`);
-    }
 
     emitStep({
       id: "sop_activate",
       kind: "sop",
-      title:
-        sopActivation.mode === "fast_path"
-          ? `${isZhUi ? "单文件快车道" : "Single-file Fast-Path"} · ${path.basename(sopActivation.fastPathTarget || "file")}`
-          : sopActivation.mode === "matched"
-          ? `${isZhUi ? "SOP 稀疏激活" : "SOP Activated"} · ${sopActivation.matchedMasterId}`
-          : isZhUi
-            ? "SOP 避坑护栏嗅探"
-            : "SOP guardrail check",
-      detail: sopDetail,
-      outputPreview: sopPreviewLines.join("\n") || undefined,
+      title: sopStepView.title,
+      detail: sopStepView.detail,
+      outputPreview: sopStepView.outputPreview,
       state: "done",
       durationMs: sopActivation.durationMs,
     });
@@ -4509,66 +4281,24 @@ export class ChatSopEngine {
     onEvent?.({ type: "status", text: `${sopDetail} (${preTurnMs}ms)` });
 
     // Real-time stream stripper for hidden `<persona_init>...</persona_init>` tag
-    const personaFilter = context.personaNeedsInit ? new PersonaInitStreamFilter() : null;
+    const streamEmitter = new TurnStreamDeltaEmitter({
+      personaNeedsInit: Boolean(context.personaNeedsInit),
+      emitDelta: (text) => onEvent?.({ type: "delta", text }),
+    });
     let fallbackBannerMarkdown = "";
-    let pendingFallbackBanner = "";
-    let fallbackBannerEmitted = false;
-    const emitCleanDelta = (rawDelta: string) => {
-      if (!rawDelta) return;
-      if (pendingFallbackBanner && !fallbackBannerEmitted) {
-        fallbackBannerEmitted = true;
-        const banner = pendingFallbackBanner;
-        pendingFallbackBanner = "";
-        if (personaFilter) {
-          const cleanBanner = personaFilter.push(banner);
-          if (cleanBanner) onEvent?.({ type: "delta", text: cleanBanner });
-        } else {
-          onEvent?.({ type: "delta", text: banner });
-        }
-      }
-      if (personaFilter) {
-        const clean = personaFilter.push(rawDelta);
-        if (clean) onEvent?.({ type: "delta", text: clean });
-      } else {
-        onEvent?.({ type: "delta", text: rawDelta });
-      }
-    };
+    const emitCleanDelta = (rawDelta: string) => streamEmitter.push(rawDelta);
 
-    const toolAudit: Array<{ name: string; status: "allowed" | "blocked"; summary: string }> = [];
-    const toolTraces: ToolTraceEvent[] = [];
-    const toolStartMap = new Map<string, number>();
-    const blockedToolCallIds = new Set<string>();
+    const toolLedger = new TurnToolLedger();
     const harvestedPaths = new Set<string>();
     const harvestedScratchScripts = new Set<string>();
-    const turnFileMutations: FileMutationRecord[] = [];
-    const capturedPreImagePaths = new Set<string>();
-    const recordPreImageMutation = (rec: FileMutationRecord | null | undefined) => {
-      if (!rec?.path) return;
-      const abs = path.resolve(rec.path);
-      if (capturedPreImagePaths.has(abs)) return;
-      capturedPreImagePaths.add(abs);
-      turnFileMutations.push({ ...rec, path: abs });
-    };
-    const collectTurnFileMutations = (cliSource?: FileMutationSource): FileMutationRecord[] => {
-      const merged = [...turnFileMutations];
-      const seen = new Set(capturedPreImagePaths);
-      if (Array.isArray(rawToolCalls) && cliSource) {
-        for (const tc of rawToolCalls) {
-          if (!isMutatingToolName(tc.toolName)) continue;
-          for (const p of tc.paths || []) {
-            if (!p || !path.isAbsolute(p)) continue;
-            const abs = path.resolve(p);
-            if (seen.has(abs)) continue;
-            const touched = this.kernel.createTouchedFileRecord(abs, cliSource, tc.toolName);
-            if (touched) {
-              seen.add(abs);
-              merged.push(touched);
-            }
-          }
-        }
-      }
-      return merged;
-    };
+    const fileMutations = new TurnFileMutationCollector();
+    const recordPreImageMutation = (rec: FileMutationRecord | null | undefined) => fileMutations.record(rec);
+    const collectTurnFileMutations = (cliSource?: FileMutationSource): FileMutationRecord[] =>
+      fileMutations.collect({
+        cliSource,
+        rawToolCalls,
+        createTouched: (abs, src, toolName) => this.kernel.createTouchedFileRecord(abs, src, toolName),
+      });
     let rawToolCalls: RawAgyToolCallEvent[] | undefined;
 
     let ttftMs: number | null = null;
@@ -4597,13 +4327,8 @@ export class ChatSopEngine {
     // Usage burned by earlier attempts that were discarded when the turn retried/fell back to
     // another route. Kept in a separate ledger and echoed into the final trace so failed-attempt
     // spend is never silently lost, while final totals still describe only the final attempt.
-    const discardedUsage = {
-      failedAttempts: 0,
-      inputTokens: 0,
-      outputTokens: 0,
-      cacheReadTokens: 0,
-      cacheWriteTokens: 0,
-    };
+    // P6-C：丢弃用量台账搬到 ./turn-usage-ledger.ts，这里保持原有闭包名，调用点零改动。
+    const discardedUsageLedger = new DiscardedUsageLedger();
     // Fold a failed/sub-attempt's usage into the discarded ledger before its result is thrown
     // away (outer retry/fallback, stale-session CLI restart, failed resume -> fresh retry).
     const recordDiscardedUsage = (usage: {
@@ -4612,31 +4337,9 @@ export class ChatSopEngine {
       cacheReadTokens?: number;
       cacheWriteTokens?: number;
     }): void => {
-      discardedUsage.failedAttempts += 1;
-      discardedUsage.inputTokens += usage.inputTokens || 0;
-      discardedUsage.outputTokens += usage.outputTokens || 0;
-      discardedUsage.cacheReadTokens += usage.cacheReadTokens || 0;
-      discardedUsage.cacheWriteTokens += usage.cacheWriteTokens || 0;
+      discardedUsageLedger.record(usage);
     };
-    const buildUsageTraceFields = (): {
-      cacheWriteTokens: number;
-      failedAttempts?: number;
-      failedInputTokens?: number;
-      failedOutputTokens?: number;
-      failedCacheReadTokens?: number;
-      failedCacheWriteTokens?: number;
-    } => ({
-      cacheWriteTokens,
-      ...(discardedUsage.failedAttempts > 0
-        ? {
-            failedAttempts: discardedUsage.failedAttempts,
-            failedInputTokens: discardedUsage.inputTokens,
-            failedOutputTokens: discardedUsage.outputTokens,
-            failedCacheReadTokens: discardedUsage.cacheReadTokens,
-            failedCacheWriteTokens: discardedUsage.cacheWriteTokens,
-          }
-        : {}),
-    });
+    const buildUsageTraceFields = () => discardedUsageLedger.buildTraceFields(cacheWriteTokens);
     const MAX_FALLBACK_SWITCHES = 4;
     const MAX_TOTAL_TURN_LOOPS = 10;
     const initialRequestedMode = turnLlmConfig.mode;
@@ -4732,8 +4435,7 @@ export class ChatSopEngine {
           fallbackBannerMarkdown = isZhTurn
             ? `> 💡 主通道 **${coolingLabel}** 经连通性探活仍处于保护冷却中（约 ${cooldownSec}s 后或下次探活通畅即自动回切），本轮暂由 **${nextLabel} · ${nextModel}** 临时接力回复。\n\n`
             : `> 💡 Primary channel **${coolingLabel}** is still unreachable (~${cooldownSec}s cooldown, auto-recovers on next healthy probe). Temporarily answering via **${nextLabel} · ${nextModel}**.\n\n`;
-          pendingFallbackBanner = fallbackBannerMarkdown;
-          fallbackBannerEmitted = false;
+          streamEmitter.setFallbackBanner(fallbackBannerMarkdown);
           emitStep({
             id: "fallback_cooldown_route",
             kind: "thinking",
@@ -5006,10 +4708,21 @@ export class ChatSopEngine {
           if (step.kind === "tool" && step.state === "active") {
             onEvent?.({ type: "tool_start", toolName: step.title, detail: step.detail });
           } else if (step.kind === "tool" && (step.state === "done" || step.state === "error")) {
+            const isToolErr = step.state === "error";
+            const faultAttr = isToolErr
+              ? classifyToolFaultLayer(step.title, step.outputPreview || step.detail || "")
+              : null;
+            this.kernel.recordRoomExecutionEvidence(roomId, {
+              lastToolName: step.title,
+              lastToolOk: !isToolErr,
+              ...(isToolErr
+                ? { lastFaultLayer: faultAttr?.layer }
+                : { andonActive: false, lastFaultLayer: undefined }),
+            });
             onEvent?.({
               type: "tool_end",
               toolName: step.title,
-              status: step.state === "error" ? "error" : "allowed",
+              status: isToolErr ? "error" : "allowed",
               durationMs: step.durationMs || 0,
             });
           }
@@ -5026,7 +4739,7 @@ export class ChatSopEngine {
             path: ev.paths[0],
           });
           if (!guardDecision.allowed) {
-            toolAudit.push({
+            toolLedger.recordAudit({
               name: ev.toolName,
               status: "blocked",
               summary: guardDecision.reason || "命中 SOP [x] 硬抑制护栏拦截",
@@ -5211,7 +4924,7 @@ export class ChatSopEngine {
             for (const rawP of req.targetPaths) {
               if (typeof rawP === "string" && path.isAbsolute(rawP)) {
                 const abs = path.resolve(rawP);
-                if (!capturedPreImagePaths.has(abs)) {
+                if (!fileMutations.hasCaptured(abs)) {
                   recordPreImageMutation(
                     this.kernel.captureFilePreImage(roomId, abs, "agy-acp", req.toolName),
                   );
@@ -5247,13 +4960,9 @@ export class ChatSopEngine {
         const effectiveMidTurnLimit =
           midTurnRolloverOverride !== undefined ? midTurnRolloverOverride : midTurnRolloverTokens;
         try {
-          if (isAcpCliMode(cliProviderMode)) {
-            const acpOptions: AgyCliRunOptions = {
-              model:
-                turnLlmConfig.model ||
-                (cliProviderMode === "gemini-cli"
-                  ? "gemini-4-hydrogen-high"
-                  : DEEPSEEK_HARNESS_DEFAULT_MODEL),
+          return cliProviderMode === "gemini-cli"
+            ? await runAgyCliTurn({
+                model: turnLlmConfig.model || "gemini-4-hydrogen-high",
                 prompt: promptStr,
                 roomId,
                 existingSessionId: sessionIdOverride,
@@ -5263,12 +4972,8 @@ export class ChatSopEngine {
                 signal: turnSignal,
                 midTurnRolloverTokens: effectiveMidTurnLimit,
                 ...cliCallbacks,
-            };
-            return cliProviderMode === "gemini-cli"
-              ? await runAgyCliTurn(acpOptions)
-              : await runDeepSeekHarnessTurn(acpOptions);
-          }
-          return await launchGenericExternalCliInRoom(
+              })
+            : await launchGenericExternalCliInRoom(
                 this.kernel,
                 this.authManager.getPolicy(),
                 roomId,
@@ -5725,7 +5430,7 @@ export class ChatSopEngine {
         if (s.kind === "tool") {
           const isBlocked = s.state === "blocked";
           const isErr = s.state === "error";
-          toolTraces.push({
+          toolLedger.trace({
             name: s.title,
             status: isBlocked ? "blocked" : isErr ? "error" : "allowed",
             durationMs: s.durationMs || 0,
@@ -5735,7 +5440,7 @@ export class ChatSopEngine {
                 : s.detail,
           });
           if (!isBlocked) {
-            toolAudit.push({
+            toolLedger.recordAudit({
               name: s.title,
               status: "allowed",
               summary: isErr ? `[失败] ${s.detail || s.title}` : s.detail || s.title,
@@ -5764,7 +5469,7 @@ export class ChatSopEngine {
         if (!assistantText.trim() && !streamedRawText.trim() && !cliRes.interactivePrompt) {
           runError = "模型返回了空正文";
         } else {
-          toolAudit.push({
+          toolLedger.recordAudit({
             name: cliProviderMode === "gemini-cli" ? "agy-cli" : cliProviderMode,
             status: "allowed",
             summary: cliRes.resumed
@@ -5803,6 +5508,7 @@ export class ChatSopEngine {
       const schedulerEnabled = !options?.disabledContextPlugins?.includes("scheduler");
       const piInteractiveHint = isZhTurn
         ? [
+            "【输出与排版规范】保留自然、直接的协作语气；长篇创作、深度方案与写入本地文件的完整交付物自动豁免篇幅压缩。其余对话严格遵循：1) 结论先行与防粘连：首句直出核心结论，省去开场铺垫、过程旁白与结尾复述；单段不超过 3 行；短要点（单条≤2行）用紧凑列表，长要点改用空行短段或小标题；超过 3 列或单元格较长的表格改用「**加粗标签**：一句话说明」的空行短段。2) 绘画与可视化创作先规划：当用户要求画图、设计海报、绘制 SVG 或制作 HTML 可视化时，必须先简述构图层次、色彩光影与提示词设计规划，再生成成品（优先落盘 .svg / .html 或输出带文件名的标准代码块），严禁无规划直接甩大段裸代码。3) 链接与文件归集：严禁输出 vertexaisearch、t.co、google.com/url 等重定向长链；正文少嵌冗长绝对路径（改用文件名或极短路径如 `app.py:42`）；文末按固定顺序做紧凑归集（无对应项则省略）：`### 交付成果`（图片/SVG/HTML/核心成品）→ `### 相关文件`（可点击路径）→ `### 参考来源`（`- [1] https://...` 裸规范直链）。",
             "【交互确认工具】当需求存在关键分叉需要用户从 2–4 个选项中选择、需要「是/否」执行前确认、或在计划模式下需要分步收集多个确认项时，优先调用 `ask_user_question` 工具，调用后简洁说明即可结束本轮等待用户选择。",
             "【算力与检索纪律】搜索代码优先用 `rg` 或窄子目录，禁止对宽父目录跑裸 `grep -rn`/`find`；严禁在同一对话或跨房并发拉起多个重视频渲染/编译任务（后端算力红绿灯会自动排队，忙时会在尾部播报占用实况）。",
             ...(schedulerEnabled
@@ -5889,7 +5595,7 @@ export class ChatSopEngine {
           systemPrompt: piSystemPrompt,
           model,
           // Reasoning defaults to off unless the connection explicitly opts in.
-          thinkingLevel: turnLlmConfig.reasoningLevel ?? "off",
+          thinkingLevel: (turnLlmConfig.reasoningLevel === "xhigh" ? "high" : turnLlmConfig.reasoningLevel) ?? "off",
           tools: createNativeSopTools(this.kernel, roomId, {
             onPlanUpdate: emitPlan,
             onInteractivePrompt: emitInteractivePrompt,
@@ -5912,8 +5618,10 @@ export class ChatSopEngine {
         getApiKey: useLive ? () => turnLlmConfig.apiKey : undefined,
         // pi-agent-core 1.x no longer defaults to pi-ai's `streamSimple`; pass it explicitly.
         streamFn: useLive ? streamSimple : createDemoStreamFn(context),
-        // In-turn watermark gate (model-API actuator): fold the oldest tool outputs out of the outgoing
-        // payload once a long tool loop crosses the kernel's emergency line. Transcript stays lossless.
+        // In-turn watermark & multimodal cost gate (model-API actuator):
+        // 1) Evict stale multimodal image frames (retain latest 2 frames verbatim; cache-friendly stubs)
+        // 2) Dehydrate older noisy DOM/AX observation snapshots into compact Membrane capsules
+        // 3) Fold oldest tool outputs once payload crosses emergency watermark (transcript stays lossless)
         transformContext: async (messages) => {
           const ctxCfg = this.kernel.getContextConfig();
           const resolvedSoft = resolveEffectiveSoftTokenLimit({
@@ -5923,8 +5631,11 @@ export class ChatSopEngine {
             model: turnLlmConfig.model,
             modelTokenOverrides: ctxCfg.modelTokenOverrides,
           }).effectiveLimit;
+          const rawMsgs = messages as unknown as Array<{ role?: string; toolName?: string; content?: unknown }>;
+          const evicted = evictStaleImageFrames(rawMsgs, 2);
+          const dehydrated = dehydrateStaleObservationToolResults(evicted, 2);
           return foldStaleToolResults(
-            messages as unknown as Array<{ role?: string; toolName?: string; content?: unknown }>,
+            dehydrated,
             computeEmergencyWatermark(
               ctxCfg.rolloverSoftTokenLimit >= 10_000 ? resolvedSoft : ctxCfg.rolloverSoftTokenLimit,
             ),
@@ -5941,13 +5652,13 @@ export class ChatSopEngine {
             (args ?? {}) as Record<string, unknown>,
           );
           if (!decision.allowed) {
-            blockedToolCallIds.add(toolCall.id);
-            toolAudit.push({
+            toolLedger.markBlocked(toolCall.id);
+            toolLedger.recordAudit({
               name: toolCall.name,
               status: "blocked",
               summary: decision.reason || "命中 SOP 门禁拦截",
             });
-            toolTraces.push({
+            toolLedger.trace({
               name: toolCall.name,
               status: "blocked",
               durationMs: 0,
@@ -6008,13 +5719,13 @@ export class ChatSopEngine {
             });
           }
           if (!authDecision.allowed) {
-            blockedToolCallIds.add(toolCall.id);
-            toolAudit.push({
+            toolLedger.markBlocked(toolCall.id);
+            toolLedger.recordAudit({
               name: toolCall.name,
               status: "blocked",
               summary: authDecision.reason,
             });
-            toolTraces.push({
+            toolLedger.trace({
               name: toolCall.name,
               status: "blocked",
               durationMs: 0,
@@ -6068,9 +5779,9 @@ export class ChatSopEngine {
               const denyReason = acq.reason || "宿主机算力繁忙，已延后重任务";
               piResourceDeferred = true;
               piResourceDeferredKind = resourceIntent.kind;
-              blockedToolCallIds.add(toolCall.id);
-              toolAudit.push({ name: toolCall.name, status: "blocked", summary: denyReason });
-              toolTraces.push({ name: toolCall.name, status: "blocked", durationMs: 0, summary: denyReason });
+              toolLedger.markBlocked(toolCall.id);
+              toolLedger.recordAudit({ name: toolCall.name, status: "blocked", summary: denyReason });
+              toolLedger.trace({ name: toolCall.name, status: "blocked", durationMs: 0, summary: denyReason });
               emitStep({
                 id: `tool_${toolCall.id}`,
                 kind: "tool",
@@ -6089,7 +5800,7 @@ export class ChatSopEngine {
             }
             activePiLeases.set(toolCall.id, acq.release);
           }
-          toolAudit.push({
+          toolLedger.recordAudit({
             name: toolCall.name,
             status: "allowed",
             summary: "参数已通过 SOP 与授权策略核验",
@@ -6165,6 +5876,12 @@ export class ChatSopEngine {
         state: "active",
       });
 
+      const piProgressMonitor = new TurnProgressMonitor({
+        maxConsecutiveSameError: 5,
+        pollingSpinWindow: 18,
+      });
+      let piAndonTrippedReason: string | null = null;
+
       const unsubscribe = agent.subscribe((ev) => {
         touchPiActivity();
         if (ev.type === "message_update") {
@@ -6207,7 +5924,7 @@ export class ChatSopEngine {
           piActiveToolCount += 1;
           touchPiActivity();
           closePiTransientSteps();
-          toolStartMap.set(ev.toolCallId, Date.now());
+          toolLedger.markToolStart(ev.toolCallId);
           const detail = formatPiToolDetail((ev as Record<string, unknown>).args);
           piToolDetails.set(ev.toolCallId, detail);
           emitStep({
@@ -6254,12 +5971,26 @@ export class ChatSopEngine {
             }
             return;
           }
-          const startAt = toolStartMap.get(ev.toolCallId);
-          const dur = startAt ? Date.now() - startAt : 0;
-          if (!blockedToolCallIds.has(ev.toolCallId)) {
+          const dur = toolLedger.elapsedMs(ev.toolCallId);
+          if (!toolLedger.isBlocked(ev.toolCallId)) {
             const detail = piToolDetails.get(ev.toolCallId);
             const outputPreview = extractPiToolOutput((ev as Record<string, unknown>).result);
-            toolTraces.push({
+            const tripped = piProgressMonitor.recordToolResult({
+              toolName: ev.toolName,
+              detail,
+              outputPreview,
+              isError: Boolean(ev.isError),
+            });
+            const faultAttr = ev.isError
+              ? classifyToolFaultLayer(ev.toolName, outputPreview || detail || "")
+              : null;
+            this.kernel.recordRoomExecutionEvidence(roomId, {
+              lastToolName: ev.toolName,
+              lastToolOk: !ev.isError,
+              andonActive: Boolean(tripped),
+              lastFaultLayer: tripped?.faultLayer ?? faultAttr?.layer,
+            });
+            toolLedger.trace({
               name: ev.toolName,
               status: ev.isError ? "error" : "allowed",
               durationMs: dur,
@@ -6282,6 +6013,29 @@ export class ChatSopEngine {
               status: ev.isError ? "error" : "allowed",
               durationMs: dur,
             });
+            if (tripped && !piAndonTrippedReason) {
+              piAndonTrippedReason = tripped.reason;
+              pausePiIdleWatchdog();
+              emitStep({
+                id: "pi_andon_breaker",
+                kind: "status",
+                title: isZhUi
+                  ? `安灯熔断止损 · ${tripped.faultLayer || "runtime"}`
+                  : `Andon Circuit Breaker · ${tripped.faultLayer || "runtime"}`,
+                detail: tripped.reason.slice(0, 160),
+                state: "error",
+              });
+              onEvent?.({
+                type: "status",
+                text: tripped.reason,
+              });
+              try {
+                agent.abort();
+              } catch {
+                // ignore
+              }
+              return;
+            }
             emitStep({
               id: "pi_next_plan",
               kind: "thinking",
@@ -6366,7 +6120,8 @@ export class ChatSopEngine {
             if (
               !piTimedOut &&
               !turnSignal.aborted &&
-              toolAudit.length === 0 &&
+              !piAndonTrippedReason &&
+              toolLedger.audit.length === 0 &&
               !streamedRawText.trim() &&
               isTransientNetworkError(firstErr)
             ) {
@@ -6424,7 +6179,7 @@ export class ChatSopEngine {
               steerMode: options?.steerMode as SteerMode | undefined,
               aborted: turnSignal.aborted,
               timedOut: piTimedOut,
-              toolCallCount: toolAudit.length,
+              toolCallCount: toolLedger.audit.length,
               checkpoint: activeSteerCheckpoint,
               latestPlan,
               userText,
@@ -6447,7 +6202,9 @@ export class ChatSopEngine {
             );
           }
         } catch (err) {
-          if (piTimedOut) {
+          if (piAndonTrippedReason) {
+            runError = piAndonTrippedReason;
+          } else if (piTimedOut) {
             const secs = Math.round(
               (piTimeoutReason === "idle" ? piIdleTimeoutMs : piMaxTimeoutMs) / 1000,
             );
@@ -6492,6 +6249,9 @@ export class ChatSopEngine {
         }
       }
 
+      if (piAndonTrippedReason && !runError) {
+        runError = piAndonTrippedReason;
+      }
       if (piTimedOut) {
         turnTimedOut = true;
         turnTimeoutReason = piTimeoutReason || "idle";
@@ -6512,7 +6272,7 @@ export class ChatSopEngine {
               : `长任务达到单轮最长上限 (${Math.round(secs / 60)} 分钟)，已自动中止`;
       }
 
-      if ((wasAborted || turnSignal.aborted) && !piTimedOut) {
+      if ((wasAborted || turnSignal.aborted) && !piTimedOut && !piAndonTrippedReason) {
         unsubscribe();
         wasAborted = true;
       }
@@ -6625,7 +6385,7 @@ export class ChatSopEngine {
         !streamedRawText.trim() &&
         !latestInteractivePrompt
       ) {
-        if (blockedToolCallIds.size > 0) {
+        if (toolLedger.hasBlocked) {
           if (piResourceDeferred) {
             turnResourceDeferred = true;
             turnResourceDeferredKind = piResourceDeferredKind;
@@ -6664,7 +6424,7 @@ export class ChatSopEngine {
         timedOut: turnTimedOut,
         permissionDenied: turnPermissionDenied,
         streamedChars: streamedRawText.trim().length,
-        executedToolsCount: toolTraces.length,
+        executedToolsCount: toolLedger.traces.length,
         sameChannelRetried: sameChannelRetryCount > 0,
         sameChannelRetryCount,
         truncated: outputTruncated,
@@ -6791,7 +6551,7 @@ export class ChatSopEngine {
         !outputTruncated &&
         effectiveFailureKind !== "policy_denied" &&
         effectiveFailureKind !== "user_abort" &&
-        !(effectiveFailureKind === "turn_timeout" && toolTraces.length > 0)
+        !(effectiveFailureKind === "turn_timeout" && toolLedger.traces.length > 0)
       ) {
         this.channelHealth.recordFailure(
           turnLlmConfig.mode,
@@ -6838,8 +6598,7 @@ export class ChatSopEngine {
               ? `> 💡 当前通道 **${failedChainLabel}** 暂不可用${reasonDetail ? `（${reasonDetail}）` : ""}，已自动切换至保底通道 **${nextLabel} · ${nextModel}** 为你回复。\n\n`
               : `> 💡 **${failedChainLabel}** is currently unavailable${reasonDetail ? ` (${reasonDetail})` : ""}. Automatically switched to fallback **${nextLabel} · ${nextModel}**.\n\n`;
           // Defer emitting banner until the chosen fallback candidate actually streams its first token
-          pendingFallbackBanner = fallbackBannerMarkdown;
-          fallbackBannerEmitted = false;
+          streamEmitter.setFallbackBanner(fallbackBannerMarkdown);
           emitStep({
             id: `fallback_auto_route_${fallbackSwitchesUsed}`,
             kind: "thinking",
@@ -6900,12 +6659,8 @@ export class ChatSopEngine {
 
     // Flush streaming filter and strip any `<persona_init>` tag from final persisted text
     let extractedInitRaw: string | null = null;
-    if (personaFilter) {
-      const flushed = personaFilter.flush();
-      if (flushed.remainingText && !wasAborted) {
-        onEvent?.({ type: "delta", text: flushed.remainingText });
-      }
-      extractedInitRaw = flushed.extractedRaw;
+    if (streamEmitter.hasPersonaFilter) {
+      extractedInitRaw = streamEmitter.flush({ emitRemaining: !wasAborted }).extractedRaw;
     }
 
     const stripped = extractAndStripPersonaInit(assistantText);
@@ -6944,7 +6699,7 @@ export class ChatSopEngine {
         assistantMessage: discardedAssistant,
         rollover: { triggered: false },
         room: discardedRoom,
-        toolAudit,
+        toolAudit: toolLedger.audit,
         steps: Array.from(stepsMap.values()),
         sopActivation,
         engineMode: turnModelInfo.provider,
@@ -6968,7 +6723,7 @@ export class ChatSopEngine {
             outputTokens,
             ...buildUsageTraceFields(),
           },
-          toolEvents: toolTraces,
+          toolEvents: toolLedger.traces,
           sopActivation,
           rolloverTriggered: false,
           bottleneckHint: "聊天已删除/清空/隐藏，后台任务已中止并丢弃残留输出",
@@ -7057,7 +6812,7 @@ export class ChatSopEngine {
       const finalSteps = Array.from(stepsMap.values());
 
       if (keepUserOnAbort) {
-        const currentCompletedSummary = toolAudit
+        const currentCompletedSummary = toolLedger.audit
           .filter((t) => t.status === "allowed")
           .slice(-6)
           .map((t) => `${t.name}(${t.summary.slice(0, 48)})`)
@@ -7096,7 +6851,7 @@ export class ChatSopEngine {
         // Case 1: Model already streamed partial content -> persist cleanly with `aborted: true`
         const abortedMutations = collectTurnFileMutations(
           isExternalCliMode(turnModelInfo.provider)
-            ? isAcpCliMode(turnModelInfo.provider)
+            ? turnModelInfo.provider === "gemini-cli"
               ? "agy-acp"
               : "external-cli"
             : undefined,
@@ -7104,7 +6859,7 @@ export class ChatSopEngine {
         const { assistantMessage, rollover, room } = this.kernel.postTurn(roomId, assistantText, {
           persona: context.persona,
           isTaskBoundary: false,
-          toolCalls: toolAudit.length > 0 ? toolAudit : undefined,
+          toolCalls: toolLedger.audit.length > 0 ? toolLedger.audit : undefined,
           ...(abortedMutations.length > 0 ? { fileMutations: abortedMutations } : {}),
           steps: finalSteps,
           sopActivation,
@@ -7148,7 +6903,7 @@ export class ChatSopEngine {
             cacheReadTokens,
             ...buildUsageTraceFields(),
           },
-          toolEvents: toolTraces,
+          toolEvents: toolLedger.traces,
           sopActivation,
           rolloverTriggered: false,
           bottleneckHint: keepUserOnAbort
@@ -7175,7 +6930,7 @@ export class ChatSopEngine {
           assistantMessage,
           rollover,
           room,
-          toolAudit,
+          toolAudit: toolLedger.audit,
           steps: finalSteps,
           sopActivation,
           engineMode: turnModelInfo.provider,
@@ -7208,7 +6963,7 @@ export class ChatSopEngine {
           assistantMessage: emptyAssistant,
           rollover: { triggered: false },
           room: preservedRoom,
-          toolAudit,
+          toolAudit: toolLedger.audit,
           steps: finalSteps,
           sopActivation,
           engineMode: turnModelInfo.provider,
@@ -7232,7 +6987,7 @@ export class ChatSopEngine {
               outputTokens,
               ...buildUsageTraceFields(),
             },
-            toolEvents: toolTraces,
+            toolEvents: toolLedger.traces,
             sopActivation,
             rolloverTriggered: false,
             bottleneckHint: "运行中追加消息触发断点续传（已保留原用户消息并合并上下文）",
@@ -7274,7 +7029,7 @@ export class ChatSopEngine {
         assistantMessage: emptyAssistant,
         rollover: { triggered: false },
         room: updatedRoom,
-        toolAudit,
+        toolAudit: toolLedger.audit,
         steps: finalSteps,
         sopActivation,
         engineMode: turnModelInfo.provider,
@@ -7298,7 +7053,7 @@ export class ChatSopEngine {
             outputTokens,
             ...buildUsageTraceFields(),
           },
-          toolEvents: toolTraces,
+          toolEvents: toolLedger.traces,
           sopActivation,
           rolloverTriggered: false,
           bottleneckHint: "用户在思考阶段停止（已撤回本轮并退回输入框）",
@@ -7374,7 +7129,7 @@ export class ChatSopEngine {
         timedOut: turnTimedOut,
         timeoutReason: turnTimeoutReason,
         abortedMidTask: turnAbortedMidTask,
-        executedToolsCount: Math.max(toolTraces.length, completedToolsCount),
+        executedToolsCount: Math.max(toolLedger.traces.length, completedToolsCount),
         alreadyHasActiveSelfCheck: newlyScheduledSelfCheck,
         incomingRecoveryMeta: options?.recoveryMeta,
         outputTruncated,
@@ -7487,13 +7242,13 @@ export class ChatSopEngine {
       ? new Set(rawToolCalls.map((tc, idx) => tc.callId || `${tc.toolName}:${idx}`)).size
       : 0;
     const effectiveTurnToolCount = Math.max(
-      toolTraces.length,
+      toolLedger.traces.length,
       uniqueRawToolCount,
     );
     const usePerStepWatermark = providerUsageSemantics === "per-step";
     const turnMutationsFinal = collectTurnFileMutations(
       isExternalCliMode(turnModelInfo.provider)
-        ? isAcpCliMode(turnModelInfo.provider)
+        ? turnModelInfo.provider === "gemini-cli"
           ? "agy-acp"
           : "external-cli"
         : undefined,
@@ -7521,7 +7276,7 @@ export class ChatSopEngine {
     const postRes = this.kernel.postTurn(roomId, assistantText, {
       persona: effectivePersona,
       isTaskBoundary: true,
-      toolCalls: toolAudit.length > 0 ? toolAudit : undefined,
+      toolCalls: toolLedger.audit.length > 0 ? toolLedger.audit : undefined,
       ...(turnMutationsFinal.length > 0 ? { fileMutations: turnMutationsFinal } : {}),
       steps: finalSteps,
       plan: finalPlan,
@@ -7556,7 +7311,7 @@ export class ChatSopEngine {
       postTurnMs,
       totalMs,
     };
-    const diag = classifyBottleneck({ timings, toolEvents: toolTraces, error: runError });
+    const diag = classifyBottleneck({ timings, toolEvents: toolLedger.traces, error: runError });
 
     const trace: TurnTrace = {
       traceId,
@@ -7578,7 +7333,7 @@ export class ChatSopEngine {
         cacheReadTokens,
         ...buildUsageTraceFields(),
       },
-      toolEvents: toolTraces,
+      toolEvents: toolLedger.traces,
       sopActivation,
       rolloverTriggered: rollover.triggered,
       bottleneckHint: diag.hint,
@@ -7590,7 +7345,7 @@ export class ChatSopEngine {
     } catch {
       // ignore diagnostics disk error so chat turn never fails
     }
-    const toolErrEvents = toolTraces.filter((t) => t.status === "error");
+    const toolErrEvents = toolLedger.traces.filter((t) => t.status === "error");
     for (const te of toolErrEvents) {
       try {
         this.kernel.recordToolError({
@@ -7625,7 +7380,7 @@ export class ChatSopEngine {
       assistantMessage,
       rollover,
       room: latestRoomSnapshot,
-      toolAudit,
+      toolAudit: toolLedger.audit,
       steps: finalSteps,
       plan: finalPlan,
       ...(latestInteractivePrompt ? { interactivePrompt: latestInteractivePrompt } : {}),
@@ -8086,11 +7841,7 @@ export class ChatSopEngine {
             const reviewOpts: AgyCliRunOptions = {
               model:
                 reviewLlmConfig.model ||
-                (reviewCliMode === "gemini-cli"
-                  ? "gemini-4-hydrogen-high"
-                  : reviewCliMode === "deepseek-harness"
-                    ? DEEPSEEK_HARNESS_DEFAULT_MODEL
-                    : ""),
+                (reviewCliMode === "gemini-cli" ? "gemini-4-hydrogen-high" : ""),
               prompt: cliPrompt,
               roomId: groupId,
               daemonScopeKey: `${groupId}::${persona.id}`,
@@ -8142,8 +7893,6 @@ export class ChatSopEngine {
             let cliRes =
               reviewCliMode === "gemini-cli"
                 ? await runAgyCliTurn(reviewOpts)
-                : reviewCliMode === "deepseek-harness"
-                  ? await runDeepSeekHarnessTurn(reviewOpts)
                 : await launchGenericExternalCliInRoom(
                     this.kernel,
                     this.authManager.getPolicy(),
@@ -8171,8 +7920,6 @@ export class ChatSopEngine {
               const nextRes =
                 reviewCliMode === "gemini-cli"
                   ? await runAgyCliTurn(continueOpts)
-                  : reviewCliMode === "deepseek-harness"
-                    ? await runDeepSeekHarnessTurn(continueOpts)
                   : await launchGenericExternalCliInRoom(
                       this.kernel,
                       this.authManager.getPolicy(),
@@ -8213,7 +7960,7 @@ export class ChatSopEngine {
               initialState: {
                 systemPrompt: ctx.systemPrompt,
                 model,
-                thinkingLevel: reviewLlmConfig.reasoningLevel ?? "off",
+                thinkingLevel: (reviewLlmConfig.reasoningLevel === "xhigh" ? "high" : reviewLlmConfig.reasoningLevel) ?? "off",
                 tools: createNativeSopTools(this.kernel, ctx.room.id),
                 messages: toPiHistory(ctx.windowMessages.slice(-4), "", reviewLlmConfig.apiProtocol),
               },

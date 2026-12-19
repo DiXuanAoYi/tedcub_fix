@@ -6,6 +6,8 @@ import test from "node:test";
 import { createLlmConfigStore } from "./llm-config.js";
 import { StandaloneProviderManager } from "./standalone-providers.js";
 import { computeLineDiff } from "./diagnostics-export.js";
+import { RoomWorkspaceStore } from "./room-workspace.js";
+import { isSensitiveGitPath } from "./git-service.js";
 import {
   buildGithubCandidateUrls,
   buildSteerCueBlock,
@@ -31,13 +33,45 @@ test("StandaloneProviderManager supports multi-instance CRUD, reorder, duplicate
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-test("buildGithubCandidateUrls applies domestic mirrors and preserves non-GitHub URLs", () => {
+test("buildGithubCandidateUrls defaults to GitHub direct first and includes mirror fallbacks", () => {
   const cands = buildGithubCandidateUrls("https://github.com/aimod-cc/Agent2API/releases/latest");
   assert.ok(cands.length >= 3);
+  assert.equal(cands[0].mirrorId, "direct");
+  assert.equal(cands[0].url, "https://github.com/aimod-cc/Agent2API/releases/latest");
   assert.ok(cands.some((c) => c.url.startsWith("https://ghfast.top/https://github.com/")));
   const nonGh = buildGithubCandidateUrls("https://example.com/file.zip");
   assert.equal(nonGh.length, 1);
   assert.equal(nonGh[0].url, "https://example.com/file.zip");
+});
+
+test("RoomWorkspaceStore supports explicit project workspace, isolated temp sandbox & clearTemp", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tedcub-ws-"));
+  const projDir = path.join(tmpDir, "my-proj");
+  fs.mkdirSync(projDir, { recursive: true });
+  const ws = new RoomWorkspaceStore(tmpDir);
+
+  assert.equal(ws.resolveExplicitDir("room-1"), null);
+  ws.setProject("room-1", projDir);
+  assert.equal(ws.resolveExplicitDir("room-1"), path.resolve(projDir));
+
+  ws.setTemp("room-1");
+  const tDir = ws.resolveExplicitDir("room-1")!;
+  assert.ok(tDir.includes("temp-workspaces"));
+  fs.writeFileSync(path.join(tDir, "scratch.txt"), "hi");
+  const cleared = ws.clearTemp("room-1");
+  assert.equal(cleared.clearedCount, 1);
+
+  ws.resetAuto("room-1");
+  assert.equal(ws.resolveExplicitDir("room-1"), null);
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("isSensitiveGitPath guards .env and keys while allowing .env.example", () => {
+  assert.equal(isSensitiveGitPath(".env"), true);
+  assert.equal(isSensitiveGitPath("config/.env.local"), true);
+  assert.equal(isSensitiveGitPath("certs/server.key"), true);
+  assert.equal(isSensitiveGitPath(".env.example"), false);
+  assert.equal(isSensitiveGitPath("src/index.ts"), false);
 });
 
 test("steer-handler triggers auto-continue unless pause mode or explicit stop intent", () => {

@@ -45,167 +45,21 @@ import { shellBridge, type NativePickedLocalPathItem } from "../shell-bridge";
 import { computeScrollIntoContainerTop } from "../utils/room-status";
 import { PersonaAvatar } from "./PersonaAvatar";
 import {
+  clampReasoningLevel,
   getRoomReasoningOverride,
+  resolveReasoningCapability,
   setRoomReasoningOverride,
   type ReasoningLevelValue,
 } from "../utils/room-reasoning";
 import { RealtimeAsrRecorder, type AsrProviderId } from "../audio/asr-recorder";
+import {
+  AUTH_PRESET_OPTIONS,
+  MAX_TEXTAREA_HEIGHT_PX,
+  formatBytes,
+  getAvailableModelsForMode,
+  getProviderShortLabelForMode,
+} from "../utils/composer-options";
 
-const MAX_TEXTAREA_HEIGHT_PX = 180;
-
-function formatBytes(size: number): string {
-  if (size < 1024) return `${size}B`;
-  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)}KB`;
-  if (size < 1024 * 1024 * 1024) return `${(size / (1024 * 1024)).toFixed(1)}MB`;
-  return `${(size / (1024 * 1024 * 1024)).toFixed(2)}GB`;
-}
-
-function getProviderShortLabelForMode(
-  mode: LlmProviderMode | string | undefined,
-  health: HealthInfo | null | undefined,
-  isZh: boolean,
-): string {
-  switch (mode) {
-    case "gemini-cli":
-      return "Antigravity";
-    case "deepseek-harness":
-      return "DeepSeek Harness";
-    case "claude-cli":
-      return "Claude";
-    case "codebuddy-cli":
-      return "CodeBuddy";
-    case "codex-cli":
-      return "Codex";
-    case "opencode-cli":
-      return "OpenCode";
-    case "ninerouter":
-      return "9Router";
-    case "zengate":
-      return "ZenGate";
-    case "ollama":
-      return "Ollama";
-    case "openai-compatible":
-      return isZh ? "独立 API" : "Custom API";
-    case "demo":
-      return isZh ? "离线演示" : "Demo";
-    default: {
-      const matched = health?.providers?.find((p) => p.id === mode);
-      if (matched) return isZh ? matched.shortNameZh || matched.shortName : matched.shortName;
-      return isZh ? "模型" : "Model";
-    }
-  }
-}
-
-function getAvailableModelsForMode(
-  mode: LlmProviderMode,
-  health: HealthInfo | null | undefined,
-  activeModelForMode?: string,
-): string[] {
-  if (!health) return [];
-  const mod = health.modules?.find((m) => m.id === mode);
-  let list: string[] = [];
-  if (mod && mod.models.length > 0) {
-    list = mod.models;
-  } else if (mode === "gemini-cli") {
-    list = health.llm.geminiCliModels || [
-      "gemini-4-hydrogen-xhigh",
-      "gemini-4-hydrogen-high",
-      "gemini-4-hydrogen-medium",
-      "gemini-4-hydrogen-low",
-      "gemini-4-neon-xhigh",
-      "gemini-4-neon-high",
-      "gemini-4-neon-medium",
-      "gemini-4-neon-low",
-      "gemini-4-carbon-high",
-      "gemini-4-carbon-medium",
-      "gemini-4-carbon-low",
-      "gemini-pro-orchestrator",
-      "gemini-pro-orchestrator-neon",
-      "gemini-pro-orchestrator-argon",
-      "claude-opus-5-5-high",
-      "claude-opus-5-5-medium",
-      "claude-opus-5-5-low",
-      "claude-sonnet-5-5-high",
-      "claude-sonnet-5-5-medium",
-      "claude-sonnet-5-5-low",
-    ];
-  } else if (
-    mode === "claude-cli" ||
-    mode === "codex-cli" ||
-    mode === "opencode-cli" ||
-    mode === "deepseek-harness"
-  ) {
-    const matched = health.providers?.find((p) => p.id === mode);
-    list = matched?.presetModels || [];
-  } else if (mode === "ollama") {
-    list =
-      health.llm.mode === "ollama"
-        ? (health.llm.availableModels || []).map((m) => m.id)
-        : [];
-  } else if (mode === "ninerouter" || mode === "zengate") {
-    const liveList =
-      health.llm.mode === mode ? (health.llm.availableModels || []).map((m) => m.id) : [];
-    if (liveList.length > 0) {
-      list = liveList;
-    } else {
-      const matched = health.providers?.find((p) => p.id === mode);
-      list = matched?.presetModels || [];
-    }
-  } else if (mode === "openai-compatible") {
-    list = health.llm.mode === "openai-compatible" && health.llm.model ? [health.llm.model] : [];
-  } else {
-    list = ["demo-local"];
-  }
-  const unique = new Set<string>(list.filter(Boolean));
-  if (activeModelForMode) unique.add(activeModelForMode);
-  return Array.from(unique);
-}
-
-const AUTH_PRESET_OPTIONS: Array<{
-  id: PermissionProfilePreset;
-  shortZh: string;
-  shortEn: string;
-  titleZh: string;
-  titleEn: string;
-  badgeZh?: string;
-  badgeEn?: string;
-  descZh: string;
-  descEn: string;
-}> = [
-  {
-    id: "readonly",
-    shortZh: "只读观察",
-    shortEn: "Read-Only",
-    titleZh: "只读观察",
-    titleEn: "Read-Only",
-    badgeZh: "默认",
-    badgeEn: "Default",
-    descZh: "只读分析，禁止改文件，终端与扩展工具逐次确认",
-    descEn: "Read & analyze only; blocks edits, asks before shell or external tools",
-  },
-  {
-    id: "workspace",
-    shortZh: "审批执行",
-    shortEn: "Ask to Act",
-    titleZh: "审批执行",
-    titleEn: "Ask to Act",
-    badgeZh: "平衡",
-    badgeEn: "Balanced",
-    descZh: "读取与安全查询自动放行，修改文件与执行命令前弹窗确认",
-    descEn: "Safe reads auto-allow; edits & commands prompt for approval",
-  },
-  {
-    id: "full-auto",
-    shortZh: "全自动",
-    shortEn: "Full Auto",
-    titleZh: "全自动",
-    titleEn: "Full Auto",
-    badgeZh: "免打扰",
-    badgeEn: "Hands-Free",
-    descZh: "非高危操作免弹窗执行，仍硬拦截敏感路径与破坏性命令",
-    descEn: "Auto-runs non-destructive actions; keeps sensitive guards",
-  },
-];
 
 const EMPTY_PERSONAS: Persona[] = [];
 const EMPTY_ROOMS: VirtualRoom[] = [];
@@ -339,17 +193,8 @@ export function ChatComposer({
   const [asrInterim, setAsrInterim] = useState("");
   const [asrError, setAsrError] = useState<string | null>(null);
   const asrRecorderRef = useRef<RealtimeAsrRecorder | null>(null);
-  const asrStartingRef = useRef(false);
-  const asrCancelStartRef = useRef(false);
-  const asrUnmountedRef = useRef(false);
   const latestValueRef = useRef(value);
   latestValueRef.current = value;
-  // Recorder callbacks outlive the render that created them; always read the newest
-  // onChange/onSubmit so finalized speech is appended and auto-sent from current state.
-  const latestOnChangeRef = useRef(onChange);
-  latestOnChangeRef.current = onChange;
-  const latestOnSubmitRef = useRef(onSubmit);
-  latestOnSubmitRef.current = onSubmit;
   const [steerMode, setSteerMode] = useState<"steer_and_continue" | "queue" | "pause_and_answer">(() => {
     const saved = window.localStorage.getItem("tedcub_steer_mode");
     if (saved === "pause_and_answer" || saved === "queue") return saved;
@@ -417,7 +262,7 @@ ${text}` : text);
       }
       return;
     }
-    const thinkMatch = /^\/think\s+(off|low|medium|high)$/i.exec(trimmed);
+    const thinkMatch = /^\/think\s+(off|low|medium|high|xhigh)$/i.exec(trimmed);
     if (thinkMatch) {
       const lvl = thinkMatch[1].toLowerCase() as ReasoningLevelValue;
       setRoomReasoningOverride(currentRoomId || "__draft__", lvl);
@@ -444,109 +289,69 @@ ${text}` : text);
   };
 
   const stopVoiceInput = () => {
-    if (asrRecorderRef.current) {
-      asrRecorderRef.current.stop();
-      return;
-    }
-    if (asrStartingRef.current) {
-      // The user released the hold key / clicked cancel while config was still loading.
-      asrCancelStartRef.current = true;
-      setAsrStatus("idle");
-    }
+    asrRecorderRef.current?.stop();
+    asrRecorderRef.current = null;
+    setAsrStatus("idle");
+    setAsrInterim("");
   };
 
   const toggleVoiceInput = async () => {
-    if (asrRecorderRef.current || asrStatus !== "idle") {
+    if (asrStatus !== "idle") {
       stopVoiceInput();
       return;
     }
-    if (asrStartingRef.current) {
-      asrCancelStartRef.current = true;
-      stopVoiceInput();
-      return;
-    }
-    asrStartingRef.current = true;
-    asrCancelStartRef.current = false;
     setAsrError(null);
-    setAsrStatus("connecting");
+    let provider: AsrProviderId = "browser";
+    let autoStopSilenceSec = 5;
+    let autoSendOnFinish = false;
+    let hotwords: string[] = [];
     try {
-      let provider: AsrProviderId = "browser";
-      let autoStopSilenceSec = 5;
-      let autoSendOnFinish = false;
-      let hotwords: string[] = [];
-      try {
-        const res = await fetch("/api/settings/asr");
-        if (res.ok) {
-          const cfg = await res.json();
-          provider = cfg.activeProvider || "browser";
-          autoStopSilenceSec = cfg.autoStopSilenceSec || 5;
-          autoSendOnFinish = Boolean(cfg.autoSendOnFinish);
-          hotwords = Array.isArray(cfg.hotwords) ? cfg.hotwords : [];
-          window.localStorage.setItem("tedcub_asr_trigger_mode", cfg.triggerMode === "hold" ? "hold" : "toggle");
-        }
-      } catch {
-        // fallback to browser speech
+      const res = await fetch("/api/settings/asr");
+      if (res.ok) {
+        const cfg = await res.json();
+        provider = cfg.activeProvider || "browser";
+        autoStopSilenceSec = cfg.autoStopSilenceSec || 5;
+        autoSendOnFinish = Boolean(cfg.autoSendOnFinish);
+        hotwords = Array.isArray(cfg.hotwords) ? cfg.hotwords : [];
+        window.localStorage.setItem("tedcub_asr_trigger_mode", cfg.triggerMode === "hold" ? "hold" : "toggle");
       }
-      if (asrUnmountedRef.current || asrCancelStartRef.current) {
-        if (!asrUnmountedRef.current) setAsrStatus("idle");
-        return;
-      }
-
-      const recorder = new RealtimeAsrRecorder(
-        { provider, autoStopSilenceSec, language: isZh ? "zh-CN" : "en-US" },
-        {
-          onStatus: (st) => {
-            if (asrRecorderRef.current !== recorder) return;
-            if (st === "stopped") {
-              asrRecorderRef.current = null;
-              setAsrStatus("idle");
-              setAsrInterim("");
-              // Final provider frames can land in the same tick as `stopped`; defer so
-              // the parent's draft state has committed before auto-submitting it.
-              if (autoSendOnFinish) {
-                window.setTimeout(() => {
-                  if (latestValueRef.current.trim()) latestOnSubmitRef.current();
-                }, 60);
-              }
-            } else {
-              setAsrStatus(st);
-            }
-          },
-          onInterim: (text) => {
-            if (asrRecorderRef.current === recorder) setAsrInterim(text);
-          },
-          onFinal: (text) => {
-            if (asrRecorderRef.current !== recorder) return;
-            let clean = text.trim();
-            if (!clean) return;
-            for (const hw of hotwords) {
-              if (hw.length >= 3) {
-                const escaped = hw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-                clean = clean.replace(new RegExp(escaped, "gi"), hw);
-              }
-            }
-            const cur = latestValueRef.current;
-            const sep = cur && !/[\s\n]$/.test(cur) ? " " : "";
-            const next = `${cur}${sep}${clean}`;
-            latestValueRef.current = next;
-            latestOnChangeRef.current(next);
-          },
-          onError: (msg) => {
-            if (asrRecorderRef.current === recorder) setAsrError(msg);
-          },
-        },
-      );
-      asrRecorderRef.current = recorder;
-      await recorder.start();
-    } catch (err) {
-      setAsrError((err as Error)?.message || "启动语音输入失败");
-      const recorder = asrRecorderRef.current;
-      if (recorder) recorder.stop();
-      else setAsrStatus("idle");
-    } finally {
-      asrStartingRef.current = false;
-      asrCancelStartRef.current = false;
+    } catch {
+      // fallback to browser speech
     }
+
+    const recorder = new RealtimeAsrRecorder(
+      { provider, autoStopSilenceSec, language: isZh ? "zh-CN" : "en-US" },
+      {
+        onStatus: (st) => {
+          if (st === "stopped") {
+            setAsrStatus("idle");
+            setAsrInterim("");
+            asrRecorderRef.current = null;
+            if (autoSendOnFinish && latestValueRef.current.trim()) {
+              onSubmit();
+            }
+          } else {
+            setAsrStatus(st);
+          }
+        },
+        onInterim: (text) => setAsrInterim(text),
+        onFinal: (text) => {
+          let clean = text.trim();
+          if (!clean) return;
+          for (const hw of hotwords) {
+            if (hw.length >= 3) {
+              const escaped = hw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+              clean = clean.replace(new RegExp(escaped, "gi"), hw);
+            }
+          }
+          const cur = latestValueRef.current;
+          onChange(`${cur}${clean}`);
+        },
+        onError: (msg) => setAsrError(msg),
+      },
+    );
+    asrRecorderRef.current = recorder;
+    await recorder.start();
   };
 
   useEffect(() => {
@@ -555,9 +360,7 @@ ${text}` : text);
         e.preventDefault();
         const mode = window.localStorage.getItem("tedcub_asr_trigger_mode") || "toggle";
         if (mode === "hold") {
-          if (asrStatus === "idle" && !asrStartingRef.current && !asrRecorderRef.current) {
-            void toggleVoiceInput();
-          }
+          if (asrStatus === "idle") void toggleVoiceInput();
         } else {
           void toggleVoiceInput();
         }
@@ -576,19 +379,9 @@ ${text}` : text);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
+      asrRecorderRef.current?.stop();
     };
-  }, [asrStatus, language]);
-
-  useEffect(() => {
-    asrUnmountedRef.current = false;
-    return () => {
-      asrUnmountedRef.current = true;
-      asrCancelStartRef.current = true;
-      const recorder = asrRecorderRef.current;
-      asrRecorderRef.current = null;
-      recorder?.stop();
-    };
-  }, []);
+  }, [asrStatus]);
 
   useEffect(() => {
     return () => {
@@ -623,12 +416,11 @@ ${text}` : text);
     return pluginRegistry.resolveAtCaret(value, activeCaret, {
       isGroup,
       currentRoomId,
-      language,
       groupMembers,
       rooms,
       runningRoomIds,
     });
-  }, [enableMentions, activeCaret, value, pluginRegistry, isGroup, currentRoomId, language, groupMembers, rooms, runningRoomIds]);
+  }, [enableMentions, activeCaret, value, pluginRegistry, isGroup, currentRoomId, groupMembers, rooms, runningRoomIds]);
 
   const suggestions = activeTrigger?.suggestions ?? [];
   const isZh = language === "zh-CN";
@@ -1172,9 +964,7 @@ ${text}` : text);
                       </span>
                     ) : (
                       <span className="shrink-0 rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-600">
-                        {activeTrigger.plugin.trigger === "/"
-                          ? isZh ? "插入" : "Insert"
-                          : isZh ? "全员并行" : "All"}
+                        {isZh ? "全员并行" : "All"}
                       </span>
                     )}
                   </button>
@@ -1183,11 +973,7 @@ ${text}` : text);
             </div>
           ) : (
             <div className="flex items-center gap-2 px-3 py-2.5 text-xs text-slate-500">
-              {activeTrigger.plugin.trigger === "/" ? (
-                <span className="flex h-3.5 w-3.5 items-center justify-center font-mono text-[13px] font-semibold text-slate-400">/</span>
-              ) : (
-                <AtSign className="h-3.5 w-3.5 text-slate-400" />
-              )}
+              <AtSign className="h-3.5 w-3.5 text-slate-400" />
               <span>{activeTrigger.plugin.emptyText(activeTrigger.match.query)}</span>
             </div>
           )}
@@ -1894,6 +1680,174 @@ ${text}` : text);
               </Popover.Root>
             )}
 
+            {/* Dynamic Model-Aware Reasoning Effort Switcher (placed LEFT of Permission Preset) */}
+            {(() => {
+              const reasoningCap = resolveReasoningCapability({
+                mode: effectiveMode,
+                model: activeModelId,
+              });
+              const providerDefaultReasoning: ReasoningLevelValue = clampReasoningLevel(
+                (health?.llm?.reasoningLevel as ReasoningLevelValue | undefined) ?? reasoningCap.defaultLevel,
+                reasoningCap,
+              );
+              const effectiveReasoning: ReasoningLevelValue = clampReasoningLevel(
+                roomReasoningState ?? providerDefaultReasoning,
+                reasoningCap,
+              );
+              const isTempOverride = Boolean(
+                reasoningCap.supported &&
+                  roomReasoningState &&
+                  roomReasoningState !== providerDefaultReasoning,
+              );
+              const levelLabels: Record<ReasoningLevelValue, { zh: string; en: string }> = {
+                off: { zh: "关", en: "Off" },
+                low: { zh: "低", en: "Low" },
+                medium: { zh: "中", en: "Med" },
+                high: { zh: "高", en: "High" },
+                xhigh: { zh: "极高", en: "Max" },
+              };
+
+              if (!reasoningCap.supported) {
+                return (
+                  <button
+                    type="button"
+                    disabled
+                    title={
+                      isZh
+                        ? reasoningCap.reasonZh || "当前 CLI / 模型不支持调节思考强度"
+                        : reasoningCap.reasonEn || "Reasoning effort not adjustable for this model"
+                    }
+                    className="inline-flex h-8 shrink-0 cursor-not-allowed items-center gap-1 rounded-full px-2 text-[11.5px] font-medium text-slate-400 opacity-55"
+                  >
+                    <Brain className="h-3.5 w-3.5" />
+                    <span>{isZh ? "思考:不支持" : "Think: N/A"}</span>
+                  </button>
+                );
+              }
+
+              const handlePickReasoning = (lvl: ReasoningLevelValue) => {
+                setRoomReasoningOverride(currentRoomId || "__draft__", lvl);
+                setRoomReasoningState(lvl);
+                setReasoningPickerOpen(false);
+              };
+
+              const handleSyncReasoningToDefault = async () => {
+                setSyncingReasoningDefault(true);
+                try {
+                  if (effectiveMode === "openai-compatible") {
+                    const listRes = await fetch("/api/config/llm/standalone");
+                    const listData = listRes.ok ? await listRes.json() : null;
+                    const activeId = listData?.activeStandaloneProviderId;
+                    if (activeId) {
+                      await fetch(`/api/config/llm/standalone/${encodeURIComponent(activeId)}`, {
+                        method: "PUT",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ reasoningLevel: effectiveReasoning, activate: true }),
+                      });
+                    }
+                  } else {
+                    await fetch(`/api/config/llm/modules/${encodeURIComponent(effectiveMode)}`, {
+                      method: "PATCH",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ reasoningLevel: effectiveReasoning }),
+                    });
+                  }
+                  onNotice?.(
+                    isZh
+                      ? `已将思考强度「${levelLabels[effectiveReasoning].zh}」同步为当前通道默认`
+                      : `Synced reasoning "${levelLabels[effectiveReasoning].en}" as provider default`,
+                  );
+                  setReasoningPickerOpen(false);
+                } catch {
+                  onNotice?.(isZh ? "同步通道默认失败" : "Failed to sync default reasoning");
+                } finally {
+                  setSyncingReasoningDefault(false);
+                }
+              };
+
+              return (
+                <Popover.Root open={reasoningPickerOpen} onOpenChange={setReasoningPickerOpen}>
+                  <Popover.Trigger asChild>
+                    <button
+                      type="button"
+                      title={
+                        isTempOverride
+                          ? isZh
+                            ? `思考强度：${levelLabels[effectiveReasoning].zh}（仅当前房间临时生效，支持 ${reasoningCap.levels.length} 档）`
+                            : `Reasoning: ${levelLabels[effectiveReasoning].en} (room-only, ${reasoningCap.levels.length} tiers)`
+                          : isZh
+                            ? `调节思考强度（当前模型支持 ${reasoningCap.levels.length} 档，默认本房临时生效）`
+                            : `Adjust reasoning (${reasoningCap.levels.length} tiers supported)`
+                      }
+                      className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-2.5 text-[11.5px] font-medium transition ${
+                        effectiveReasoning !== "off"
+                          ? "bg-violet-50/90 text-violet-700 hover:bg-violet-100/80"
+                          : "text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                      }`}
+                    >
+                      <Brain className="h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        {isZh
+                          ? `思考:${levelLabels[effectiveReasoning].zh}`
+                          : levelLabels[effectiveReasoning].en}
+                      </span>
+                      {isTempOverride && (
+                        <span className="h-1.5 w-1.5 rounded-full bg-violet-500" />
+                      )}
+                    </button>
+                  </Popover.Trigger>
+                  <Popover.Portal>
+                    <Popover.Content
+                      side="top"
+                      align="start"
+                      sideOffset={8}
+                      className="z-50 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl"
+                    >
+                      <div className="px-2 py-1 text-[10.5px] font-medium text-slate-400">
+                        {isZh
+                          ? `思考强度 · 当前模型支持 ${reasoningCap.levels.length} 档（本房临时）`
+                          : `Reasoning · ${reasoningCap.levels.length} tiers (Room-only)`}
+                      </div>
+                      <div className="space-y-0.5">
+                        {reasoningCap.levels.map((lvl) => {
+                          const active = effectiveReasoning === lvl;
+                          return (
+                            <button
+                              key={lvl}
+                              type="button"
+                              onClick={() => handlePickReasoning(lvl)}
+                              className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[11.5px] transition ${
+                                active
+                                  ? "bg-violet-50 font-medium text-violet-800"
+                                  : "text-slate-700 hover:bg-slate-50"
+                              }`}
+                            >
+                              <span>
+                                {isZh
+                                  ? `${levelLabels[lvl].zh} (${lvl})`
+                                  : `${levelLabels[lvl].en} (${lvl})`}
+                              </span>
+                              {active && <Check className="h-3.5 w-3.5 text-violet-600" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="my-1 border-t border-slate-100" />
+                      <button
+                        type="button"
+                        disabled={syncingReasoningDefault}
+                        onClick={() => void handleSyncReasoningToDefault()}
+                        className="flex w-full items-center justify-center gap-1 rounded-lg bg-slate-100 px-2 py-1.5 text-[11px] font-medium text-slate-700 transition hover:bg-slate-200 disabled:opacity-50"
+                      >
+                        {syncingReasoningDefault && <Loader2 className="h-3 w-3 animate-spin" />}
+                        <span>{isZh ? "同步为当前通道默认" : "Sync as Provider Default"}</span>
+                      </button>
+                    </Popover.Content>
+                  </Popover.Portal>
+                </Popover.Root>
+              );
+            })()}
+
             {/* Inline 3-Level Permission Preset Switcher */}
             {health?.auth && onSelectAuthPreset && (
               <Popover.Root open={authPickerOpen} onOpenChange={setAuthPickerOpen}>
@@ -2067,145 +2021,8 @@ ${text}` : text);
             )}
           </div>
 
-          {/* Right: Reasoning Pill + Voice Mic + Steer Mode + Send / Stop Button */}
+          {/* Right: Voice Mic + Steer Mode + Send / Stop Button */}
           <div className="flex shrink-0 items-center gap-1.5">
-            {(() => {
-              const providerDefaultReasoning: ReasoningLevelValue =
-                (health?.llm?.reasoningLevel as ReasoningLevelValue | undefined) || "off";
-              const effectiveReasoning: ReasoningLevelValue =
-                roomReasoningState ?? providerDefaultReasoning;
-              const isTempOverride = Boolean(roomReasoningState && roomReasoningState !== providerDefaultReasoning);
-              const reasoningSupported = effectiveMode !== "demo";
-              const levelLabels: Record<ReasoningLevelValue, { zh: string; en: string }> = {
-                off: { zh: "关", en: "Off" },
-                low: { zh: "低", en: "Low" },
-                medium: { zh: "中", en: "Med" },
-                high: { zh: "高", en: "High" },
-              };
-
-              const handlePickReasoning = (lvl: ReasoningLevelValue) => {
-                setRoomReasoningOverride(currentRoomId || "__draft__", lvl);
-                setRoomReasoningState(lvl);
-                setReasoningPickerOpen(false);
-              };
-
-              const handleSyncReasoningToDefault = async () => {
-                setSyncingReasoningDefault(true);
-                try {
-                  if (effectiveMode === "openai-compatible") {
-                    const listRes = await fetch("/api/config/llm/standalone");
-                    const listData = listRes.ok ? await listRes.json() : null;
-                    const activeId = listData?.activeStandaloneProviderId;
-                    if (activeId) {
-                      await fetch(`/api/config/llm/standalone/${encodeURIComponent(activeId)}`, {
-                        method: "PUT",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ reasoningLevel: effectiveReasoning, activate: true }),
-                      });
-                    }
-                  } else {
-                    await fetch(`/api/config/llm/modules/${encodeURIComponent(effectiveMode)}`, {
-                      method: "PATCH",
-                      headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify({ reasoningLevel: effectiveReasoning }),
-                    });
-                  }
-                  onNotice?.(
-                    isZh
-                      ? `已将思考强度「${levelLabels[effectiveReasoning].zh}」同步为当前通道默认`
-                      : `Synced reasoning "${levelLabels[effectiveReasoning].en}" as provider default`,
-                  );
-                  setReasoningPickerOpen(false);
-                } catch {
-                  onNotice?.(isZh ? "同步通道默认失败" : "Failed to sync default reasoning");
-                } finally {
-                  setSyncingReasoningDefault(false);
-                }
-              };
-
-              return (
-                <Popover.Root open={reasoningPickerOpen} onOpenChange={setReasoningPickerOpen}>
-                  <Popover.Trigger asChild>
-                    <button
-                      type="button"
-                      disabled={!reasoningSupported}
-                      title={
-                        !reasoningSupported
-                          ? isZh ? "当前演示模式不支持调节思考强度" : "Reasoning not supported in demo mode"
-                          : isTempOverride
-                            ? isZh
-                              ? `思考强度：${levelLabels[effectiveReasoning].zh}（仅当前房间临时生效，刷新/切房不影响全局）`
-                              : `Reasoning: ${levelLabels[effectiveReasoning].en} (room-only override)`
-                            : isZh
-                              ? "调节思考强度（默认仅当前房间临时生效）"
-                              : "Adjust reasoning effort (room-only by default)"
-                      }
-                      className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${
-                        effectiveReasoning !== "off"
-                          ? "border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100"
-                          : "border-slate-200 bg-white text-slate-500 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-800"
-                      }`}
-                    >
-                      <Brain className="h-3.5 w-3.5" />
-                      <span>
-                        {isZh
-                          ? `思考:${levelLabels[effectiveReasoning].zh}`
-                          : levelLabels[effectiveReasoning].en}
-                      </span>
-                      {isTempOverride && (
-                        <span className="h-1.5 w-1.5 rounded-full bg-violet-500" />
-                      )}
-                    </button>
-                  </Popover.Trigger>
-                  <Popover.Portal>
-                    <Popover.Content
-                      side="top"
-                      align="end"
-                      sideOffset={8}
-                      className="z-50 w-52 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl"
-                    >
-                      <div className="px-2 py-1 text-[10.5px] font-medium text-slate-400">
-                        {isZh ? "思考强度（仅当前房间临时生效）" : "Reasoning (Room-only override)"}
-                      </div>
-                      <div className="space-y-0.5">
-                        {(["off", "low", "medium", "high"] as ReasoningLevelValue[]).map((lvl) => {
-                          const active = effectiveReasoning === lvl;
-                          return (
-                            <button
-                              key={lvl}
-                              type="button"
-                              onClick={() => handlePickReasoning(lvl)}
-                              className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[11.5px] transition ${
-                                active
-                                  ? "bg-violet-50 font-medium text-violet-800"
-                                  : "text-slate-700 hover:bg-slate-50"
-                              }`}
-                            >
-                              <span>
-                                {isZh
-                                  ? `${levelLabels[lvl].zh} (${lvl})`
-                                  : `${levelLabels[lvl].en} (${lvl})`}
-                              </span>
-                              {active && <Check className="h-3.5 w-3.5 text-violet-600" />}
-                            </button>
-                          );
-                        })}
-                      </div>
-                      <div className="my-1 border-t border-slate-100" />
-                      <button
-                        type="button"
-                        disabled={syncingReasoningDefault}
-                        onClick={() => void handleSyncReasoningToDefault()}
-                        className="flex w-full items-center justify-center gap-1 rounded-lg bg-slate-100 px-2 py-1.5 text-[11px] font-medium text-slate-700 transition hover:bg-slate-200 disabled:opacity-50"
-                      >
-                        {syncingReasoningDefault && <Loader2 className="h-3 w-3 animate-spin" />}
-                        <span>{isZh ? "同步为当前通道默认" : "Sync as Provider Default"}</span>
-                      </button>
-                    </Popover.Content>
-                  </Popover.Portal>
-                </Popover.Root>
-              );
-            })()}
             <button
               type="button"
               onClick={() => void toggleVoiceInput()}

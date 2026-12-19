@@ -106,8 +106,8 @@ export function GithubMirrorsSettingsSection() {
           </h3>
           <p className="mt-0.5 text-[11.5px] text-slate-500">
             {isZh
-              ? "统一加速程序内所有 GitHub 下载（Agent2API 安装包、插件仓库克隆、版本检查与更新），单源异常时自动故障转移到下一个镜像。"
-              : "Accelerates all GitHub downloads across Tedcub (Agent2API, plugin clones, updates) with automatic failover."}
+              ? "默认优先使用 GitHub 官方直连（适配代理环境）；当直连网络异常或超时时，自动并发测速并优先切换至最快的加速镜像源，若单源无资源或下载中断则顺次切换下一个。"
+              : "Defaults to GitHub Direct (proxy-friendly). On network issues, auto-benchmarks mirrors and switches to the fastest available source with sequential failover."}
           </p>
         </div>
         <div className="flex items-center gap-1.5">

@@ -11,7 +11,7 @@ const MSG_TYPE_AUDIO_ONLY_REQ = 0x2;
 const MSG_TYPE_FULL_SERVER_RESP = 0x9;
 const MSG_TYPE_ERROR_RESP = 0xf;
 const FLAG_NONE = 0x0;
-const FLAG_LAST_NO_SEQUENCE = 0x2; // final packet without a sequence number
+const FLAG_NEG_SEQUENCE = 0x2; // last packet
 const SERIAL_NONE = 0x0;
 const SERIAL_JSON = 0x1;
 const COMP_NONE = 0x0;
@@ -57,9 +57,8 @@ function decodeDoubaoServerFrame(buf: Buffer): {
   }
   if (msgType !== MSG_TYPE_FULL_SERVER_RESP) return { type: "unknown" };
 
-  // Only flags 0x1 (positive sequence) and 0x3 (negative sequence) carry a 4-byte sequence
-  // number; flags 0x2 is the final packet WITHOUT a sequence number.
-  if ((flags & 0x01) !== 0) {
+  // When flags bit0 is set (0x1 / 0x3), a 4-byte sequence number precedes payload size
+  if ((flags & 0x01) !== 0 || (flags & 0x02) !== 0) {
     offset += 4;
   }
   if (offset + 4 > buf.length) return { type: "unknown" };
@@ -186,7 +185,7 @@ export function createDoubaoAsrSession(
         ws.send(
           encodeDoubaoFrame(
             MSG_TYPE_AUDIO_ONLY_REQ,
-            FLAG_LAST_NO_SEQUENCE,
+            FLAG_NEG_SEQUENCE,
             SERIAL_NONE,
             COMP_GZIP,
             Buffer.alloc(0),

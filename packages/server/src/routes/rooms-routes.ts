@@ -1,0 +1,705 @@
+import type { Context, Hono } from "hono";
+import { streamSSE } from "hono/streaming";
+import { normalizeAppLocale, type SopKernel, type VirtualRoom } from "@chat-sop/sop-kernel";
+import {
+  resourceGate,
+  type ChatSopEngine,
+  type EngineMode,
+  type IosSimulatorPluginManager,
+} from "@chat-sop/harness-pi";
+import type { ActiveTurnHub, ActiveTurnRun } from "../active-turns.js";
+import type { SchedulerRunner } from "../scheduler-runner.js";
+import type { SleepGuard } from "../sleep-guard.js";
+
+export interface RoomsRouteDeps {
+  kernel: SopKernel;
+  engine: ChatSopEngine;
+  activeTurnHub: ActiveTurnHub;
+  schedulerRunner: SchedulerRunner;
+  sleepGuard: SleepGuard;
+  iosSimulatorPlugin: IosSimulatorPluginManager;
+  terminateRoomBackgroundWork: (
+    roomId: string,
+    reason: string,
+    options?: { force?: boolean; clearSessionGrants?: boolean },
+  ) => unknown;
+  streamAttachedRunResponse: (
+    c: Context,
+    run: ActiveTurnRun,
+    options?: { emitSnapshotFirst?: boolean; kickoff?: () => void },
+  ) => Response | Promise<Response>;
+  emitRoomUpdated: (room: VirtualRoom) => void;
+  emitRoomDeleted: (roomId: string) => void;
+  roomUpdateListeners: Set<(room: VirtualRoom) => void>;
+  roomDeleteListeners: Set<(roomId: string) => void>;
+  roomMessagesUpdateListeners: Set<(ev: { roomId: string; room?: VirtualRoom }) => void>;
+  normalizeEngineMode: (raw: unknown) => EngineMode;
+}
+
+/** Room & group lifecycle, turn events stream, members, rollover and search */
+export function registerRoomsRoutes(app: Hono, deps: RoomsRouteDeps): void {
+  const {
+    kernel,
+    engine,
+    activeTurnHub,
+    schedulerRunner,
+    sleepGuard,
+    iosSimulatorPlugin,
+    terminateRoomBackgroundWork,
+    streamAttachedRunResponse,
+    emitRoomUpdated,
+    emitRoomDeleted,
+    roomUpdateListeners,
+    roomDeleteListeners,
+    roomMessagesUpdateListeners,
+    normalizeEngineMode,
+  } = deps;
+
+// ==================== Chats (Direct Persona Chats & Groups) ====================
+
+app.get("/api/rooms", (c) => {
+  c.header("Cache-Control", "no-store");
+  return c.json({ rooms: kernel.listRooms(), personas: kernel.listPersonas() });
+});
+
+app.post("/api/rooms", async (c) => {
+  const body = await c.req.json();
+  const room = kernel.createRoom({
+    name: String(body.name || "新建群聊"),
+    description: body.description ? String(body.description) : undefined,
+    icon: body.icon ? String(body.icon) : undefined,
+    goal: body.goal ? String(body.goal) : undefined,
+    activeSopName: body.activeSopName ? String(body.activeSopName) : undefined,
+    authState: {
+      preset: engine.authManager.getPolicy().preset,
+      autoBindFocusDir: true,
+      updatedAt: new Date().toISOString(),
+    },
+  });
+  emitRoomUpdated(room);
+  return c.json({ room }, 201);
+});
+
+app.post("/api/groups", async (c) => {
+  const body = await c.req.json();
+  const personaIds = Array.isArray(body.personaIds) ? body.personaIds.map(String) : [];
+  try {
+    const room = kernel.createGroupFromPersonas({
+      name: typeof body.name === "string" ? body.name : undefined,
+      icon: typeof body.icon === "string" ? body.icon : undefined,
+      goal: typeof body.goal === "string" ? body.goal : undefined,
+      leadPersonaId: typeof body.leadPersonaId === "string" ? body.leadPersonaId : undefined,
+      personaIds,
+      authState: {
+        preset: engine.authManager.getPolicy().preset,
+        autoBindFocusDir: true,
+        updatedAt: new Date().toISOString(),
+      },
+    });
+    emitRoomUpdated(room);
+    return c.json({ room, rooms: kernel.listRooms() }, 201);
+  } catch (err) {
+    return c.json({ error: (err as Error).message }, 400);
+  }
+});
+
+app.get("/api/rooms/active-turns", (c) => {
+  c.header("Cache-Control", "no-store");
+  return c.json({
+    runningRoomIds: activeTurnHub.listRunningRoomIds(),
+    recentlyFinishedRoomIds: activeTurnHub.listRecentlyFinishedRoomIds(),
+    statuses: activeTurnHub.listActiveTurnStatuses(),
+  });
+});
+
+app.get("/api/rooms/turn-events", (c) => {
+  c.header("Content-Type", "text/event-stream; charset=utf-8");
+  c.header("Cache-Control", "no-cache, no-transform");
+  c.header("Connection", "keep-alive");
+  c.header("X-Accel-Buffering", "no");
+
+  return streamSSE(c, async (stream) => {
+    let writeChain = Promise.resolve();
+    let closed = false;
+    let resolveDone!: () => void;
+    const donePromise = new Promise<void>((r) => {
+      resolveDone = r;
+    });
+
+    let unsubscribe: (() => void) | null = null;
+    let unsubSchedules: (() => void) | null = null;
+    let unsubScheduleTriggered: (() => void) | null = null;
+    let unsubPluginOpenPane: (() => void) | null = null;
+    let unsubRoomUpdated: (() => void) | null = null;
+    let unsubRoomDeleted: (() => void) | null = null;
+    let unsubRoomMessagesUpdated: (() => void) | null = null;
+    let unsubAuthEvents: (() => void) | null = null;
+    let unsubTrafficLight: (() => void) | null = null;
+    const closeSubscriber = () => {
+      if (closed) return;
+      closed = true;
+      unsubscribe?.();
+      unsubscribe = null;
+      unsubSchedules?.();
+      unsubSchedules = null;
+      unsubScheduleTriggered?.();
+      unsubScheduleTriggered = null;
+      unsubPluginOpenPane?.();
+      unsubPluginOpenPane = null;
+      unsubRoomUpdated?.();
+      unsubRoomUpdated = null;
+      unsubRoomDeleted?.();
+      unsubRoomDeleted = null;
+      unsubRoomMessagesUpdated?.();
+      unsubRoomMessagesUpdated = null;
+      unsubAuthEvents?.();
+      unsubAuthEvents = null;
+      unsubTrafficLight?.();
+      unsubTrafficLight = null;
+      resolveDone();
+    };
+
+    const enqueue = (fn: () => Promise<unknown>) => {
+      writeChain = writeChain
+        .then(async () => {
+          if (!closed) await fn();
+        })
+        .catch(() => {
+          closeSubscriber();
+        });
+    };
+
+    stream.onAbort(closeSubscriber);
+    const reqSignal = c.req.raw.signal;
+    if (reqSignal) {
+      if (reqSignal.aborted) {
+        closeSubscriber();
+      } else {
+        reqSignal.addEventListener("abort", closeSubscriber, { once: true });
+      }
+    }
+
+    enqueue(() => stream.write(": connected\n\n"));
+    enqueue(() =>
+      stream.writeSSE({
+        event: "turn_statuses_snapshot",
+        data: JSON.stringify({
+          type: "turn_statuses_snapshot",
+          runningRoomIds: activeTurnHub.listRunningRoomIds(),
+          recentlyFinishedRoomIds: activeTurnHub.listRecentlyFinishedRoomIds(),
+          statuses: activeTurnHub.listActiveTurnStatuses(),
+        }),
+      }),
+    );
+    enqueue(() =>
+      stream.writeSSE({
+        event: "pending_approvals_snapshot",
+        data: JSON.stringify({
+          type: "pending_approvals_snapshot",
+          pending: engine.authManager.listPending(),
+        }),
+      }),
+    );
+    enqueue(() =>
+      stream.writeSSE({
+        event: "traffic_light_updated",
+        data: JSON.stringify({
+          type: "traffic_light_updated",
+          trafficLight: resourceGate.getSnapshot(),
+        }),
+      }),
+    );
+
+    const heartbeat = setInterval(() => {
+      enqueue(() => stream.write(": ping\n\n"));
+    }, 20_000);
+
+    try {
+      if (!closed) {
+        unsubscribe = activeTurnHub.subscribeGlobalStatus((ev) => {
+          enqueue(() =>
+            stream.writeSSE({
+              event: "turn_status",
+              data: JSON.stringify(ev),
+            }),
+          );
+        });
+        unsubSchedules = kernel.onScheduledTasksChanged(() => {
+          enqueue(() =>
+            stream.writeSSE({
+              event: "scheduler_updated",
+              data: JSON.stringify({ type: "scheduler_updated", ts: Date.now() }),
+            }),
+          );
+        });
+        unsubScheduleTriggered = schedulerRunner.subscribeTriggered((ev) => {
+          enqueue(() =>
+            stream.writeSSE({
+              event: "scheduler_triggered",
+              data: JSON.stringify(ev),
+            }),
+          );
+        });
+        unsubPluginOpenPane = iosSimulatorPlugin.subscribeOpenPane((ev) => {
+          enqueue(() =>
+            stream.writeSSE({
+              event: "plugin_open_pane",
+              data: JSON.stringify({ type: "plugin_open_pane", ...ev, ts: Date.now() }),
+            }),
+          );
+        });
+        const onRoomUpdated = (room: VirtualRoom) => {
+          enqueue(() =>
+            stream.writeSSE({
+              event: "room_updated",
+              data: JSON.stringify({ type: "room_updated", room }),
+            }),
+          );
+        };
+        roomUpdateListeners.add(onRoomUpdated);
+        unsubRoomUpdated = () => {
+          roomUpdateListeners.delete(onRoomUpdated);
+        };
+        const onRoomDeleted = (roomId: string) => {
+          enqueue(() =>
+            stream.writeSSE({
+              event: "room_deleted",
+              data: JSON.stringify({ type: "room_deleted", roomId }),
+            }),
+          );
+        };
+        roomDeleteListeners.add(onRoomDeleted);
+        unsubRoomDeleted = () => {
+          roomDeleteListeners.delete(onRoomDeleted);
+        };
+        const onRoomMessagesUpdated = (ev: { roomId: string; room?: VirtualRoom }) => {
+          enqueue(() =>
+            stream.writeSSE({
+              event: "room_messages_updated",
+              data: JSON.stringify({ type: "room_messages_updated", roomId: ev.roomId, room: ev.room }),
+            }),
+          );
+        };
+        roomMessagesUpdateListeners.add(onRoomMessagesUpdated);
+        unsubRoomMessagesUpdated = () => {
+          roomMessagesUpdateListeners.delete(onRoomMessagesUpdated);
+        };
+        unsubAuthEvents = engine.authManager.subscribe((ev) => {
+          if (ev.type === "permission_request") {
+            enqueue(() =>
+              stream.writeSSE({
+                event: "permission_request",
+                data: JSON.stringify(ev),
+              }),
+            );
+          } else if (ev.type === "permission_resolved") {
+            enqueue(() =>
+              stream.writeSSE({
+                event: "permission_resolved",
+                data: JSON.stringify(ev),
+              }),
+            );
+          }
+        });
+        unsubTrafficLight = resourceGate.subscribe((snapshot) => {
+          enqueue(() =>
+            stream.writeSSE({
+              event: "traffic_light_updated",
+              data: JSON.stringify({
+                type: "traffic_light_updated",
+                trafficLight: snapshot,
+              }),
+            }),
+          );
+        });
+        await donePromise;
+      }
+    } finally {
+      clearInterval(heartbeat);
+      unsubscribe?.();
+      unsubscribe = null;
+      unsubSchedules?.();
+      unsubSchedules = null;
+      unsubScheduleTriggered?.();
+      unsubScheduleTriggered = null;
+      unsubPluginOpenPane?.();
+      unsubPluginOpenPane = null;
+      unsubRoomUpdated?.();
+      unsubRoomUpdated = null;
+      unsubRoomDeleted?.();
+      unsubRoomDeleted = null;
+      unsubRoomMessagesUpdated?.();
+      unsubRoomMessagesUpdated = null;
+      unsubAuthEvents?.();
+      unsubAuthEvents = null;
+      unsubTrafficLight?.();
+      unsubTrafficLight = null;
+      if (reqSignal) {
+        reqSignal.removeEventListener("abort", closeSubscriber);
+      }
+      await writeChain.catch(() => {});
+    }
+  });
+});
+
+app.get("/api/rooms/:id", (c) => {
+  const room = kernel.getRoom(c.req.param("id"));
+  if (!room) return c.json({ error: "Room not found" }, 404);
+  return c.json({ room });
+});
+
+app.patch("/api/rooms/:id", async (c) => {
+  const roomId = c.req.param("id");
+  const body = await c.req.json();
+  try {
+    const room = kernel.updateRoom(roomId, {
+      name: typeof body.name === "string" ? body.name : undefined,
+      icon: typeof body.icon === "string" ? body.icon : undefined,
+      description: typeof body.description === "string" ? body.description : undefined,
+      goal: typeof body.goal === "string" ? body.goal : undefined,
+      pinned: typeof body.pinned === "boolean" ? body.pinned : undefined,
+      archived: typeof body.archived === "boolean" ? body.archived : undefined,
+      preventSleep: typeof body.preventSleep === "boolean" ? body.preventSleep : undefined,
+      sharedBrief: typeof body.sharedBrief === "string" ? body.sharedBrief : undefined,
+      latestTopicSummary:
+        typeof body.latestTopicSummary === "string" ? body.latestTopicSummary : undefined,
+      primaryPersonaId:
+        typeof body.primaryPersonaId === "string" ? body.primaryPersonaId : undefined,
+      squadState:
+        body.squadState === null
+          ? null
+          : body.squadState && typeof body.squadState === "object"
+            ? body.squadState
+            : undefined,
+      preferredLlm:
+        body.preferredLlm === null
+          ? null
+          : body.preferredLlm && typeof body.preferredLlm === "object"
+            ? {
+                mode: String(body.preferredLlm.mode || ""),
+                model: String(body.preferredLlm.model || ""),
+              }
+            : undefined,
+    });
+    if (body.archived === true) {
+      terminateRoomBackgroundWork(roomId, "room_archived", { force: true });
+    }
+    if (body.preferredLlm !== undefined) {
+      if (body.preferredLlm && typeof body.preferredLlm === "object" && body.preferredLlm.mode) {
+        engine.resetChannelCooldown(normalizeEngineMode(String(body.preferredLlm.mode)));
+      }
+      void engine.maybeStopIdleManagedOllama();
+    }
+    sleepGuard.sync(
+      typeof body.preventSleep === "boolean"
+        ? { cancelPendingResetRoomIds: [roomId] }
+        : undefined,
+    );
+    emitRoomUpdated(room);
+    return c.json({ room, rooms: kernel.listRooms(), personas: kernel.listPersonas() });
+  } catch (err) {
+    return c.json({ error: (err as Error).message }, 404);
+  }
+});
+
+app.post("/api/rooms/:id/clear-chat", (c) => {
+  const roomId = c.req.param("id");
+  const res = kernel.clearRoomChat(roomId);
+  if (!res.cleared) {
+    return c.json({ error: "Room not found" }, 404);
+  }
+  terminateRoomBackgroundWork(roomId, "room_cleared", {
+    force: true,
+    clearSessionGrants: true,
+  });
+  if (res.room) emitRoomUpdated(res.room);
+  else emitRoomDeleted(roomId);
+  return c.json(res);
+});
+
+app.delete("/api/rooms/:id", (c) => {
+  const roomId = c.req.param("id");
+  const res = kernel.deleteRoom(roomId);
+  if (!res.deleted) {
+    return c.json({ error: "Room not found" }, 404);
+  }
+  terminateRoomBackgroundWork(roomId, "room_deleted", {
+    force: true,
+    clearSessionGrants: true,
+  });
+  emitRoomDeleted(roomId);
+  return c.json(res);
+});
+
+app.post("/api/groups/:id/dissolve", (c) => {
+  const groupId = c.req.param("id");
+  try {
+    const res = kernel.dissolveGroup(groupId);
+    terminateRoomBackgroundWork(groupId, "group_dissolved", {
+      force: true,
+      clearSessionGrants: true,
+    });
+    emitRoomDeleted(groupId);
+    for (const rid of res.releasedRoomIds || []) {
+      const released = res.rooms.find((r) => r.id === rid);
+      if (released) emitRoomUpdated(released);
+    }
+    return c.json({ ...res, personas: kernel.listPersonas() });
+  } catch (err) {
+    return c.json({ error: (err as Error).message }, 400);
+  }
+});
+
+app.get("/api/groups/:id/member-rooms", (c) => {
+  const groupId = c.req.param("id");
+  try {
+    const memberRooms = kernel.getGroupMemberDirectRooms(groupId);
+    return c.json({ memberRooms, rooms: kernel.listRooms() });
+  } catch (err) {
+    return c.json({ error: (err as Error).message }, 404);
+  }
+});
+
+app.post("/api/groups/:id/review/stream", async (c) => {
+  const groupId = c.req.param("id");
+  const body = await c.req.json();
+  const topic = String(body.topic || "").trim();
+  const locale = normalizeAppLocale(body.locale ?? body.language);
+  const clientRunId = typeof body.runId === "string" ? body.runId : undefined;
+  const disabledContextPlugins = Array.isArray(body.disabledContextPlugins)
+    ? body.disabledContextPlugins.filter((x: unknown): x is string => typeof x === "string")
+    : undefined;
+  const initialAuthPreset =
+    body.authPreset === "readonly" ||
+    body.authPreset === "workspace" ||
+    body.authPreset === "full-auto"
+      ? body.authPreset
+      : undefined;
+  const memberPersonaIds = Array.isArray(body.memberPersonaIds)
+    ? body.memberPersonaIds.map(String)
+    : undefined;
+  const memberFocusById =
+    body.memberFocusById && typeof body.memberFocusById === "object"
+      ? Object.fromEntries(
+          Object.entries(body.memberFocusById as Record<string, unknown>)
+            .filter(([, v]) => typeof v === "string" && v.trim())
+            .map(([k, v]) => [String(k), String(v).trim()]),
+        )
+      : undefined;
+  const leadPersonaId =
+    typeof body.leadPersonaId === "string" && body.leadPersonaId.trim()
+      ? body.leadPersonaId.trim()
+      : undefined;
+  const skipTopicMessage = Boolean(body.skipTopicMessage);
+  if (!topic) return c.json({ error: "Review topic is required" }, 400);
+
+  const group = kernel.getRoom(groupId);
+  if (!group || group.kind !== "group") {
+    return c.json({ error: "目标不是有效的群聊" }, 404);
+  }
+
+  const existingRun = activeTurnHub.getRunningRun(groupId);
+  if (existingRun) {
+    engine.abortRoomTurn(groupId, "superseded_by_new_turn");
+    activeTurnHub.forceAbortRoom(groupId);
+  }
+
+  const selectedMembers =
+    memberPersonaIds && memberPersonaIds.length > 0
+      ? group.personas.filter((p) => memberPersonaIds.includes(p.id))
+      : group.personas;
+
+  const activeModel = engine.getActiveModelInfo().model;
+  const run = activeTurnHub.createRun(groupId, topic, undefined, activeModel, {
+    kind: "group_review",
+    runId: clientRunId,
+    initialReview: {
+      reviewId: `pending_${Date.now()}`,
+      topic,
+      members: selectedMembers.map((p) => {
+        const focus = memberFocusById?.[p.id];
+        return {
+          personaId: p.id,
+          name: p.name,
+          avatar: p.avatar,
+          role: p.role,
+          ...(focus ? { focus } : {}),
+          status: "waiting",
+          text: "",
+        };
+      }),
+    },
+  });
+  activeTurnHub.syncRoom(group);
+
+  return streamAttachedRunResponse(c, run, {
+    kickoff: () => {
+      void engine
+        .runGroupReview(groupId, topic, (ev) => activeTurnHub.pushEvent(run, ev), {
+          memberPersonaIds,
+          memberFocusById,
+          leadPersonaId,
+          skipTopicMessage,
+          locale,
+          signal: run.abortController.signal,
+        })
+        .catch((err) => {
+          activeTurnHub.failRun(run, (err as Error).message || "群交叉审核失败");
+        });
+    },
+  });
+});
+
+app.get("/api/rooms/:id/segments", (c) => {
+  const roomId = c.req.param("id");
+  try {
+    const bookmarks = kernel.listSegmentBookmarks(roomId);
+    return c.json({ bookmarks });
+  } catch (err) {
+    return c.json({ error: (err as Error).message }, 404);
+  }
+});
+
+/**
+ * Drag-and-drop or explicit add member:
+ * Adds an existing Persona into a group, OR merges two direct chats into a new Group!
+ */
+app.post("/api/rooms/:id/members", async (c) => {
+  const roomId = c.req.param("id");
+  const body = await c.req.json();
+  const personaId = String(body.personaId || "").trim();
+  if (!personaId) return c.json({ error: "personaId is required" }, 400);
+  try {
+    const res = kernel.addOrMergePersonaIntoRoom(roomId, personaId);
+    emitRoomUpdated(res.room);
+    return c.json({
+      ...res,
+      rooms: kernel.listRooms(),
+    });
+  } catch (err) {
+    return c.json({ error: (err as Error).message }, 400);
+  }
+});
+
+app.delete("/api/rooms/:id/members/:personaId", (c) => {
+  const roomId = c.req.param("id");
+  const personaId = c.req.param("personaId");
+  try {
+    const room = kernel.removePersonaFromGroup(roomId, personaId);
+    emitRoomUpdated(room);
+    return c.json({ room, rooms: kernel.listRooms() });
+  } catch (err) {
+    return c.json({ error: (err as Error).message }, 400);
+  }
+});
+
+
+app.post("/api/rooms/:id/rollover", async (c) => {
+  const roomId = c.req.param("id");
+  let reason = "手动触发无感切段实验";
+  try {
+    const body = await c.req.json();
+    if (body?.reason) reason = String(body.reason);
+  } catch {
+    // empty body allowed
+  }
+  try {
+    const rawRollover = kernel.forceRollover(roomId, reason);
+    const rollover = await engine.attachRolloverBatonIfEnabled(roomId, rawRollover);
+    const room = kernel.getRoom(roomId);
+    const segment = kernel.getSegmentMessages(roomId);
+    return c.json({ rollover, room, segment });
+  } catch (err) {
+    return c.json({ error: (err as Error).message }, 404);
+  }
+});
+
+app.post("/api/rooms/:id/personas", async (c) => {
+  const roomId = c.req.param("id");
+  const body = await c.req.json();
+  if (!body.name) return c.json({ error: "Persona name is required" }, 400);
+  try {
+    const persona = kernel.addPersona(roomId, {
+      name: String(body.name),
+      role: String(body.role || "群成员"),
+      bio: body.bio ? String(body.bio) : undefined,
+      systemPrompt: String(body.systemPrompt || ""),
+      avatar: body.avatar ? String(body.avatar) : undefined,
+      accentColor: body.accentColor ? String(body.accentColor) : undefined,
+    });
+    const room = kernel.getRoom(roomId);
+    return c.json({ persona, room, rooms: kernel.listRooms(), personas: kernel.listPersonas() }, 201);
+  } catch (err) {
+    return c.json({ error: (err as Error).message }, 404);
+  }
+});
+
+app.post("/api/rooms/:id/active-persona", async (c) => {
+  const roomId = c.req.param("id");
+  const body = await c.req.json();
+  try {
+    const room = kernel.setActivePersona(roomId, String(body.personaId || ""));
+    return c.json({ room });
+  } catch (err) {
+    return c.json({ error: (err as Error).message }, 400);
+  }
+});
+
+app.patch("/api/rooms/:id/sop", async (c) => {
+  const roomId = c.req.param("id");
+  const body = await c.req.json();
+  try {
+    const room = kernel.updateRunState(roomId, body);
+    return c.json({ room });
+  } catch (err) {
+    return c.json({ error: (err as Error).message }, 400);
+  }
+});
+
+app.post("/api/rooms/:id/assets", async (c) => {
+  const roomId = c.req.param("id");
+  const body = await c.req.json();
+  try {
+    const asset = kernel.registerAsset(roomId, {
+      label: String(body.label || "逻辑资产"),
+      location: String(body.location || ""),
+      kind: body.kind || "note",
+    });
+    const room = kernel.getRoom(roomId);
+    return c.json({ asset, room }, 201);
+  } catch (err) {
+    return c.json({ error: (err as Error).message }, 400);
+  }
+});
+
+app.get("/api/rooms/:id/search", (c) => {
+  const roomId = c.req.param("id");
+  const q = c.req.query("q") || "";
+  try {
+    const result = kernel.searchGlobalChatHistory(q, {
+      roomId,
+      limitRooms: 1,
+      maxHitsPerRoom: 30,
+    });
+    const hits = kernel.searchChatHistory(roomId, q, 30);
+    return c.json({ hits, parsed: result.parsed });
+  } catch (err) {
+    return c.json({ error: (err as Error).message }, 404);
+  }
+});
+
+app.get("/api/search/messages", (c) => {
+  const q = c.req.query("q") || "";
+  const roomId = c.req.query("roomId") || undefined;
+  const limitRoomsRaw = Number(c.req.query("limitRooms"));
+  const maxHitsPerRoomRaw = Number(c.req.query("maxHitsPerRoom"));
+  const result = kernel.searchGlobalChatHistory(q, {
+    roomId,
+    limitRooms: Number.isFinite(limitRoomsRaw) && limitRoomsRaw > 0 ? limitRoomsRaw : 20,
+    maxHitsPerRoom:
+      Number.isFinite(maxHitsPerRoomRaw) && maxHitsPerRoomRaw > 0 ? maxHitsPerRoomRaw : 8,
+  });
+  return c.json(result);
+});
+
+}

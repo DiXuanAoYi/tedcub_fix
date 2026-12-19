@@ -2088,3 +2088,42 @@ html[data-theme="dark"] .tedcub-sound-slider::-webkit-slider-thumb {
     font-size: calc(20px * var(--tc-font-scale, 1));
   }
 }
+
+/* Tedcub v6 Clean Output Typography */
+.markdown-body p,
+.tedcub-markdown p {
+  margin-top: 0.5em;
+  margin-bottom: 0.65em;
+  line-height: 1.72;
+}
+.markdown-body h2,
+.markdown-body h3,
+.tedcub-markdown h2,
+.tedcub-markdown h3 {
+  margin-top: 1.05em;
+  margin-bottom: 0.45em;
+  padding-left: 0.55em;
+  border-left: 3px solid #2563eb;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.markdown-body ul,
+.markdown-body ol,
+.tedcub-markdown ul,
+.tedcub-markdown ol {
+  margin-top: 0.35em;
+  margin-bottom: 0.65em;
+  padding-left: 1.35em;
+}
+.markdown-body li + li,
+.tedcub-markdown li + li {
+  margin-top: 0.25em;
+}
+.markdown-body blockquote,
+.tedcub-markdown blockquote {
+  margin: 0.6em 0;
+  padding: 0.45em 0.85em;
+  border-left: 3px solid #94a3b8;
+  background: rgba(248, 250, 252, 0.85);
+  border-radius: 0 8px 8px 0;
+}

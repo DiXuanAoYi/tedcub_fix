@@ -293,16 +293,7 @@ export interface LlmModelDiscoveryResponse {
 }
 
 export interface DetectedCliRuntime {
-  id:
-    | "gemini-cli"
-    | "deepseek-harness"
-    | "claude-cli"
-    | "codebuddy-cli"
-    | "codex-cli"
-    | "opencode-cli"
-    | "ninerouter"
-    | "zengate"
-    | "ollama";
+  id: "gemini-cli" | "claude-cli" | "codebuddy-cli" | "codex-cli" | "opencode-cli" | "ninerouter" | "zengate" | "ollama";
   binary: string;
   installed: boolean;
   resolvedPath: string | null;
@@ -310,7 +301,6 @@ export interface DetectedCliRuntime {
 
 export type LlmProviderMode =
   | "gemini-cli"
-  | "deepseek-harness"
   | "claude-cli"
   | "codebuddy-cli"
   | "codex-cli"
@@ -1719,7 +1709,7 @@ export const api = {
       skipPersistUserMessage?: boolean;
       steerContinuation?: boolean;
       steerMode?: "steer_and_continue" | "pause_and_answer";
-      reasoningLevelOverride?: "off" | "low" | "medium" | "high";
+      reasoningLevelOverride?: "off" | "low" | "medium" | "high" | "xhigh";
     },
   ) =>
     consumeSseStream(

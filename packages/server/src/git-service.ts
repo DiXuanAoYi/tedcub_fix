@@ -1,0 +1,457 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { promisify } from "node:util";
+import { computeLineDiff, type DiffLineItem } from "./diagnostics-export.js";
+
+const execFileAsync = promisify(execFile);
+
+export interface GitFileChange {
+  path: string;
+  indexStatus: string;
+  workTreeStatus: string;
+  staged: boolean;
+  unstaged: boolean;
+  untracked: boolean;
+  sensitive: boolean;
+}
+
+export interface GitStatusSnapshot {
+  gitAvailable: boolean;
+  dir: string;
+  isRepo: boolean;
+  repoRoot: string | null;
+  branch: string;
+  branches: string[];
+  remoteUrl: string;
+  ahead: number;
+  behind: number;
+  files: GitFileChange[];
+  stagedSensitiveFiles: string[];
+  recentCommits: Array<{ hash: string; subject: string; date: string }>;
+  error?: string;
+}
+
+const SENSITIVE_FILE_RE =
+  /(?:^|\/)(?:\.env(?:\..+)?|id_rsa(?:\.pub)?|id_ed25519(?:\.pub)?|.*\.pem|.*\.key|.*\.p12|.*secret.*\.json|.*credentials.*\.json|tedcub-llm-config\.json|tedcub-asr-config\.json)$/i;
+
+export function isSensitiveGitPath(filePath: string): boolean {
+  const norm = filePath.replace(/\\/g, "/").trim();
+  if (/\.env\.example$/i.test(norm) || /\.env\.sample$/i.test(norm)) return false;
+  return SENSITIVE_FILE_RE.test(norm);
+}
+
+async function runGit(cwd: string, args: string[], timeoutMs = 25_000): Promise<{ stdout: string; stderr: string }> {
+  const { stdout, stderr } = await execFileAsync("git", args, {
+    cwd,
+    timeout: timeoutMs,
+    maxBuffer: 4 * 1024 * 1024,
+    windowsHide: true,
+  });
+  return { stdout: String(stdout ?? ""), stderr: String(stderr ?? "") };
+}
+
+export async function getGitStatus(targetDir: string): Promise<GitStatusSnapshot> {
+  const dir = path.resolve(targetDir);
+  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
+    return {
+      gitAvailable: true,
+      dir,
+      isRepo: false,
+      repoRoot: null,
+      branch: "",
+      branches: [],
+      remoteUrl: "",
+      ahead: 0,
+      behind: 0,
+      files: [],
+      stagedSensitiveFiles: [],
+      recentCommits: [],
+      error: `目录不存在：${dir}`,
+    };
+  }
+
+  try {
+    await runGit(dir, ["--version"], 4000);
+  } catch {
+    return {
+      gitAvailable: false,
+      dir,
+      isRepo: false,
+      repoRoot: null,
+      branch: "",
+      branches: [],
+      remoteUrl: "",
+      ahead: 0,
+      behind: 0,
+      files: [],
+      stagedSensitiveFiles: [],
+      recentCommits: [],
+      error: "本机未检测到 git 命令行工具，请先安装 Git。",
+    };
+  }
+
+  let repoRoot: string | null = null;
+  try {
+    const top = await runGit(dir, ["rev-parse", "--show-toplevel"], 5000);
+    repoRoot = top.stdout.trim() || null;
+  } catch {
+    return {
+      gitAvailable: true,
+      dir,
+      isRepo: false,
+      repoRoot: null,
+      branch: "",
+      branches: [],
+      remoteUrl: "",
+      ahead: 0,
+      behind: 0,
+      files: [],
+      stagedSensitiveFiles: [],
+      recentCommits: [],
+    };
+  }
+
+  const workRoot = repoRoot || dir;
+  let branch = "main";
+  let ahead = 0;
+  let behind = 0;
+  const files: GitFileChange[] = [];
+
+  try {
+    const st = await runGit(workRoot, ["status", "--porcelain=v1", "-b"], 10_000);
+    const lines = st.stdout.split(/\r?\n/).filter(Boolean);
+    for (const line of lines) {
+      if (line.startsWith("## ")) {
+        const header = line.slice(3).trim();
+        const noCommits = /^No commits yet on (.+)$/i.exec(header);
+        if (noCommits) {
+          branch = noCommits[1].trim();
+        } else {
+          const dotIdx = header.indexOf("...");
+          branch = (dotIdx >= 0 ? header.slice(0, dotIdx) : header.split(" ")[0]).trim() || "HEAD";
+        }
+        const aheadM = /ahead (\d+)/i.exec(header);
+        const behindM = /behind (\d+)/i.exec(header);
+        if (aheadM) ahead = Number(aheadM[1]);
+        if (behindM) behind = Number(behindM[1]);
+        continue;
+      }
+      if (line.length < 4) continue;
+      const x = line[0];
+      const y = line[1];
+      let filePath = line.slice(3).trim();
+      if (filePath.includes(" -> ")) {
+        filePath = filePath.split(" -> ").pop()!.trim();
+      }
+      filePath = filePath.replace(/^"|"$/g, "");
+      const untracked = x === "?" && y === "?";
+      const staged = !untracked && x !== " ";
+      const unstaged = untracked || y !== " ";
+      files.push({
+        path: filePath,
+        indexStatus: x,
+        workTreeStatus: y,
+        staged,
+        unstaged,
+        untracked,
+        sensitive: isSensitiveGitPath(filePath),
+      });
+    }
+  } catch {
+    // ignore
+  }
+
+  let branches: string[] = [];
+  try {
+    const br = await runGit(workRoot, ["branch", "--format=%(refname:short)"], 5000);
+    branches = br.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    if (branch && !branches.includes(branch)) branches.unshift(branch);
+  } catch {
+    if (branch) branches = [branch];
+  }
+
+  let remoteUrl = "";
+  try {
+    const rem = await runGit(workRoot, ["remote", "get-url", "origin"], 4000);
+    remoteUrl = rem.stdout.trim();
+  } catch {
+    // no origin remote yet
+  }
+
+  let recentCommits: Array<{ hash: string; subject: string; date: string }> = [];
+  try {
+    const log = await runGit(workRoot, ["log", "-n", "6", "--pretty=format:%h\t%s\t%cr"], 5000);
+    recentCommits = log.stdout
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((l) => {
+        const [hash = "", subject = "", date = ""] = l.split("\t");
+        return { hash, subject, date };
+      });
+  } catch {
+    // empty repo without commits
+  }
+
+  return {
+    gitAvailable: true,
+    dir,
+    isRepo: true,
+    repoRoot: workRoot,
+    branch,
+    branches,
+    remoteUrl,
+    ahead,
+    behind,
+    files,
+    stagedSensitiveFiles: files.filter((f) => f.staged && f.sensitive).map((f) => f.path),
+    recentCommits,
+  };
+}
+
+const DEFAULT_GITIGNORE = `# Dependencies & build outputs
+node_modules/
+dist/
+build/
+.venv/
+__pycache__/
+
+# Secrets & local env
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# OS files
+.DS_Store
+Thumbs.db
+`;
+
+export async function gitInitRepo(
+  targetDir: string,
+  options?: { branch?: string; remoteUrl?: string; createGitignore?: boolean },
+): Promise<{ ok: boolean; message: string; status: GitStatusSnapshot }> {
+  const dir = path.resolve(targetDir);
+  fs.mkdirSync(dir, { recursive: true });
+  const branch = (options?.branch || "main").trim().replace(/[^a-zA-Z0-9._/-]/g, "") || "main";
+
+  try {
+    await runGit(dir, ["init", "-b", branch], 10_000);
+  } catch {
+    await runGit(dir, ["init"], 10_000);
+    try {
+      await runGit(dir, ["checkout", "-B", branch], 5000);
+    } catch {
+      // ignore
+    }
+  }
+
+  if (options?.createGitignore !== false) {
+    const giPath = path.join(dir, ".gitignore");
+    if (!fs.existsSync(giPath)) {
+      fs.writeFileSync(giPath, DEFAULT_GITIGNORE, "utf8");
+    }
+  }
+
+  const remoteUrl = (options?.remoteUrl || "").trim();
+  if (remoteUrl) {
+    try {
+      await runGit(dir, ["remote", "set-url", "origin", remoteUrl], 5000);
+    } catch {
+      await runGit(dir, ["remote", "add", "origin", remoteUrl], 5000);
+    }
+  }
+
+  const status = await getGitStatus(dir);
+  return {
+    ok: true,
+    message: remoteUrl
+      ? `已初始化 Git 仓库（分支 ${branch}）并绑定远程 origin`
+      : `已初始化 Git 仓库（分支 ${branch}）`,
+    status,
+  };
+}
+
+export async function gitSetRemote(
+  targetDir: string,
+  remoteUrl: string,
+): Promise<{ ok: boolean; message: string; status: GitStatusSnapshot }> {
+  const dir = path.resolve(targetDir);
+  const clean = remoteUrl.trim();
+  if (!clean) throw new Error("请输入有效的 GitHub 仓库地址（HTTPS 或 SSH）");
+  try {
+    await runGit(dir, ["remote", "set-url", "origin", clean], 5000);
+  } catch {
+    await runGit(dir, ["remote", "add", "origin", clean], 5000);
+  }
+  return { ok: true, message: `已更新远程仓库 origin：${clean}`, status: await getGitStatus(dir) };
+}
+
+export async function gitSwitchBranch(
+  targetDir: string,
+  params: { branch: string; create?: boolean },
+): Promise<{ ok: boolean; message: string; status: GitStatusSnapshot }> {
+  const dir = path.resolve(targetDir);
+  const branch = params.branch.trim();
+  if (!branch || !/^[a-zA-Z0-9._/-]+$/.test(branch)) {
+    throw new Error("分支名格式不合法（仅允许字母、数字、点、下划线、连字符和斜杠）");
+  }
+  if (params.create) {
+    await runGit(dir, ["checkout", "-b", branch], 10_000);
+  } else {
+    await runGit(dir, ["checkout", branch], 10_000);
+  }
+  return {
+    ok: true,
+    message: params.create ? `已创建并切换至新分支 ${branch}` : `已切换至分支 ${branch}`,
+    status: await getGitStatus(dir),
+  };
+}
+
+export async function gitStageFiles(targetDir: string, files: string[] | "all"): Promise<GitStatusSnapshot> {
+  const dir = path.resolve(targetDir);
+  if (files === "all") {
+    await runGit(dir, ["add", "-A"], 10_000);
+  } else if (files.length > 0) {
+    await runGit(dir, ["add", "--", ...files], 10_000);
+  }
+  return getGitStatus(dir);
+}
+
+export async function gitUnstageFiles(targetDir: string, files: string[] | "all"): Promise<GitStatusSnapshot> {
+  const dir = path.resolve(targetDir);
+  try {
+    if (files === "all") {
+      await runGit(dir, ["reset", "HEAD"], 10_000);
+    } else if (files.length > 0) {
+      await runGit(dir, ["reset", "HEAD", "--", ...files], 10_000);
+    }
+  } catch {
+    if (files === "all") {
+      await runGit(dir, ["rm", "-r", "--cached", "."], 10_000).catch(() => {});
+    } else if (files.length > 0) {
+      await runGit(dir, ["rm", "--cached", "--", ...files], 10_000).catch(() => {});
+    }
+  }
+  return getGitStatus(dir);
+}
+
+export async function gitDiscardFile(targetDir: string, filePath: string, untracked?: boolean): Promise<GitStatusSnapshot> {
+  const dir = path.resolve(targetDir);
+  if (untracked) {
+    const abs = path.resolve(dir, filePath);
+    if (abs.startsWith(dir + path.sep) && fs.existsSync(abs)) {
+      fs.rmSync(abs, { recursive: true, force: true });
+    }
+  } else {
+    await runGit(dir, ["checkout", "--", filePath], 10_000);
+  }
+  return getGitStatus(dir);
+}
+
+export async function gitGetFileDiff(
+  targetDir: string,
+  filePath: string,
+  staged = false,
+): Promise<{ path: string; added: number; removed: number; lines: DiffLineItem[] }> {
+  const dir = path.resolve(targetDir);
+  let beforeText = "";
+  let afterText = "";
+
+  try {
+    const rev = staged ? `HEAD:${filePath}` : `:${filePath}`;
+    const res = await runGit(dir, ["show", rev], 6000);
+    beforeText = res.stdout;
+  } catch {
+    beforeText = "";
+  }
+
+  if (staged) {
+    try {
+      const res = await runGit(dir, ["show", `:${filePath}`], 6000);
+      afterText = res.stdout;
+    } catch {
+      afterText = "";
+    }
+  } else {
+    const abs = path.resolve(dir, filePath);
+    if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+      afterText = fs.readFileSync(abs, "utf8");
+    }
+  }
+
+  const diff = computeLineDiff(beforeText, afterText);
+  return { path: filePath, ...diff };
+}
+
+export async function gitSuggestCommitMessage(targetDir: string): Promise<string> {
+  const status = await getGitStatus(targetDir);
+  const activeFiles = status.files.filter((f) => f.staged);
+  const list = activeFiles.length > 0 ? activeFiles : status.files;
+  if (list.length === 0) return "chore: update workspace";
+
+  const hasTests = list.some((f) => /\.test\.|__tests__|spec\./i.test(f.path));
+  const hasDocs = list.every((f) => /\.md$|README|CHANGELOG|docs\//i.test(f.path));
+  const hasFix = list.some((f) => /fix|bug|patch|error/i.test(f.path));
+  const hasNew = list.some((f) => f.untracked || f.indexStatus === "A");
+
+  const prefix = hasDocs ? "docs" : hasTests && list.length <= 2 ? "test" : hasFix ? "fix" : hasNew ? "feat" : "chore";
+  const names = list.slice(0, 3).map((f) => path.basename(f.path));
+  const suffix = list.length > 3 ? ` 等 ${list.length} 个文件` : "";
+  return `${prefix}: 更新 ${names.join(", ")}${suffix}`;
+}
+
+export async function gitCommit(
+  targetDir: string,
+  params: { message: string; confirmSecrets?: boolean },
+): Promise<{ ok: boolean; needsSecretConfirm?: boolean; sensitiveFiles?: string[]; output?: string; status: GitStatusSnapshot }> {
+  const dir = path.resolve(targetDir);
+  const msg = params.message.trim();
+  if (!msg) throw new Error("请输入 Commit 提交说明");
+
+  const status = await getGitStatus(dir);
+  const staged = status.files.filter((f) => f.staged);
+  if (staged.length === 0) {
+    throw new Error("当前没有已暂存（Staged）的文件，请先勾选暂存要提交的改动");
+  }
+  if (status.stagedSensitiveFiles.length > 0 && !params.confirmSecrets) {
+    return {
+      ok: false,
+      needsSecretConfirm: true,
+      sensitiveFiles: status.stagedSensitiveFiles,
+      status,
+    };
+  }
+  const { stdout, stderr } = await runGit(dir, ["commit", "-m", msg], 20_000);
+  return {
+    ok: true,
+    output: (stdout || stderr).trim(),
+    status: await getGitStatus(dir),
+  };
+}
+
+export async function gitPull(targetDir: string): Promise<{ ok: boolean; output: string; status: GitStatusSnapshot }> {
+  const dir = path.resolve(targetDir);
+  const { stdout, stderr } = await runGit(dir, ["pull", "--rebase"], 45_000);
+  return {
+    ok: true,
+    output: (stdout || stderr || "已同步最新代码").trim(),
+    status: await getGitStatus(dir),
+  };
+}
+
+export async function gitPush(targetDir: string): Promise<{ ok: boolean; output: string; status: GitStatusSnapshot }> {
+  const dir = path.resolve(targetDir);
+  const status = await getGitStatus(dir);
+  if (!status.remoteUrl) {
+    throw new Error("当前仓库尚未配置远程 GitHub 地址（origin），请先填写并保存 Remote URL");
+  }
+  const args = status.branch ? ["push", "-u", "origin", status.branch] : ["push"];
+  const { stdout, stderr } = await runGit(dir, args, 60_000);
+  return {
+    ok: true,
+    output: (stdout || stderr || `已推送至 origin/${status.branch}`).trim(),
+    status: await getGitStatus(dir),
+  };
+}

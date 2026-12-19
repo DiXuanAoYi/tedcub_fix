@@ -125,6 +125,108 @@ function CodeBlock({
     onOpenArtifact(entry.virtualPath, entry.filename);
   };
 
+  const langLower = language.toLowerCase();
+  const isHtmlBlock =
+    langLower === "html" ||
+    langLower === "htm" ||
+    (langLower === "" && /^\s*(?:<!doctype html|<html\b)/i.test(plainCode));
+  const isSvgBlock =
+    langLower === "svg" ||
+    (langLower === "xml" && /<svg[\s>]/i.test(plainCode)) ||
+    /^\s*<svg[\s>]/i.test(plainCode);
+
+  // Inline HTML / SVG Live Preview Card right inside chat replies (with toggleable Source + Right-Pane sync)
+  if ((isHtmlBlock || isSvgBlock) && plainCode.trim().length > 20 && !inlineExpanded) {
+    const visualFilename = isSvgBlock
+      ? inferredFilename.endsWith(".svg")
+        ? inferredFilename
+        : "illustration.svg"
+      : inferredFilename.endsWith(".html") || inferredFilename.endsWith(".htm")
+        ? inferredFilename
+        : "preview.html";
+    const handleOpenVisual = (e: React.MouseEvent) => {
+      e.stopPropagation();
+      if (!onOpenArtifact) return;
+      const entry = registerVirtualCodeArtifact(plainCode, isSvgBlock ? "svg" : "html", visualFilename);
+      onOpenArtifact(entry.virtualPath, entry.filename);
+    };
+    const svgDataUri = isSvgBlock
+      ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(plainCode)}`
+      : "";
+    return (
+      <div className="my-2.5 overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-slate-50/90 px-3 py-1.5 text-[11px]">
+          <button
+            type="button"
+            onClick={handleOpenVisual}
+            className="flex min-w-0 flex-1 items-center gap-2 text-left"
+            title="点击在右侧栏放大预览并查看源码"
+          >
+            <span
+              className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[9.5px] font-bold uppercase text-white ${
+                isSvgBlock ? "bg-violet-600" : "bg-orange-600"
+              }`}
+            >
+              {isSvgBlock ? "SVG" : "HTML"}
+            </span>
+            <span className="truncate font-mono font-semibold text-slate-900">{visualFilename}</span>
+            <span className="shrink-0 text-[10px] text-slate-400">· 实时预览</span>
+          </button>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setInlineExpanded(true);
+              }}
+              className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10.5px] font-medium text-slate-600 hover:bg-slate-100"
+            >
+              源码
+            </button>
+            <button
+              type="button"
+              onClick={handleCopy}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10.5px] text-slate-600 hover:bg-slate-100"
+            >
+              {copied ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+              <span>{copied ? "已复制" : "复制"}</span>
+            </button>
+            {onOpenArtifact && (
+              <button
+                type="button"
+                onClick={handleOpenVisual}
+                className="rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10.5px] font-semibold text-blue-700 hover:bg-blue-100"
+              >
+                右侧栏打开 →
+              </button>
+            )}
+          </div>
+        </div>
+        {isSvgBlock ? (
+          <div
+            onClick={handleOpenVisual}
+            className="flex max-h-[260px] cursor-pointer items-center justify-center overflow-hidden bg-slate-50/40 p-3"
+          >
+            <img
+              src={svgDataUri}
+              alt={visualFilename}
+              className="max-h-[236px] max-w-full object-contain"
+            />
+          </div>
+        ) : (
+          <div className="relative h-[240px] w-full overflow-hidden bg-white">
+            <iframe
+              title={visualFilename}
+              srcDoc={plainCode}
+              sandbox="allow-scripts allow-forms"
+              className="h-full w-full border-0 bg-white"
+            />
+          </div>
+        )}
+      </div>
+    );
+  }
+
   if (isDetailedCodeFile && !inlineExpanded) {
     return (
       <div className="my-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/90 bg-slate-50/90 px-3 py-2 text-slate-800 transition hover:border-slate-300 hover:bg-white">
@@ -708,17 +810,42 @@ function MarkdownLink({
         /^data:image\//i.test(resolvedHref)),
   );
 
+  const sanitizedExternalHref = (() => {
+    const raw = resolvedHref || href || "";
+    try {
+      const u = new URL(raw);
+      if (u.hostname.includes("google.com") && u.pathname === "/url") {
+        const q = u.searchParams.get("q") || u.searchParams.get("url");
+        if (q && /^https?:\/\//i.test(q)) return q;
+      }
+    } catch {
+      // ignore
+    }
+    return raw;
+  })();
+  const isHttpExternal = /^https?:\/\//i.test(sanitizedExternalHref) && !isLocalImageLink;
+
   return (
     <InLinkContext.Provider value={true}>
       <a
-        href={resolvedHref || href}
-        target={isHashOnly || isLocalImageLink ? undefined : "_blank"}
+        href={sanitizedExternalHref}
+        target={isHashOnly || isLocalImageLink || isHttpExternal ? undefined : "_blank"}
         rel={isHashOnly || isLocalImageLink ? undefined : "noopener noreferrer"}
         onClick={(e) => {
-          e.stopPropagation();
-          if (isLocalImageLink) {
+          if (isHttpExternal && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
             e.preventDefault();
-            onOpenArtifact!(resolvedHref.split("#")[0], labelText || undefined);
+            e.stopPropagation();
+            window.dispatchEvent(
+              new CustomEvent("tedcub:open-builtin-browser", {
+                detail: { url: sanitizedExternalHref },
+              }),
+            );
+            return;
+          }
+          if (isLocalImageLink && onOpenArtifact) {
+            e.preventDefault();
+            e.stopPropagation();
+            onOpenArtifact(resolvedHref, labelText || undefined);
           }
         }}
         className={

@@ -61,32 +61,15 @@ export async function testAsrProviderConnection(
   });
 }
 
-export interface AsrWebSocketProxyOptions {
-  /** Mirrors the HTTP API's loopback / LAN-session gate for WebSocket upgrades. */
-  authorizeUpgrade?: (req: IncomingMessage) => boolean;
-}
-
 export function attachAsrWebSocketProxy(
   httpServer: { on: (event: string, listener: (...args: any[]) => void) => void },
   asrConfigStore: AsrConfigStore,
-  options: AsrWebSocketProxyOptions = {},
 ): void {
   const wss = new WebSocketServer({ noServer: true });
 
   httpServer.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     const rawUrl = req.url || "";
-    let pathname = "";
-    try {
-      pathname = new URL(rawUrl, "http://127.0.0.1").pathname;
-    } catch {
-      return;
-    }
-    if (pathname !== "/api/asr/stream") return;
-    if (options.authorizeUpgrade && !options.authorizeUpgrade(req)) {
-      socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
-      socket.destroy();
-      return;
-    }
+    if (!rawUrl.startsWith("/api/asr/stream")) return;
     wss.handleUpgrade(req, socket, head, (clientWs) => {
       wss.emit("connection", clientWs, req);
     });

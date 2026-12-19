@@ -11,10 +11,6 @@ import {
   type VirtualRoom,
 } from "@chat-sop/sop-kernel";
 import { runAgyCliTurn } from "./gemini-cli.js";
-import {
-  DEEPSEEK_HARNESS_DEFAULT_MODEL,
-  runDeepSeekHarnessTurn,
-} from "./deepseek-harness.js";
 import { runExternalCliTurn } from "./external-cli.js";
 import { createPresetPolicy, type HarnessAuthPolicy } from "@chat-sop/harness-auth";
 import type { ProviderPluginId } from "@chat-sop/provider-plugins";
@@ -482,28 +478,8 @@ async function runLlmSynthesis(
     return null;
   }
 
-  if (llmConfig.mode === "deepseek-harness") {
-    const summaryModel = llmConfig.model || DEEPSEEK_HARNESS_DEFAULT_MODEL;
-    const res = await runDeepSeekHarnessTurn({
-      model: summaryModel,
-      effort: "low",
-      prompt,
-      existingSessionId: undefined,
-      timeoutMs: 60_000,
-      signal,
-    });
-    if (signal?.aborted || res.aborted) {
-      throw createAbortError();
-    }
-    if (res.ok && res.text.trim()) {
-      return { text: res.text.trim(), modelUsed: summaryModel };
-    }
-    return null;
-  }
-
   if (
     llmConfig.mode === "claude-cli" ||
-    llmConfig.mode === "codebuddy-cli" ||
     llmConfig.mode === "codex-cli" ||
     llmConfig.mode === "opencode-cli"
   ) {

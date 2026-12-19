@@ -3,7 +3,6 @@ import type { Persona, VirtualRoom } from "../api";
 export interface ComposerPluginContext {
   isGroup: boolean;
   currentRoomId?: string;
-  language?: "zh-CN" | "en";
   groupMembers: Persona[];
   rooms: VirtualRoom[];
   runningRoomIds?: string[];

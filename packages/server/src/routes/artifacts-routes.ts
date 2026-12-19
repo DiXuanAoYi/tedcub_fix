@@ -1,0 +1,458 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { Hono } from "hono";
+import type { SopKernel } from "@chat-sop/sop-kernel";
+import type { ChatSopEngine } from "@chat-sop/harness-pi";
+import { isSensitiveSecretPath, isUncOrDevicePath } from "../lan-access.js";
+import {
+  ARTIFACT_MIME_MAP,
+  classifyPreviewKind,
+  decodeFileUriToLocalPath,
+  inferContentType,
+  isMacOSPackagePath,
+  isUnderDir,
+  MAX_UPLOAD_BYTES,
+  PREVIEW_AUDIO_EXTS,
+  PREVIEW_VIDEO_EXTS,
+  SAFE_INLINE_IMAGE_EXTS,
+  TEXT_EXTS,
+  TEXT_MIME_PREFIXES,
+} from "../artifact-preview-paths.js";
+import type { computeLineDiff } from "../diagnostics-export.js";
+
+export interface ArtifactRouteDeps {
+  kernel: SopKernel;
+  engine: ChatSopEngine;
+  prototypeRoot: string;
+  defaultDataDir: string;
+  computeLineDiff: typeof computeLineDiff;
+}
+
+/**
+ * Uploads（/api/uploads*）与安全产物预览（/api/artifacts/*：meta / raw / reveal / diff）。
+ * 逻辑与原 index.ts 内联实现逐字一致，仅把运行时路径与依赖改为 deps 注入。
+ */
+export function registerArtifactRoutes(app: Hono, deps: ArtifactRouteDeps): void {
+  const { kernel, engine, prototypeRoot, defaultDataDir, computeLineDiff } = deps;
+
+  // ==================== Uploads (Images & Files) ====================
+
+  app.post("/api/uploads", async (c) => {
+    let body: Record<string, unknown>;
+    try {
+      body = (await c.req.json()) as Record<string, unknown>;
+    } catch {
+      return c.json({ error: "Invalid JSON upload payload" }, 400);
+    }
+    const name = String(body.name || "attachment").trim();
+    const mimeType = String(body.mimeType || "application/octet-stream").trim();
+    const base64Data = String(body.base64Data || "").trim();
+    if (!base64Data) {
+      return c.json({ error: "base64Data is required" }, 400);
+    }
+    if (base64Data.length > Math.ceil(MAX_UPLOAD_BYTES * 1.45)) {
+      return c.json({ error: "单个文件不能超过 10MB" }, 413);
+    }
+
+    const cleaned = base64Data.includes(",") ? base64Data.split(",").pop() || "" : base64Data;
+    const buffer = Buffer.from(cleaned, "base64");
+    if (buffer.length === 0) {
+      return c.json({ error: "Empty upload payload" }, 400);
+    }
+    if (buffer.length > MAX_UPLOAD_BYTES) {
+      return c.json({ error: "单个文件不能超过 10MB" }, 413);
+    }
+
+    const isImage = mimeType.startsWith("image/") && mimeType !== "image/svg+xml";
+    const ext = path.extname(name).toLowerCase();
+    const isTextLike =
+      !isImage &&
+      (TEXT_MIME_PREFIXES.some((p) => mimeType.startsWith(p)) || TEXT_EXTS.has(ext));
+    const textExcerpt = isTextLike ? buffer.toString("utf8").slice(0, 4000) : undefined;
+
+    const attachment = kernel.saveUpload({
+      name,
+      mimeType,
+      buffer,
+      kind: isImage ? "image" : "file",
+      textExcerpt,
+    });
+    return c.json({ attachment }, 201);
+  });
+
+  app.get("/api/uploads/:name", (c) => {
+    const storageName = c.req.param("name");
+    const fullPath = kernel.resolveUploadPath(storageName);
+    if (!fullPath) {
+      return c.json({ error: "Attachment not found" }, 404);
+    }
+    const buf = fs.readFileSync(fullPath);
+    const ext = path.extname(fullPath).toLowerCase();
+    const safeInline = SAFE_INLINE_IMAGE_EXTS.has(ext);
+    c.header("Content-Type", safeInline ? inferContentType(fullPath) : "application/octet-stream");
+    c.header("X-Content-Type-Options", "nosniff");
+    c.header("Content-Security-Policy", "default-src 'none'; sandbox");
+    if (!safeInline) {
+      const downloadName = path.basename(fullPath).replace(/["\r\n]/g, "_");
+      c.header("Content-Disposition", `attachment; filename="${downloadName}"`);
+    }
+    c.header("Cache-Control", "public, max-age=31536000, immutable");
+    return c.body(buf);
+  });
+
+  // ==================== Safe Artifact Preview ====================
+
+  function resolveSafeArtifactPath(
+    rawInput: string,
+  ): { ok: true; absPath: string } | { ok: false; error: string; status: 400 | 403 | 404 } {
+    let trimmed = rawInput.trim();
+    if (!trimmed) {
+      return { ok: false, error: "path 不能为空", status: 400 };
+    }
+    // Reject UNC / Win32 device paths BEFORE any existsSync/realpathSync probe.
+    const rejectUnsafePath = (): { ok: false; error: string; status: 400 } => ({
+      ok: false,
+      error: "安全策略拒绝 UNC 或设备路径",
+      status: 400,
+    });
+    if (isUncOrDevicePath(trimmed)) {
+      return rejectUnsafePath();
+    }
+    if (/^file:\/\//i.test(trimmed)) {
+      trimmed = decodeFileUriToLocalPath(trimmed);
+      if (isUncOrDevicePath(trimmed)) {
+        return rejectUnsafePath();
+      }
+    }
+    if (!trimmed.startsWith("/api/uploads/")) {
+      trimmed = trimmed.replace(/#L\d+(?:-L?\d+)?$/i, "");
+    }
+
+    // Support /api/uploads/<storageName> URLs seamlessly
+    const uploadMatch = trimmed.match(/\/api\/uploads\/([^/?#]+)$/);
+    let candidate = "";
+    if (uploadMatch) {
+      const resolvedUpload = kernel.resolveUploadPath(decodeURIComponent(uploadMatch[1]));
+      if (!resolvedUpload) {
+        return { ok: false, error: "上传附件不存在", status: 404 };
+      }
+      candidate = resolvedUpload;
+    } else if (trimmed === "~" || trimmed.startsWith("~/")) {
+      candidate = path.resolve(os.homedir(), trimmed.slice(2));
+    } else if (path.isAbsolute(trimmed)) {
+      candidate = path.resolve(trimmed);
+    } else {
+      const bases = [
+        kernel.getConfig().sopHubDir,
+        prototypeRoot,
+        defaultDataDir,
+      ].filter((b): b is string => Boolean(b));
+      candidate = path.resolve(bases[0] || prototypeRoot, trimmed);
+      for (const b of bases) {
+        const p = path.resolve(b, trimmed);
+        if (fs.existsSync(p)) {
+          candidate = p;
+          break;
+        }
+      }
+    }
+
+    if (isSensitiveSecretPath(candidate)) {
+      return { ok: false, error: "安全策略禁止预览密钥/凭证类敏感文件", status: 403 };
+    }
+
+    if (!fs.existsSync(candidate)) {
+      return { ok: false, error: `文件不存在：${candidate}`, status: 404 };
+    }
+
+    const realPath = fs.realpathSync(candidate);
+    if (isSensitiveSecretPath(realPath)) {
+      return { ok: false, error: "安全策略禁止预览密钥/凭证类敏感文件", status: 403 };
+    }
+
+    const policy = engine.authManager.getPolicy();
+    const allowedRoots = [
+      os.homedir(),
+      defaultDataDir,
+      kernel.getFallbackWorkspaceDir({ ensure: false }),
+      prototypeRoot,
+      os.tmpdir(),
+      "/tmp",
+      "/private/tmp",
+      ...(kernel.getConfig().sopHubDir ? [kernel.getConfig().sopHubDir!] : []),
+      ...policy.allowedDirectories,
+    ];
+    const inAllowedRoot = allowedRoots.some((root) => isUnderDir(realPath, root));
+    if (!inAllowedRoot && policy.preset !== "full-auto") {
+      return {
+        ok: false,
+        error: "文件不在可预览目录范围内",
+        status: 403,
+      };
+    }
+
+    return { ok: true, absPath: realPath };
+  }
+
+  app.get("/api/artifacts/meta", (c) => {
+    const rawPath = c.req.query("path") || "";
+    const resolved = resolveSafeArtifactPath(rawPath);
+    if (!resolved.ok) {
+      return c.json({ error: resolved.error }, resolved.status);
+    }
+    const absPath = resolved.absPath;
+    const stat = fs.statSync(absPath);
+    const rawIsDir = stat.isDirectory();
+    const isPackage = rawIsDir && isMacOSPackagePath(absPath);
+    const isDirectory = rawIsDir && !isPackage;
+    const ext = isDirectory ? "" : path.extname(absPath).toLowerCase();
+    const previewKind =
+      isDirectory || isPackage
+        ? "unsupported"
+        : classifyPreviewKind(ext, path.basename(absPath));
+    const mimeType = isDirectory
+      ? "inode/directory"
+      : isPackage && ext === ".app"
+        ? "application/x-apple-application"
+        : isPackage
+          ? "application/x-apple-package"
+          : ARTIFACT_MIME_MAP[ext] || "application/octet-stream";
+
+    let textContent: string | undefined;
+    let truncated = false;
+    const MAX_TEXT_PREVIEW_BYTES = 512 * 1024;
+    if (
+      !isDirectory &&
+      !isPackage &&
+      ["markdown", "html", "json", "code", "text"].includes(previewKind)
+    ) {
+      const buf = fs.readFileSync(absPath);
+      if (buf.length > MAX_TEXT_PREVIEW_BYTES) {
+        textContent = buf.subarray(0, MAX_TEXT_PREVIEW_BYTES).toString("utf8");
+        truncated = true;
+      } else {
+        textContent = buf.toString("utf8");
+      }
+    }
+
+    return c.json({
+      artifact: {
+        name: path.basename(absPath),
+        path: absPath,
+        dirPath: isDirectory ? absPath : path.dirname(absPath),
+        ext,
+        isDirectory,
+        isPackage,
+        size: stat.size,
+        mtime: stat.mtime.toISOString(),
+        mimeType,
+        previewKind,
+        textContent,
+        truncated,
+        rawUrl: `/api/artifacts/raw?path=${encodeURIComponent(absPath)}`,
+      },
+    });
+  });
+
+  app.get("/api/artifacts/raw", (c) => {
+    const rawPath = c.req.query("path") || "";
+    const resolved = resolveSafeArtifactPath(rawPath);
+    if (!resolved.ok) {
+      return c.json({ error: resolved.error }, resolved.status);
+    }
+    const absPath = resolved.absPath;
+    const stat = fs.statSync(absPath);
+    if (stat.isDirectory()) {
+      return c.json({ error: "Cannot stream a directory" }, 400);
+    }
+    const ext = path.extname(absPath).toLowerCase();
+    const isMedia = PREVIEW_VIDEO_EXTS.has(ext) || PREVIEW_AUDIO_EXTS.has(ext);
+    const maxBytes = isMedia ? 512 * 1024 * 1024 : 50 * 1024 * 1024;
+    if (stat.size > maxBytes) {
+      return c.json({ error: "文件体积超出内置预览上限" }, 413);
+    }
+    const mime = ARTIFACT_MIME_MAP[ext] || "application/octet-stream";
+
+    // Support HTTP Byte-Range requests so WKWebView / Safari <video> & <audio> players stream and scrub smoothly
+    const rangeHeader = c.req.header("range");
+    if (rangeHeader && stat.size > 0) {
+      const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+      if (match) {
+        const start = match[1] ? Number.parseInt(match[1], 10) : 0;
+        const requestedEnd = match[2]
+          ? Number.parseInt(match[2], 10)
+          : Math.min(stat.size - 1, start + 4 * 1024 * 1024 - 1);
+        const end = Math.min(stat.size - 1, requestedEnd);
+        if (!Number.isNaN(start) && !Number.isNaN(end) && start <= end && start < stat.size) {
+          const chunkLen = end - start + 1;
+          const chunk = Buffer.allocUnsafe(chunkLen);
+          const fd = fs.openSync(absPath, "r");
+          try {
+            fs.readSync(fd, chunk, 0, chunkLen, start);
+          } finally {
+            fs.closeSync(fd);
+          }
+          return new Response(chunk, {
+            status: 206,
+            headers: {
+              "Content-Type": mime,
+              "Content-Range": `bytes ${start}-${end}/${stat.size}`,
+              "Accept-Ranges": "bytes",
+              "Content-Length": String(chunkLen),
+              "X-Content-Type-Options": "nosniff",
+              "Cache-Control": "no-store",
+            },
+          });
+        }
+      }
+    }
+
+    const buf = fs.readFileSync(absPath);
+    c.header("Content-Type", mime);
+    c.header("Accept-Ranges", "bytes");
+    c.header("Content-Length", String(buf.length));
+    c.header("X-Content-Type-Options", "nosniff");
+    c.header("Cache-Control", "no-store");
+    if (ext === ".html" || ext === ".htm") {
+      c.header("Content-Security-Policy", "sandbox allow-scripts allow-forms");
+    }
+    return c.body(buf);
+  });
+
+  app.post("/api/artifacts/reveal", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { path?: string };
+    let rawPath = String(body.path || "").trim();
+    if (!rawPath) return c.json({ error: "path is required" }, 400);
+
+    if (isUncOrDevicePath(rawPath)) {
+      return c.json({ error: "安全策略拒绝 UNC 或设备路径" }, 400);
+    }
+    if (/^file:\/\//i.test(rawPath)) {
+      rawPath = decodeFileUriToLocalPath(rawPath);
+      if (isUncOrDevicePath(rawPath)) {
+        return c.json({ error: "安全策略拒绝 UNC 或设备路径" }, 400);
+      }
+    }
+
+    let target = rawPath;
+    const uploadMatch = target.match(/\/api\/uploads\/([^/?#]+)$/);
+    if (uploadMatch) {
+      const resolvedUpload = kernel.resolveUploadPath(decodeURIComponent(uploadMatch[1]));
+      if (!resolvedUpload) {
+        return c.json({ error: `上传附件不存在：${rawPath}` }, 404);
+      }
+      target = resolvedUpload;
+    } else if (target === "~" || target.startsWith("~/")) {
+      target = path.resolve(os.homedir(), target.slice(2));
+    } else if (path.isAbsolute(target)) {
+      target = path.resolve(target);
+    } else {
+      const bases = [
+        kernel.getConfig().sopHubDir,
+        prototypeRoot,
+        defaultDataDir,
+      ].filter((b): b is string => Boolean(b));
+      let matched = path.resolve(bases[0] || prototypeRoot, target);
+      for (const b of bases) {
+        const candidate = path.resolve(b, target);
+        if (fs.existsSync(candidate)) {
+          matched = candidate;
+          break;
+        }
+      }
+      target = matched;
+    }
+
+    let revealTarget = target;
+    let openedParentFallback = false;
+    if (!fs.existsSync(revealTarget)) {
+      openedParentFallback = true;
+      const rootDir = path.parse(target).root;
+      let cursor = path.dirname(target);
+      let found = "";
+      while (cursor && cursor !== rootDir) {
+        if (fs.existsSync(cursor)) {
+          found = cursor;
+          break;
+        }
+        const next = path.dirname(cursor);
+        if (next === cursor) break;
+        cursor = next;
+      }
+      if (!found) {
+        return c.json({ error: `路径不存在：${target}` }, 404);
+      }
+      revealTarget = found;
+    }
+
+    try {
+      revealTarget = fs.realpathSync(revealTarget);
+    } catch {
+      // keep resolved path if realpath fails
+    }
+
+    const isDir = fs.statSync(revealTarget).isDirectory();
+    const revealAsFolder = isDir && !isMacOSPackagePath(revealTarget);
+    const cmd =
+      process.platform === "darwin"
+        ? { bin: "open", args: revealAsFolder ? [revealTarget] : ["-R", revealTarget] }
+        : process.platform === "win32"
+          ? { bin: "explorer", args: revealAsFolder ? [revealTarget] : [`/select,${revealTarget}`] }
+          : {
+              bin: "xdg-open",
+              args: [revealAsFolder ? revealTarget : path.dirname(revealTarget)],
+            };
+
+    const execError = await new Promise<(Error & { code?: string | number }) | null>((resolve) => {
+      execFile(cmd.bin, cmd.args, { windowsHide: false }, (err) => resolve(err || null));
+    });
+    // Windows explorer.exe frequently exits with code 1 even after successfully opening the folder/selection
+    const isBenignWinExplorerExit =
+      process.platform === "win32" &&
+      execError &&
+      execError.code === 1;
+    if (execError && !isBenignWinExplorerExit) {
+      return c.json({ error: `无法打开文件夹：${execError.message}` }, 500);
+    }
+    return c.json({ ok: true, revealedPath: revealTarget, openedParentFallback });
+  });
+
+  app.get("/api/artifacts/diff", (c) => {
+    const targetPath = (c.req.query("path") || "").trim();
+    const backupPath = (c.req.query("backupPath") || "").trim();
+    if (!targetPath) return c.json({ ok: false, error: "Missing path" }, 400);
+    try {
+      const resolvedTarget = path.resolve(targetPath);
+      const afterText =
+        fs.existsSync(resolvedTarget) && fs.statSync(resolvedTarget).isFile()
+          ? fs.readFileSync(resolvedTarget, "utf8")
+          : "";
+      let beforeText = "";
+      if (backupPath) {
+        const resolvedBackup = path.resolve(backupPath);
+        const allowedBackupRoot = path.resolve(path.join(defaultDataDir, "rewind-backups"));
+        if (
+          (resolvedBackup.startsWith(allowedBackupRoot + path.sep) ||
+            resolvedBackup === allowedBackupRoot) &&
+          fs.existsSync(resolvedBackup) &&
+          fs.statSync(resolvedBackup).isFile()
+        ) {
+          beforeText = fs.readFileSync(resolvedBackup, "utf8");
+        }
+      }
+      const diff = computeLineDiff(beforeText, afterText);
+      return c.json({
+        ok: true,
+        path: resolvedTarget,
+        hasBackup: Boolean(backupPath && beforeText.length > 0),
+        added: diff.added,
+        removed: diff.removed,
+        lines: diff.lines,
+      });
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "Diff failed" }, 500);
+    }
+  });
+}

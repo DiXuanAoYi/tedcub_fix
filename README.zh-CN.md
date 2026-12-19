@@ -3,10 +3,9 @@
   <h1>Tedcub</h1>
   <p><strong>内置免费模型聚合框架 + 自带 AI 的本地优先 SOP 桌面聊天 OS — <a href="https://github.com/hooosberg/SOP.md">SOP.md</a> 开源协议的旗舰参考实例</strong></p>
   <p>
-    <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest"><img src="https://img.shields.io/github/v/release/DiXuanAoYi/tedcub_fix?label=Release&color=111827" alt="最新版本" /></a>
-    <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-macOS.dmg"><img src="https://img.shields.io/badge/macOS-%E4%B8%8B%E8%BD%BD%20DMG-0ea5e9?logo=apple&logoColor=white" alt="下载 macOS DMG" /></a>
-    <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-Linux-x64.tar.gz"><img src="https://img.shields.io/badge/Linux%20x64-%E4%B8%8B%E8%BD%BD%20tar.gz-f97316?logo=linux&logoColor=white" alt="下载 Linux x64 tar.gz" /></a>
-    <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-Windows-x64.zip"><img src="https://img.shields.io/badge/Windows%2010%2F11-%E4%B8%8B%E8%BD%BD%20ZIP-2563eb?logo=windows&logoColor=white" alt="下载 Windows x64 便携包" /></a>
+    <a href="https://github.com/hooosberg/tedcub/releases/latest"><img src="https://img.shields.io/github/v/release/hooosberg/tedcub?label=Release&color=111827" alt="最新版本" /></a>
+    <a href="https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-macOS.dmg"><img src="https://img.shields.io/badge/macOS-%E4%B8%8B%E8%BD%BD%20DMG-0ea5e9?logo=apple&logoColor=white" alt="下载 macOS DMG" /></a>
+    <a href="https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-Windows-x64.zip"><img src="https://img.shields.io/badge/Windows%2010%2F11-%E4%B8%8B%E8%BD%BD%20ZIP-2563eb?logo=windows&logoColor=white" alt="下载 Windows x64 便携包" /></a>
     <a href="https://github.com/hooosberg/SOP.md"><img src="https://img.shields.io/badge/底层协议-SOP.md%20v0.3-10b981" alt="底层协议 SOP.md" /></a>
     <a href="./paper/SOP_Tedcub_Technical_Report_CN.md"><img src="https://img.shields.io/badge/联合技术报告-v3.1%20(EN%20%7C%20%E4%B8%AD%E6%96%87)-0f766e" alt="联合技术报告 v3.1" /></a>
     <a href="https://doi.org/10.5281/zenodo.25184179"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25184179.svg" alt="Zenodo 报告 DOI" /></a>
@@ -17,9 +16,8 @@
     <a href="./README.md">English</a> ·
     <strong>简体中文</strong> ·
     <a href="./paper/SOP_Tedcub_Technical_Report_CN.md">联合技术报告 (v3.1)</a>（<a href="https://hooosberg.com/sop/report/?utm_source=tedcub&utm_medium=readme">网页学术版</a> · <a href="https://doi.org/10.5281/zenodo.25184179">Zenodo DOI</a> · <a href="./paper/SOP_Tedcub_Technical_Report_EN.md">English</a>） ·
-    <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-macOS.dmg">下载 macOS (.dmg)</a> ·
-    <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-Linux-x64.tar.gz">下载 Linux (.tar.gz)</a> ·
-    <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-Windows-x64.zip">下载 Windows (.zip)</a> ·
+    <a href="https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-macOS.dmg">下载 macOS (.dmg)</a> ·
+    <a href="https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-Windows-x64.zip">下载 Windows (.zip)</a> ·
     <a href="https://github.com/hooosberg/SOP.md">SOP.md 底层协议仓</a> ·
     <a href="./THIRD_PARTY_NOTICES.md">第三方开源鸣谢</a>
   </p>
@@ -43,7 +41,7 @@
 | 功能模块 | Tedcub 的核心能力与痛点解决 |
 | :--- | :--- |
 | **内置免费模型聚合器 & 刚性保底链** | **没有付费订阅也能直接开聊**。内置 **9Router → ZenGate** 双路零成本在线免费聚合保底链（按实盘推理质量优选免费模型），支持在线故障自动接力代答、受管服务自动清理，以及**全局至少保留 1 个可用 AI** 的刚性防死锁保护。 |
-| **四象限模块化按房自由路由** | 清晰划分 **免费保底模型（`9Router` / `ZenGate`）**、**本机外接 CLI（`Antigravity agy` 20 模型含 `xhigh` / `Claude Code` / `CodeBuddy Code` / `Codex` / `OpenCode` / `DeepSeek Harness`，开启前自动体检）**、**独立模型 API**（四条线协议：OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Google Generative AI，支持后端模型发现）与 **离线本地模型（纯 CLI 懒启停 `Ollama`，专供断网场景且不混入在线保底）**。每个聊天窗独立热切「模块 + 模型」，多房并发互不串流。 |
+| **四象限模块化按房自由路由** | 清晰划分 **免费保底模型（`9Router` / `ZenGate`）**、**本机外接 CLI（`Antigravity agy` 20 模型含 `xhigh` / `Claude Code` / `Codex` / `OpenCode`，开启前自动体检）**、**独立模型 API**（四条线协议：OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Google Generative AI，支持后端模型发现）与 **离线本地模型（纯 CLI 懒启停 `Ollama`，专供断网场景且不混入在线保底）**。每个聊天窗独立热切「模块 + 模型」，多房并发互不串流。 |
 | **10 秒单按钮自驱动引导 + 单页管控** | 欢迎页点击 **「一键自动配置并启动」** 即可自动扫描本机 CLI、配通 **9Router → ZenGate** 免费保底链并输出实时终端进度；所有模型开关、体检与复制运维提示词收敛于极简单页 **「模型与上下文」**。 |
 | **多角色像素群聊 + 任务脑图 + DAG 并发** | 对话中随时拉起像素头像 AI 搭档群聊分工，右侧任务脑图实时呈现待命 / 运行 / 完成状态；支持无依赖步骤 **DAG 并发波次执行**、中途暂停、插话纠偏与断点续传，绝不推倒重来。 |
 | **Token 优化与 API 等价市值用量账单** | 左侧主导航轨直达独立全屏 **Token 优化** 工作台：支持**按当前模型自动匹配最佳分段甜点区**、与官方客户端实时省流对比仪表盘与每日曲线，并将包括免费模型 / 本地 Ollama 在内的全部消耗统一折算为**官方 API 等价市值**与模型/通道明细。 |
@@ -53,10 +51,8 @@
 | **SOP.md 原生内核 & 沉浸阅读体验** | 原生内嵌 **[SOP.md](https://github.com/hooosberg/SOP.md)**（`sop-md`），搭配全宽对称正文、Markdown 内嵌图片与窄栏高清视频预览、内置零隐私 `app-screenshot-studio` 截屏技能及本机 SQLite 存档与回收站恢复。 |
 
 <details>
-<summary><strong>近期重要版本演进（v0.1.1 – v0.1.39）</strong></summary>
+<summary><strong>近期重要版本演进（v0.1.1 – v0.1.37）</strong></summary>
 
-- **v0.1.39 — v4/v5 体验闭环：模型通道故障转移、GitHub 全局镜像、代码审阅与多端效率增强**：独立模型 API 新增主备通道自动故障转移、上下排序 / 一键复制、自定义请求头与按模型的上下文 / 输出 / 推理 / 图片能力覆盖；聊天框一键激活任意独立 API 通道及其模型，并新增可临时覆盖当前房间的思考强度胶囊与 `/compact`、`/think`、`/export`、`/preset` 斜杠命令。右侧栏的新版 HTML 预览支持适应窗口 / 缩放 / 预览-源码切换，大段代码折叠为文件名胶囊，并用真实行级 Diff 与划词引用形成审阅闭环；执行步骤在正文开始后自动折叠。新增 **CodeBuddy Code CLI**、Agent2API 本地网关适配卡、安卓模拟器按需扩展（ADB + scrcpy）、全局 GitHub 加速镜像与多镜像下载、一键脱敏诊断包 / 配置备份恢复 / 会话导出，以及语音长按说话和专业热词纠偏、三态插话（调整续跑 / 排队等待 / 仅暂停问答）。本版同时完整保留 v0.1.38 的 DeepSeek Harness ACP、独立 API 持久化 / WebSocket 鉴权 / 语音生命周期加固，以及 Windows、macOS Universal、Linux 三平台自动发布流水线。
-- **v0.1.38 — 多实例独立模型 API、自定义回复智能识别选项、插话续跑守卫与腾讯 / 讯飞 / 豆包实时语音输入**：独立模型 API 管理升级为持久化 Master-Detail 双栏面板，内置一键预设、模型发现 / 过滤 / 手动添加 / 星标置顶、默认模型单选、密钥脱敏保留与主力通道切换，覆盖四种接口协议；模型网关默认传递图片输入、放行本地回环与 Ollama 无密钥接入、自动规范化误粘贴的接口后缀，并在 Base URL 为空时仍校验 API Version；交互询问支持在自定义输入中识别 A / B / C 引用并实时预览映射结果、自动附带选项对照表；运行中插话升级为携带原始目标 / 计划快照 / 已执行摘要的三步续跑协议与连续性守卫，并可在输入框切换「调整续跑」/「仅暂停问答」；新增腾讯云、科大讯飞、豆包大模型的本地 WebSocket 流式语音识别代理，同时支持免配置浏览器语音、静音自动结束、`Alt+V` 快捷键、双端原生壳麦克风权限与设置页实时搜索。
 - **v0.1.37 — 外接 CLI 提前退出稳定性补丁**：为外接 CLI 的 stdin 注册异步 `error` 监听，修复子进程未读取输入即退出时 `EPIPE` 未被 `try/catch` 捕获、可能导致主进程异常退出的问题；该修复同步纳入 Windows 便携包。
 - **v0.1.36 — 独立模型 API 四协议、模型网关加固与安全边界修复**：独立 API 新增 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Google Gemini 原生 generateContent 四协议，支持后端模型发现、兼容 UA 预设/自定义请求头、显式密钥清除与跨 origin 不复用、协议感知探活；加固 LAN 会话鉴权与 Origin/CORS、MCP 房间绑定令牌、外接 CLI 按房 full-auto 门槛及命令白名单；修复工具执行后回退重放、截断误判成功、禁用模块回退；补齐 cacheWrite 用量口径、设置页保存与并发状态修复、共享原生桥生成器、Windows 回归与 PR/push CI，并迁移 Pi 运行时至 `@earendil-works` 1.10.0。
 - **v0.1.35 — 三层结构化回合自愈、半截播报断尾盲区封堵、同房重编译串行宽限与有上限 3 次定时复查兜底**：在 `agy-acp-client.ts` / `gemini-cli.ts` / `harness-auth/types.ts` 新增 `textCharsSinceLastDenial`、`textCharsSinceLastToolError` 与一等 `resourceDeferred` 信号，彻底根治前半轮进度播报掩盖尾部算力/权限拦截或工具报错导致任务被误判 `ok: true` 原地烂尾的问题；在 `resource-gate.ts` 新增同房串行等待宽限 `sameRoomWaitTimeoutMs`（默认 `90s`），避免同一房间并行重编译在 `20s` 处自相拦截，并将算力让路从 SOP `[x]` 永久禁令中拆出优先回合内即时续接；新增服务端独立自愈模块 `turn-recovery.ts`（联动 `sop-kernel` 与 `scheduler-runner.ts`），任意可恢复异常即时续接仍未收口时跳过误切段并自动挂起最多 **3** 次递增退避 `self_check` 接力（算力延后槽空秒级提前唤醒；手动停止/交互选择/永久鉴权错误/死循环熔断/已自设复查严格豁免；用户插话接管自动撤销过期兜底；第 `3/3` 次强制产出确定性进度与卡点收尾单），并为回合自愈补充 `npm test` 回归覆盖（`BUG-20261217-02`）。
@@ -165,10 +161,12 @@
 
 1. **前置条件**：电脑已安装 **Node.js 22.19+**（macOS 自动兼容 Homebrew / `nvm` / `volta` / `fnm` / `mise` / `asdf`；Windows 支持官方安装包 / `winget` / `nvm-windows` / `volta`，并复用系统内置 **Microsoft Edge WebView2 Runtime**）。**即使暂时没有购买任何付费 AI 会员也能直接使用**；如果已有 `Antigravity`、`Claude Code`、`Codex`、`OpenCode`、支持四种线协议的独立模型 API 端点（OpenAI Chat Completions / OpenAI Responses / Anthropic Messages / Google Generative AI）或离线 `Ollama CLI`，同样可一键接管。
 2. **安装打开**：
-   - **macOS（Apple 芯片 & Intel，Universal，macOS 13+）**：下载 [**`Tedcub-macOS.dmg`**](https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-macOS.dmg)，打开镜像后将 **Tedcub** 拖入 **Applications** 并启动（右上角可一键切换 **EN / 中文**）。
-     > **签名说明**：本 fork 的 macOS DMG 由 GitHub Actions 构建，仓库未配置 Apple Developer ID 证书与公证密钥，因此为 **ad-hoc 签名、未经 Apple 公证**。首次打开如被 Gatekeeper 拦截，请右键 `Tedcub` →「打开」，或先执行一次 `xattr -dr com.apple.quarantine /Applications/Tedcub.app` 再启动。运行需要 Node.js 22.19+。
-   - **Linux x64（便携浏览器模式）**：下载 [**`Tedcub-Linux-x64.tar.gz`**](https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-Linux-x64.tar.gz)，解压后进入 `Tedcub-Linux-x64` 目录执行 `./Start-Tedcub.sh`，内嵌核心服务就绪后会自动在默认浏览器打开 `http://127.0.0.1:3789/` 的完整界面。需要 Node.js 22.19+。可选执行一次 `./Install-Desktop-Shortcut.sh` 添加应用菜单快捷方式。当前仓库尚无原生 Linux WebView 桌面壳，因此该资产是便携浏览器模式启动包，不是 `.deb` / `.rpm` / AppImage。
-   - **Windows 10/11（64 位）**：下载 [**`Tedcub-Windows-x64.zip`**](https://github.com/DiXuanAoYi/tedcub_fix/releases/latest/download/Tedcub-Windows-x64.zip) 解压后直接双击 **`Tedcub.exe`** 运行；或克隆仓库执行 `npm install && npm run desktop:windows`，使用系统自带 .NET `csc.exe` 与 WebView2 原地编译启动（零 Electron 膨胀）。详见 [shells/windows/README.md](./shells/windows/README.md)。
+   - **macOS（Apple 芯片 & Intel）**：
+     ```bash
+     brew install --cask hooosberg/tap/tedcub
+     ```
+     或直接下载 [**`Tedcub-macOS.dmg`**](https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-macOS.dmg)，打开银色 **Tedcub** 安装盘，将 **Tedcub** 拖入 **Applications** 并启动（右上角可一键切换 **EN / 中文**）。
+   - **Windows 10/11（64 位）**：下载 [**`Tedcub-Windows-x64.zip`**](https://github.com/hooosberg/tedcub/releases/latest/download/Tedcub-Windows-x64.zip) 解压后直接双击 **`Tedcub.exe`** 运行；或克隆仓库执行 `npm install && npm run desktop:windows`，使用系统自带 .NET `csc.exe` 与 WebView2 原地编译启动（零 Electron 膨胀）。详见 [shells/windows/README.md](./shells/windows/README.md)。
 3. **一键自动配置并启动**：点击欢迎页的 **「一键自动配置并启动」**，Tedcub 会实时输出终端进度并自动完成：
    - 扫描本机已登录的外接 CLI（`agy` / `claude` / `codex` / `opencode`）免密钥直连；
    - 串联内置 **9Router → ZenGate** 双路免费在线聚合保底链，保证零花费也能稳定开聊；
@@ -338,9 +336,6 @@ npm run package:macos:dmg
 npm run build:windows:app
 npm run desktop:windows
 npm run package:windows:zip
-
-# 打包 Linux x64 便携浏览器模式压缩包（Tedcub-Linux-x64.tar.gz）
-npm run package:linux:tarball
 ```
 
 CI（`.github/workflows/ci.yml`）在 Ubuntu 与 Windows 的 Node.js 22 环境下依次运行 `npm run typecheck`、`npm test`、`npm run test:clis`、`npm run build:server` 与 `npm run build:web`。所有单元与回归测试都位于 `packages/**/*.test.ts`，统一由 `npm test` 运行；`npm run test:clis` 是离线的 mock CLI 端到端套件。仓库不存在单独的 `test:recovery`、`test:memory-hygiene` 或 `check:core-capabilities` npm 脚本。

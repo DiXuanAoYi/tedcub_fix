@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { buildGithubCandidateUrls } from "@chat-sop/harness-pi";
+import { iterateSmartGithubMirrors } from "@chat-sop/harness-pi";
 import type { StandaloneProviderManager } from "./standalone-providers.js";
 
 export const AGENT2API_REPO = "aimod-cc/Agent2API";
@@ -56,51 +56,49 @@ function pickBestAssetForCurrentPlatform(assets: Agent2ApiReleaseAsset[]): Agent
 
 export async function fetchAgent2ApiLatestRelease(preferredMirrorId?: string): Promise<Agent2ApiLatestRelease> {
   const rawApiUrl = `https://api.github.com/repos/${AGENT2API_REPO}/releases/latest`;
-  const candidates = buildGithubCandidateUrls(rawApiUrl, preferredMirrorId);
-  let lastError = "无法获取 Agent2API 最新版本信息";
-  for (const cand of candidates) {
-    try {
+  const { result } = await iterateSmartGithubMirrors(
+    rawApiUrl,
+    async (cand) => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 10_000);
-      const res = await fetch(cand.url, {
-        headers: {
-          Accept: "application/vnd.github+json",
-          "User-Agent": "Tedcub-Extension-Helper/1.0",
-        },
-        signal: controller.signal,
-      });
-      clearTimeout(timer);
-      if (!res.ok) {
-        lastError = `${cand.mirrorLabel}: HTTP ${res.status}`;
-        continue;
+      try {
+        const res = await fetch(cand.url, {
+          headers: {
+            Accept: "application/vnd.github+json",
+            "User-Agent": "Tedcub-Extension-Helper/1.0",
+          },
+          signal: controller.signal,
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = (await res.json()) as {
+          tag_name?: string;
+          name?: string;
+          html_url?: string;
+          published_at?: string;
+          assets?: Array<{ name?: string; size?: number; browser_download_url?: string }>;
+        };
+        const allAssets: Agent2ApiReleaseAsset[] = (data.assets ?? [])
+          .filter((a) => a.name && a.browser_download_url)
+          .map((a) => ({
+            name: String(a.name),
+            size: Number(a.size || 0),
+            downloadUrl: String(a.browser_download_url),
+          }));
+        return {
+          tagName: data.tag_name || "latest",
+          releaseName: data.name || data.tag_name || "Agent2API Latest",
+          htmlUrl: data.html_url || `https://github.com/${AGENT2API_REPO}/releases`,
+          publishedAt: data.published_at || "",
+          platformAsset: pickBestAssetForCurrentPlatform(allAssets),
+          allAssets,
+        };
+      } finally {
+        clearTimeout(timer);
       }
-      const data = (await res.json()) as {
-        tag_name?: string;
-        name?: string;
-        html_url?: string;
-        published_at?: string;
-        assets?: Array<{ name?: string; size?: number; browser_download_url?: string }>;
-      };
-      const allAssets: Agent2ApiReleaseAsset[] = (data.assets ?? [])
-        .filter((a) => a.name && a.browser_download_url)
-        .map((a) => ({
-          name: String(a.name),
-          size: Number(a.size || 0),
-          downloadUrl: String(a.browser_download_url),
-        }));
-      return {
-        tagName: data.tag_name || "latest",
-        releaseName: data.name || data.tag_name || "Agent2API Latest",
-        htmlUrl: data.html_url || `https://github.com/${AGENT2API_REPO}/releases`,
-        publishedAt: data.published_at || "",
-        platformAsset: pickBestAssetForCurrentPlatform(allAssets),
-        allAssets,
-      };
-    } catch (err) {
-      lastError = `${cand.mirrorLabel}: ${(err as Error)?.message || "超时"}`;
-    }
-  }
-  throw new Error(`获取 Agent2API Releases 失败：${lastError}`);
+    },
+    { preferredMirrorId },
+  );
+  return result;
 }
 
 export async function downloadAgent2ApiWithMirrors(
@@ -130,115 +128,115 @@ export async function downloadAgent2ApiWithMirrors(
   const finalPath = path.join(downloadDir, safeFileName);
   const tmpPath = `${finalPath}.downloading`;
 
-  const candidates = buildGithubCandidateUrls(asset.downloadUrl, preferredMirrorId);
-  let lastErr = "下载失败";
-  for (const cand of candidates) {
-    onProgress({
-      stage: "downloading",
-      mirrorLabel: cand.mirrorLabel,
-      fileName: safeFileName,
-      tagName: release.tagName,
-      downloadedBytes: 0,
-      totalBytes: asset.size,
-      percent: 0,
-      message: `正在通过「${cand.mirrorLabel}」下载 ${safeFileName}…`,
-    });
-
-    const controller = new AbortController();
-    const connectTimer = setTimeout(() => controller.abort(), 18_000);
-    try {
-      const res = await fetch(cand.url, {
-        headers: { "User-Agent": "Tedcub-Extension-Helper/1.0" },
-        redirect: "follow",
-        signal: controller.signal,
+  const { result } = await iterateSmartGithubMirrors(
+    asset.downloadUrl,
+    async (cand) => {
+      onProgress({
+        stage: "downloading",
+        mirrorLabel: cand.mirrorLabel,
+        fileName: safeFileName,
+        tagName: release.tagName,
+        downloadedBytes: 0,
+        totalBytes: asset.size,
+        percent: 0,
+        message: `正在通过「${cand.mirrorLabel}」下载 ${safeFileName}…`,
       });
-      clearTimeout(connectTimer);
-      if (!res.ok || !res.body) {
-        lastErr = `${cand.mirrorLabel}: HTTP ${res.status}`;
-        onProgress({
-          stage: "mirror_fallback",
-          mirrorLabel: cand.mirrorLabel,
-          message: `${cand.mirrorLabel} 不可用（HTTP ${res.status}），自动切换下一个镜像源…`,
+
+      const controller = new AbortController();
+      const connectTimer = setTimeout(() => controller.abort(), 16_000);
+      try {
+        const res = await fetch(cand.url, {
+          headers: { "User-Agent": "Tedcub-Extension-Helper/1.0" },
+          redirect: "follow",
+          signal: controller.signal,
         });
-        continue;
-      }
+        clearTimeout(connectTimer);
+        if (!res.ok || !res.body) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const totalBytes = Number(res.headers.get("content-length") || asset.size || 0);
+        const out = fs.createWriteStream(tmpPath);
+        const reader = res.body.getReader();
+        let downloadedBytes = 0;
+        let lastReportAt = 0;
 
-      const totalBytes = Number(res.headers.get("content-length") || asset.size || 0);
-      const out = fs.createWriteStream(tmpPath);
-      const reader = res.body.getReader();
-      let downloadedBytes = 0;
-      let lastReportAt = 0;
-
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        if (value) {
-          out.write(Buffer.from(value));
-          downloadedBytes += value.byteLength;
-          const now = Date.now();
-          if (now - lastReportAt > 180 || downloadedBytes === totalBytes) {
-            lastReportAt = now;
-            const percent = totalBytes > 0 ? Math.min(99, Math.round((downloadedBytes / totalBytes) * 100)) : 0;
-            onProgress({
-              stage: "downloading",
-              mirrorLabel: cand.mirrorLabel,
-              fileName: safeFileName,
-              tagName: release.tagName,
-              downloadedBytes,
-              totalBytes,
-              percent,
-            });
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (value) {
+            out.write(Buffer.from(value));
+            downloadedBytes += value.byteLength;
+            const now = Date.now();
+            if (now - lastReportAt > 180 || downloadedBytes === totalBytes) {
+              lastReportAt = now;
+              const percent = totalBytes > 0 ? Math.min(99, Math.round((downloadedBytes / totalBytes) * 100)) : 0;
+              onProgress({
+                stage: "downloading",
+                mirrorLabel: cand.mirrorLabel,
+                fileName: safeFileName,
+                tagName: release.tagName,
+                downloadedBytes,
+                totalBytes,
+                percent,
+              });
+            }
           }
         }
-      }
-      await new Promise<void>((resolve, reject) => {
-        out.on("finish", resolve);
-        out.on("error", reject);
-        out.end();
-      });
+        await new Promise<void>((resolve, reject) => {
+          out.on("finish", resolve);
+          out.on("error", reject);
+          out.end();
+        });
 
-      if (downloadedBytes < 10_000) {
-        try { fs.unlinkSync(tmpPath); } catch {}
-        lastErr = `${cand.mirrorLabel}: 下载文件异常偏小（可能是镜像返回了错误页）`;
+        if (downloadedBytes < 10_000) {
+          try { fs.unlinkSync(tmpPath); } catch {}
+          throw new Error("下载文件异常偏小或该源无此资源");
+        }
+
+        fs.renameSync(tmpPath, finalPath);
+        onProgress({
+          stage: "done",
+          mirrorLabel: cand.mirrorLabel,
+          fileName: safeFileName,
+          tagName: release.tagName,
+          downloadedBytes,
+          totalBytes: totalBytes || downloadedBytes,
+          percent: 100,
+          savedPath: finalPath,
+          message: "下载完成！请点击下方「运行安装程序」由系统标准向导安全安装。",
+        });
+        return {
+          savedPath: finalPath,
+          fileName: safeFileName,
+          tagName: release.tagName,
+          mirrorUsed: cand.mirrorLabel,
+        };
+      } catch (err) {
+        clearTimeout(connectTimer);
+        try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
+        throw err;
+      }
+    },
+    {
+      preferredMirrorId,
+      onSpeedTestStart: () => {
         onProgress({
           stage: "mirror_fallback",
-          mirrorLabel: cand.mirrorLabel,
-          message: `${cand.mirrorLabel} 返回内容异常，自动切换下一个镜像源…`,
+          message: "官方直连超时/异常，正在并发测速并自动切换至最快的加速镜像源…",
         });
-        continue;
-      }
-
-      fs.renameSync(tmpPath, finalPath);
-      onProgress({
-        stage: "done",
-        mirrorLabel: cand.mirrorLabel,
-        fileName: safeFileName,
-        tagName: release.tagName,
-        downloadedBytes,
-        totalBytes: totalBytes || downloadedBytes,
-        percent: 100,
-        savedPath: finalPath,
-        message: "下载完成！请点击下方「运行安装程序」由系统标准向导安全安装。",
-      });
-      return {
-        savedPath: finalPath,
-        fileName: safeFileName,
-        tagName: release.tagName,
-        mirrorUsed: cand.mirrorLabel,
-      };
-    } catch (err) {
-      clearTimeout(connectTimer);
-      try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
-      lastErr = `${cand.mirrorLabel}: ${(err as Error)?.message || "网络超时"}`;
-      onProgress({
-        stage: "mirror_fallback",
-        mirrorLabel: cand.mirrorLabel,
-        message: `${cand.mirrorLabel} 下载超时或中断，自动切换下一个镜像源…`,
-      });
-    }
-  }
-
-  throw new Error(`所有下载源均失败（${lastErr}），可点击页面上的 GitHub Releases 链接手动下载。`);
+      },
+      onMirrorFallback: (failedLabel, reason, nextLabel) => {
+        onProgress({
+          stage: "mirror_fallback",
+          mirrorLabel: failedLabel,
+          message: nextLabel
+            ? `${failedLabel} 不可用（${reason}），已切换至「${nextLabel}」…`
+            : `${failedLabel} 下载失败（${reason}）`,
+        });
+      },
+    },
+  );
+  return result;
 }
 
 export function launchDownloadedInstaller(

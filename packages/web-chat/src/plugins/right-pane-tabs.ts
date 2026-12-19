@@ -13,6 +13,12 @@ export type RightPaneTabKind = "artifact" | "plugin";
 
 export const CHAT_INFO_PLUGIN_ID = "chat-info";
 export const CHAT_INFO_TAB_ID = "system:chat-info";
+export const BUILTIN_BROWSER_PLUGIN_ID = "builtin-browser";
+export const BUILTIN_BROWSER_TAB_ID = "plugin:builtin-browser";
+export const BUILTIN_TERMINAL_PLUGIN_ID = "builtin-terminal";
+export const BUILTIN_TERMINAL_TAB_ID = "plugin:builtin-terminal";
+export const BUILTIN_GIT_PLUGIN_ID = "builtin-git";
+export const BUILTIN_GIT_TAB_ID = "plugin:builtin-git";
 
 export interface RightPaneTab {
   /** Stable unique tab id, e.g. `artifact:/abs/path`, `system:chat-info`, or `plugin:<pluginId>` */
@@ -47,6 +53,62 @@ export function createChatInfoTab(
       : isEn
         ? "Members, groups & settings"
         : "成员管理、建群与会话设置",
+    openedAt: Date.now(),
+  };
+}
+
+export function createBrowserTab(
+  url?: string,
+  language: "en" | "zh-CN" = "zh-CN",
+): RightPaneTab {
+  const isEn = language === "en";
+  let hostLabel = "";
+  if (url) {
+    try {
+      hostLabel = new URL(url).hostname.replace(/^www\./i, "");
+    } catch {
+      hostLabel = url.slice(0, 24);
+    }
+  }
+  return {
+    id: BUILTIN_BROWSER_TAB_ID,
+    kind: "plugin",
+    pluginId: BUILTIN_BROWSER_PLUGIN_ID,
+    title: hostLabel ? hostLabel : isEn ? "Browser" : "内置浏览器",
+    subtitle: url || (isEn ? "Built-in web preview" : "右侧栏内嵌网页预览"),
+    targetPath: url,
+    openedAt: Date.now(),
+  };
+}
+
+export function createTerminalTab(
+  cwd?: string,
+  language: "en" | "zh-CN" = "zh-CN",
+): RightPaneTab {
+  const isEn = language === "en";
+  return {
+    id: BUILTIN_TERMINAL_TAB_ID,
+    kind: "plugin",
+    pluginId: BUILTIN_TERMINAL_PLUGIN_ID,
+    title: isEn ? "Terminal" : "交互终端",
+    subtitle: cwd || (isEn ? "Local interactive shell" : "本机交互终端"),
+    targetPath: cwd,
+    openedAt: Date.now(),
+  };
+}
+
+export function createGitTab(
+  dir?: string,
+  language: "en" | "zh-CN" = "zh-CN",
+): RightPaneTab {
+  const isEn = language === "en";
+  return {
+    id: BUILTIN_GIT_TAB_ID,
+    kind: "plugin",
+    pluginId: BUILTIN_GIT_PLUGIN_ID,
+    title: isEn ? "Git & GitHub" : "Git 面板",
+    subtitle: dir || (isEn ? "Diff, commit, branch & push" : "分支、暂存、提交与推送 GitHub"),
+    targetPath: dir,
     openedAt: Date.now(),
   };
 }

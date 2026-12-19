@@ -1,0 +1,171 @@
+import type { Hono } from "hono";
+import {
+  getGitStatus,
+  gitCommit,
+  gitDiscardFile,
+  gitGetFileDiff,
+  gitInitRepo,
+  gitPull,
+  gitPush,
+  gitSetRemote,
+  gitStageFiles,
+  gitSuggestCommitMessage,
+  gitSwitchBranch,
+  gitUnstageFiles,
+} from "../git-service.js";
+
+export interface GitRouteDeps {
+  /** 解析房间默认工作目录，用于 /api/git/status 在只给 roomId 时定位仓库 */
+  resolveDefaultWorkDir: (roomId: string) => string;
+  /** 缺省仓库定位（prototypeRoot） */
+  defaultDir: string;
+}
+
+/**
+ * Git 域路由（/api/git/*）。
+ * 纯依赖注入：只调用 git-service 纯函数与两个目录解析依赖，不接触 kernel / engine 状态。
+ */
+export function registerGitRoutes(app: Hono, deps: GitRouteDeps): void {
+  app.get("/api/git/status", async (c) => {
+    const dir = (c.req.query("dir") || "").trim();
+    const roomId = (c.req.query("roomId") || "").trim();
+    const target = dir || (roomId ? deps.resolveDefaultWorkDir(roomId) : deps.defaultDir);
+    const status = await getGitStatus(target);
+    return c.json({ ok: !status.error, status });
+  });
+
+  app.post("/api/git/init", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      dir?: string;
+      branch?: string;
+      remoteUrl?: string;
+      createGitignore?: boolean;
+    };
+    if (!body.dir) return c.json({ ok: false, error: "缺少目录参数 dir" }, 400);
+    try {
+      const res = await gitInitRepo(body.dir, body);
+      return c.json(res);
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "Git 初始化失败" }, 400);
+    }
+  });
+
+  app.post("/api/git/remote", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { dir?: string; remoteUrl?: string };
+    if (!body.dir || !body.remoteUrl) return c.json({ ok: false, error: "缺少 dir 或 remoteUrl" }, 400);
+    try {
+      const res = await gitSetRemote(body.dir, body.remoteUrl);
+      return c.json(res);
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "更新远程地址失败" }, 400);
+    }
+  });
+
+  app.post("/api/git/branch", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      dir?: string;
+      branch?: string;
+      create?: boolean;
+    };
+    if (!body.dir || !body.branch) return c.json({ ok: false, error: "缺少 dir 或 branch" }, 400);
+    try {
+      const res = await gitSwitchBranch(body.dir, { branch: body.branch, create: body.create });
+      return c.json(res);
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "切换分支失败" }, 400);
+    }
+  });
+
+  app.post("/api/git/stage", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { dir?: string; files?: string[] | "all" };
+    if (!body.dir) return c.json({ ok: false, error: "缺少 dir" }, 400);
+    try {
+      const status = await gitStageFiles(body.dir, body.files ?? "all");
+      return c.json({ ok: true, status });
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "暂存失败" }, 400);
+    }
+  });
+
+  app.post("/api/git/unstage", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { dir?: string; files?: string[] | "all" };
+    if (!body.dir) return c.json({ ok: false, error: "缺少 dir" }, 400);
+    try {
+      const status = await gitUnstageFiles(body.dir, body.files ?? "all");
+      return c.json({ ok: true, status });
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "取消暂存失败" }, 400);
+    }
+  });
+
+  app.post("/api/git/discard", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { dir?: string; file?: string; untracked?: boolean };
+    if (!body.dir || !body.file) return c.json({ ok: false, error: "缺少 dir 或 file" }, 400);
+    try {
+      const status = await gitDiscardFile(body.dir, body.file, body.untracked);
+      return c.json({ ok: true, status });
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "撤销修改失败" }, 400);
+    }
+  });
+
+  app.get("/api/git/diff", async (c) => {
+    const dir = (c.req.query("dir") || "").trim();
+    const file = (c.req.query("file") || "").trim();
+    const staged = c.req.query("staged") === "1";
+    if (!dir || !file) return c.json({ ok: false, error: "缺少 dir 或 file" }, 400);
+    try {
+      const diff = await gitGetFileDiff(dir, file, staged);
+      return c.json({ ok: true, ...diff });
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "读取 Diff 失败" }, 400);
+    }
+  });
+
+  app.post("/api/git/suggest-commit", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { dir?: string };
+    if (!body.dir) return c.json({ ok: false, error: "缺少 dir" }, 400);
+    const message = await gitSuggestCommitMessage(body.dir);
+    return c.json({ ok: true, message });
+  });
+
+  app.post("/api/git/commit", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      dir?: string;
+      message?: string;
+      confirmSecrets?: boolean;
+    };
+    if (!body.dir || !body.message) return c.json({ ok: false, error: "缺少 dir 或 message" }, 400);
+    try {
+      const res = await gitCommit(body.dir, {
+        message: body.message,
+        confirmSecrets: Boolean(body.confirmSecrets),
+      });
+      return c.json(res, res.ok ? 200 : 409);
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "Commit 失败" }, 400);
+    }
+  });
+
+  app.post("/api/git/pull", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { dir?: string };
+    if (!body.dir) return c.json({ ok: false, error: "缺少 dir" }, 400);
+    try {
+      const res = await gitPull(body.dir);
+      return c.json(res);
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "Git Pull 失败" }, 400);
+    }
+  });
+
+  app.post("/api/git/push", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { dir?: string };
+    if (!body.dir) return c.json({ ok: false, error: "缺少 dir" }, 400);
+    try {
+      const res = await gitPush(body.dir);
+      return c.json(res);
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "Git Push 失败" }, 400);
+    }
+  });
+}
