@@ -12,17 +12,11 @@ interface SlashCmdDef {
   descZh: string;
   descEn: string;
   insertText: string;
+  /** True when pressing Enter actually executes it (instead of only inserting template text). */
+  exec?: boolean;
 }
 
 const SLASH_COMMANDS: SlashCmdDef[] = [
-  {
-    cmd: "/compact",
-    labelZh: "/compact · 安全边界压缩上下文",
-    labelEn: "/compact · Safe-boundary context compaction",
-    descZh: "在当前安全子任务边界执行接力压缩，释放上下文窗口",
-    descEn: "Compact context cleanly at safe subtask boundary",
-    insertText: "/compact ",
-  },
   {
     cmd: "/think high",
     labelZh: "/think high · 开启高强度深度思考",
@@ -30,6 +24,7 @@ const SLASH_COMMANDS: SlashCmdDef[] = [
     descZh: "仅当前房间临时切为高思考强度",
     descEn: "Set room-only reasoning effort to high",
     insertText: "/think high ",
+    exec: true,
   },
   {
     cmd: "/think off",
@@ -38,6 +33,7 @@ const SLASH_COMMANDS: SlashCmdDef[] = [
     descZh: "仅当前房间临时关闭思考",
     descEn: "Set room-only reasoning effort to off",
     insertText: "/think off ",
+    exec: true,
   },
   {
     cmd: "/export",
@@ -46,6 +42,88 @@ const SLASH_COMMANDS: SlashCmdDef[] = [
     descZh: "一键下载当前对话记录为整洁的 .md 文档",
     descEn: "Download this conversation as clean Markdown",
     insertText: "/export ",
+    exec: true,
+  },
+  {
+    cmd: "/help",
+    labelZh: "/help · 打开命令面板",
+    labelEn: "/help · Open command palette",
+    descZh: "搜索全部操作与快捷命令（等同 Ctrl/⌘+K）",
+    descEn: "Search every action & command (same as Ctrl/⌘+K)",
+    insertText: "/help ",
+    exec: true,
+  },
+  {
+    cmd: "/model",
+    labelZh: "/model · 切换模型",
+    labelEn: "/model · Switch model",
+    descZh: "直接弹出输入框旁的模型选择面板",
+    descEn: "Open the inline model picker",
+    insertText: "/model ",
+    exec: true,
+  },
+  {
+    cmd: "/usage",
+    labelZh: "/usage · 查看上下文用量",
+    labelEn: "/usage · Context usage",
+    descZh: "展开上下文用量条：本段估算 / 软上限 / 模型窗口",
+    descEn: "Expand the context usage meter",
+    insertText: "/usage ",
+    exec: true,
+  },
+  {
+    cmd: "/compact",
+    labelZh: "/compact · 安全边界压缩上下文",
+    labelEn: "/compact · Safe-boundary context compaction",
+    descZh: "在当前安全子任务边界执行接力压缩，释放上下文窗口",
+    descEn: "Compact context cleanly at safe subtask boundary",
+    insertText: "/compact ",
+    exec: true,
+  },
+  {
+    cmd: "/tree",
+    labelZh: "/tree · 打开右栏文件树",
+    labelEn: "/tree · Open file tree",
+    descZh: "在右侧栏打开工作区文件树",
+    descEn: "Open the workspace file tree in the right pane",
+    insertText: "/tree ",
+    exec: true,
+  },
+  {
+    cmd: "/theme",
+    labelZh: "/theme dark|light|system · 切换主题",
+    labelEn: "/theme dark|light|system · Switch theme",
+    descZh: "例：/theme dark 切到深色；不带参数则浅/深互换",
+    descEn: "e.g. /theme dark; no arg toggles light/dark",
+    insertText: "/theme dark ",
+    exec: true,
+  },
+  {
+    cmd: "/voice",
+    labelZh: "/voice · 语音输入开关",
+    labelEn: "/voice · Toggle voice input",
+    descZh: "开始/结束实时语音输入（等同 Alt+V）",
+    descEn: "Start / stop live voice input (same as Alt+V)",
+    insertText: "/voice ",
+    exec: true,
+  },
+  {
+    cmd: "/stop",
+    labelZh: "/stop · 停止当前生成",
+    labelEn: "/stop · Stop generation",
+    descZh: "中断正在运行的回合（等同 Esc）",
+    descEn: "Abort the running turn (same as Esc)",
+    insertText: "/stop ",
+    exec: true,
+  },
+  {
+    cmd: "/clear",
+    labelZh: "/clear · 清空输入框",
+    labelEn: "/clear · Clear composer",
+    descZh: "清掉当前草稿与附件，不发送",
+    descEn: "Clear the draft and attachments without sending",
+    insertText: "/clear ",
+    exec: true,
   },
   {
     cmd: "/preset review",
@@ -92,8 +170,8 @@ const SLASH_COMMANDS: SlashCmdDef[] = [
 export const slashCommandPlugin: ComposerTriggerPlugin = {
   id: "slash-command",
   trigger: "/",
-  headerText: "斜杠命令 · 上下文与模板快捷操作",
-  headerTextEn: "Slash commands · context & prompt shortcuts",
+  headerText: "斜杠命令 · 回车直接执行（「执行」）/ 插入模板（「模板」）",
+  headerTextEn: "Slash commands · Enter runs「Run」items / inserts templates",
   multiSelect: false,
   emptyText: (query) =>
     query ? `未找到匹配「/${query}」的斜杠命令` : "输入 / 选择斜杠命令",
@@ -122,7 +200,8 @@ export const slashCommandPlugin: ComposerTriggerPlugin = {
       id: `slash:${item.cmd}`,
       label: item.labelZh,
       sublabel: item.descZh,
-      avatar: "⚡",
+      avatar: item.exec ? "⚡" : "🧩",
+      badge: item.exec ? "执行" : "模板",
       insertText: item.insertText,
     }));
   },

@@ -6,6 +6,8 @@ export interface ComposerPluginContext {
   groupMembers: Persona[];
   rooms: VirtualRoom[];
   runningRoomIds?: string[];
+  /** Workspace-relative POSIX paths (from /api/workspace/files) for `@` file completion. */
+  workspaceFiles?: string[];
 }
 
 export interface ComposerTriggerMatch {

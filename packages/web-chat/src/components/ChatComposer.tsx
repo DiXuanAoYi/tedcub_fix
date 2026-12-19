@@ -41,6 +41,13 @@ import {
   type ComposerSuggestion,
 } from "../composer";
 import { useAppPreferences } from "../preferences";
+import { ContextUsagePill } from "./ContextUsagePill";
+import {
+  buildPastedFileName,
+  parseSlashCommand,
+  type ContextUsageInfo,
+} from "../utils/composer-assists";
+import { requestFileTreeFocus } from "../utils/filetree-bus";
 import { shellBridge, type NativePickedLocalPathItem } from "../shell-bridge";
 import { computeScrollIntoContainerTop } from "../utils/room-status";
 import { PersonaAvatar } from "./PersonaAvatar";
@@ -113,6 +120,7 @@ export function ChatComposer({
   onOpenArtifact,
   onNotice,
   inputRefExternal,
+  contextUsage = null,
 }: {
   value: string;
   attachments: ChatAttachment[];
@@ -150,8 +158,10 @@ export function ChatComposer({
   onOpenArtifact?: (path: string, label?: string) => void;
   onNotice?: (message: string) => void;
   inputRefExternal?: React.RefObject<HTMLTextAreaElement | null>;
+  /** Context usage meter (computed in ChatStage from segment/message token estimates). */
+  contextUsage?: ContextUsageInfo | null;
 }) {
-  const { language, fontScale } = useAppPreferences();
+  const { language, fontScale, theme, resolvedTheme, setTheme } = useAppPreferences();
   const internalRef = useRef<HTMLTextAreaElement | null>(null);
   const textareaRef = inputRefExternal ?? internalRef;
   const composerRootRef = useRef<HTMLDivElement | null>(null);
@@ -215,7 +225,12 @@ export function ChatComposer({
     if (saved === "pause_and_answer" || saved === "queue") return saved;
     return "steer_and_continue";
   });
-  const [queuedFollowUp, setQueuedFollowUp] = useState<string | null>(null);
+  const [queuedFollowUps, setQueuedFollowUps] = useState<
+    Array<{ id: string; text: string; attachments: ChatAttachment[] }>
+  >([]);
+  const [usageOpen, setUsageOpen] = useState(false);
+  const [compactingContext, setCompactingContext] = useState(false);
+  const [workspaceFiles, setWorkspaceFiles] = useState<string[]>([]);
   const [promptPresets, setPromptPresets] = useState<PromptPresetItem[]>(() => loadPromptPresets());
   const [safeguardConfig, setSafeguardConfig] = useState<SafeguardConfig>(() => loadSafeguardConfig());
   const [safeguardDrawerOpen, setSafeguardDrawerOpen] = useState(false);
@@ -238,15 +253,23 @@ export function ChatComposer({
     }
   };
 
+  // Queue drain: when the running turn settles, auto-send the first queued message
+  // (text + its attachments), then the next queued one after its own turn finishes.
   useEffect(() => {
-    if (prevStreamingRef.current && !streaming && queuedFollowUp) {
-      const pending = queuedFollowUp;
-      setQueuedFollowUp(null);
-      onChange(pending);
-      window.setTimeout(() => onSubmit(), 60);
+    if (prevStreamingRef.current && !streaming && queuedFollowUps.length > 0) {
+      const [pending, ...rest] = queuedFollowUps;
+      setQueuedFollowUps(rest);
+      onChange(pending.text);
+      if (pending.attachments.length > 0) {
+        onAttachmentsChangeRef.current(
+          () => pending.attachments,
+          currentRoomIdRef.current || "__draft__",
+        );
+      }
+      window.setTimeout(() => onSubmit(), pending.attachments.length > 0 ? 110 : 60);
     }
     prevStreamingRef.current = streaming;
-  }, [streaming, queuedFollowUp]);
+  }, [streaming, queuedFollowUps, onChange, onSubmit]);
 
   useEffect(() => {
     const onInsertQuote = (ev: Event) => {
@@ -261,48 +284,204 @@ ${text}` : text);
     return () => window.removeEventListener("tedcub:insert-composer-quote", onInsertQuote);
   }, [onChange]);
 
+  // Workspace file index for `@` file completion (flat relative paths, refreshed per room / 60s).
+  useEffect(() => {
+    if (!enableMentions || !currentRoomId) {
+      setWorkspaceFiles((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+    let cancelled = false;
+    const load = () => {
+      fetch(`/api/workspace/files?roomId=${encodeURIComponent(currentRoomId)}&limit=3000`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (cancelled || !data || !data.ok || !Array.isArray(data.files)) return;
+          setWorkspaceFiles(data.files as string[]);
+        })
+        .catch(() => {
+          // endpoint unavailable (older server build) — silently skip file completion
+        });
+    };
+    load();
+    const timer = window.setInterval(load, 60000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [enableMentions, currentRoomId]);
+
+  // Command palette / shortcuts can trigger a slash command without touching the input
+  // (dispatch `tedcub:run-composer-command` with { command: "/compact" }).
+  const executeComposerSubmitRef = useRef<() => Promise<void>>(async () => {});
+  useEffect(() => {
+    const onRunCommand = (ev: Event) => {
+      const cmd = String((ev as CustomEvent<{ command?: string }>).detail?.command || "").trim();
+      if (!cmd.startsWith("/")) return;
+      onChange(cmd);
+      latestValueRef.current = cmd;
+      window.setTimeout(() => {
+        void executeComposerSubmitRef.current();
+      }, 30);
+    };
+    window.addEventListener("tedcub:run-composer-command", onRunCommand);
+    return () => window.removeEventListener("tedcub:run-composer-command", onRunCommand);
+  }, [onChange]);
+
+  const runCompactContext = async () => {
+    if (!currentRoomId) {
+      onNotice?.(isZh ? "请先进入一个会话再执行 /compact" : "Open a room before running /compact");
+      return;
+    }
+    setCompactingContext(true);
+    try {
+      const res = await fetch(`/api/rooms/${encodeURIComponent(currentRoomId)}/compact`, {
+        method: "POST",
+      });
+      const data = await res.json();
+      onNotice?.(
+        data.ok
+          ? isZh
+            ? "已完成安全子任务边界上下文压缩（/compact）"
+            : "Context compacted cleanly"
+          : data.error || "压缩失败",
+      );
+    } catch {
+      onNotice?.(isZh ? "/compact 请求失败" : "/compact failed");
+    } finally {
+      setCompactingContext(false);
+    }
+  };
+
   const executeComposerSubmit = async () => {
     const trimmed = latestValueRef.current.trim();
-    if (trimmed === "/compact") {
-      onChange("");
-      if (!currentRoomId) {
-        onNotice?.(isZh ? "请先进入一个会话再执行 /compact" : "Open a room before running /compact");
-        return;
+    // ---- Slash commands that ACTUALLY execute (Enter runs them; nothing is sent to the model) ----
+    const slash = parseSlashCommand(trimmed);
+    if (slash) {
+      switch (slash.name) {
+        case "compact": {
+          onChange("");
+          await runCompactContext();
+          return;
+        }
+        case "think": {
+          const lvl = (slash.args[0] || "").toLowerCase();
+          if (!["off", "low", "medium", "high", "xhigh"].includes(lvl)) {
+            onNotice?.(
+              isZh
+                ? "用法：/think off | low | medium | high | xhigh"
+                : "Usage: /think off|low|medium|high|xhigh",
+            );
+            return;
+          }
+          setRoomReasoningOverride(currentRoomId || "__draft__", lvl as ReasoningLevelValue);
+          setRoomReasoningState(lvl as ReasoningLevelValue);
+          onChange("");
+          onNotice?.(isZh ? `当前房间思考强度已临时切换为：${lvl}` : `Room reasoning set to ${lvl}`);
+          return;
+        }
+        case "export": {
+          onChange("");
+          if (currentRoomId) {
+            window.open(`/api/rooms/${encodeURIComponent(currentRoomId)}/export?format=md`, "_blank");
+            onNotice?.(isZh ? "正在导出当前会话 Markdown 文档…" : "Exporting chat as Markdown…");
+          }
+          return;
+        }
+        case "help": {
+          onChange("");
+          try {
+            window.dispatchEvent(new CustomEvent("tedcub:open-command-palette"));
+          } catch {
+            // ignore
+          }
+          return;
+        }
+        case "model": {
+          onChange("");
+          setModelPickerOpen(true);
+          return;
+        }
+        case "usage": {
+          onChange("");
+          setUsageOpen(true);
+          return;
+        }
+        case "tree": {
+          onChange("");
+          requestFileTreeFocus({ filter: "all" });
+          onNotice?.(isZh ? "已打开右栏「文件树」" : "Opened the file tree");
+          return;
+        }
+        case "theme": {
+          const arg = (slash.args[0] || "").toLowerCase();
+          if (arg && !["dark", "light", "system"].includes(arg)) {
+            onNotice?.(
+              isZh
+                ? "用法：/theme dark | light | system（不带参数则浅/深互换）"
+                : "Usage: /theme dark|light|system",
+            );
+            return;
+          }
+          const nextTheme = (arg || (resolvedTheme === "dark" ? "light" : "dark")) as
+            | "light"
+            | "dark"
+            | "system";
+          setTheme(nextTheme);
+          onChange("");
+          onNotice?.(
+            isZh
+              ? `主题已切换为：${nextTheme === "dark" ? "深色" : nextTheme === "light" ? "浅色" : "跟随系统"}`
+              : `Theme → ${nextTheme}`,
+          );
+          return;
+        }
+        case "voice": {
+          onChange("");
+          void toggleVoiceInput();
+          return;
+        }
+        case "stop": {
+          onChange("");
+          if (streaming) {
+            onStop?.();
+          } else {
+            onNotice?.(isZh ? "当前没有正在运行的回合" : "Nothing is running right now");
+          }
+          return;
+        }
+        case "clear": {
+          onChange("");
+          onAttachmentsChange(
+            (prev) => (prev.length > 0 ? [] : prev),
+            currentRoomId || "__draft__",
+          );
+          setOriginalBeforeOptimize(null);
+          return;
+        }
+        default:
+          // Unknown `/word` falls through and is sent as a normal message.
+          break;
       }
-      try {
-        const res = await fetch(`/api/rooms/${encodeURIComponent(currentRoomId)}/compact`, { method: "POST" });
-        const data = await res.json();
-        onNotice?.(
-          data.ok
-            ? isZh ? "已完成安全子任务边界上下文压缩（/compact）" : "Context compacted cleanly"
-            : data.error || "压缩失败",
-        );
-      } catch {
-        onNotice?.(isZh ? "/compact 请求失败" : "/compact failed");
-      }
-      return;
-    }
-    const thinkMatch = /^\/think\s+(off|low|medium|high|xhigh)$/i.exec(trimmed);
-    if (thinkMatch) {
-      const lvl = thinkMatch[1].toLowerCase() as ReasoningLevelValue;
-      setRoomReasoningOverride(currentRoomId || "__draft__", lvl);
-      setRoomReasoningState(lvl);
-      onChange("");
-      onNotice?.(isZh ? `当前房间思考强度已临时切换为：${lvl}` : `Room reasoning set to ${lvl}`);
-      return;
-    }
-    if (trimmed === "/export") {
-      onChange("");
-      if (currentRoomId) {
-        window.open(`/api/rooms/${encodeURIComponent(currentRoomId)}/export?format=md`, "_blank");
-        onNotice?.(isZh ? "正在导出当前会话 Markdown 文档…" : "Exporting chat as Markdown…");
-      }
-      return;
     }
     if (streaming && steerMode === "queue" && trimmed) {
-      setQueuedFollowUp(trimmed);
+      setQueuedFollowUps((prev) => [
+        ...prev,
+        {
+          id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          text: trimmed,
+          attachments: [...attachments],
+        },
+      ]);
       onChange("");
-      onNotice?.(isZh ? "已加入队列，当前轮次完成后将自动发送" : "Queued — will auto-send when current turn finishes");
+      onAttachmentsChange(
+        (prev) => (prev.length > 0 ? [] : prev),
+        currentRoomId || "__draft__",
+      );
+      onNotice?.(
+        isZh
+          ? `已加入排队（第 ${queuedFollowUps.length + 1} 条），当前轮次完成后将按顺序自动发送`
+          : "Queued — will auto-send in order when the current turn finishes",
+      );
       return;
     }
     if (isClaudeTarget(effectiveMode, activeModelId) && safeguardConfig.enabled && trimmed) {
@@ -334,6 +513,7 @@ ${text}` : text);
     setOriginalBeforeOptimize(null);
     onSubmit();
   };
+  executeComposerSubmitRef.current = executeComposerSubmit;
 
   const stopVoiceInput = () => {
     asrRecorderRef.current?.stop();
@@ -466,8 +646,20 @@ ${text}` : text);
       groupMembers,
       rooms,
       runningRoomIds,
+      workspaceFiles,
     });
-  }, [enableMentions, activeCaret, value, pluginRegistry, isGroup, currentRoomId, groupMembers, rooms, runningRoomIds]);
+  }, [
+    enableMentions,
+    activeCaret,
+    value,
+    pluginRegistry,
+    isGroup,
+    currentRoomId,
+    groupMembers,
+    rooms,
+    runningRoomIds,
+    workspaceFiles,
+  ]);
 
   const suggestions = activeTrigger?.suggestions ?? [];
   const isZh = language === "zh-CN";
@@ -684,13 +876,13 @@ ${text}` : text);
     };
   }, []);
 
-  const handleUploadFiles = async (files: FileList | File[]) => {
+  const handleUploadFiles = async (files: FileList | File[]): Promise<ChatAttachment[]> => {
     const list = Array.from(files);
-    if (list.length === 0) return;
+    if (list.length === 0) return [];
     const uploadTargetKey = currentRoomId || "__draft__";
     setUploading(true);
+    const uploaded: ChatAttachment[] = [];
     try {
-      const uploaded: ChatAttachment[] = [];
       for (const file of list.slice(0, 6)) {
         if (file.size > 10 * 1024 * 1024) {
           onNotice?.(
@@ -715,10 +907,13 @@ ${text}` : text);
     } finally {
       setUploading(false);
     }
+    return uploaded;
   };
 
-  const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const items = Array.from(e.clipboardData?.items || []);
+  const handlePaste = async (e: React.ClipboardEvent<HTMLElement>) => {
+    const cd = e.clipboardData;
+    if (!cd) return;
+    const items = Array.from(cd.items || []);
     const files: File[] = [];
     for (const item of items) {
       if (item.kind === "file") {
@@ -726,9 +921,32 @@ ${text}` : text);
         if (f) files.push(f);
       }
     }
-    if (files.length > 0) {
-      e.preventDefault();
-      await handleUploadFiles(files);
+    if (files.length === 0) return;
+    e.preventDefault();
+    // Clipboard screenshots arrive as generic `image.png` blobs — rename them to a
+    // readable, sortable name (截图-YYYYMMDD-HHmmss.png) before uploading.
+    const now = new Date();
+    const named = files.map((f, idx) => {
+      const nextName = buildPastedFileName(f.name, f.type, idx, now);
+      if (nextName === f.name) return f;
+      try {
+        return new File([f], nextName, { type: f.type || "image/png" });
+      } catch {
+        return f;
+      }
+    });
+    const imageCount = named.filter((f) => (f.type || "").startsWith("image/")).length;
+    const uploaded = await handleUploadFiles(named);
+    if (uploaded.length > 0) {
+      onNotice?.(
+        imageCount > 0
+          ? isZh
+            ? `已粘贴 ${imageCount} 张图片并加入附件${uploaded.length > imageCount ? `（共 ${uploaded.length} 个文件）` : ""}`
+            : `Pasted ${imageCount} image(s) as attachments`
+          : isZh
+            ? `已粘贴 ${uploaded.length} 个文件并加入附件`
+            : `Pasted ${uploaded.length} file(s) as attachments`,
+      );
     }
   };
 
@@ -929,6 +1147,9 @@ ${text}` : text);
         }
       }}
       onDrop={handleDrop}
+      onPaste={(e) => {
+        void handlePaste(e);
+      }}
       className="relative w-full min-w-0"
     >
       {/* Modular Context Editor Trigger Popover (`@` Persona Mention with Default Multi-Select) */}
@@ -1251,22 +1472,75 @@ ${text}` : text);
           );
         })()}
 
-        {/* Queued Follow-Up Banner */}
-        {queuedFollowUp && (
-          <div className="mx-3 mt-2 flex items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50/80 px-2.5 py-1 text-[11px] text-sky-800">
-            <span className="truncate">
-              {isZh ? `已排队（本轮完成后自动发送）：${queuedFollowUp}` : `Queued: ${queuedFollowUp}`}
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                onChange(queuedFollowUp);
-                setQueuedFollowUp(null);
-              }}
-              className="shrink-0 font-medium text-sky-600 hover:underline"
-            >
-              {isZh ? "撤回编辑" : "Edit"}
-            </button>
+        {/* Queued Follow-Ups Tray (multi-message queue, auto-sends in order after the current turn) */}
+        {queuedFollowUps.length > 0 && (
+          <div className="mx-3 mt-2 rounded-xl border border-sky-200 bg-sky-50/80 px-2.5 py-1.5 text-[11px] text-sky-900">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1 font-semibold">
+                <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-sky-500" />
+                {isZh
+                  ? `排队中 ${queuedFollowUps.length} 条 · 本轮结束后按顺序自动发送`
+                  : `${queuedFollowUps.length} queued · auto-sent in order after this turn`}
+              </span>
+              <button
+                type="button"
+                onClick={() => setQueuedFollowUps([])}
+                className="shrink-0 text-[10.5px] font-medium text-sky-600 hover:underline"
+              >
+                {isZh ? "全部清空" : "Clear all"}
+              </button>
+            </div>
+            <div className="mt-1 space-y-1">
+              {queuedFollowUps.map((item, idx) => (
+                <div
+                  key={item.id}
+                  className="flex items-center gap-1.5 rounded-lg bg-white/70 px-2 py-1 ring-1 ring-sky-100"
+                >
+                  <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-sky-100 text-[9.5px] font-semibold text-sky-700">
+                    {idx + 1}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-sky-900/90" title={item.text}>
+                    {item.text}
+                  </span>
+                  {item.attachments.length > 0 && (
+                    <span className="shrink-0 rounded bg-sky-100 px-1 text-[10px] font-medium text-sky-700">
+                      📎 {item.attachments.length}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    title={isZh ? "撤回编辑" : "Edit"}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      // Pull back into the composer: text + attachments, drop from queue.
+                      onChange(item.text);
+                      if (item.attachments.length > 0) {
+                        onAttachmentsChange(
+                          () => item.attachments,
+                          currentRoomId || "__draft__",
+                        );
+                      }
+                      setQueuedFollowUps((prev) => prev.filter((q) => q.id !== item.id));
+                      textareaRef.current?.focus();
+                    }}
+                    className="shrink-0 font-medium text-sky-600 hover:underline"
+                  >
+                    {isZh ? "撤回" : "Edit"}
+                  </button>
+                  <button
+                    type="button"
+                    title={isZh ? "移除这条排队消息" : "Remove"}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setQueuedFollowUps((prev) => prev.filter((q) => q.id !== item.id));
+                    }}
+                    className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-sky-400 transition hover:bg-sky-100 hover:text-sky-700"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
           </div>
         )}
 
@@ -1315,9 +1589,6 @@ ${text}` : text);
             }}
             onBlur={() => {
               setActiveCaret(null);
-            }}
-            onPaste={(e) => {
-              void handlePaste(e);
             }}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
@@ -1781,6 +2052,19 @@ ${text}` : text);
                 </Popover.Portal>
               </Popover.Root>
             )}
+
+            {/* Context Usage Meter · 本段估算 / 软上限 / 模型窗口（点击展开 + 一键压缩） */}
+            <ContextUsagePill
+              usage={contextUsage}
+              isZh={isZh}
+              open={usageOpen}
+              onOpenChange={setUsageOpen}
+              onCompact={() => {
+                void runCompactContext();
+              }}
+              compacting={compactingContext}
+              compactDisabled={!currentRoomId || streaming}
+            />
 
             {/* Dynamic Model-Aware Reasoning Effort Switcher (placed LEFT of Permission Preset) */}
             {(() => {

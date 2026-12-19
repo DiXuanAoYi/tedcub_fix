@@ -84,6 +84,7 @@ import {
   resolveInlineImageUrl,
 } from "../utils/file-link";
 import { requestFileTreeFocus } from "../utils/filetree-bus";
+import { computeContextUsage } from "../utils/composer-assists";
 import {
   extractGroupReviewFromMessage,
   extractSquadPlanFromMessage,
@@ -2707,6 +2708,27 @@ export function ChatStage({
     }
   };
 
+  // Context usage meter: estimated tokens in the active segment vs the soft rollover limit.
+  const contextUsage = useMemo(() => {
+    const activeModel = room.preferredLlm?.model?.trim() || health?.llm?.model?.trim() || "";
+    const softLimit =
+      health?.tokenOptimization?.effectiveLimit ||
+      health?.kernelConfig?.rolloverSoftTokenLimit ||
+      128000;
+    const contextWindow =
+      (activeModel && health?.llm?.modelMetadata?.[activeModel]?.contextWindow) ||
+      health?.llm?.availableModels?.find((m) => m.id === activeModel)?.contextWindow ||
+      undefined;
+    return computeContextUsage({
+      messages,
+      segments: room.segments,
+      activeSegmentId: room.activeSegmentId,
+      softLimit,
+      contextWindow,
+      model: activeModel,
+    });
+  }, [messages, room.segments, room.activeSegmentId, room.preferredLlm?.model, health]);
+
   const handleComposerSend = useCallback(() => {
     releaseRoomRestoreLock();
     turnFirstReplyAnchorIdRef.current = null;
@@ -3472,6 +3494,7 @@ export function ChatStage({
               onOpenArtifact={onOpenArtifact}
               onNotice={onNotice}
               inputRefExternal={composerRef}
+              contextUsage={contextUsage}
             />
           </div>
         </div>

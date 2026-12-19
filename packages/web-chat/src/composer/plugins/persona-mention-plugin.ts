@@ -1,4 +1,5 @@
 import type { Persona, VirtualRoom } from "../../api";
+import { filterWorkspaceFiles } from "../../utils/composer-assists";
 import type {
   ComposerPluginContext,
   ComposerSuggestion,
@@ -109,8 +110,8 @@ function collectRecentMentionTargets(
 export const personaMentionPlugin: ComposerTriggerPlugin = {
   id: "persona-mention",
   trigger: "@",
-  headerText: "勾选对象 · @可调取其聊天记录",
-  headerTextEn: "Select partners · @ shares their chat history",
+  headerText: "勾选对象 · @ 搭档接入摘要 / 输入文件名引用工作区文件",
+  headerTextEn: "Select partners · @ also completes workspace files",
   multiSelect: true,
   emptyText: (query) =>
     query
@@ -249,12 +250,30 @@ export const personaMentionPlugin: ComposerTriggerPlugin = {
     }
 
     if (!q) return list;
-    return list.filter(
+    const partnerHits = list.filter(
       (c) =>
         c.label.toLowerCase().includes(q) ||
         c.sublabel.toLowerCase().includes(q) ||
         c.insertText.toLowerCase().includes(q) ||
         (c.searchText ? c.searchText.toLowerCase().includes(q) : false),
     );
+
+    // Workspace files (`@styles` / `@src/app` / `@packages/web-chat`) — inserted as inline
+    // code paths so the markdown file-ref chip layer turns them into clickable refs.
+    const fileHits: ComposerSuggestion[] = filterWorkspaceFiles(ctx.workspaceFiles, rawQuery, 8).map(
+      (f) => ({
+        id: `file:${f.path}`,
+        label: f.base,
+        insertText: `\`${f.path}\` `,
+        sublabel: f.dir ? `${f.dir}/` : "工作区根目录",
+        avatar: "📄",
+        badge: "文件",
+        searchText: f.path,
+        disableMultiSelect: true,
+      }),
+    );
+
+    // Partners stay on top; file hits follow (both already filtered by `q`).
+    return [...partnerHits, ...fileHits];
   },
 };

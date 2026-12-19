@@ -75,6 +75,12 @@ import { useLiveTaskPlanFinalizer } from "./hooks/useLiveTaskPlanFinalizer";
 import { useRewindFileAndContinue } from "./hooks/useRewindFileAndContinue";
 import type { RoomLiveTurnSnapshot } from "./hooks/useTurnStopControl";
 import { AppConfirmDialogs } from "./components/AppConfirmDialogs";
+import {
+  CommandPalette,
+  type CommandPaletteAction,
+  type CommandPaletteView,
+  type ShortcutHelpRow,
+} from "./components/CommandPalette";
 import { LanAuthGate } from "./components/LanAuthGate";
 import { MobileNavDrawer } from "./components/MobileNavDrawer";
 import { PersonaAvatar } from "./components/PersonaAvatar";
@@ -226,9 +232,11 @@ import {
 
 export default function App() {
   const {
+    theme,
     resolvedTheme,
     language,
     sound,
+    setTheme,
     stepFontScale,
     resetFontScale,
     t,
@@ -3312,6 +3320,268 @@ export default function App() {
     return () => window.removeEventListener(OPEN_FILETREE_EVENT, onOpenFileTree);
   }, []);
 
+  /* ---------------- Command Palette (Ctrl/⌘+K) + Shortcut Cheat Sheet ---------------- */
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteView, setPaletteView] = useState<CommandPaletteView>("actions");
+
+  useEffect(() => {
+    const onPaletteKey = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (!mod || e.altKey) return;
+      if (e.key === "k" || e.key === "K") {
+        e.preventDefault();
+        setPaletteView("actions");
+        setPaletteOpen((prev) => !prev);
+        return;
+      }
+      if (e.key === "/" || e.code === "Slash") {
+        e.preventDefault();
+        setPaletteView("shortcuts");
+        setPaletteOpen(true);
+        return;
+      }
+    };
+    const onOpenPaletteEvent = () => {
+      setPaletteView("actions");
+      setPaletteOpen(true);
+    };
+    window.addEventListener("keydown", onPaletteKey);
+    window.addEventListener("tedcub:open-command-palette", onOpenPaletteEvent);
+    return () => {
+      window.removeEventListener("keydown", onPaletteKey);
+      window.removeEventListener("tedcub:open-command-palette", onOpenPaletteEvent);
+    };
+  }, []);
+
+  const runComposerCommand = useCallback((command: string) => {
+    try {
+      window.dispatchEvent(new CustomEvent("tedcub:run-composer-command", { detail: { command } }));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const uiZh = language === "zh-CN";
+  const paletteActions: CommandPaletteAction[] = [
+    // 导航
+    {
+      id: "nav-new-chat",
+      group: uiZh ? "导航" : "Navigate",
+      title: uiZh ? "新建对话" : "New chat",
+      subtitle: uiZh ? "回到空白草稿，开始一段新对话" : "Start a fresh draft",
+      icon: "✏️",
+      run: () => latestUiActionsRef.current.handleStartDraft(),
+    },
+    {
+      id: "nav-search",
+      group: uiZh ? "导航" : "Navigate",
+      title: uiZh ? "搜索聊天记录" : "Search chats",
+      icon: "🔍",
+      run: () => setShowSearch(true),
+    },
+    {
+      id: "nav-right-pane",
+      group: uiZh ? "导航" : "Navigate",
+      title: uiZh ? "打开 / 收起右侧栏" : "Toggle right pane",
+      shortcut: "Ctrl+\\",
+      icon: "🗂",
+      run: () => {
+        if (canToggleRightPane) handleToggleArtifactDrawer();
+      },
+    },
+    {
+      id: "nav-filetree",
+      group: uiZh ? "导航" : "Navigate",
+      title: uiZh ? "打开文件树" : "Open file tree",
+      subtitle: uiZh ? "右栏工作区文件树（本轮 / 改动筛选）" : "Workspace file tree in the right pane",
+      icon: "🌲",
+      run: () => latestUiActionsRef.current.handleOpenBuiltinFileTree(),
+    },
+    {
+      id: "nav-git",
+      group: uiZh ? "导航" : "Navigate",
+      title: uiZh ? "打开 Git 变更" : "Open Git panel",
+      icon: "🌿",
+      run: () => latestUiActionsRef.current.handleOpenBuiltinGit(),
+    },
+    {
+      id: "nav-terminal",
+      group: uiZh ? "导航" : "Navigate",
+      title: uiZh ? "打开终端" : "Open terminal",
+      icon: "💻",
+      run: () => latestUiActionsRef.current.handleOpenBuiltinTerminal(),
+    },
+    {
+      id: "nav-browser",
+      group: uiZh ? "导航" : "Navigate",
+      title: uiZh ? "打开内置浏览器" : "Open built-in browser",
+      icon: "🌐",
+      run: () => latestUiActionsRef.current.handleOpenBuiltinBrowser(),
+    },
+    {
+      id: "nav-squad-board",
+      group: uiZh ? "导航" : "Navigate",
+      title: uiZh ? "打开任务看板" : "Open squad board",
+      icon: "📋",
+      run: () => latestUiActionsRef.current.handleOpenSquadBoard(latestUiActionsRef.current.selectedRoomId),
+    },
+    {
+      id: "nav-scheduler",
+      group: uiZh ? "导航" : "Navigate",
+      title: uiZh ? "打开定时任务" : "Open scheduler",
+      icon: "⏰",
+      run: () => latestUiActionsRef.current.handleOpenScheduler(),
+    },
+    // 设置
+    {
+      id: "set-general",
+      group: uiZh ? "设置" : "Settings",
+      title: uiZh ? "通用设置" : "General settings",
+      shortcut: "Ctrl+,",
+      icon: "⚙️",
+      run: () => openSettingsWindow("general"),
+    },
+    {
+      id: "set-model",
+      group: uiZh ? "设置" : "Settings",
+      title: uiZh ? "模型与通道" : "Models & channels",
+      icon: "🧠",
+      run: () => openSettingsWindow("model"),
+    },
+    {
+      id: "set-permission",
+      group: uiZh ? "设置" : "Settings",
+      title: uiZh ? "权限预设" : "Permission presets",
+      icon: "🛡",
+      run: () => openSettingsWindow("permissions"),
+    },
+    // 外观
+    {
+      id: "look-theme-toggle",
+      group: uiZh ? "外观" : "Appearance",
+      title: uiZh
+        ? resolvedTheme === "dark"
+          ? "切换到浅色主题"
+          : "切换到深色主题"
+        : resolvedTheme === "dark"
+          ? "Switch to light theme"
+          : "Switch to dark theme",
+      subtitle: uiZh ? `当前：${theme === "system" ? "跟随系统" : resolvedTheme === "dark" ? "深色" : "浅色"}` : `Now: ${theme}`,
+      icon: resolvedTheme === "dark" ? "☀️" : "🌙",
+      run: () => setTheme(resolvedTheme === "dark" ? "light" : "dark"),
+    },
+    {
+      id: "look-theme-system",
+      group: uiZh ? "外观" : "Appearance",
+      title: uiZh ? "主题跟随系统" : "Follow system theme",
+      icon: "🖥",
+      run: () => setTheme("system"),
+    },
+    {
+      id: "look-font-up",
+      group: uiZh ? "外观" : "Appearance",
+      title: uiZh ? "放大字号" : "Increase font size",
+      shortcut: "Ctrl++",
+      icon: "🔠",
+      run: () => stepFontScale(1),
+    },
+    {
+      id: "look-font-down",
+      group: uiZh ? "外观" : "Appearance",
+      title: uiZh ? "缩小字号" : "Decrease font size",
+      shortcut: "Ctrl+-",
+      icon: "🔡",
+      run: () => stepFontScale(-1),
+    },
+    {
+      id: "look-font-reset",
+      group: uiZh ? "外观" : "Appearance",
+      title: uiZh ? "重置字号" : "Reset font size",
+      shortcut: "Ctrl+0",
+      icon: "↩️",
+      run: () => resetFontScale(),
+    },
+    // 斜杠命令（立即执行）
+    {
+      id: "cmd-compact",
+      group: uiZh ? "斜杠命令 · 立即执行" : "Slash commands",
+      title: "/compact · " + (uiZh ? "压缩上下文" : "Compact context"),
+      subtitle: uiZh ? "在安全子任务边界执行接力压缩" : "Compact at the next safe boundary",
+      icon: "🗜",
+      run: () => runComposerCommand("/compact"),
+    },
+    {
+      id: "cmd-usage",
+      group: uiZh ? "斜杠命令 · 立即执行" : "Slash commands",
+      title: "/usage · " + (uiZh ? "查看上下文用量" : "Context usage"),
+      icon: "📊",
+      run: () => runComposerCommand("/usage"),
+    },
+    {
+      id: "cmd-think-high",
+      group: uiZh ? "斜杠命令 · 立即执行" : "Slash commands",
+      title: "/think high · " + (uiZh ? "开启高强度思考" : "High reasoning effort"),
+      icon: "🧩",
+      run: () => runComposerCommand("/think high"),
+    },
+    {
+      id: "cmd-think-off",
+      group: uiZh ? "斜杠命令 · 立即执行" : "Slash commands",
+      title: "/think off · " + (uiZh ? "关闭思考（快速响应）" : "Disable reasoning"),
+      icon: "⚡",
+      run: () => runComposerCommand("/think off"),
+    },
+    {
+      id: "cmd-tree",
+      group: uiZh ? "斜杠命令 · 立即执行" : "Slash commands",
+      title: "/tree · " + (uiZh ? "打开右栏文件树" : "Open file tree"),
+      icon: "🌲",
+      run: () => runComposerCommand("/tree"),
+    },
+    {
+      id: "cmd-model",
+      group: uiZh ? "斜杠命令 · 立即执行" : "Slash commands",
+      title: "/model · " + (uiZh ? "弹出模型选择" : "Open model picker"),
+      icon: "🔀",
+      run: () => runComposerCommand("/model"),
+    },
+    {
+      id: "cmd-export",
+      group: uiZh ? "斜杠命令 · 立即执行" : "Slash commands",
+      title: "/export · " + (uiZh ? "导出当前会话 Markdown" : "Export chat as Markdown"),
+      icon: "📤",
+      run: () => runComposerCommand("/export"),
+    },
+    // 帮助
+    {
+      id: "help-shortcuts",
+      group: uiZh ? "帮助" : "Help",
+      title: uiZh ? "快捷键速查" : "Keyboard shortcut cheat sheet",
+      shortcut: "Ctrl+/",
+      icon: "⌨️",
+      run: () => {
+        setPaletteView("shortcuts");
+        setPaletteOpen(true);
+      },
+    },
+  ];
+
+  const shortcutRows: ShortcutHelpRow[] = [
+    { group: uiZh ? "输入" : "Compose", keys: "Enter", label: uiZh ? "发送（生成中按当前模式：调整续跑 / 排队 / 暂停问答）" : "Send (mid-flight: steer / queue / pause)" },
+    { group: uiZh ? "输入" : "Compose", keys: "Shift+Enter", label: uiZh ? "换行" : "New line" },
+    { group: uiZh ? "输入" : "Compose", keys: "↑ / ↓", label: uiZh ? "在 @ / / 候选列表中选择" : "Move in @ or / suggestions" },
+    { group: uiZh ? "输入" : "Compose", keys: "Esc", label: uiZh ? "停止当前生成 / 关闭弹层或候选" : "Stop generation / close popups" },
+    { group: uiZh ? "输入" : "Compose", keys: "Alt+V", label: uiZh ? "语音输入开关（长按模式按住说话）" : "Toggle voice input (hold mode supported)" },
+    { group: uiZh ? "输入" : "Compose", keys: "Ctrl/⌘+V", label: uiZh ? "粘贴截图 / 图片直接变成附件" : "Paste screenshots as attachments" },
+    { group: uiZh ? "输入" : "Compose", keys: "/", label: uiZh ? "斜杠命令（/compact /think /tree /usage /model /export…）" : "Slash commands" },
+    { group: uiZh ? "输入" : "Compose", keys: "@", label: uiZh ? "提及搭档，或输入文件名补全工作区文件" : "Mention a partner or complete a workspace file" },
+    { group: uiZh ? "全局" : "Global", keys: "Ctrl/⌘+K", label: uiZh ? "打开命令面板" : "Open command palette" },
+    { group: uiZh ? "全局" : "Global", keys: "Ctrl/⌘+/", label: uiZh ? "打开快捷键速查" : "Open shortcut cheat sheet" },
+    { group: uiZh ? "全局" : "Global", keys: "Ctrl/⌘+,", label: uiZh ? "打开设置" : "Open settings" },
+    { group: uiZh ? "全局" : "Global", keys: "Ctrl/⌘+\\", label: uiZh ? "打开 / 收起右侧栏" : "Toggle right pane" },
+    { group: uiZh ? "全局" : "Global", keys: "Ctrl/⌘+ + / - / 0", label: uiZh ? "放大 / 缩小 / 重置聊天字号" : "Font size up / down / reset" },
+  ];
+
   const handleToggleRightExpandStable = useCallback(() => {
     setRightDrawerExpanded((prev) => !prev);
   }, []);
@@ -3859,6 +4129,15 @@ export default function App() {
         confirmStopTask={confirmStopTask}
         setConfirmStopTask={setConfirmStopTask}
         handleStopGeneration={handleStopGeneration}
+      />
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        isZh={uiZh}
+        actions={paletteActions}
+        shortcuts={shortcutRows}
+        initialView={paletteView}
       />
     </>
   );

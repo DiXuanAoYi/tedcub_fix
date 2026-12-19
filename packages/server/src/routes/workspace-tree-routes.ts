@@ -83,7 +83,94 @@ function readGitChanges(rootDir: string): { isRepo: boolean; changes: Record<str
   }
 }
 
+/* ------------------------------------------------------------------ *
+ * Flat file index for the composer「@ 文件补全」popup.
+ *
+ * GET /api/workspace/files?roomId=<id>&dir=<abs>&limit=3000
+ * Returns workspace-relative POSIX paths (pruned by IGNORED_DIRS), capped
+ * and cached briefly so typing `@` never waits on a full disk walk.
+ * ------------------------------------------------------------------ */
+const FILES_INDEX_TTL_MS = 15000;
+const FILES_INDEX_DEFAULT_LIMIT = 3000;
+const filesIndexCache = new Map<string, { at: number; files: string[]; truncated: boolean }>();
+
+function collectWorkspaceFiles(
+  rootDir: string,
+  limit: number,
+): { files: string[]; truncated: boolean } {
+  const files: string[] = [];
+  let truncated = false;
+  const walk = (dirPath: string, relPrefix: string, depth: number) => {
+    if (truncated || depth > MAX_DEPTH) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dirPath, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    const dirs = entries.filter((e) => e.isDirectory() && !IGNORED_DIRS.has(e.name));
+    const plain = entries.filter((e) => e.isFile() && !IGNORED_FILES.has(e.name));
+    dirs.sort((a, b) => a.name.localeCompare(b.name, "en", { numeric: true, sensitivity: "base" }));
+    plain.sort((a, b) => a.name.localeCompare(b.name, "en", { numeric: true, sensitivity: "base" }));
+    for (const f of plain) {
+      if (files.length >= limit) {
+        truncated = true;
+        return;
+      }
+      files.push(relPrefix ? `${relPrefix}/${f.name}` : f.name);
+    }
+    for (const d of dirs) {
+      walk(path.join(dirPath, d.name), relPrefix ? `${relPrefix}/${d.name}` : d.name, depth + 1);
+      if (truncated) return;
+    }
+  };
+  walk(rootDir, "", 1);
+  return { files, truncated };
+}
+
 export function registerWorkspaceTreeRoutes(app: Hono, deps: WorkspaceTreeRouteDeps): void {
+  app.get("/api/workspace/files", (c) => {
+    const qDir = (c.req.query("dir") || "").trim();
+    const roomId = (c.req.query("roomId") || "").trim();
+    const limitRaw = Number(c.req.query("limit") || FILES_INDEX_DEFAULT_LIMIT);
+    const limit = Number.isFinite(limitRaw)
+      ? Math.max(50, Math.min(5000, Math.floor(limitRaw)))
+      : FILES_INDEX_DEFAULT_LIMIT;
+    let rootDir = qDir;
+    if (!rootDir && roomId) {
+      try {
+        rootDir = deps.resolveDefaultWorkDir(roomId);
+      } catch {
+        rootDir = "";
+      }
+    }
+    if (!rootDir) return c.json({ ok: false, error: "dir or roomId is required" }, 400);
+    if (!path.isAbsolute(rootDir)) return c.json({ ok: false, error: "dir must be an absolute path" }, 400);
+    try {
+      if (!fs.statSync(rootDir).isDirectory()) {
+        return c.json({ ok: false, error: "dir must be a directory" }, 400);
+      }
+    } catch {
+      return c.json({ ok: false, error: `目录不存在：${rootDir}` }, 404);
+    }
+    rootDir = path.resolve(rootDir);
+    const cacheKey = `${toPosix(rootDir)}|${limit}`;
+    const now = Date.now();
+    let hit = filesIndexCache.get(cacheKey);
+    if (!hit || now - hit.at > FILES_INDEX_TTL_MS) {
+      hit = { at: now, ...collectWorkspaceFiles(rootDir, limit) };
+      if (filesIndexCache.size > 24) filesIndexCache.clear();
+      filesIndexCache.set(cacheKey, hit);
+    }
+    return c.json({
+      ok: true,
+      root: { name: path.basename(rootDir) || rootDir, path: toPosix(rootDir) },
+      count: hit.files.length,
+      truncated: hit.truncated,
+      files: hit.files,
+    });
+  });
+
   app.get("/api/workspace/tree", (c) => {
     const qDir = (c.req.query("dir") || "").trim();
     const roomId = (c.req.query("roomId") || "").trim();
