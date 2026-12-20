@@ -399,10 +399,10 @@ export function getPiCapabilitiesSnapshot(opts?: {
   // MCP servers: Tedcub's own runtime bridge first, then built-in core capabilities, then passive local MCP configs
   const coreStatus = opts?.coreCapabilitiesStatus ?? null;
   const extraCoreTools = [
-    ...(coreStatus?.browser.enabled
+    ...(coreStatus?.browser.enabled && Boolean(coreStatus.browser.hostScriptPath)
       ? CORE_CAPABILITY_MCP_TOOLS.filter((t) => t.name === "tedcub_browser_control")
       : []),
-    ...(coreStatus?.desktop.enabled
+    ...(coreStatus?.desktop.enabled && Boolean(coreStatus.desktop.binaryPath)
       ? CORE_CAPABILITY_MCP_TOOLS.filter((t) => t.name === "tedcub_desktop_control")
       : []),
   ];

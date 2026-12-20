@@ -493,6 +493,14 @@ export class CoreCapabilitiesManager {
     return this.config.browserControlEnabled;
   }
 
+  isDesktopToolReady(): boolean {
+    return this.config.desktopControlEnabled && Boolean(this.resolveBundledCuaDriver().binaryPath);
+  }
+
+  isBrowserToolReady(): boolean {
+    return this.config.browserControlEnabled && Boolean(this.resolveBundledAgentLimb().hostScriptPath);
+  }
+
   setEnabled(id: CoreCapabilityId, enabled: boolean): CoreCapabilityPersistedConfig {
     if (id === "desktop-control") {
       this.config.desktopControlEnabled = enabled;

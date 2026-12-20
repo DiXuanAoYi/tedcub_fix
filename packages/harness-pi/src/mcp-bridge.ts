@@ -1130,11 +1130,19 @@ export function listTedcubToolSurface(
   const base: McpToolDefinition[] = simEnabled
     ? [...TEDCUB_MCP_TOOLS, ...IOS_SIMULATOR_MCP_TOOLS]
     : [...TEDCUB_MCP_TOOLS];
-  if (coreCaps?.isBrowserEnabled()) {
+  const browserReady =
+    typeof coreCaps?.isBrowserToolReady === "function"
+      ? coreCaps.isBrowserToolReady()
+      : Boolean(coreCaps?.isBrowserEnabled());
+  if (browserReady) {
     const def = CORE_CAPABILITY_MCP_TOOLS.find((t) => t.name === "tedcub_browser_control");
     if (def) base.push(def);
   }
-  if (coreCaps?.isDesktopEnabled()) {
+  const desktopReady =
+    typeof coreCaps?.isDesktopToolReady === "function"
+      ? coreCaps.isDesktopToolReady()
+      : Boolean(coreCaps?.isDesktopEnabled());
+  if (desktopReady) {
     const def = CORE_CAPABILITY_MCP_TOOLS.find((t) => t.name === "tedcub_desktop_control");
     if (def) base.push(def);
   }

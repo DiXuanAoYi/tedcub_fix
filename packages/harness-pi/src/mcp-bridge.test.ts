@@ -602,3 +602,23 @@ test("get_hot_context: manager (sudo) still receives every hot project/script/de
   assert.equal(out.text.includes("BetaProjectSecret"), true);
   assert.equal(out.text.includes("BetaDecisionSecret"), true);
 });
+
+test("tools/list omits browser/desktop control when enabled in config but host asset is not ready", async () => {
+  const { kernel } = makeKernel([makeRoom("room-a", "AlphaRoom")], RECORDS);
+  const coreCapabilities = {
+    isBrowserEnabled: () => true,
+    isDesktopEnabled: () => true,
+    isBrowserToolReady: () => false,
+    isDesktopToolReady: () => false,
+  };
+  const res = await handleTedcubMcpRequestAsync(
+    kernel,
+    { jsonrpc: "2.0", id: 91, method: "tools/list", params: {} },
+    { defaultRoomId: "room-a", coreCapabilities } as unknown as TedcubToolSurfaceContext,
+  );
+  const tools = (((res.body as Record<string, unknown>).result as Record<string, unknown>).tools ||
+    []) as Array<{ name: string }>;
+  const names = tools.map((t) => t.name);
+  assert.equal(names.includes("tedcub_browser_control"), false);
+  assert.equal(names.includes("tedcub_desktop_control"), false);
+});

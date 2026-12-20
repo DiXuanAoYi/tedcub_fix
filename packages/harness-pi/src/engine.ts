@@ -5791,13 +5791,10 @@ export class ChatSopEngine {
       let piIdleTimer: NodeJS.Timeout | null = null;
       let piMaxWallTimer: NodeJS.Timeout | null = null;
       const {
-        idleTimeoutMs: rawPiIdleTimeoutMs,
+        idleTimeoutMs: piIdleTimeoutMs,
         toolIdleTimeoutMs: piToolIdleTimeoutMs,
         maxTimeoutMs: piMaxTimeoutMs,
       } = resolveTurnTimeouts({});
-      // Cap model-stream idle watchdog at 75s so dropped upstream LLM connections fail fast
-      // instead of hanging silently for 5 minutes (tool executions still keep the long window).
-      const piIdleTimeoutMs = Math.min(rawPiIdleTimeoutMs, 75_000);
 
       let triggerPiTimeout: ((reason: "idle" | "tool_idle" | "max_wall_clock") => void) | null = null;
       const pausePiIdleWatchdog = () => {
@@ -6297,17 +6294,24 @@ export class ChatSopEngine {
             const outputPreview = extractPiToolOutput(rawToolResult);
             const rawToolFailed = Boolean(ev.isError) || rawToolResult?.details?.ok === false;
             const isShellTool = ev.toolName === "run_command" || ev.toolName === "bash";
+            const isOutputTokenLimitTruncation =
+              !isShellTool &&
+              Boolean(outputPreview) &&
+              /hit the output token limit|arguments may be truncated/i.test(outputPreview || "");
             // Keep UI timeline aligned with upstream 0.1.36: routine non-zero shell exit codes
             // during debugging/probing stay "done" (exit code & stderr remain in output), while
             // hard failures (thrown error, spawn error, timeout, abort) still surface as "error".
+            // Truncated tool calls intercepted by Pi on stopReason=length are handled by the
+            // bounded auto-continuation loop and should not pollute tool-error diagnostics.
             // `rawToolFailed` continues feeding `piProgressMonitor` (`rawError`) for Andon loop halting.
             const uiToolFailed = isShellTool
               ? Boolean(ev.isError) ||
                 rawToolResult?.details?.timedOut === true ||
                 rawToolResult?.details?.spawnError === true ||
                 rawToolResult?.details?.aborted === true
-              : Boolean(ev.isError) ||
-                (rawToolResult?.details?.ok === false && !isBenignToolProbeMiss(ev.toolName, outputPreview));
+              : !isOutputTokenLimitTruncation &&
+                (Boolean(ev.isError) ||
+                  (rawToolResult?.details?.ok === false && !isBenignToolProbeMiss(ev.toolName, outputPreview)));
             const tripped = piProgressMonitor.recordToolResult({
               toolName: ev.toolName,
               detail,

@@ -156,6 +156,12 @@ export function buildScheduledExecuteTriggerText(
   const probe = probeSelfCheckTarget(meta, nowMs);
   const probeLine = probe ? `\n${probe.summaryLine}` : "";
 
+  const isWin = process.platform === "win32";
+  const detachCmdHint = isWin ? 'node "%TEDCUB_DETACH_SCRIPT%"' : 'node "$TEDCUB_DETACH_SCRIPT"';
+  const inspectCmdHint = isWin
+    ? '`tasklist /FI "PID eq <pid>"` + `powershell -NoProfile -Command "Get-Content -Tail 40 \'<logPath>\'"`'
+    : '`ps -p <pid>` + `tail -n 40 <logPath>`';
+
   if (meta?.recoveryKind) {
     const originLine = meta.originObjective ? `\n原定任务目标：${meta.originObjective}` : "";
     const reasonLine = meta.lastFailureReason ? `\n上轮中断原因：${meta.lastFailureReason}` : "";
@@ -163,17 +169,17 @@ export function buildScheduledExecuteTriggerText(
     const recoveryGuidance = isFinalHop
       ? `【最终收尾要求 · 第 ${attempt}/${maxAttempts} 次】这是本次异常自动重试的最后一次机会：\n1. 先快速核查当前磁盘/进程/工具真实进度（切勿重复已完成步骤），若现在能直接完成请立刻收尾交付；\n2. 若问题仍无法解决，请停止继续重试（不要再创建新的异常重试定时任务），主动向用户输出清晰的最终收尾汇报：已完成部分、具体卡点与原因、以及建议用户下一步怎么处理。`
       : meta.waitForResource
-        ? `【异常自动接力 · 第 ${attempt}/${maxAttempts} 次】请先核查上轮已有进度与宿主机算力槽状态：如槽位已空闲请立即完成剩余步骤并正式收尾（长任务用 \`$TEDCUB_DETACH_SCRIPT\` 脱离启动并改用带 \`pid\`/\`logPath\` 的 \`self_check\` 跟踪）；若仍被占用请先做轻量收尾或继续排队。`
-        : `【异常自动接力 · 第 ${attempt}/${maxAttempts} 次】请先核查当前磁盘/进程/上下文真实进度（切勿重复已经成功的步骤）：\n1. 优先直接解决卡点或换稳妥方案完成剩余任务并向用户正式收尾；\n2. 若需要等待长耗时后台命令，请用 \`node "$TEDCUB_DETACH_SCRIPT"\` 脱离运行并调用 \`tedcub_schedule(purpose="self_check")\` 规范盯盘；\n3. 若当前仍有临时故障无法一次解完，简洁说明当前卡点即可，系统仍保留后续自动复查机会。`;
+        ? `【异常自动接力 · 第 ${attempt}/${maxAttempts} 次】请先核查上轮已有进度与宿主机算力槽状态：如槽位已空闲请立即完成剩余步骤并正式收尾（长任务用 \`${detachCmdHint}\` 脱离启动并改用带 \`pid\`/\`logPath\` 的 \`self_check\` 跟踪）；若仍被占用请先做轻量收尾或继续排队。`
+        : `【异常自动接力 · 第 ${attempt}/${maxAttempts} 次】请先核查当前磁盘/进程/上下文真实进度（切勿重复已经成功的步骤）：\n1. 优先直接解决卡点或换稳妥方案完成剩余任务并向用户正式收尾；\n2. 若需要等待长耗时后台命令，请用 \`${detachCmdHint}\` 脱离运行并调用 \`tedcub_schedule(purpose="self_check")\` 规范盯盘；\n3. 若当前仍有临时故障无法一次解完，简洁说明当前卡点即可，系统仍保留后续自动复查机会。`;
     return `[异常自动复查接力 #${attempt}/${maxAttempts} · ${task.title}]\n${task.prompt}${originLine}${reasonLine}${anchorLine}${earlyLine}${probeLine}\n${recoveryGuidance}`;
   }
 
   const guidance = meta?.waitForResource
     ? attempt < maxAttempts
-      ? `如槽位已空闲，请立即启动原定重任务（长任务用 \`$TEDCUB_DETACH_SCRIPT\` 脱离启动并改用带 \`pid\`/\`logPath\` 的 \`self_check\` 跟踪）；若仍被其他任务占用，请调用 \`tedcub_schedule(purpose="self_check", waitForResource="${meta.waitForResource}", attempt=${nextAttempt}, maxAttempts=${maxAttempts}, delaySeconds=120)\` 继续排队后结束本轮。`
+      ? `如槽位已空闲，请立即启动原定重任务（长任务用 \`${detachCmdHint}\` 脱离启动并改用带 \`pid\`/\`logPath\` 的 \`self_check\` 跟踪）；若仍被其他任务占用，请调用 \`tedcub_schedule(purpose="self_check", waitForResource="${meta.waitForResource}", attempt=${nextAttempt}, maxAttempts=${maxAttempts}, delaySeconds=120)\` 继续排队后结束本轮。`
       : `已达第 ${attempt}/${maxAttempts} 次自动复查上限：请检查当前宿主机算力与任务状态后停止自动排队，向用户汇报现状。`
     : attempt < maxAttempts
-      ? `请用单次命令检查进程与日志（如 \`ps -p <pid>\` + \`tail -n 40 <logPath>\` 及 \`__TEDCUB_EXIT:\` 标记）：若已完成或报错请直接向用户汇报结果/产物路径并结束（不要再设复查）；若仍在正常推进，请根据当前日志进度重算剩余秒数 ETA，调用 \`tedcub_schedule\`（\`purpose="self_check"\`, \`attempt=${nextAttempt}\`, \`maxAttempts=${maxAttempts}\`, \`delaySeconds=clamp(ETA*0.65, 60, 600)\`, 沿用 \`pid\`/\`logPath\`）后简洁告知当前进度并结束本轮。`
+      ? `请用单次命令检查进程与日志（如 ${inspectCmdHint} 及 \`__TEDCUB_EXIT:\` 标记）：若已完成或报错请直接向用户汇报结果/产物路径并结束（不要再设复查）；若仍在正常推进，请根据当前日志进度重算剩余秒数 ETA，调用 \`tedcub_schedule\`（\`purpose="self_check"\`, \`attempt=${nextAttempt}\`, \`maxAttempts=${maxAttempts}\`, \`delaySeconds=clamp(ETA*0.65, 60, 600)\`, 沿用 \`pid\`/\`logPath\`）后简洁告知当前进度并结束本轮。`
       : `已达第 ${attempt}/${maxAttempts} 次自动复查上限：请检查一次当前进程与日志尾部后停止自动续约，直接向用户汇报最新进展与日志路径并询问是否继续等待。`;
   return `[后台任务自动复查 #${attempt}/${maxAttempts} · ${task.title}]\n${task.prompt}${anchorLine}${earlyLine}${probeLine}\n${guidance}`;
 }
