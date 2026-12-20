@@ -124,7 +124,7 @@ export async function downloadAgent2ApiWithMirrors(
   }
 
   fs.mkdirSync(downloadDir, { recursive: true });
-  const safeFileName = asset.name.replace(/[<>:"/\\|?*]/g, "_");
+  const safeFileName = path.basename(asset.name).replace(/[^A-Za-z0-9._-]/g, "_") || "agent2api-installer";
   const finalPath = path.join(downloadDir, safeFileName);
   const tmpPath = `${finalPath}.downloading`;
 
@@ -252,21 +252,34 @@ export function launchDownloadedInstaller(
   if (!fs.existsSync(resolved)) {
     throw new Error("安装包文件不存在，请先重新下载");
   }
+  const realDir = fs.realpathSync(resolvedDir);
+  const realFile = fs.realpathSync(resolved);
+  if (!realFile.startsWith(realDir + path.sep)) {
+    throw new Error("安装包符号链接超出受控下载目录，已拒绝启动");
+  }
 
   if (process.platform === "win32") {
     if (mode === "reveal") {
-      spawn("explorer.exe", [`/select,${resolved}`], { detached: true, stdio: "ignore" }).unref();
+      spawn("explorer.exe", [`/select,${realFile}`], { detached: true, stdio: "ignore" }).unref();
     } else {
-      spawn("cmd.exe", ["/c", "start", "", resolved], { detached: true, stdio: "ignore" }).unref();
+      spawn(
+        "powershell.exe",
+        ["-NoProfile", "-Command", "Start-Process -FilePath $env:TEDCUB_INSTALLER_PATH"],
+        {
+          detached: true,
+          stdio: "ignore",
+          env: { ...process.env, TEDCUB_INSTALLER_PATH: realFile },
+        },
+      ).unref();
     }
   } else if (process.platform === "darwin") {
     if (mode === "reveal") {
-      spawn("open", ["-R", resolved], { detached: true, stdio: "ignore" }).unref();
+      spawn("open", ["-R", realFile], { detached: true, stdio: "ignore" }).unref();
     } else {
-      spawn("open", [resolved], { detached: true, stdio: "ignore" }).unref();
+      spawn("open", [realFile], { detached: true, stdio: "ignore" }).unref();
     }
   } else {
-    spawn("xdg-open", [mode === "reveal" ? path.dirname(resolved) : resolved], {
+    spawn("xdg-open", [mode === "reveal" ? path.dirname(realFile) : realFile], {
       detached: true,
       stdio: "ignore",
     }).unref();
@@ -355,7 +368,16 @@ export async function detectAndAdaptAgent2Api(params: {
 
   const key = params.gatewayKey.trim();
   const existing = params.standaloneProviders.getById(AGENT2API_STANDALONE_ID);
-  const effectiveKey = key || existing?.apiKey || "";
+  const existingOrigin = (() => {
+    try {
+      return existing?.baseUrl ? new URL(existing.baseUrl).origin : "";
+    } catch {
+      return "";
+    }
+  })();
+  // Never leak a stored Gateway Key to a different origin than the one it was saved for
+  const canReuseKey = Boolean(existing?.apiKey && existingOrigin && existingOrigin === originUrl.origin);
+  const effectiveKey = key || (canReuseKey ? existing!.apiKey! : "");
   if (!effectiveKey) {
     return {
       ok: false,

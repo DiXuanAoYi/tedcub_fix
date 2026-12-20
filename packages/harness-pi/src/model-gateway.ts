@@ -6,7 +6,6 @@ import {
   type ApiProtocol,
   type ClientCompatibilityProfile,
   type ModelMetadataEntry,
-  type ReasoningLevel,
 } from "@chat-sop/provider-plugins";
 
 /**
@@ -14,7 +13,7 @@ import {
  * package.json; intentionally a plain constant so the gateway has no file-system
  * dependency and can be bundled safely.
  */
-export const TEDCUB_GATEWAY_VERSION = "0.1.37";
+export const TEDCUB_GATEWAY_VERSION = "0.1.41";
 
 export const DEFAULT_CONTEXT_WINDOW = 128_000;
 export const DEFAULT_MAX_TOKENS = 8_192;
@@ -110,21 +109,24 @@ export function sanitizeCustomHeaders(input: unknown): SanitizeCustomHeadersResu
       errors.push(`请求头「${name}」的值包含换行或非法控制字符`);
       continue;
     }
-    const size = Buffer.byteLength(name, "utf8") + Buffer.byteLength(rawValue, "utf8") + 4;
+    const entryBytes = Buffer.byteLength(name, "utf8") + Buffer.byteLength(rawValue, "utf8") + 4;
     if (deduped.size >= MAX_CUSTOM_HEADER_COUNT && !deduped.has(lower)) {
       errors.push(`自定义请求头数量超过上限（${MAX_CUSTOM_HEADER_COUNT} 个）`);
       continue;
     }
     const previous = deduped.get(lower);
-    if (previous) {
-      totalBytes -= Buffer.byteLength(previous.name, "utf8") + Buffer.byteLength(previous.value, "utf8");
-      deduped.delete(lower);
-    }
-    if (totalBytes + size > MAX_CUSTOM_HEADER_TOTAL_BYTES) {
+    const previousBytes = previous
+      ? Buffer.byteLength(previous.name, "utf8") + Buffer.byteLength(previous.value, "utf8") + 4
+      : 0;
+    const candidateTotalBytes = totalBytes - previousBytes + entryBytes;
+    if (candidateTotalBytes > MAX_CUSTOM_HEADER_TOTAL_BYTES) {
       errors.push(`自定义请求头总长度超过上限（${MAX_CUSTOM_HEADER_TOTAL_BYTES} 字节）`);
       continue;
     }
-    totalBytes += Buffer.byteLength(name, "utf8") + Buffer.byteLength(rawValue, "utf8");
+    if (previous) {
+      deduped.delete(lower);
+    }
+    totalBytes = candidateTotalBytes;
     deduped.set(lower, { name, value: rawValue });
   }
   for (const { name, value } of deduped.values()) headers[name] = value;
@@ -250,7 +252,6 @@ export interface ModelGatewayConfig {
   apiVersion?: string;
   clientCompatibility?: ClientCompatibilityProfile;
   headers?: Record<string, string>;
-  reasoningLevel?: ReasoningLevel;
   modelMetadata?: Record<string, ModelMetadataEntry>;
 }
 
@@ -293,7 +294,6 @@ export function normalizeModelMetadata(
     const maxTokens = positiveInt(meta.maxTokens);
     if (contextWindow !== undefined) entry.contextWindow = contextWindow;
     if (maxTokens !== undefined) entry.maxTokens = maxTokens;
-    if (typeof meta.reasoning === "boolean") entry.reasoning = meta.reasoning;
     if (Array.isArray(meta.input)) {
       const validInput = meta.input.filter(
         (item): item is "text" | "image" => item === "text" || item === "image",
@@ -338,8 +338,9 @@ export function isLiveModelApiConfig(config: {
 
 /**
  * Builds the pi-ai `Model` descriptor for any of the four wire protocols.
- * The per-model metadata override (when present) controls contextWindow, maxTokens and
- * reasoning; otherwise safe defaults (128k context, 8192 max output, reasoning off) apply.
+ * The per-model metadata override (when present) controls contextWindow and maxTokens;
+ * otherwise safe defaults (128k context, 8192 max output) apply and reasoning is disabled
+ * so the upstream provider manages its own default reasoning behavior.
  */
 export function buildPiModel(config: ModelGatewayConfig): Model<any> {
   const protocol: ApiProtocol = isApiProtocol(config.apiProtocol)
@@ -380,7 +381,7 @@ export function buildPiModel(config: ModelGatewayConfig): Model<any> {
     api: binding.api,
     provider: binding.provider,
     baseUrl,
-    reasoning: metadata?.reasoning === true,
+    reasoning: false,
     input: metadata?.input && metadata.input.length > 0 ? metadata.input : ["text", "image"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: positiveInt(metadata?.contextWindow) ?? DEFAULT_CONTEXT_WINDOW,

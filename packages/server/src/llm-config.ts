@@ -3,13 +3,11 @@ import path from "node:path";
 import {
   isApiProtocol,
   isClientCompatibilityProfile,
-  isReasoningLevel,
   type ApiProtocol,
   type ClientCompatibilityProfile,
   type ModelMetadataEntry,
   type ProviderModuleConfig,
   type ProviderPluginId,
-  type ReasoningLevel,
   type StandaloneApiProviderConfig,
 } from "@chat-sop/provider-plugins";
 
@@ -83,7 +81,6 @@ function sanitizeModelMetadata(input: unknown): Record<string, ModelMetadataEntr
     const maxTokens = toPositiveInt(rawMeta.maxTokens);
     if (contextWindow !== undefined) entry.contextWindow = contextWindow;
     if (maxTokens !== undefined) entry.maxTokens = maxTokens;
-    if (typeof rawMeta.reasoning === "boolean") entry.reasoning = rawMeta.reasoning;
     if (Array.isArray(rawMeta.input)) {
       const validInput = rawMeta.input.filter(
         (item): item is "text" | "image" => item === "text" || item === "image",
@@ -117,12 +114,18 @@ function normalizeModuleConfig(slot: Record<string, unknown>): ProviderModuleCon
   if (isPlainRecord(slot.headers)) {
     const headers: Record<string, string> = {};
     for (const [name, value] of Object.entries(slot.headers)) {
-      if (name === "__proto__" || typeof value !== "string") continue;
+      if (
+        name === "__proto__" ||
+        name === "constructor" ||
+        name === "prototype" ||
+        typeof value !== "string"
+      ) {
+        continue;
+      }
       headers[name] = value;
     }
     if (Object.keys(headers).length > 0) next.headers = headers;
   }
-  if (isReasoningLevel(slot.reasoningLevel)) next.reasoningLevel = slot.reasoningLevel;
   const modelMetadata = sanitizeModelMetadata(slot.modelMetadata);
   if (modelMetadata) next.modelMetadata = modelMetadata;
   return next;
@@ -193,7 +196,6 @@ export function normalizePersistedLlmConfig(raw: unknown): PersistedLlmConfig | 
           : {}),
         ...(base.clientCompatibility ? { clientCompatibility: base.clientCompatibility } : {}),
         ...(base.headers ? { headers: base.headers } : {}),
-        ...(base.reasoningLevel ? { reasoningLevel: base.reasoningLevel } : {}),
         ...(base.modelMetadata ? { modelMetadata: base.modelMetadata } : {}),
       });
     }
@@ -214,7 +216,6 @@ export function normalizePersistedLlmConfig(raw: unknown): PersistedLlmConfig | 
           ...(legacy.models ? { models: legacy.models } : {}),
           ...(legacy.clientCompatibility ? { clientCompatibility: legacy.clientCompatibility } : {}),
           ...(legacy.headers ? { headers: legacy.headers } : {}),
-          ...(legacy.reasoningLevel ? { reasoningLevel: legacy.reasoningLevel } : {}),
           ...(legacy.modelMetadata ? { modelMetadata: legacy.modelMetadata } : {}),
         },
       ];
@@ -250,7 +251,6 @@ export function normalizePersistedLlmConfig(raw: unknown): PersistedLlmConfig | 
         ...(active.models ? { models: active.models } : {}),
         ...(active.clientCompatibility ? { clientCompatibility: active.clientCompatibility } : {}),
         ...(active.headers ? { headers: active.headers } : {}),
-        ...(active.reasoningLevel ? { reasoningLevel: active.reasoningLevel } : {}),
         ...(active.modelMetadata ? { modelMetadata: active.modelMetadata } : {}),
       };
     } else if (next.modules) {

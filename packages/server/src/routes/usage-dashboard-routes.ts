@@ -48,7 +48,8 @@ function traceTsMs(t: TurnTrace): number {
 
 export function registerUsageDashboardRoutes(app: Hono, deps: UsageDashboardRouteDeps): void {
   app.get("/api/usage/dashboard", (c) => {
-    const daysRaw = Number(c.req.query("days"));
+    const daysParam = c.req.query("days");
+    const daysRaw = daysParam !== undefined && daysParam.trim() !== "" ? Number(daysParam) : NaN;
     const days = Number.isFinite(daysRaw) && daysRaw >= 0 ? Math.min(365, Math.floor(daysRaw)) : 30;
     const nowMs = Date.now();
     const traces = deps.kernel.listAllTraces();

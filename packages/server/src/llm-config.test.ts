@@ -54,8 +54,7 @@ test("llm config store round-trips and merges patches across reloads", () => {
         apiVersion: "2023-06-01",
         clientCompatibility: "claude-code",
         headers: { "X-Trace": "trace-value" },
-        reasoningLevel: "high",
-        modelMetadata: { "claude-sonnet-4-5": { contextWindow: 200000, maxTokens: 16000, reasoning: true } },
+        modelMetadata: { "claude-sonnet-4-5": { contextWindow: 200000, maxTokens: 16000 } },
       },
     };
     const lastWorking = {
@@ -469,7 +468,7 @@ test("damaged nested module fields are sanitized for boot without throwing, whil
           headers: { "X-Keep": "ok" },
           modelMetadata: {
             "model-a": { maxTokens: 2048 },
-            "model-b": { maxTokens: 1024, reasoning: true },
+            "model-b": { maxTokens: 1024 },
           },
         },
         "openai-compatible": { enabled: false, defaultModel: "custom-ok" },

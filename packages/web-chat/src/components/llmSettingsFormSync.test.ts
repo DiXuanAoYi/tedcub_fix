@@ -435,9 +435,8 @@ test("extractLlmSettingsFormSnapshot reads protocol, compat, metadata and saved 
         apiVersion: "2023-06-01",
         clientCompatibility: "claude-code",
         headerNames: ["X-Trace", "X-Title"],
-        reasoningLevel: "high",
         modelMetadata: {
-          "claude-sonnet-4-5": { contextWindow: 200000, maxTokens: 16000, reasoning: true },
+          "claude-sonnet-4-5": { contextWindow: 200000, maxTokens: 16000 },
         },
         hasApiKey: true,
       },
@@ -455,11 +454,10 @@ test("extractLlmSettingsFormSnapshot reads protocol, compat, metadata and saved 
   assert.equal(snap.customApiVersion, "2023-06-01");
   assert.equal(snap.customDefaultModel, "claude-sonnet-4-5");
   assert.equal(snap.customClientCompatibility, "claude-code");
-  assert.equal(snap.customReasoningLevel, "high");
   assert.equal(snap.customContextWindow, 200000);
   assert.equal(snap.customMaxOutputTokens, 16000);
   assert.deepEqual(snap.customModelMetadata, {
-    "claude-sonnet-4-5": { contextWindow: 200000, maxTokens: 16000, reasoning: true },
+    "claude-sonnet-4-5": { contextWindow: 200000, maxTokens: 16000 },
   });
   assert.equal(snap.hasSavedCustomHeaders, true);
   assert.deepEqual(snap.savedCustomHeaderNames, ["X-Trace", "X-Title"]);
@@ -474,11 +472,9 @@ test("extractLlmSettingsFormSnapshot reads protocol, compat, metadata and saved 
   assert.equal(state.defaultModel, "claude-sonnet-4-5");
   assert.equal(state.modelsText, "claude-sonnet-4-5, claude-haiku-4-5");
   assert.equal(state.clientCompatibility, "claude-code");
-  assert.equal(state.reasoningLevel, "high");
   assert.deepEqual(state.modelMetadataDrafts["claude-sonnet-4-5"], {
     contextWindow: "200000",
     maxTokens: "16000",
-    reasoning: "true",
   });
   // Write-only fields never round-trip from health.
   assert.equal(state.apiKey, "");
@@ -509,7 +505,6 @@ test("extractLlmSettingsFormSnapshot prefers customMod.defaultModel and never fa
   assert.equal(snap.hasSavedCustomHeaders, false);
   assert.deepEqual(snap.customModelMetadata, {});
   assert.equal(snap.customClientCompatibility, "default");
-  assert.equal(snap.customReasoningLevel, "");
 
   const nonCustomNoModule = {
     llm: { mode: "demo", apiProtocol: "openai-completions", baseUrl: "", model: "demo-local", hasApiKey: false },

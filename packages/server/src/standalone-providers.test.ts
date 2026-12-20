@@ -53,7 +53,7 @@ test("legacy single-slot config is migrated to a multi-provider entry with secre
     assert.equal(migrated.apiKey, "sk-legacy-secret");
     assert.equal(migrated.defaultModel, "legacy-model");
     assert.deepEqual(migrated.models, ["legacy-model", "legacy-model-2"]);
-    assert.equal(migrated.reasoningLevel, "high");
+    assert.equal("reasoningLevel" in migrated, false);
 
     const publicState = toPublicStandaloneProvider(migrated, listed.activeStandaloneProviderId);
     assert.equal(publicState.isActive, true);

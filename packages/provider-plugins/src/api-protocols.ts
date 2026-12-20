@@ -15,12 +15,9 @@ export type ClientCompatibilityProfile =
   | "codex-cli"
   | "gemini-cli";
 
-export type ReasoningLevel = "off" | "low" | "medium" | "high" | "xhigh";
-
 export interface ModelMetadataEntry {
   contextWindow?: number;
   maxTokens?: number;
-  reasoning?: boolean;
   input?: Array<"text" | "image">;
 }
 
@@ -95,119 +92,6 @@ export function isClientCompatibilityProfile(
     typeof value === "string" &&
     (CLIENT_COMPATIBILITY_PROFILES as readonly string[]).includes(value)
   );
-}
-
-export const REASONING_LEVELS: readonly ReasoningLevel[] = ["off", "low", "medium", "high", "xhigh"];
-
-export interface ReasoningCapability {
-  supported: boolean;
-  levels: ReasoningLevel[];
-  defaultLevel: ReasoningLevel;
-  reasonZh?: string;
-  reasonEn?: string;
-}
-
-/**
- * Resolves actual reasoning/thinking effort levels supported by a given provider mode + model ID.
- * - Unsupported CLIs / non-reasoning models return `supported: false` with a clear explanation.
- * - Fixed 3-level reasoning models (o1/o3/o4-mini/deepseek-reasoner/codex-cli) expose low/medium/high.
- * - 4-level hybrid reasoning models (Claude 3.7/4/4.5, Gemini 2.5, Qwen3) expose off/low/medium/high.
- * - 5-level flagship models (GPT-5.2+, Claude Opus 4.5+/5, Gemini 4) expose off/low/medium/high/xhigh.
- */
-export function resolveReasoningCapability(params: {
-  mode?: string | null;
-  model?: string | null;
-  explicitReasoningMeta?: boolean;
-}): ReasoningCapability {
-  const mode = (params.mode || "").trim().toLowerCase();
-  const model = (params.model || "").trim().toLowerCase();
-
-  if (!mode || mode === "demo") {
-    return {
-      supported: false,
-      levels: [],
-      defaultLevel: "off",
-      reasonZh: "演示模式不支持调节思考强度",
-      reasonEn: "Demo mode does not support reasoning effort control",
-    };
-  }
-  if (mode === "gemini-cli") {
-    return {
-      supported: false,
-      levels: [],
-      defaultLevel: "off",
-      reasonZh: "Antigravity CLI 思考档位由模型名后缀（如 -high / -xhigh）直接决定",
-      reasonEn: "Antigravity CLI reasoning effort is selected via model name suffix",
-    };
-  }
-  if (mode === "claude-cli" || mode === "codebuddy-cli" || mode === "opencode-cli") {
-    return {
-      supported: false,
-      levels: [],
-      defaultLevel: "off",
-      reasonZh: "当前外接 CLI 运行器由其内部自动控制思考预算，不支持外部调节档位",
-      reasonEn: "This external CLI manages reasoning internally and does not expose effort levels",
-    };
-  }
-  if (mode === "codex-cli") {
-    return {
-      supported: true,
-      levels: ["low", "medium", "high"],
-      defaultLevel: "medium",
-    };
-  }
-
-  // Model-based capability inference for Model APIs / gateways / Ollama
-  if (
-    /(?:gpt-5\.[2-9]|gpt-5-pro|codex-5|claude-opus-4-5|claude-opus-5|claude-sonnet-5|gemini-4)/i.test(
-      model,
-    )
-  ) {
-    return {
-      supported: true,
-      levels: ["off", "low", "medium", "high", "xhigh"],
-      defaultLevel: "medium",
-    };
-  }
-  if (/(?:^|\/)(?:o1|o3|o4|deepseek-r1|deepseek-reasoner|qwq)/i.test(model)) {
-    return {
-      supported: true,
-      levels: ["low", "medium", "high"],
-      defaultLevel: "medium",
-    };
-  }
-  if (
-    params.explicitReasoningMeta === true ||
-    /(?:claude-(?:3\.7|3-7|4|sonnet-4|opus-4)|gemini-2\.5|gemini-3|qwen3|gpt-5|thinking|reason|r1)/i.test(
-      model,
-    )
-  ) {
-    return {
-      supported: true,
-      levels: ["off", "low", "medium", "high"],
-      defaultLevel: "off",
-    };
-  }
-  if (/(?:gpt-4o-mini|gpt-3\.5|deepseek-chat|text-embedding|whisper)/i.test(model)) {
-    return {
-      supported: false,
-      levels: [],
-      defaultLevel: "off",
-      reasonZh: "当前非推理模型不支持思考强度调节（若为自定义思考模型，可在独立 API 齿轮中开启「深度思考」）",
-      reasonEn: "This non-reasoning model does not support effort adjustment",
-    };
-  }
-
-  // Generic standalone/gateway models: offer standard 4-tier control safely
-  return {
-    supported: true,
-    levels: ["off", "low", "medium", "high"],
-    defaultLevel: "off",
-  };
-}
-
-export function isReasoningLevel(value: unknown): value is ReasoningLevel {
-  return typeof value === "string" && (REASONING_LEVELS as readonly string[]).includes(value);
 }
 
 /** API version tokens (e.g. Anthropic `2023-06-01`, Gemini `v1beta`) are bounded and path-safe. */

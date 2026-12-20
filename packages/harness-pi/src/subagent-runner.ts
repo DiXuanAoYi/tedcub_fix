@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { Agent, type AgentTool } from "@earendil-works/pi-agent-core";
 import { streamSimple } from "@earendil-works/pi-ai/compat";
+import { sanitizeErrorMessage } from "./error-redaction.js";
 
 export type SubagentRole = "explore" | "verify" | "worker";
 
@@ -29,6 +30,11 @@ export interface SubagentProgressEvent {
   detail?: string;
   durationMs?: number;
 }
+
+export type SubagentBeforeToolCall = (input: {
+  toolCall: { id: string; name: string };
+  args: unknown;
+}) => Promise<{ block: true; reason?: string } | undefined>;
 
 export const SUBAGENT_ROLE_PROMPTS: Record<SubagentRole, string> = {
   explore: [
@@ -86,6 +92,9 @@ export async function runStatelessSubagents(params: {
   tasks: SubagentTaskSpec[];
   model: any;
   getApiKey?: () => string;
+  streamFn?: any;
+  beforeToolCall?: SubagentBeforeToolCall;
+  onToolExecutionEnd?: (toolCallId: string) => void;
   allTools: AgentTool<any>[];
   workDir: string;
   signal?: AbortSignal;
@@ -94,13 +103,30 @@ export async function runStatelessSubagents(params: {
   onProgress?: (ev: SubagentProgressEvent) => void;
 }): Promise<SubagentResult[]> {
   const maxConc = Math.max(1, Math.min(3, params.maxConcurrency ?? 3));
-  const clampedTasks = params.tasks.slice(0, maxConc);
+  const boundedTasks = params.tasks.slice(0, 6);
   const timeoutMs = Math.max(15_000, params.timeoutMs ?? 90_000);
+  const redactSecret = (raw: string): string => {
+    const key = params.getApiKey?.();
+    return sanitizeErrorMessage(raw, key ? [key] : []);
+  };
 
   const runSingle = async (task: SubagentTaskSpec): Promise<SubagentResult> => {
     const id = `sub_${task.role}_${crypto.randomBytes(3).toString("hex")}`;
     const startedAt = Date.now();
     let toolCalls = 0;
+
+    if (params.signal?.aborted) {
+      return {
+        id,
+        role: task.role,
+        goal: task.goal,
+        ok: false,
+        summary: "子代理启动前父回合已取消。",
+        durationMs: 0,
+        toolCalls: 0,
+        error: "aborted",
+      };
+    }
 
     params.onProgress?.({
       id,
@@ -129,7 +155,10 @@ export async function runStatelessSubagents(params: {
         messages: [],
       },
       getApiKey: params.getApiKey,
-      streamFn: streamSimple,
+      streamFn: params.streamFn ?? streamSimple,
+      beforeToolCall: params.beforeToolCall
+        ? async ({ toolCall, args }) => params.beforeToolCall!({ toolCall, args })
+        : undefined,
     });
 
     const unsub = subAgent.subscribe((ev: any) => {
@@ -142,16 +171,22 @@ export async function runStatelessSubagents(params: {
           state: "running",
           detail: `${ev.toolName || "tool"} (#${toolCalls})`,
         });
+      } else if (ev?.type === "tool_execution_end" && typeof ev.toolCallId === "string") {
+        params.onToolExecutionEnd?.(ev.toolCallId);
       }
     });
 
     let timedOut = false;
+    let aborted = false;
     const timer = setTimeout(() => {
       timedOut = true;
       subAgent.abort();
     }, timeoutMs);
 
-    const onParentAbort = () => subAgent.abort();
+    const onParentAbort = () => {
+      aborted = true;
+      subAgent.abort();
+    };
     params.signal?.addEventListener("abort", onParentAbort, { once: true });
 
     try {
@@ -160,15 +195,21 @@ export async function runStatelessSubagents(params: {
       params.signal?.removeEventListener("abort", onParentAbort);
       unsub();
 
+      if (params.signal?.aborted) aborted = true;
+      const failed = timedOut || aborted;
       const summary =
         extractFinalAssistantText(subAgent.state.messages as unknown[]) ||
-        (timedOut ? "子代理执行超时，未产出完整摘要。" : "子代理执行完成（无额外文本输出）。");
+        (aborted
+          ? "子代理因父回合取消而中止。"
+          : timedOut
+            ? "子代理执行超时，未产出完整摘要。"
+            : "子代理执行完成（无额外文本输出）。");
       const durationMs = Date.now() - startedAt;
       params.onProgress?.({
         id,
         role: task.role,
         goal: task.goal,
-        state: timedOut ? "error" : "done",
+        state: failed ? "error" : "done",
         detail: `${toolCalls} 次工具调用 · ${(durationMs / 1000).toFixed(1)}s`,
         durationMs,
       });
@@ -176,18 +217,19 @@ export async function runStatelessSubagents(params: {
         id,
         role: task.role,
         goal: task.goal,
-        ok: !timedOut,
-        summary: summary.slice(0, 2400),
+        ok: !failed,
+        summary: redactSecret(summary).slice(0, 2400),
         durationMs,
         toolCalls,
-        ...(timedOut ? { error: "timeout" } : {}),
+        ...(aborted ? { error: "aborted" } : timedOut ? { error: "timeout" } : {}),
       };
     } catch (err) {
       clearTimeout(timer);
       params.signal?.removeEventListener("abort", onParentAbort);
       unsub();
       const durationMs = Date.now() - startedAt;
-      const errMsg = err instanceof Error ? err.message : String(err ?? "subagent error");
+      const rawErrMsg = err instanceof Error ? err.message : String(err ?? "subagent error");
+      const errMsg = redactSecret(rawErrMsg);
       params.onProgress?.({
         id,
         role: task.role,
@@ -209,5 +251,18 @@ export async function runStatelessSubagents(params: {
     }
   };
 
-  return Promise.all(clampedTasks.map(runSingle));
+  // Run all bounded tasks using a worker pool capped at maxConc (never drop tasks silently).
+  const results = new Array<SubagentResult>(boundedTasks.length);
+  let cursor = 0;
+  const workerCount = Math.min(maxConc, boundedTasks.length);
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const idx = cursor;
+      cursor += 1;
+      if (idx >= boundedTasks.length) break;
+      results[idx] = await runSingle(boundedTasks[idx]);
+    }
+  });
+  await Promise.all(workers);
+  return results;
 }

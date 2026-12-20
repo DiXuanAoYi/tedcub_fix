@@ -84,7 +84,6 @@ import type {
   ModelMetadataEntry,
   ProviderModulePublicState,
   ProviderPluginDescriptor,
-  ReasoningLevel,
 } from "@chat-sop/provider-plugins";
 import type { TrafficLightSnapshot } from "@chat-sop/harness-pi";
 
@@ -213,7 +212,6 @@ export type {
   PermissionProfilePreset,
   ProviderModulePublicState,
   ProviderPluginDescriptor,
-  ReasoningLevel,
 };
 
 // Runtime descriptors shared with the server/harness so the four wire protocols are described
@@ -222,11 +220,9 @@ export {
   API_PROTOCOL_DESCRIPTORS,
   API_VERSION_TOKEN_RE,
   CLIENT_COMPATIBILITY_PROFILES,
-  REASONING_LEVELS,
   getApiProtocolDescriptor,
   isApiProtocol,
   isClientCompatibilityProfile,
-  isReasoningLevel,
   isValidApiVersion,
 } from "@chat-sop/provider-plugins";
 
@@ -237,8 +233,6 @@ export interface ModelConnectionFields {
   clientCompatibility?: ClientCompatibilityProfile;
   /** Extra request headers. Values are write-only: public state exposes only headerNames. */
   headers?: Record<string, string>;
-  /** `null` explicitly clears the saved reasoning level (config PATCH/POST only). */
-  reasoningLevel?: ReasoningLevel | null;
   modelMetadata?: Record<string, ModelMetadataEntry>;
 }
 
@@ -560,7 +554,6 @@ export interface HealthInfo {
     apiProtocol: ApiProtocol;
     apiVersion?: string;
     clientCompatibility?: ClientCompatibilityProfile;
-    reasoningLevel?: ReasoningLevel;
     modelMetadata?: Record<string, ModelMetadataEntry>;
     /** Names only (never values) of configured extra request headers. */
     headerNames?: string[];
@@ -1720,7 +1713,6 @@ export const api = {
       skipPersistUserMessage?: boolean;
       steerContinuation?: boolean;
       steerMode?: "steer_and_continue" | "pause_and_answer";
-      reasoningLevelOverride?: "off" | "low" | "medium" | "high" | "xhigh";
     },
   ) =>
     consumeSseStream(
@@ -1737,7 +1729,6 @@ export const api = {
         skipPersistUserMessage: options?.skipPersistUserMessage,
         steerContinuation: options?.steerContinuation,
         steerMode: options?.steerMode,
-        reasoningLevelOverride: options?.reasoningLevelOverride,
       },
       handlers,
       options?.signal,

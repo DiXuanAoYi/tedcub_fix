@@ -108,9 +108,19 @@ export function resolveEffectiveRoomAuth(
     }
   }
 
+  const mergedDeniedPaths = Array.from(
+    new Set([...basePolicy.deniedPaths, ...(defaultPolicy.deniedPaths || [])]),
+  );
+  const mergedCommandRules =
+    Array.isArray(defaultPolicy.commandRules) && defaultPolicy.commandRules.length > 0
+      ? [...defaultPolicy.commandRules]
+      : basePolicy.commandRules;
+
   const effectivePolicy: HarnessAuthPolicy = {
     ...basePolicy,
     capabilities: mergedCapabilities,
+    deniedPaths: mergedDeniedPaths,
+    commandRules: mergedCommandRules,
     updatedAt: rawState?.updatedAt || defaultPolicy.updatedAt,
   };
 
@@ -269,9 +279,12 @@ export function updateRoomAuthState(
     : [...(base?.sessionGrants || [])];
   if (patch.removeSessionGrant) {
     nextGrants = nextGrants.filter((g) => g !== patch.removeSessionGrant);
+    authManager.removeSessionGrant(roomId, patch.removeSessionGrant);
   }
-  if (patch.clearSessionGrants) {
-    authManager.clearSessionGrants(roomId);
+  if (patch.clearSessionGrants || presetChanged) {
+    if (patch.clearSessionGrants) {
+      authManager.clearSessionGrants(roomId);
+    }
   }
 
   const nextState: RoomAuthState = {

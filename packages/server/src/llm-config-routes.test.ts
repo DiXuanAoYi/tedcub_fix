@@ -137,12 +137,6 @@ test("PATCH /api/config/llm/modules/:id rejects invalid connection fields and ne
   });
   assert.equal(badVersion.status, 400);
 
-  const badReasoning = await app.request("/api/config/llm/modules/openai-compatible", {
-    method: "PATCH",
-    body: JSON.stringify({ reasoningLevel: "extreme" }),
-  });
-  assert.equal(badReasoning.status, 400);
-
   assert.ok(!calls.some((c) => c.startsWith("updateProviderModule")));
   assert.equal(calls.length, 0);
 });
@@ -162,7 +156,6 @@ test("PATCH /api/config/llm/modules/:id forwards fields, persists snapshot and s
       apiVersion: " 2025-01-01 ",
       clientCompatibility: "codex-cli",
       headers: { "X-A": "1" },
-      reasoningLevel: null,
       modelMetadata: { "gpt-x": { contextWindow: 128000 } },
       clearApiKey: true,
       apiKey: "sk-should-pass",
@@ -180,7 +173,6 @@ test("PATCH /api/config/llm/modules/:id forwards fields, persists snapshot and s
   assert.equal(patch.apiVersion, " 2025-01-01 ");
   assert.equal(patch.clientCompatibility, "codex-cli");
   assert.deepEqual(patch.headers, { "X-A": "1" });
-  assert.equal(patch.reasoningLevel, null);
   assert.equal(patch.clearApiKey, true);
   assert.equal(patch.apiKey, "sk-should-pass");
 

@@ -6,7 +6,6 @@ import {
   type SopKernel,
 } from "@chat-sop/sop-kernel";
 import type { ChatSopEngine } from "@chat-sop/harness-pi";
-import { isReasoningLevel, type ReasoningLevel } from "@chat-sop/provider-plugins";
 import type { ActiveTurnHub, ActiveTurnRun } from "../active-turns.js";
 import type { SquadPipelineRunner } from "../squad-runner.js";
 
@@ -278,11 +277,6 @@ app.post("/api/rooms/:id/messages/stream", async (c) => {
     body.steerMode === "pause_and_answer" || body.steerMode === "steer_and_continue"
       ? body.steerMode
       : undefined;
-  const reasoningLevelOverride: ReasoningLevel | undefined = isReasoningLevel(
-    body.reasoningLevelOverride,
-  )
-    ? body.reasoningLevelOverride
-    : undefined;
   if (!text) return c.json({ error: "Message text or attachment is required" }, 400);
 
   const existingRun = activeTurnHub.getRunningRun(roomId);
@@ -336,7 +330,6 @@ app.post("/api/rooms/:id/messages/stream", async (c) => {
           skipPersistUserMessage,
           steerContinuation,
           steerMode,
-          reasoningLevelOverride,
           origin: "user",
           signal: run.abortController.signal,
         })

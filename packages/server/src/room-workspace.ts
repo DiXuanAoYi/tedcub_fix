@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { loadProjectRules } from "@chat-sop/harness-pi";
+import { isSensitiveSecretPath, isUncOrDevicePath } from "./lan-access.js";
 
 export type RoomWorkspaceMode = "auto" | "project" | "temp";
 
@@ -95,15 +96,28 @@ export class RoomWorkspaceStore {
   }
 
   setProject(roomId: string, dirPath: string): RoomWorkspaceBinding {
-    const resolved = path.resolve(dirPath.trim());
+    const raw = dirPath.trim();
+    if (!raw || isUncOrDevicePath(raw)) {
+      throw new Error("安全策略拒绝空的或 UNC/设备路径");
+    }
+    const resolved = path.resolve(raw);
+    if (isSensitiveSecretPath(resolved)) {
+      throw new Error("安全策略禁止绑定密钥/凭证类敏感目录");
+    }
     if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
       throw new Error(`目录不存在或不是有效文件夹：${resolved}`);
     }
+    const real = fs.realpathSync(resolved);
+    if (isSensitiveSecretPath(real)) {
+      throw new Error("安全策略禁止绑定密钥/凭证类敏感目录");
+    }
     const all = this.readAll();
+    const prev = all[roomId];
     const binding: RoomWorkspaceBinding = {
       roomId,
       mode: "project",
-      projectDir: resolved,
+      projectDir: real,
+      ...(prev?.rulesDisabled ? { rulesDisabled: true } : {}),
       updatedAt: new Date().toISOString(),
     };
     all[roomId] = binding;
@@ -120,6 +134,7 @@ export class RoomWorkspaceStore {
       roomId,
       mode: "temp",
       ...(prev?.projectDir ? { projectDir: prev.projectDir } : {}),
+      ...(prev?.rulesDisabled ? { rulesDisabled: true } : {}),
       updatedAt: new Date().toISOString(),
     };
     all[roomId] = binding;
@@ -148,8 +163,18 @@ export class RoomWorkspaceStore {
 
   resetAuto(roomId: string): void {
     const all = this.readAll();
-    if (all[roomId]) {
-      delete all[roomId];
+    const prev = all[roomId];
+    if (prev) {
+      if (prev.rulesDisabled) {
+        all[roomId] = {
+          roomId,
+          mode: "auto",
+          rulesDisabled: true,
+          updatedAt: new Date().toISOString(),
+        };
+      } else {
+        delete all[roomId];
+      }
       this.writeAll(all);
     }
   }

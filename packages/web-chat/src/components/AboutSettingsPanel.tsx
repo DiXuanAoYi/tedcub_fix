@@ -21,8 +21,8 @@ import { shellBridge, type AppUpdateState, type OsShellInfo } from "../shell-bri
 import { triggerDevReload } from "../utils/dev-reload";
 import { TedcubLogo } from "./TedcubLogo";
 
-const APP_FALLBACK_VERSION = "0.1.37";
-const APP_FALLBACK_BUILD = "045";
+const APP_FALLBACK_VERSION = "0.1.41";
+const APP_FALLBACK_BUILD = "049";
 
 const CONTRIBUTORS = [
   {
@@ -64,7 +64,7 @@ const ABOUT_LINKS = {
   website: "https://hooosberg.com/?utm_source=tedcub&utm_medium=about",
   privacy: "https://hooosberg.com/privacy?utm_source=tedcub&utm_medium=about",
   terms: "https://hooosberg.com/terms?utm_source=tedcub&utm_medium=about",
-  github: "https://github.com/hooosberg/tedcub",
+  github: "https://github.com/DiXuanAoYi/tedcub_fix",
 } as const;
 
 const THIRD_PARTY_NOTICES = [

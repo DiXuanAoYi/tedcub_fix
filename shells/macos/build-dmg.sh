@@ -75,12 +75,12 @@ if [[ "${NOTARIZE_ONLY}" == "1" ]]; then
   fi
   echo "[Tedcub DMG] 1-5/6 Skipping build/pack (--notarize-only); resuming from existing signed DMG: ${DMG_PATH}"
 else
-if [[ "${TEDCUB_SKIP_SOP_CHECK:-0}" != "1" ]]; then
+if [[ "${TEDCUB_SKIP_SOP_CHECK:-0}" != "1" && -f "${PROTOTYPE_DIR}/scripts/sync-sop-core.mjs" ]]; then
   echo "[Tedcub DMG] 0/6 Verifying vendor/sop-md parity with upstream SOP.md core..."
   node "${PROTOTYPE_DIR}/scripts/sync-sop-core.mjs" --check
 fi
 
-if [[ "${TEDCUB_SKIP_VENDOR_CHECK:-0}" != "1" ]]; then
+if [[ "${TEDCUB_SKIP_VENDOR_CHECK:-0}" != "1" && -f "${PROTOTYPE_DIR}/scripts/sync-core-capabilities.mjs" ]]; then
   echo "[Tedcub DMG] 0/6 Verifying vendor/agentlimb & vendor/cua-driver parity..."
   node "${PROTOTYPE_DIR}/scripts/sync-core-capabilities.mjs" --check
 fi

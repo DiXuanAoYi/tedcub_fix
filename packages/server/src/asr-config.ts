@@ -247,7 +247,11 @@ export class AsrConfigStore {
       providers: {
         tencent: {
           appId: cfg.tencent.appId,
-          secretId: cfg.tencent.secretId,
+          secretId: cfg.tencent.secretId
+            ? cfg.tencent.secretId.length > 8
+              ? `${cfg.tencent.secretId.slice(0, 4)}****${cfg.tencent.secretId.slice(-4)}`
+              : "****"
+            : "",
           hasSecretKey: Boolean(cfg.tencent.secretKey),
           engineModelType: cfg.tencent.engineModelType || "16k_zh",
           configured: Boolean(cfg.tencent.appId && cfg.tencent.secretId && cfg.tencent.secretKey),
@@ -291,7 +295,11 @@ export class AsrConfigStore {
       tencent: {
         appId: typeof patch.tencent?.appId === "string" ? patch.tencent.appId.trim() : prev.tencent.appId,
         secretId:
-          typeof patch.tencent?.secretId === "string" ? patch.tencent.secretId.trim() : prev.tencent.secretId,
+          typeof patch.tencent?.secretId === "string"
+            ? patch.tencent.secretId.includes("****")
+              ? prev.tencent.secretId
+              : patch.tencent.secretId.trim()
+            : prev.tencent.secretId,
         secretKey: patch.tencent?.clearSecretKey
           ? ""
           : keepOrUpdateSecret(patch.tencent?.secretKey, prev.tencent.secretKey),

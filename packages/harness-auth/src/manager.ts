@@ -249,6 +249,15 @@ export class HarnessAuthManager {
     }
   }
 
+  removeSessionGrant(roomId: string, grantKey: string): void {
+    const grants = this.sessionGrants.get(roomId);
+    if (!grants) return;
+    grants.delete(grantKey);
+    if (grants.size === 0) {
+      this.sessionGrants.delete(roomId);
+    }
+  }
+
   listPending(roomId?: string): PendingApprovalRequest[] {
     const all = Array.from(this.pending.values()).map((e) => e.request);
     return roomId ? all.filter((r) => !r.roomId || r.roomId === roomId) : all;

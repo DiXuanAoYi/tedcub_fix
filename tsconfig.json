@@ -17,9 +17,6 @@
   ],
   "exclude": [
     "node_modules",
-    "dist",
-    "packages/harness-pi/src/deepseek-harness.ts",
-    "packages/harness-pi/src/deepseek-harness.test.ts",
-    "packages/harness-pi/src/dsh-protocol.ts"
+    "dist"
   ]
 }

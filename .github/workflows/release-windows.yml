@@ -58,6 +58,18 @@ jobs:
         run: |
           $zip = "dist/windows/Tedcub-Windows-x64.zip"
           if (-not (Test-Path $zip)) { throw "Missing $zip" }
+          $stageApp = "dist/windows-portable/app"
+          foreach ($dep in @("hono", "@hono/node-server", "dotenv", "ws")) {
+            $depPath = Join-Path $stageApp ("node_modules/" + $dep)
+            if (-not (Test-Path $depPath)) { throw "Portable zip missing required runtime dependency: $dep" }
+          }
+          Push-Location $stageApp
+          try {
+            node -e "import('ws').then(() => import('hono')).then(() => console.log('Runtime deps OK'))"
+            if ($LASTEXITCODE -ne 0) { throw "Portable runtime dependency smoke check failed" }
+          } finally {
+            Pop-Location
+          }
           $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
           $size = (Get-Item $zip).Length
           Write-Host "Built $zip ($size bytes, sha256=$sha)"

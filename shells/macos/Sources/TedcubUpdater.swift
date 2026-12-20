@@ -369,6 +369,8 @@ private enum TedcubSelfUpdaterEngine {
             guard actual == expected else {
                 throw TedcubSelfUpdateError.verificationFailed("安装包 SHA-256 校验未通过，已中止安装")
             }
+        } else {
+            throw TedcubSelfUpdateError.verificationFailed("更新清单缺少 SHA-256 校验值，已拒绝安装未校验包")
         }
 
         let fm = FileManager.default
@@ -435,8 +437,8 @@ private enum TedcubSelfUpdaterEngine {
 
         if let expectedTeam = currentTeamID, !expectedTeam.isEmpty {
             let newTeam = extractTeamID(for: stagedAppURL)
-            if let newTeam, !newTeam.isEmpty, newTeam != expectedTeam {
-                throw TedcubSelfUpdateError.verificationFailed("新版应用签名开发者 Team ID 不匹配，已拦截安装")
+            guard let newTeam, !newTeam.isEmpty, newTeam == expectedTeam else {
+                throw TedcubSelfUpdateError.verificationFailed("新版应用缺少有效签名或开发者 Team ID 不匹配，已拦截安装")
             }
         }
 

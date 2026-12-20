@@ -384,10 +384,13 @@ export async function executeWorkspaceTool(
     const trashPage = kernel.listRecoverableTrashPaged({ limit: 60 });
     const rows = all
       .filter((r) => !r.deletedAt && !r.archived && isPrimaryVisibleRoom(r))
-      .sort((a, b) => Date.parse(b.updatedAt || "") - Date.parse(a.updatedAt || ""))
+      .sort((a, b) => (Date.parse(b.updatedAt || "") || 0) - (Date.parse(a.updatedAt || "") || 0))
       .slice(0, 60)
       .map((r) => {
-        const idle = Math.max(0, Math.floor((now - Date.parse(r.updatedAt || "")) / 86400000));
+        const updatedMs = Date.parse(r.updatedAt || "");
+        const idle = Number.isFinite(updatedMs)
+          ? Math.max(0, Math.floor((now - updatedMs) / 86400000))
+          : 0;
         const tier = r.kind === "group" ? "群聊" : tierOfRoom(r) === "sudo" ? "主管" : "员工";
         const supRoom =
           r.kind !== "group" && tierOfRoom(r) === "user" && r.supervisorRoomId
@@ -441,14 +444,26 @@ export async function executeWorkspaceTool(
 
     const reason = String(params.reason || "").trim();
     const run = (): ToolRes => {
-      if (host.isRoomBusy(target.id)) return fail(`busy：「${roomLabel(target)}」正在工作中。`);
-      const targetName = roomLabel(target);
+      const latestActor = kernel.getRoom(actorRoomId);
+      const latestTargetBefore = kernel.getRoom(target.id);
+      if (!latestActor || latestActor.deletedAt || tierOfRoom(latestActor) !== "sudo") {
+        return fail("当前主管权限已失效，派单已取消。");
+      }
+      if (!latestTargetBefore || latestTargetBefore.deletedAt) {
+        return fail(`目标「${roomLabel(target)}」已被移除，派单已取消。`);
+      }
+      const recheckWake = canWake(kernel, actorRoomId, target.id);
+      if (!recheckWake.ok) {
+        return fail(recheckWake.reason || "当前已无权向该目标派单。");
+      }
+      if (host.isRoomBusy(target.id)) return fail(`busy：「${roomLabel(latestTargetBefore)}」正在工作中。`);
+      const targetName = roomLabel(latestTargetBefore);
       const dispatchIso = new Date().toISOString();
       const dispatchAtMs = Date.parse(dispatchIso);
-      const latestTargetBefore = kernel.getRoom(target.id);
-      const isTargetEmployee = (target.kind || "direct") === "direct" && tierOfRoom(target) === "user";
+      const isTargetEmployee =
+        (latestTargetBefore.kind || "direct") === "direct" && tierOfRoom(latestTargetBefore) === "user";
       const staleNotice =
-        latestTargetBefore?.pendingHandoffNotice &&
+        latestTargetBefore.pendingHandoffNotice &&
         latestTargetBefore.pendingHandoffNotice.toRoomId !== actorRoomId;
       kernel.updateRoom(target.id, {
         ...(isTargetEmployee
@@ -490,7 +505,7 @@ export async function executeWorkspaceTool(
         meta: { source: "dispatch", fromRoomId: actorRoomId, fromPersonaName: actorName, reason },
         onSettled: (res) => {
           const activeSelfCheck = res.ok && hasActiveSelfCheck(kernel, target.id);
-          const receipt = recordDispatchReceipt(kernel, {
+          recordDispatchReceipt(kernel, {
             workerRoomId: target.id,
             fallbackSupervisorRoomId: actorRoomId,
             dispatchAtMs,
@@ -570,6 +585,15 @@ export async function executeWorkspaceTool(
               host,
             );
           }
+        })
+        .catch((err) => {
+          recordEvent(
+            kernel,
+            actorRoomId,
+            `⚠️ 派单审批或执行异常：${err instanceof Error ? err.message : String(err)}`,
+            { workspaceEvent: "workspace_result" },
+            host,
+          );
         });
       return ok(
         overDailyBudget
@@ -637,10 +661,27 @@ export async function executeWorkspaceTool(
     const fullListText = resolvedTargets.map((r) => `${roomLabel(r)} (${r.id})`).join("、");
 
     const doHandoff = (approvedByBoss: boolean): ToolRes => {
+      const latestActor = kernel.getRoom(actorRoomId);
+      const latestNewMgr = kernel.getRoom(newManager.id);
+      if (!latestActor || latestActor.deletedAt || tierOfRoom(latestActor) !== "sudo") {
+        return fail("当前主管权限已失效，交接已取消。");
+      }
+      if (!isValidSupervisorRoom(latestNewMgr) || latestNewMgr.kind === "group") {
+        return fail(`接收主管「${newManagerName}」当前已不可用，交接已取消。`);
+      }
       const nowIso = new Date().toISOString();
       const handed: VirtualRoom[] = [];
       for (const target of resolvedTargets) {
-        const latest = kernel.getRoom(target.id) || target;
+        const latest = kernel.getRoom(target.id);
+        if (
+          !latest ||
+          latest.deletedAt ||
+          latest.id === actorRoomId ||
+          latest.kind === "group" ||
+          !canOrganize(kernel, actorRoomId, latest.id)
+        ) {
+          continue;
+        }
         const prevSup =
           latest.supervisorRoomId && latest.supervisorRoomId !== newManager.id
             ? kernel.getRoom(latest.supervisorRoomId)
@@ -738,7 +779,25 @@ export async function executeWorkspaceTool(
             );
             return;
           }
-          doHandoff(true);
+          const r = doHandoff(true);
+          if (!r.ok) {
+            recordEvent(
+              kernel,
+              actorRoomId,
+              `⚠️ 交接未执行：${r.text}`,
+              { workspaceEvent: "workspace_result" },
+              host,
+            );
+          }
+        })
+        .catch((err) => {
+          recordEvent(
+            kernel,
+            actorRoomId,
+            `⚠️ 交接审批或执行异常：${err instanceof Error ? err.message : String(err)}`,
+            { workspaceEvent: "workspace_result" },
+            host,
+          );
         });
       return ok(
         `已提交 1 张汇总审批卡（交接 ${resolvedTargets.length} 位成员至「${newManagerName}」：${summaryNames}）。请先结束本轮，老板确认后将立即生效。`,
@@ -789,6 +848,15 @@ export async function executeWorkspaceTool(
         .then((res) => {
           const text = res.allowed ? doCreate().text : `🚫 老板未批准新建员工「${name}」。`;
           recordEvent(kernel, actorRoomId, text, { workspaceEvent: "workspace_result" }, host);
+        })
+        .catch((err) => {
+          recordEvent(
+            kernel,
+            actorRoomId,
+            `⚠️ 新建员工审批或执行异常：${err instanceof Error ? err.message : String(err)}`,
+            { workspaceEvent: "workspace_result" },
+            host,
+          );
         });
       return ok("已提交老板审批（新建员工），请先结束本轮。");
     }
@@ -867,16 +935,27 @@ export async function executeWorkspaceTool(
       const failed: string[] = [];
       for (const t of resolvedTargets) {
         try {
-          const p = primaryPersona(t);
+          const latest = kernel.getRoom(t.id);
+          if (
+            !latest ||
+            latest.deletedAt ||
+            latest.id === actorRoomId ||
+            latest.kind === "group" ||
+            !canOrganize(kernel, actorRoomId, latest.id)
+          ) {
+            failed.push(`${roomLabel(t)}（状态或权限已变更）`);
+            continue;
+          }
+          const p = primaryPersona(latest);
           const keepInContacts = action === "clear" || p?.inContacts === true;
           if (keepInContacts) {
-            kernel.clearRoomChat(t.id);
-            host.afterRoomMutation?.(t.id, "cleared");
+            kernel.clearRoomChat(latest.id);
+            host.afterRoomMutation?.(latest.id, "cleared");
           } else {
-            kernel.deleteRoom(t.id);
-            host.afterRoomMutation?.(t.id, "deleted");
+            kernel.deleteRoom(latest.id);
+            host.afterRoomMutation?.(latest.id, "deleted");
           }
-          moved.push(t);
+          moved.push(latest);
         } catch (err) {
           failed.push(`${roomLabel(t)}（${(err as Error).message}）`);
         }
@@ -930,6 +1009,15 @@ export async function executeWorkspaceTool(
             return;
           }
           doTrash(true);
+        })
+        .catch((err) => {
+          recordEvent(
+            kernel,
+            actorRoomId,
+            `⚠️ 移入回收站审批或执行异常：${err instanceof Error ? err.message : String(err)}`,
+            { workspaceEvent: "workspace_result" },
+            host,
+          );
         });
       return ok(
         `已提交 1 张汇总审批卡（共 ${resolvedTargets.length} 个房间：${summaryNames}）。请先结束本轮，老板确认后将整批移入回收站并在本房间留回执。`,
@@ -975,6 +1063,11 @@ export async function executeWorkspaceTool(
       const failed: string[] = [];
       for (const t of resolvedTargets) {
         try {
+          const latest = kernel.getRoom(t.id);
+          if (latest && (latest.id === actorRoomId || latest.kind === "group" || tierOfRoom(latest) === "sudo")) {
+            failed.push(`${roomLabel(latest)}（无权恢复）`);
+            continue;
+          }
           const res = kernel.restoreRoom(t.id);
           if (res.room) {
             host.afterRoomMutation?.(t.id, "restored");
@@ -1035,6 +1128,15 @@ export async function executeWorkspaceTool(
             return;
           }
           doRestore(true);
+        })
+        .catch((err) => {
+          recordEvent(
+            kernel,
+            actorRoomId,
+            `⚠️ 恢复房间审批或执行异常：${err instanceof Error ? err.message : String(err)}`,
+            { workspaceEvent: "workspace_result" },
+            host,
+          );
         });
       return ok(
         `已提交 1 张汇总审批卡（恢复 ${resolvedTargets.length} 个房间：${summaryNames}）。请先结束本轮，老板确认后将整批恢复。`,

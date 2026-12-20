@@ -356,9 +356,21 @@ export function createNativeSopTools(
         };
       }
       const maxChars = Math.min(Math.max(500, params.maxChars ?? 16000), 60000);
-      const raw = fs.readFileSync(absPath, "utf8");
-      const truncated = raw.length > maxChars;
-      const body = truncated ? `${raw.slice(0, maxChars)}\n... (已截断，总长 ${raw.length} 字符)` : raw;
+      // Bounded byte read (maxChars * 4 bytes for UTF-8) so huge files never OOM Node before slicing
+      const maxReadBytes = Math.min(stat.size, maxChars * 4 + 4096);
+      const buf = Buffer.allocUnsafe(maxReadBytes);
+      let bytesRead = 0;
+      const fd = fs.openSync(absPath, "r");
+      try {
+        bytesRead = fs.readSync(fd, buf, 0, maxReadBytes, 0);
+      } finally {
+        fs.closeSync(fd);
+      }
+      const raw = buf.subarray(0, bytesRead).toString("utf8");
+      const truncated = raw.length > maxChars || bytesRead < stat.size;
+      const body = truncated
+        ? `${raw.slice(0, maxChars)}\n... (已截断，文件总大小 ${stat.size}B)`
+        : raw;
       return {
         content: [{ type: "text", text: `【${absPath}】(${stat.size}B)\n${body}` }],
         details: { ok: true, path: absPath, size: stat.size, truncated },
@@ -423,7 +435,8 @@ export function createNativeSopTools(
           details: { ok: false, path: absPath },
         };
       }
-      const next = original.replace(params.target, params.replacement);
+      // Use function replacer so `$&`, `$$`, `$'` in replacement code are never interpreted as regex backreferences
+      const next = original.replace(params.target, () => params.replacement);
       const preMutation = kernel.captureFilePreImage(roomId, absPath, "builtin", "edit_file");
       fs.writeFileSync(absPath, next, "utf8");
       if (preMutation) {
@@ -486,12 +499,19 @@ export function createNativeSopTools(
     execute: async (_id, params: Static<typeof RunCommandSchema>, signal?: AbortSignal) => {
       const baseDir = kernel.resolveDefaultWorkDir(roomId) || os.homedir();
       const cwd = params.cwd ? expandLocalPath(params.cwd, baseDir) : baseDir;
+      if (signal?.aborted) {
+        return {
+          content: [{ type: "text", text: `$ ${params.command}\n[已取消] (cwd: ${cwd})` }],
+          details: { ok: false, exitCode: null, timedOut: false, aborted: true },
+        };
+      }
       const timeoutMs = Math.min(Math.max(params.timeoutSeconds ?? 120, 5), 600) * 1000;
       const isWin = process.platform === "win32";
       return await new Promise((resolve) => {
         let out = "";
         let timedOut = false;
         let settled = false;
+        let cancelKillEscalation: (() => void) | null = null;
         const child = spawn(isWin ? "cmd.exe" : "/bin/sh", isWin ? ["/d", "/s", "/c", params.command] : ["-c", params.command], {
           cwd,
           detached: !isWin,
@@ -509,7 +529,10 @@ export function createNativeSopTools(
         child.stdout?.on("data", onData);
         child.stderr?.on("data", onData);
         const kill = (graceMs: number) => {
-          if (child.pid) killProcessTree(child.pid, { graceMs, detached: !isWin });
+          if (child.pid) {
+            cancelKillEscalation?.();
+            cancelKillEscalation = killProcessTree(child.pid, { graceMs, detached: !isWin }).cancelEscalation;
+          }
         };
         const guard = processGuard.register({
           roomId,
@@ -529,6 +552,8 @@ export function createNativeSopTools(
           if (settled) return;
           settled = true;
           clearTimeout(timer);
+          cancelKillEscalation?.();
+          cancelKillEscalation = null;
           guard.unregister();
           signal?.removeEventListener("abort", onAbort);
           const tail = out.length > 12_000 ? `…(前略 ${out.length - 12_000} 字符)\n${out.slice(-12_000)}` : out;

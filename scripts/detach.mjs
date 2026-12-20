@@ -114,18 +114,28 @@ const category = inferCategory(cmd);
 const commandPreview = cmd.join(" ").slice(0, 140);
 
 // 用 shell 包一层：保证命令结束后一定写入退出哨兵，便于 self_check 0-token 判定。
-const quoted = cmd.map((a) => (process.platform === "win32" ? `"${a.replace(/"/g, '\\"')}"` : `'${a.replace(/'/g, `'\\''`)}'`)).join(" ");
+// Windows cmd.exe 下必须在 /v:on 延迟展开模式下读取 !ERRORLEVEL!，否则 %ERRORLEVEL% 会在整行解析时被提前展开为 0。
+function quoteWinCmdArg(arg) {
+  const s = String(arg);
+  if (/[\r\n\0]/.test(s)) throw new Error("Command argument contains illegal newline/NUL");
+  return `"${s.replace(/"/g, '""')}"`;
+}
+const quoted = cmd.map((a) => (process.platform === "win32" ? quoteWinCmdArg(a) : `'${a.replace(/'/g, `'\\''`)}'`)).join(" ");
 const script =
   process.platform === "win32"
-    ? `${quoted} & echo __TEDCUB_EXIT:%ERRORLEVEL%__`
+    ? `${quoted} & echo __TEDCUB_EXIT:!ERRORLEVEL!__`
     : `${quoted}; echo "__TEDCUB_EXIT:$?__"`;
 const out = fs.openSync(logPath, "a");
-const child = spawn(process.platform === "win32" ? "cmd.exe" : "/bin/sh", process.platform === "win32" ? ["/d", "/s", "/c", script] : ["-c", script], {
-  cwd,
-  detached: true,
-  stdio: ["ignore", out, out],
-  windowsHide: true,
-});
+const child = spawn(
+  process.platform === "win32" ? "cmd.exe" : "/bin/sh",
+  process.platform === "win32" ? ["/v:on", "/d", "/s", "/c", script] : ["-c", script],
+  {
+    cwd,
+    detached: true,
+    stdio: ["ignore", out, out],
+    windowsHide: true,
+  },
+);
 child.unref();
 
 registerDetachedJob({

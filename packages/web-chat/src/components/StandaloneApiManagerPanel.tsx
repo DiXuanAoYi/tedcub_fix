@@ -24,7 +24,6 @@ import type {
   ApiProtocol,
   ClientCompatibilityProfile,
   ModelMetadataEntry,
-  ReasoningLevel,
 } from "@chat-sop/provider-plugins";
 
 export interface StandaloneProviderItem {
@@ -41,7 +40,6 @@ export interface StandaloneProviderItem {
   pinnedModels?: string[];
   clientCompatibility?: ClientCompatibilityProfile;
   headerNames?: string[];
-  reasoningLevel?: ReasoningLevel;
   modelMetadata?: Record<string, ModelMetadataEntry>;
   isActive: boolean;
 }
@@ -135,7 +133,6 @@ export function StandaloneApiManagerPanel({
   const [draftModels, setDraftModels] = useState<string[]>([]);
   const [draftPinned, setDraftPinned] = useState<string[]>([]);
   const [draftCompat, setDraftCompat] = useState<ClientCompatibilityProfile>("default");
-  const [draftReasoning, setDraftReasoning] = useState<ReasoningLevel>("off");
   const [draftEnabled, setDraftEnabled] = useState(true);
   const [draftIsBackup, setDraftIsBackup] = useState(false);
   const [draftHeaderRows, setDraftHeaderRows] = useState<Array<{ key: string; value: string }>>([]);
@@ -172,7 +169,6 @@ export function StandaloneApiManagerPanel({
     setDraftModels(normalizeModelIdList(item.models));
     setDraftPinned(normalizeModelIdList(item.pinnedModels));
     setDraftCompat(item.clientCompatibility ?? "default");
-    setDraftReasoning(item.reasoningLevel ?? "off");
     setDraftEnabled(item.enabled);
     setDraftIsBackup(Boolean(item.isBackup));
     setDraftHeaderRows([]);
@@ -268,7 +264,6 @@ export function StandaloneApiManagerPanel({
           models: draftModels,
           pinnedModels: draftPinned,
           clientCompatibility: draftCompat,
-          reasoningLevel: draftReasoning,
           ...(draftHeaderRows.some((r) => r.key.trim())
             ? {
                 headers: Object.fromEntries(
@@ -796,22 +791,6 @@ export function StandaloneApiManagerPanel({
                   <label className="flex items-center gap-1.5 pt-4 text-slate-700">
                     <input
                       type="checkbox"
-                      checked={Boolean(draftModelMeta[editingMetaModel]?.reasoning)}
-                      onChange={(e) =>
-                        setDraftModelMeta((prev) => ({
-                          ...prev,
-                          [editingMetaModel]: {
-                            ...prev[editingMetaModel],
-                            reasoning: e.target.checked,
-                          },
-                        }))
-                      }
-                    />
-                    <span>{isZh ? "深度思考" : "Reasoning"}</span>
-                  </label>
-                  <label className="flex items-center gap-1.5 pt-4 text-slate-700">
-                    <input
-                      type="checkbox"
                       checked={
                         !draftModelMeta[editingMetaModel]?.input ||
                         draftModelMeta[editingMetaModel]!.input!.includes("image")
@@ -835,23 +814,14 @@ export function StandaloneApiManagerPanel({
 
           <div className="rounded-xl border border-slate-200/80 bg-white">
             <button type="button" onClick={() => setAdvancedOpen((v) => !v)} className="flex w-full items-center justify-between px-3 py-2 text-[11.5px] font-medium text-slate-600 hover:text-slate-900">
-              <span>{isZh ? "高级选项（API Version / 思考强度 / 伪装头）" : "Advanced Options"}</span>
+              <span>{isZh ? "高级选项（API Version / 客户端兼容 UA / 请求头）" : "Advanced Options"}</span>
               {advancedOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
             </button>
             {advancedOpen && (
-              <div className="grid grid-cols-1 gap-2.5 border-t border-slate-100 p-3 sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-2.5 border-t border-slate-100 p-3 sm:grid-cols-2">
                 <div>
                   <div className="mb-1 text-[10.5px] text-slate-500">API Version</div>
                   <input type="text" value={draftApiVersion} onChange={(e) => setDraftApiVersion(e.target.value)} placeholder="2023-06-01 / v1beta" className="w-full rounded-lg border border-slate-200 px-2 py-1 font-mono text-[11px]" />
-                </div>
-                <div>
-                  <div className="mb-1 text-[10.5px] text-slate-500">{isZh ? "思考强度" : "Reasoning"}</div>
-                  <select value={draftReasoning} onChange={(e) => setDraftReasoning(e.target.value as ReasoningLevel)} className="w-full rounded-lg border border-slate-200 px-2 py-1 text-[11px]">
-                    <option value="off">Off</option>
-                    <option value="low">Low</option>
-                    <option value="medium">Medium</option>
-                    <option value="high">High</option>
-                  </select>
                 </div>
                 <div>
                   <div className="mb-1 text-[10.5px] text-slate-500">{isZh ? "客户端兼容 UA" : "Client UA"}</div>
@@ -862,7 +832,7 @@ export function StandaloneApiManagerPanel({
                     <option value="gemini-cli">Gemini CLI</option>
                   </select>
                 </div>
-                <div className="sm:col-span-3 space-y-1.5 border-t border-slate-100 pt-2">
+                <div className="sm:col-span-2 space-y-1.5 border-t border-slate-100 pt-2">
                   <div className="flex items-center justify-between text-[10.5px] text-slate-500">
                     <span>
                       {isZh ? "自定义请求头（Headers）" : "Custom Headers"}

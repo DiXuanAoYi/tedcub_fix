@@ -502,12 +502,7 @@ export async function runExternalCliTurn(
   const startedAt = Date.now();
   const isZh = opts.locale !== "en";
   const binary = resolveExternalCliBinary(provider);
-  const label =
-    provider === "claude-cli"
-      ? "Claude Code CLI (claude)"
-      : provider === "codex-cli"
-        ? "Codex CLI (codex)"
-        : "OpenCode CLI (opencode)";
+  const label = CLI_META_MAP[provider].label;
 
   if (!binary) {
     return {
@@ -661,7 +656,8 @@ export async function runExternalCliTurn(
         if (delta?.type === "text_delta" && typeof delta.text === "string") {
           emitDelta(delta.text);
         } else if (delta?.type === "thinking_delta" && typeof delta.thinking === "string") {
-          opts.onStatus?.(isZh ? "Claude 正在深度思考…" : "Claude is thinking…");
+          const thinkBrand = provider === "codebuddy-cli" ? "CodeBuddy" : "Claude";
+          opts.onStatus?.(isZh ? `${thinkBrand} 正在深度思考…` : `${thinkBrand} is thinking…`);
         }
         return;
       }
@@ -880,32 +876,41 @@ export async function runExternalCliTurn(
 
   return await new Promise<AgyCliRunResult>((resolve) => {
     const launch = resolvePlatformSpawn(binary, args);
+    const isPosixDetached = process.platform !== "win32";
     const child = spawn(launch.command, launch.args, {
       cwd,
       stdio: ["pipe", "pipe", "pipe"],
-      detached: process.platform !== "win32",
+      detached: isPosixDetached,
       shell: launch.shell,
       windowsVerbatimArguments: launch.windowsVerbatimArguments,
       windowsHide: true,
       env: {
         ...process.env,
+        ...(provider === "codebuddy-cli" ? { CODEBUDDY_CODE_DISABLE_BACKGROUND_TASKS: "1" } : {}),
         NO_COLOR: "1",
         FORCE_COLOR: "0",
       },
     });
+
+    const cancelEscalations: Array<() => void> = [];
+    const terminateChild = (graceMs: number) => {
+      if (!child.pid) return;
+      const handle = killProcessTree(child.pid, {
+        graceMs,
+        detached: isPosixDetached,
+      });
+      cancelEscalations.push(handle.cancelEscalation);
+    };
 
     const guardHandle = processGuard.register({
       roomId: opts.roomId || `adhoc_${provider}`,
       kind: "cli-child",
       detail: `${provider}:${opts.model || "default"}`,
       pid: child.pid,
-      terminate: (reason) => {
+      pgid: isPosixDetached ? child.pid : undefined,
+      terminate: (reason, force) => {
         aborted = true;
-        if (child.pid) {
-          void killProcessTree(child.pid, {
-            graceMs: reason.includes("force") ? 200 : 800,
-          });
-        }
+        terminateChild(force || reason.includes("force") ? 200 : 800);
       },
     });
 
@@ -948,7 +953,7 @@ export async function runExternalCliTurn(
             detail: `~${watermark.estimateTokens()}/${watermark.limit} tokens · ${completed} tools`,
             state: "done",
           });
-          if (child.pid) void killProcessTree(child.pid, { graceMs: 400 });
+          terminateChild(400);
         }
       }
     });
@@ -964,6 +969,9 @@ export async function runExternalCliTurn(
       if (settled) return;
       settled = true;
       clearInterval(watchdogTimer);
+      for (const cancel of cancelEscalations.splice(0)) {
+        cancel();
+      }
       guardHandle.unregister();
       opts.signal?.removeEventListener("abort", onAbort);
 
@@ -1020,7 +1028,7 @@ export async function runExternalCliTurn(
 
     const onAbort = () => {
       aborted = true;
-      if (child.pid) void killProcessTree(child.pid, { graceMs: 400 });
+      terminateChild(400);
     };
     if (opts.signal) {
       if (opts.signal.aborted) {
@@ -1034,6 +1042,7 @@ export async function runExternalCliTurn(
     let lastProbeCpuSec = -1;
     let probeInFlight = false;
     const watchdogTimer = setInterval(() => {
+      if (settled || aborted || timedOut) return;
       const now = Date.now();
       const elapsed = now - startedAt;
       const idle = now - lastActivityAt;
@@ -1041,7 +1050,7 @@ export async function runExternalCliTurn(
       if (elapsed >= timeouts.maxTimeoutMs) {
         timedOut = true;
         timeoutReason = "max_wall_clock";
-        if (child.pid) void killProcessTree(child.pid, { graceMs: 400 });
+        terminateChild(400);
         return;
       }
 
@@ -1072,7 +1081,7 @@ export async function runExternalCliTurn(
       if (idle >= idleCap) {
         timedOut = true;
         timeoutReason = activeTools > 0 ? "tool_idle" : "idle";
-        if (child.pid) void killProcessTree(child.pid, { graceMs: 400 });
+        terminateChild(400);
       }
     }, 1000);
     watchdogTimer.unref();

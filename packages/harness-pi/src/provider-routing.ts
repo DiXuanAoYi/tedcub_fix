@@ -129,7 +129,7 @@ export function collectFallbackCandidates(
   enqueue("ninerouter", "free_gateway");
   enqueue("zengate", "free_gateway");
   enqueue("openai-compatible", "available_module");
-  for (const cliId of ["gemini-cli", "claude-cli", "codex-cli", "opencode-cli"] as const) {
+  for (const cliId of ["gemini-cli", "claude-cli", "codebuddy-cli", "codex-cli", "opencode-cli"] as const) {
     enqueue(cliId, "available_module");
   }
   return candidates;

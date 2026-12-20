@@ -35,10 +35,46 @@ function sha256Buffer(buf: Buffer): string {
   return crypto.createHash("sha256").update(buf).digest("hex");
 }
 
+function normalizePathKey(absPath: string): string {
+  const resolved = path.resolve(absPath);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function isInsideDir(candidate: string, rootDir: string): boolean {
+  const rel = path.relative(normalizePathKey(rootDir), normalizePathKey(candidate));
+  return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+}
+
+function isRegularFile(absPath: string): boolean {
+  try {
+    const st = fs.lstatSync(absPath);
+    return !st.isSymbolicLink() && st.isFile();
+  } catch {
+    return false;
+  }
+}
+
+function resolveSafeBackupPath(dataDir: string, rawBackupPath?: string): string | null {
+  if (!rawBackupPath) return null;
+  try {
+    const backupRoot = path.resolve(dataDir, "rewind-backups");
+    const candidate = path.resolve(rawBackupPath);
+    if (!isInsideDir(candidate, backupRoot)) return null;
+    const lst = fs.lstatSync(candidate);
+    if (lst.isSymbolicLink() || !lst.isFile()) return null;
+    const realRoot = fs.realpathSync(backupRoot);
+    const realCandidate = fs.realpathSync(candidate);
+    if (!isInsideDir(realCandidate, realRoot)) return null;
+    return realCandidate;
+  } catch {
+    return null;
+  }
+}
+
 function computeFileHashIfSmall(absPath: string): string | undefined {
   try {
     const st = fs.lstatSync(absPath);
-    if (!st.isFile() || st.size > MAX_REWIND_BACKUP_BYTES) return undefined;
+    if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_REWIND_BACKUP_BYTES) return undefined;
     return sha256Buffer(fs.readFileSync(absPath));
   } catch {
     return undefined;
@@ -46,8 +82,10 @@ function computeFileHashIfSmall(absPath: string): string | undefined {
 }
 
 export function shouldSkipRewindTracking(absPath: string, dataDir: string): boolean {
-  const norm = path.resolve(absPath).replace(/\\/g, "/");
-  const normData = path.resolve(dataDir).replace(/\\/g, "/");
+  const rawNorm = path.resolve(absPath).replace(/\\/g, "/");
+  const rawData = path.resolve(dataDir).replace(/\\/g, "/");
+  const norm = process.platform === "win32" ? rawNorm.toLowerCase() : rawNorm;
+  const normData = process.platform === "win32" ? rawData.toLowerCase() : rawData;
   if (
     norm.startsWith(`${normData}/rewind-backups/`) ||
     norm === `${normData}/rewind-backups` ||
@@ -83,7 +121,15 @@ export function captureFilePreImage(
   }
 
   try {
-    if (!fs.existsSync(absPath)) {
+    let st: fs.Stats | null = null;
+    try {
+      st = fs.lstatSync(absPath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        throw err;
+      }
+    }
+    if (!st) {
       return {
         path: absPath,
         action: "created",
@@ -92,8 +138,7 @@ export function captureFilePreImage(
       };
     }
 
-    const st = fs.lstatSync(absPath);
-    if (!st.isFile()) {
+    if (st.isSymbolicLink() || !st.isFile()) {
       return null;
     }
 
@@ -144,8 +189,9 @@ export function finalizeTurnFileMutations(
   for (const mut of mutations) {
     if (!mut?.path) continue;
     const absPath = path.resolve(mut.path);
-    if (!byPath.has(absPath)) {
-      byPath.set(absPath, {
+    const key = normalizePathKey(absPath);
+    if (!byPath.has(key)) {
+      byPath.set(key, {
         ...mut,
         path: absPath,
       });
@@ -192,9 +238,10 @@ export function collapseFileMutationsForMessages(
     for (const raw of list) {
       if (!raw?.path) continue;
       const absPath = path.resolve(raw.path);
-      const existing = entriesByPath.get(absPath);
+      const key = normalizePathKey(absPath);
+      const existing = entriesByPath.get(key);
       if (!existing) {
-        entriesByPath.set(absPath, {
+        entriesByPath.set(key, {
           path: absPath,
           action: raw.action,
           backupPath: raw.backupPath,
@@ -216,17 +263,28 @@ export function collapseFileMutationsForMessages(
 
   const previewItems: RewindFilePreviewItem[] = [];
   for (const entry of entriesByPath.values()) {
-    const existsNow = fs.existsSync(entry.path);
+    let diskStat: fs.Stats | null = null;
+    try {
+      diskStat = fs.lstatSync(entry.path);
+    } catch {
+      diskStat = null;
+    }
+    const existsNow = diskStat !== null;
     let conflict = false;
     let conflictKind: "modified" | "deleted" | undefined;
 
     if (entry.latestPostHash) {
-      if (!existsNow) {
+      if (!diskStat) {
         conflict = true;
         conflictKind = "deleted";
+      } else if (diskStat.isSymbolicLink() || !diskStat.isFile()) {
+        conflict = true;
+        conflictKind = "modified";
       } else {
         const diskHash = computeFileHashIfSmall(entry.path);
-        if (diskHash && diskHash !== entry.latestPostHash) {
+        // If diskHash is undefined here (e.g. file grew > MAX_REWIND_BACKUP_BYTES or became unreadable),
+        // treat as modified conflict instead of silently overwriting/trashing user data.
+        if (!diskHash || diskHash !== entry.latestPostHash) {
           conflict = true;
           conflictKind = "modified";
         }
@@ -235,9 +293,9 @@ export function collapseFileMutationsForMessages(
 
     const reversible =
       entry.action === "created"
-        ? existsNow
+        ? Boolean(diskStat && !diskStat.isSymbolicLink() && diskStat.isFile())
         : entry.action === "modified"
-          ? Boolean(entry.backupPath && fs.existsSync(entry.backupPath))
+          ? Boolean(entry.backupPath && isRegularFile(entry.backupPath))
           : false;
 
     previewItems.push({
@@ -312,17 +370,25 @@ export function applyFileRewind(
   skippedCount: number;
   results: RewindFileActionResult[];
 } {
-  const wanted = new Set(revertPaths.map((p) => path.resolve(p)));
-  const previewByPath = new Map(plan.previewItems.map((item) => [item.path, item]));
+  const wantedByKey = new Map<string, string>();
+  for (const p of revertPaths) {
+    const resolved = path.resolve(p);
+    const key = normalizePathKey(resolved);
+    if (!wantedByKey.has(key)) wantedByKey.set(key, resolved);
+  }
+  const previewByKey = new Map(
+    plan.previewItems.map((item) => [normalizePathKey(item.path), item]),
+  );
 
   let trashedCount = 0;
   let restoredCount = 0;
   let skippedCount = 0;
   const results: RewindFileActionResult[] = [];
 
-  for (const targetPath of wanted) {
-    const entry = plan.entriesByPath.get(targetPath);
-    const preview = previewByPath.get(targetPath);
+  for (const [key, requestedPath] of wantedByKey) {
+    const entry = plan.entriesByPath.get(key);
+    const preview = previewByKey.get(key);
+    const targetPath = entry?.path ?? requestedPath;
     if (!entry || !preview || !preview.reversible) {
       skippedCount += 1;
       results.push({
@@ -335,17 +401,61 @@ export function applyFileRewind(
 
     try {
       if (entry.action === "created") {
-        if (!fs.existsSync(targetPath)) {
+        let targetStat: fs.Stats | null = null;
+        try {
+          targetStat = fs.lstatSync(targetPath);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+            throw err;
+          }
+        }
+        if (!targetStat) {
           skippedCount += 1;
           results.push({ path: targetPath, status: "skipped", reason: "File already absent" });
+          continue;
+        }
+        if (targetStat.isSymbolicLink() || !targetStat.isFile()) {
+          skippedCount += 1;
+          results.push({
+            path: targetPath,
+            status: "skipped",
+            reason: "Refusing to trash symlink or non-regular file",
+          });
           continue;
         }
         const dest = moveFileToSafeTrash(dataDir, roomId, targetPath, options?.trashDir);
         trashedCount += 1;
         results.push({ path: targetPath, status: "trashed", reason: dest });
-      } else if (entry.action === "modified" && entry.backupPath && fs.existsSync(entry.backupPath)) {
+      } else if (entry.action === "modified") {
+        const safeBackupPath = resolveSafeBackupPath(dataDir, entry.backupPath);
+        if (!safeBackupPath) {
+          skippedCount += 1;
+          results.push({
+            path: targetPath,
+            status: "skipped",
+            reason: "Backup missing or outside rewind-backups",
+          });
+          continue;
+        }
+        let targetStat: fs.Stats | null = null;
+        try {
+          targetStat = fs.lstatSync(targetPath);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+            throw err;
+          }
+        }
+        if (targetStat && (targetStat.isSymbolicLink() || !targetStat.isFile())) {
+          skippedCount += 1;
+          results.push({
+            path: targetPath,
+            status: "skipped",
+            reason: "Refusing to overwrite symlink or non-regular file",
+          });
+          continue;
+        }
         fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-        fs.copyFileSync(entry.backupPath, targetPath);
+        fs.copyFileSync(safeBackupPath, targetPath);
         restoredCount += 1;
         results.push({ path: targetPath, status: "restored" });
       } else {

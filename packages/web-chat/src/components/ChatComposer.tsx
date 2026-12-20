@@ -52,13 +52,6 @@ import { requestFileTreeFocus } from "../utils/filetree-bus";
 import { shellBridge, type NativePickedLocalPathItem } from "../shell-bridge";
 import { computeScrollIntoContainerTop } from "../utils/room-status";
 import { PersonaAvatar } from "./PersonaAvatar";
-import {
-  clampReasoningLevel,
-  getRoomReasoningOverride,
-  resolveReasoningCapability,
-  setRoomReasoningOverride,
-  type ReasoningLevelValue,
-} from "../utils/room-reasoning";
 import { loadPromptPresets, type PromptPresetItem } from "../utils/prompt-presets";
 import {
   appendSafeguardAudit,
@@ -181,14 +174,6 @@ export function ChatComposer({
     () => new Map(),
   );
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
-  const [syncingReasoningDefault, setSyncingReasoningDefault] = useState(false);
-  const [roomReasoningState, setRoomReasoningState] = useState<ReasoningLevelValue | undefined>(
-    () => getRoomReasoningOverride(currentRoomId),
-  );
-
-  useEffect(() => {
-    setRoomReasoningState(getRoomReasoningOverride(currentRoomId));
-  }, [currentRoomId]);
   const [switchingModel, setSwitchingModel] = useState(false);
   const [authPickerOpen, setAuthPickerOpen] = useState(false);
   const [switchingAuth, setSwitchingAuth] = useState(false);
@@ -389,22 +374,6 @@ ${text}` : text);
         case "compact": {
           onChange("");
           await runCompactContext();
-          return;
-        }
-        case "think": {
-          const lvl = (slash.args[0] || "").toLowerCase();
-          if (!["off", "low", "medium", "high", "xhigh"].includes(lvl)) {
-            onNotice?.(
-              isZh
-                ? "用法：/think off | low | medium | high | xhigh"
-                : "Usage: /think off|low|medium|high|xhigh",
-            );
-            return;
-          }
-          setRoomReasoningOverride(currentRoomId || "__draft__", lvl as ReasoningLevelValue);
-          setRoomReasoningState(lvl as ReasoningLevelValue);
-          onChange("");
-          onNotice?.(isZh ? `当前房间思考强度已临时切换为：${lvl}` : `Room reasoning set to ${lvl}`);
           return;
         }
         case "export": {
@@ -775,70 +744,6 @@ ${text}` : text);
     [enabledModules, effectiveMode],
   );
   const hasMultipleModules = enabledModules.length >= 2;
-
-  // ---- Reasoning effort (思考强度): shown inside the module/model picker popover ----
-  const reasoningCap = resolveReasoningCapability({
-    mode: effectiveMode,
-    model: activeModelId,
-  });
-  const providerDefaultReasoning: ReasoningLevelValue = clampReasoningLevel(
-    (health?.llm?.reasoningLevel as ReasoningLevelValue | undefined) ?? reasoningCap.defaultLevel,
-    reasoningCap,
-  );
-  const effectiveReasoning: ReasoningLevelValue = clampReasoningLevel(
-    roomReasoningState ?? providerDefaultReasoning,
-    reasoningCap,
-  );
-  const isTempReasoningOverride = Boolean(
-    reasoningCap.supported && roomReasoningState && roomReasoningState !== providerDefaultReasoning,
-  );
-  const reasoningLevelLabels: Record<ReasoningLevelValue, { zh: string; en: string }> = {
-    off: { zh: "关", en: "Off" },
-    low: { zh: "低", en: "Low" },
-    medium: { zh: "中", en: "Med" },
-    high: { zh: "高", en: "High" },
-    xhigh: { zh: "极高", en: "Max" },
-  };
-  const handlePickReasoning = (lvl: ReasoningLevelValue) => {
-    setRoomReasoningOverride(currentRoomId || "__draft__", lvl);
-    setRoomReasoningState(lvl);
-  };
-  const handleResetReasoningToProviderDefault = () => {
-    setRoomReasoningOverride(currentRoomId || "__draft__", undefined);
-    setRoomReasoningState(undefined);
-  };
-  const handleSyncReasoningToDefault = async () => {
-    setSyncingReasoningDefault(true);
-    try {
-      if (effectiveMode === "openai-compatible") {
-        const listRes = await fetch("/api/config/llm/standalone");
-        const listData = listRes.ok ? await listRes.json() : null;
-        const activeId = listData?.activeStandaloneProviderId;
-        if (activeId) {
-          await fetch(`/api/config/llm/standalone/${encodeURIComponent(activeId)}`, {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ reasoningLevel: effectiveReasoning, activate: true }),
-          });
-        }
-      } else {
-        await fetch(`/api/config/llm/modules/${encodeURIComponent(effectiveMode)}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ reasoningLevel: effectiveReasoning }),
-        });
-      }
-      onNotice?.(
-        isZh
-          ? `已将思考强度「${reasoningLevelLabels[effectiveReasoning].zh}」同步为当前通道默认`
-          : `Synced reasoning "${reasoningLevelLabels[effectiveReasoning].en}" as provider default`,
-      );
-    } catch {
-      onNotice?.(isZh ? "同步通道默认失败" : "Failed to sync default reasoning");
-    } finally {
-      setSyncingReasoningDefault(false);
-    }
-  };
 
   useEffect(() => {
     setActiveSuggestionIdx(0);
@@ -2083,16 +1988,8 @@ ${text}` : text);
                     disabled={switchingModel}
                     title={
                       isZh
-                        ? `当前模块：${providerShortLabel} · 模型：${activeModelId}${
-                            reasoningCap.supported
-                              ? ` · 思考：${reasoningLevelLabels[effectiveReasoning].zh}${isTempReasoningOverride ? "（本房临时）" : "（通道默认）"}`
-                              : ""
-                          } · 点击切换模型 / 思考强度`
-                        : `Module: ${providerShortLabel} · Model: ${activeModelId}${
-                            reasoningCap.supported
-                              ? ` · Reasoning: ${reasoningLevelLabels[effectiveReasoning].en}`
-                              : ""
-                          } · Click to switch`
+                        ? `当前模块：${providerShortLabel} · 模型：${activeModelId} · 点击切换模型`
+                        : `Module: ${providerShortLabel} · Model: ${activeModelId} · Click to switch`
                     }
                     className="inline-flex h-8 min-w-0 max-w-[230px] items-center gap-1 rounded-full px-2.5 text-[12px] font-medium text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
                   >
@@ -2113,20 +2010,6 @@ ${text}` : text);
                       </span>
                     )}
                     <span className="truncate">{activeModelId}</span>
-                    {reasoningCap.supported && (
-                      <span
-                        className={`inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none ${
-                          effectiveReasoning !== "off"
-                            ? "bg-blue-50 text-blue-700"
-                            : "bg-slate-100 text-slate-500"
-                        }`}
-                      >
-                        <Brain className="h-2.5 w-2.5" />
-                        {isZh
-                          ? reasoningLevelLabels[effectiveReasoning].zh
-                          : reasoningLevelLabels[effectiveReasoning].en}
-                      </span>
-                    )}
                     <ChevronDown className="h-3 w-3 shrink-0 opacity-65" />
                   </button>
                 </Popover.Trigger>
@@ -2437,96 +2320,6 @@ ${text}` : text);
                             </div>
                           </div>
                         </>
-                      )}
-                    </div>
-
-                    {/* 思考强度 · 并入「当前模块」弹层（本房临时，档位随模型能力） */}
-                    <div className="mb-1 mt-1 border-t border-slate-100 pt-1.5">
-                      <div className="flex items-center justify-between gap-2 px-2 pb-1">
-                        <span className="flex items-center gap-1 text-[10.5px] font-semibold uppercase tracking-wide text-slate-400">
-                          <Brain className="h-3 w-3" />
-                          {isZh ? "思考强度" : "Reasoning effort"}
-                        </span>
-                        {reasoningCap.supported && (
-                          <span
-                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                              isTempReasoningOverride
-                                ? "bg-blue-50 text-blue-700"
-                                : "bg-slate-100 text-slate-500"
-                            }`}
-                          >
-                            {isTempReasoningOverride
-                              ? isZh ? "本房临时" : "Room only"
-                              : isZh ? "跟随通道默认" : "Provider default"}
-                          </span>
-                        )}
-                      </div>
-                      {reasoningCap.supported ? (
-                        <>
-                          <div
-                            role="radiogroup"
-                            aria-label={isZh ? "思考强度" : "Reasoning effort"}
-                            className="flex items-center gap-0.5 rounded-xl bg-slate-100/80 p-0.5"
-                          >
-                            {reasoningCap.levels.map((lvl) => {
-                              const active = effectiveReasoning === lvl;
-                              return (
-                                <button
-                                  key={lvl}
-                                  type="button"
-                                  role="radio"
-                                  aria-checked={active}
-                                  title={
-                                    isZh
-                                      ? `${reasoningLevelLabels[lvl].zh}（${lvl}）`
-                                      : `${reasoningLevelLabels[lvl].en} (${lvl})`
-                                  }
-                                  onClick={() => handlePickReasoning(lvl)}
-                                  className={`flex flex-1 items-center justify-center rounded-[10px] px-1 py-1 text-[11px] font-medium leading-none transition ${
-                                    active
-                                      ? "bg-white font-semibold text-blue-700 shadow-sm ring-1 ring-blue-200"
-                                      : "text-slate-500 hover:bg-white/70 hover:text-slate-800"
-                                  }`}
-                                >
-                                  {isZh ? reasoningLevelLabels[lvl].zh : reasoningLevelLabels[lvl].en}
-                                </button>
-                              );
-                            })}
-                          </div>
-                          <div className="flex items-center justify-between gap-2 px-2 pt-1 text-[10px] leading-tight text-slate-400">
-                            <span className="min-w-0 truncate">
-                              {isZh
-                                ? `支持 ${reasoningCap.levels.length} 档 · 通道默认：${reasoningLevelLabels[providerDefaultReasoning].zh}`
-                                : `${reasoningCap.levels.length} tiers · default: ${reasoningLevelLabels[providerDefaultReasoning].en}`}
-                            </span>
-                            {isTempReasoningOverride && (
-                              <button
-                                type="button"
-                                onClick={handleResetReasoningToProviderDefault}
-                                className="shrink-0 font-medium text-blue-600 transition hover:text-blue-700 hover:underline"
-                              >
-                                {isZh ? "恢复默认" : "Reset"}
-                              </button>
-                            )}
-                          </div>
-                          {isTempReasoningOverride && (
-                            <button
-                              type="button"
-                              disabled={syncingReasoningDefault}
-                              onClick={() => void handleSyncReasoningToDefault()}
-                              className="mt-1 flex w-full items-center justify-center gap-1 rounded-lg bg-slate-100 px-2 py-1 text-[10.5px] font-medium text-slate-600 transition hover:bg-slate-200 disabled:opacity-50"
-                            >
-                              {syncingReasoningDefault && <Loader2 className="h-2.5 w-2.5 animate-spin" />}
-                              <span>{isZh ? "同步为通道默认" : "Sync as provider default"}</span>
-                            </button>
-                          )}
-                        </>
-                      ) : (
-                        <div className="px-2 pb-0.5 text-[10.5px] leading-snug text-slate-400">
-                          {isZh
-                            ? reasoningCap.reasonZh || "当前模型不支持调节思考强度"
-                            : reasoningCap.reasonEn || "Reasoning effort is not adjustable for this model"}
-                        </div>
                       )}
                     </div>
 

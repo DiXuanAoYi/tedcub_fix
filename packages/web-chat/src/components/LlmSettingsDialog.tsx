@@ -344,7 +344,7 @@ export function LlmSettingsDialog({
   });
 
   // Context & workspace settings state
-  const [softTokenLimit, setSoftTokenLimit] = useState(128000);
+  const [softTokenLimit, setSoftTokenLimit] = useState(60000);
   const [customSoftLimitInput, setCustomSoftLimitInput] = useState("");
   const [autoRolloverBaton, setAutoRolloverBaton] = useState(true);
   const [carryoverTurns, setCarryoverTurns] = useState(2);
@@ -1798,12 +1798,12 @@ export function LlmSettingsDialog({
                 })()}
                 <div className="grid grid-cols-3 gap-1 sm:grid-cols-6" role="group" aria-labelledby="llm-context-soft-limit-label">
                   {[
+                    { value: 16000, label: "16K" },
                     { value: 32000, label: "32K" },
-                    { value: 64000, label: "64K" },
-                    { value: 128000, label: "128K" },
+                    { value: 60000, label: "60K" },
+                    { value: 90000, label: "90K" },
+                    { value: 120000, label: "120K" },
                     { value: 256000, label: "256K" },
-                    { value: 500000, label: "500K" },
-                    { value: 1000000, label: "1M" },
                   ].map((opt) => {
                     const isRec =
                       health?.tokenOptimization?.profile.matched &&

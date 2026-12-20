@@ -2,7 +2,6 @@ import crypto from "node:crypto";
 import {
   isApiProtocol,
   isClientCompatibilityProfile,
-  isReasoningLevel,
   type ApiProtocol,
   type StandaloneApiProviderConfig,
   type StandaloneApiProviderPublicState,
@@ -25,7 +24,6 @@ export interface StandaloneProviderUpsertInput {
   pinnedModels?: string[];
   clientCompatibility?: StandaloneApiProviderConfig["clientCompatibility"];
   headers?: Record<string, string>;
-  reasoningLevel?: StandaloneApiProviderConfig["reasoningLevel"];
   modelMetadata?: StandaloneApiProviderConfig["modelMetadata"];
 }
 
@@ -196,11 +194,6 @@ export class StandaloneProviderManager {
           ? { clientCompatibility: existing.clientCompatibility }
           : {}),
       ...(headers ? { headers } : {}),
-      ...(isReasoningLevel(input.reasoningLevel)
-        ? { reasoningLevel: input.reasoningLevel }
-        : existing?.reasoningLevel
-          ? { reasoningLevel: existing.reasoningLevel }
-          : {}),
       ...(input.modelMetadata !== undefined
         ? { modelMetadata: input.modelMetadata }
         : existing?.modelMetadata

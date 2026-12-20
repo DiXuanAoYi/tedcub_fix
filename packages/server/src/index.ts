@@ -100,8 +100,8 @@ function readAppVersionMeta(): {
   build: string;
   displayVersion: string;
 } {
-  let version = "0.1.37";
-  let build = "045";
+  let version = "0.1.41";
+  let build = "049";
   try {
     const raw = JSON.parse(fs.readFileSync(path.join(prototypeRoot, "package.json"), "utf8")) as {
       version?: string;
@@ -210,7 +210,7 @@ const sopCoreDir = process.env.SOP_CORE_DIR?.trim() || null;
 
 const kernel = new SopKernel({
   dataDir: defaultDataDir,
-  rolloverSoftTokenLimit: Number.isFinite(softLimit) && softLimit > 0 ? softLimit : 128000,
+  rolloverSoftTokenLimit: Number.isFinite(softLimit) && softLimit > 0 ? softLimit : 60000,
   rolloverWindowTurns: Number.isFinite(windowTurns) && windowTurns > 0 ? windowTurns : 6,
   sopHubDir,
   sopCoreDir,
@@ -498,10 +498,14 @@ function isLocalDesktopRequest(c: Context): boolean {
 }
 
 function isRequestHttps(c: Context): boolean {
-  const fwdProto = c.req.header("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
-  if (fwdProto === "https") return true;
-  const cfVisitor = c.req.header("cf-visitor") ?? "";
-  if (cfVisitor.includes('"https"')) return true;
+  const remoteRaw = getRemoteAddressFromContext(c).trim();
+  const remoteNorm = remoteRaw.replace(/^::ffff:/i, "");
+  if (trustedProxyIps.length > 0 && (trustedProxyIps.includes(remoteRaw) || trustedProxyIps.includes(remoteNorm))) {
+    const fwdProto = c.req.header("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+    if (fwdProto === "https") return true;
+    const cfVisitor = c.req.header("cf-visitor") ?? "";
+    if (cfVisitor.includes('"https"')) return true;
+  }
   return c.req.url.toLowerCase().startsWith("https://");
 }
 
@@ -694,29 +698,11 @@ function streamAttachedRunResponse(
     });
 
     let unsubscribe: (() => void) | null = null;
-    let unsubSchedules: (() => void) | null = null;
-    let unsubScheduleTriggered: (() => void) | null = null;
-    let unsubPluginOpenPane: (() => void) | null = null;
-    let unsubRoomUpdated: (() => void) | null = null;
-    let unsubRoomDeleted: (() => void) | null = null;
-    let unsubRoomMessagesUpdated: (() => void) | null = null;
     const closeSubscriber = () => {
       if (closed) return;
       closed = true;
       unsubscribe?.();
       unsubscribe = null;
-      unsubSchedules?.();
-      unsubSchedules = null;
-      unsubScheduleTriggered?.();
-      unsubScheduleTriggered = null;
-      unsubPluginOpenPane?.();
-      unsubPluginOpenPane = null;
-      unsubRoomUpdated?.();
-      unsubRoomUpdated = null;
-      unsubRoomDeleted?.();
-      unsubRoomDeleted = null;
-      unsubRoomMessagesUpdated?.();
-      unsubRoomMessagesUpdated = null;
       resolveDone();
     };
 
@@ -976,7 +962,7 @@ function isRemoteVersionNewer(
 app.get("/api/update/check", async (c) => {
   const manifestUrl =
     process.env.TEDCUB_UPDATE_URL?.trim() ||
-    "https://tedcub.hooosberg.com/downloads/tedcub/version.json";
+    "https://api.github.com/repos/DiXuanAoYi/tedcub_fix/releases/latest";
   const lang = c.req.query("lang") === "en" ? "en" : "zh-Hans";
   const currentVersion = appVersionMeta.version;
   const currentBuild = Number.parseInt(appVersionMeta.build, 10) || 1;
@@ -985,6 +971,10 @@ app.get("/api/update/check", async (c) => {
   try {
     const res = await fetch(manifestUrl, {
       cache: "no-store",
+      headers: {
+        Accept: "application/vnd.github+json, application/json",
+        "User-Agent": `Tedcub/${currentVersion}`,
+      },
       signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) {
@@ -1005,18 +995,50 @@ app.get("/api/update/check", async (c) => {
               : `更新服务暂不可用（HTTP ${res.status}）`,
       });
     }
-    const manifest = (await res.json()) as {
-      product_id?: string;
-      latest_version?: string;
-      latest_build?: number;
-      published_at?: string;
-      download_url?: string;
-      fallback_download_url?: string;
-      release_page_url?: Record<string, string>;
-      size_bytes?: number;
-      notes?: Record<string, string>;
-    };
-    if (manifest.product_id !== "tedcub" || !manifest.latest_version || !manifest.download_url) {
+    const rawJson = (await res.json()) as Record<string, any>;
+    // Support both GitHub Releases API JSON and custom Tedcub version.json manifest
+    let latestVersion = "";
+    let remoteBuild = 0;
+    let downloadUrl = "";
+    let fallbackDownloadUrl: string | undefined;
+    let releasePageUrl: string | undefined;
+    let publishedAt: string | undefined;
+    let sizeBytes: number | undefined;
+    let notes: string | undefined;
+
+    if (typeof rawJson.tag_name === "string") {
+      latestVersion = rawJson.tag_name.trim().replace(/^v/i, "");
+      releasePageUrl =
+        typeof rawJson.html_url === "string"
+          ? rawJson.html_url
+          : "https://github.com/DiXuanAoYi/tedcub_fix/releases";
+      downloadUrl = releasePageUrl;
+      publishedAt = typeof rawJson.published_at === "string" ? rawJson.published_at : undefined;
+      notes = typeof rawJson.body === "string" ? rawJson.body : undefined;
+      if (Array.isArray(rawJson.assets) && rawJson.assets.length > 0) {
+        const preferredExt =
+          process.platform === "win32" ? /\.zip$|\.exe$|\.msi$/i : process.platform === "darwin" ? /\.dmg$|\.zip$/i : /\.appimage$|\.tar\.gz$/i;
+        const matchedAsset =
+          rawJson.assets.find((a: any) => typeof a?.name === "string" && preferredExt.test(a.name)) ||
+          rawJson.assets[0];
+        if (matchedAsset?.browser_download_url) {
+          downloadUrl = String(matchedAsset.browser_download_url);
+          if (typeof matchedAsset.size === "number") sizeBytes = matchedAsset.size;
+        }
+      }
+    } else if (rawJson.product_id === "tedcub" && rawJson.latest_version && rawJson.download_url) {
+      latestVersion = String(rawJson.latest_version);
+      remoteBuild = Number(rawJson.latest_build) || 0;
+      downloadUrl = String(rawJson.download_url);
+      fallbackDownloadUrl = rawJson.fallback_download_url ? String(rawJson.fallback_download_url) : undefined;
+      publishedAt = rawJson.published_at ? String(rawJson.published_at) : undefined;
+      sizeBytes = typeof rawJson.size_bytes === "number" ? rawJson.size_bytes : undefined;
+      notes = rawJson.notes?.[lang] ?? rawJson.notes?.["zh-Hans"] ?? rawJson.notes?.en;
+      releasePageUrl =
+        rawJson.release_page_url?.[lang] ??
+        rawJson.release_page_url?.["zh-Hans"] ??
+        rawJson.release_page_url?.en;
+    } else {
       return c.json({
         status: "error",
         currentVersion,
@@ -1027,22 +1049,9 @@ app.get("/api/update/check", async (c) => {
         message: lang === "en" ? "Invalid update manifest format" : "更新清单格式校验失败",
       });
     }
-    const remoteBuild = Number(manifest.latest_build) || 0;
-    const newer = isRemoteVersionNewer(
-      manifest.latest_version,
-      remoteBuild,
-      currentVersion,
-      currentBuild,
-    );
+
+    const newer = isRemoteVersionNewer(latestVersion, remoteBuild, currentVersion, currentBuild);
     if (newer) {
-      const notes =
-        manifest.notes?.[lang] ??
-        manifest.notes?.["zh-Hans"] ??
-        manifest.notes?.en;
-      const releasePageUrl =
-        manifest.release_page_url?.[lang] ??
-        manifest.release_page_url?.["zh-Hans"] ??
-        manifest.release_page_url?.en;
       return c.json({
         status: "available",
         currentVersion,
@@ -1052,14 +1061,15 @@ app.get("/api/update/check", async (c) => {
         manifestUrl,
         message:
           lang === "en"
-            ? `New version v${manifest.latest_version} (${remoteBuild}) available`
-            : `发现新版本 v${manifest.latest_version} (${remoteBuild})`,
+            ? `New version v${latestVersion}${remoteBuild ? ` (${remoteBuild})` : ""} available`
+            : `发现新版本 v${latestVersion}${remoteBuild ? ` (${remoteBuild})` : ""}`,
         release: {
-          version: manifest.latest_version,
+          version: latestVersion,
           build: remoteBuild,
-          downloadUrl: manifest.download_url,
-          ...(manifest.published_at ? { publishedAt: manifest.published_at } : {}),
-          ...(manifest.size_bytes ? { sizeBytes: manifest.size_bytes } : {}),
+          downloadUrl,
+          ...(fallbackDownloadUrl ? { fallbackDownloadUrl } : {}),
+          ...(publishedAt ? { publishedAt } : {}),
+          ...(sizeBytes !== undefined ? { sizeBytes } : {}),
           ...(notes ? { notes } : {}),
           ...(releasePageUrl ? { releasePageUrl } : {}),
         },
@@ -1197,7 +1207,14 @@ app.post("/api/personas/:id/unfollow", (c) => {
 });
 
 // ==================== Uploads & Safe Artifact Preview ====================
-registerArtifactRoutes(app, { kernel, engine, prototypeRoot, defaultDataDir, computeLineDiff });
+registerArtifactRoutes(app, {
+  kernel,
+  engine,
+  prototypeRoot,
+  defaultDataDir,
+  computeLineDiff,
+  isLocalDesktopRequest,
+});
 
 // ==================== Pi Layer Capabilities (Read-Only Surface) & Safe Artifact Preview ====================
 app.get("/api/pi/capabilities", async (c) => {
@@ -1446,6 +1463,7 @@ registerCapabilitiesRoutes(app, {
   coreCapabilities,
   workspaceHost,
   runtimeHost,
+  isLocalDesktopRequest,
 });
 
 // External On-Demand Plugin: iOS Simulator
@@ -1463,10 +1481,15 @@ registerLlmConfigRoutes(app, {
 
 const agent2apiDownloadDir = path.join(defaultDataDir, "downloads", "agent2api");
 
-registerAgent2ApiRoutes(app, { standaloneProviders, githubMirrorStore, downloadDir: agent2apiDownloadDir });
+registerAgent2ApiRoutes(app, {
+  standaloneProviders,
+  githubMirrorStore,
+  downloadDir: agent2apiDownloadDir,
+  isLocalDesktopRequest,
+});
 
 // On-Demand Android Emulator Extension Routes
-registerAndroidEmulatorRoutes(app, { androidEmulatorPlugin });
+registerAndroidEmulatorRoutes(app, { androidEmulatorPlugin, isLocalDesktopRequest });
 
 // True File Diff endpoint (reuses file-rewind backup snapshots)
 // Explicit Room Workspace & Isolated Temp Sandbox Routes
@@ -1530,6 +1553,9 @@ app.post("/api/rooms/:id/workspace/clear-temp", (c) => {
 });
 
 app.post("/api/rooms/:id/workspace/reveal", (c) => {
+  if (!isLocalDesktopRequest(c)) {
+    return c.json({ ok: false, error: "仅允许本机桌面端打开系统文件夹" }, 403);
+  }
   const roomId = c.req.param("id");
   const autoDir = kernel.resolveDefaultWorkDir(roomId);
   const snap = roomWorkspaceStore.getSnapshot(roomId, autoDir);
@@ -1623,14 +1649,20 @@ ${m.content}
     }),
   ];
   const md = lines.join("\n");
+  const safeRoomId = roomId.replace(/[^A-Za-z0-9._-]/g, "_") || "room";
   if (format === "html") {
     const escaped = md.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-    const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${room.name}</title><style>body{font-family:system-ui,sans-serif;max-width:860px;margin:32px auto;padding:0 20px;line-height:1.7;color:#0f172a}pre{white-space:pre-wrap;background:#f8fafc;padding:20px;border-radius:12px;border:1px solid #e2e8f0}</style></head><body><pre>${escaped}</pre></body></html>`;
-    c.header("Content-Disposition", `attachment; filename="tedcub-${roomId}.html"`);
+    const escapedTitle = room.name
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+    const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${escapedTitle}</title><style>body{font-family:system-ui,sans-serif;max-width:860px;margin:32px auto;padding:0 20px;line-height:1.7;color:#0f172a}pre{white-space:pre-wrap;background:#f8fafc;padding:20px;border-radius:12px;border:1px solid #e2e8f0}</style></head><body><pre>${escaped}</pre></body></html>`;
+    c.header("Content-Disposition", `attachment; filename="tedcub-${safeRoomId}.html"`);
     c.header("Content-Type", "text/html; charset=utf-8");
     return c.body(html);
   }
-  c.header("Content-Disposition", `attachment; filename="tedcub-${roomId}.md"`);
+  c.header("Content-Disposition", `attachment; filename="tedcub-${safeRoomId}.md"`);
   c.header("Content-Type", "text/markdown; charset=utf-8");
   return c.body(md);
 });
@@ -1736,8 +1768,26 @@ app.get("*", (c) => {
   const relPath = c.req.path === "/" ? "index.html" : c.req.path.replace(/^\/+/, "");
   const resolved = path.resolve(webDistDir, relPath);
   const reqExt = path.extname(relPath).toLowerCase();
-  const resolvedExists =
-    resolved.startsWith(webDistDir) && fs.existsSync(resolved) && fs.statSync(resolved).isFile();
+  const realWebDistDir = (() => {
+    try {
+      return fs.realpathSync(webDistDir);
+    } catch {
+      return webDistDir;
+    }
+  })();
+  let resolvedExists = false;
+  if (
+    (resolved === webDistDir || resolved.startsWith(webDistDir + path.sep)) &&
+    fs.existsSync(resolved) &&
+    fs.statSync(resolved).isFile()
+  ) {
+    try {
+      const realResolved = fs.realpathSync(resolved);
+      resolvedExists = realResolved.startsWith(realWebDistDir + path.sep);
+    } catch {
+      resolvedExists = false;
+    }
+  }
 
   // Never serve index.html as a fallback for missing audio/media/JS/CSS assets
   if (!resolvedExists && (relPath.startsWith("sounds/") || relPath.startsWith("assets/") || STATIC_ASSET_404_EXTS.has(reqExt))) {
@@ -1823,9 +1873,34 @@ app.get("*", (c) => {
 engine.setStandaloneBackupResolver(() => standaloneProviders.getBackup());
 engine.setProjectRulesDisabledResolver((roomId) => roomWorkspaceStore.isRulesDisabled(roomId));
 
+const authorizeWebSocketUpgrade = (
+  req: { socket?: { remoteAddress?: string }; headers?: Record<string, string | string[] | undefined> },
+): boolean => {
+  const headerOf = (name: string): string | undefined => {
+    const val = req.headers?.[name.toLowerCase()];
+    return Array.isArray(val) ? val[0] : val;
+  };
+  const cfg = lanAccess.getConfig();
+  const origin = headerOf("origin");
+  // Prevent Cross-Site WebSocket Hijacking (CSWSH): if a browser sends Origin, it MUST be allowed.
+  if (origin && !isAllowedLocalOrLanOrigin(origin, cfg.enabled, cfg.customRemoteUrl, port)) {
+    return false;
+  }
+  const isLoopback = isDirectLoopbackRequest({
+    remoteAddress: req.socket?.remoteAddress || "",
+    hostHeader: headerOf("host"),
+    originHeader: origin,
+    expectedPort: port,
+    getHeader: headerOf,
+  });
+  if (isLoopback) return true;
+  if (!cfg.enabled) return false;
+  return lanAccess.isRequestAuthenticated({ cookieHeader: headerOf("cookie") });
+};
+
 const httpServer = serve({ fetch: app.fetch, port, hostname: bindHost }, (info) => {
-  attachAsrWebSocketProxy(httpServer, asrConfigStore);
-  attachTerminalWebSocket(httpServer, prototypeRoot);
+  attachAsrWebSocketProxy(httpServer, asrConfigStore, authorizeWebSocketUpgrade);
+  attachTerminalWebSocket(httpServer, prototypeRoot, authorizeWebSocketUpgrade);
   engine.setLocalMcpEndpoint({
     url: `http://127.0.0.1:${info.port}/api/mcp`,
     authToken: mcpAuthToken,

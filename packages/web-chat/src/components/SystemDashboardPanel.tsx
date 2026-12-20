@@ -132,7 +132,7 @@ export function SystemDashboardPanel({
   }, [open, activeSubTab, loadKernelSnapshot]);
 
   const activeSegment = room?.segments.find((s) => s.segmentId === room.activeSegmentId);
-  const softLimit = health?.kernelConfig.rolloverSoftTokenLimit ?? 128000;
+  const softLimit = health?.kernelConfig.rolloverSoftTokenLimit ?? 60000;
   const segTokens = activeSegment?.estimatedTokens ?? 0;
   const meterPercent = Math.min(100, Math.round((segTokens / Math.max(1, softLimit)) * 100));
 

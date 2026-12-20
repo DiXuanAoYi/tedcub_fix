@@ -97,7 +97,6 @@ import {
   applyHealthMutationPatch as applyHealthMutationPatchToHealth,
   type LlmHealthMutationPatch,
 } from "./components/llm-settings-form";
-import { getRoomReasoningOverride } from "./utils/room-reasoning";
 import { shellBridge, type AppUpdateState } from "./shell-bridge";
 import { triggerDevReload } from "./utils/dev-reload";
 import {
@@ -3552,20 +3551,6 @@ export default function App() {
       run: () => setUsageDashOpen(true),
     },
     {
-      id: "cmd-think-high",
-      group: uiZh ? "斜杠命令 · 立即执行" : "Slash commands",
-      title: "/think high · " + (uiZh ? "开启高强度思考" : "High reasoning effort"),
-      icon: "🧩",
-      run: () => runComposerCommand("/think high"),
-    },
-    {
-      id: "cmd-think-off",
-      group: uiZh ? "斜杠命令 · 立即执行" : "Slash commands",
-      title: "/think off · " + (uiZh ? "关闭思考（快速响应）" : "Disable reasoning"),
-      icon: "⚡",
-      run: () => runComposerCommand("/think off"),
-    },
-    {
       id: "cmd-tree",
       group: uiZh ? "斜杠命令 · 立即执行" : "Slash commands",
       title: "/tree · " + (uiZh ? "打开右栏文件树" : "Open file tree"),
@@ -3607,7 +3592,7 @@ export default function App() {
     { group: uiZh ? "输入" : "Compose", keys: "Esc", label: uiZh ? "停止当前生成 / 关闭弹层或候选" : "Stop generation / close popups" },
     { group: uiZh ? "输入" : "Compose", keys: "Alt+V", label: uiZh ? "语音输入开关（长按模式按住说话）" : "Toggle voice input (hold mode supported)" },
     { group: uiZh ? "输入" : "Compose", keys: "Ctrl/⌘+V", label: uiZh ? "粘贴截图 / 图片直接变成附件" : "Paste screenshots as attachments" },
-    { group: uiZh ? "输入" : "Compose", keys: "/", label: uiZh ? "斜杠命令（/compact /think /tree /usage /model /export…）" : "Slash commands" },
+    { group: uiZh ? "输入" : "Compose", keys: "/", label: uiZh ? "斜杠命令（/compact /tree /usage /model /export…）" : "Slash commands" },
     { group: uiZh ? "输入" : "Compose", keys: "@", label: uiZh ? "提及搭档，或输入文件名补全工作区文件" : "Mention a partner or complete a workspace file" },
     { group: uiZh ? "全局" : "Global", keys: "Ctrl/⌘+K", label: uiZh ? "打开命令面板" : "Open command palette" },
     { group: uiZh ? "全局" : "Global", keys: "Ctrl/⌘+/", label: uiZh ? "打开快捷键速查" : "Open shortcut cheat sheet" },

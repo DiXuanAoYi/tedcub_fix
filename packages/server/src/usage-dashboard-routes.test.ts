@@ -106,7 +106,7 @@ test("GET /api/usage/dashboard aggregates totals, daily series and per-room rank
   assert.equal((all.rawUsage as Record<string, number>).turns, 4);
 });
 
-test("GET /api/usage/dashboard tolerates empty ledgers and bad days params", async () => {
+test("GET /api/usage/dashboard tolerates empty ledgers and bad/empty days params", async () => {
   const app = makeApp([]);
   const res = await app.request("/api/usage/dashboard?days=abc");
   assert.equal(res.status, 200);
@@ -115,6 +115,11 @@ test("GET /api/usage/dashboard tolerates empty ledgers and bad days params", asy
   assert.deepEqual(data.byRoom, []);
   assert.equal((data.rawUsage as Record<string, number>).turns, 0);
   assert.equal((data.monthToDate as Record<string, number>).turns, 0);
+
+  // Empty ?days= must fall back to default 30 instead of coercing "" -> 0 (all-time).
+  const emptyRes = await app.request("/api/usage/dashboard?days=");
+  assert.equal(emptyRes.status, 200);
+  assert.equal(asRecord(await emptyRes.json()).days, 30);
 });
 
 test("GET /api/terminal/recent returns an empty snapshot when no terminal session ran", async () => {

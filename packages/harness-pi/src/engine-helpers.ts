@@ -10,7 +10,6 @@ import type { ToolCapability } from "@chat-sop/harness-auth";
 import {
   isApiProtocol,
   isClientCompatibilityProfile,
-  isReasoningLevel,
   isValidApiVersion,
   type ApiProtocol,
   type ProviderModuleConfig,
@@ -26,7 +25,6 @@ export function pickConnectionFields(source: {
   apiVersion?: unknown;
   clientCompatibility?: unknown;
   headers?: unknown;
-  reasoningLevel?: unknown;
   modelMetadata?: unknown;
 }): Partial<ProviderModuleConfig> {
   const out: Partial<ProviderModuleConfig> = {};
@@ -42,7 +40,6 @@ export function pickConnectionFields(source: {
     const sanitized = sanitizeCustomHeaders(source.headers);
     if (Object.keys(sanitized.headers).length > 0) out.headers = sanitized.headers;
   }
-  if (isReasoningLevel(source.reasoningLevel)) out.reasoningLevel = source.reasoningLevel;
   const metadata = normalizeModelMetadata(source.modelMetadata);
   if (metadata) out.modelMetadata = metadata;
   return out;
@@ -113,29 +110,63 @@ export function buildPromptTextWithAttachments(
   return [userText, "", ...blocks].filter(Boolean).join("\n");
 }
 
-export function expandPathForAuth(rawPath: string): string {
+export function expandPathForAuth(rawPath: string, baseDir?: string): string {
   const trimmed = rawPath.trim();
   if (trimmed === "~") return os.homedir();
-  if (trimmed.startsWith("~/")) return path.resolve(os.homedir(), trimmed.slice(2));
-  return path.resolve(trimmed);
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return path.resolve(os.homedir(), trimmed.slice(2));
+  }
+  return baseDir ? path.resolve(baseDir, trimmed) : path.resolve(trimmed);
 }
 
 export function resolvePiToolCapabilityAndPaths(
   toolName: string,
   args: Record<string, unknown>,
+  baseDir?: string,
 ): { capability: ToolCapability; targetPaths?: string[]; command?: string } {
-  const rawPath = typeof args.path === "string" && args.path.trim() ? expandPathForAuth(args.path) : undefined;
+  const rawPath =
+    typeof args.path === "string" && args.path.trim()
+      ? expandPathForAuth(args.path, baseDir)
+      : undefined;
   if (toolName === "run_command") {
     // Same bash gate external CLI agents go through: command rules + sensitive-path firewall + approvals.
-    const cwd = typeof args.cwd === "string" && args.cwd.trim() ? expandPathForAuth(args.cwd) : undefined;
+    const cwd =
+      typeof args.cwd === "string" && args.cwd.trim()
+        ? expandPathForAuth(args.cwd, baseDir)
+        : undefined;
     return {
       capability: "bash",
       command: typeof args.command === "string" ? args.command : "",
       targetPaths: cwd ? [cwd] : undefined,
     };
   }
-  if (toolName === "run_channel_action" || toolName === "execute_channel_action") {
+  if (toolName === "dispatch_subagent") {
+    const tasks = Array.isArray(args.tasks) ? args.tasks : [];
+    const hasWorker = tasks.some(
+      (t) => t && typeof t === "object" && (t as { role?: unknown }).role === "worker",
+    );
+    const hasVerify = tasks.some(
+      (t) => t && typeof t === "object" && (t as { role?: unknown }).role === "verify",
+    );
+    if (hasWorker) return { capability: "edit" };
+    if (hasVerify) return { capability: "bash" };
+    return { capability: "read" };
+  }
+  if (
+    toolName === "run_channel_action" ||
+    toolName === "execute_channel_action" ||
+    toolName === "tedcub_browser_control"
+  ) {
     return { capability: "web" };
+  }
+  if (
+    toolName === "tedcub_desktop_control" ||
+    toolName === "tedcub_ios_sim_device" ||
+    toolName === "tedcub_ios_sim_control" ||
+    toolName === "tedcub_ios_sim_screenshot" ||
+    toolName === "tedcub_restart_core"
+  ) {
+    return { capability: "bash" };
   }
   if (
     toolName === "write_file" ||
@@ -143,7 +174,10 @@ export function resolvePiToolCapabilityAndPaths(
     toolName === "append_trail" ||
     toolName === "sop_backprop" ||
     toolName === "tedcub_append_trail" ||
-    toolName === "tedcub_sop_backprop"
+    toolName === "tedcub_sop_backprop" ||
+    toolName === "tedcub_update_sop_state" ||
+    toolName === "tedcub_sop_update_run" ||
+    toolName === "tedcub_register_logical_asset"
   ) {
     return { capability: "edit", targetPaths: rawPath ? [rawPath] : undefined };
   }

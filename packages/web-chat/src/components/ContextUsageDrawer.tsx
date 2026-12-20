@@ -50,9 +50,14 @@ export function ContextUsageDrawer({
   const [status, setStatus] = useState<SaveStatus>("idle");
   const [autoBusy, setAutoBusy] = useState(false);
   const commitTimer = useRef<number | null>(null);
+  const statusTimer = useRef<number | null>(null);
 
-  // Reset local draft whenever the drawer opens or the inspected room/segment changes.
+  // Reset local draft & cancel pending debounced saves whenever the drawer closes or room/segment changes.
   useEffect(() => {
+    if (commitTimer.current) {
+      window.clearTimeout(commitTimer.current);
+      commitTimer.current = null;
+    }
     if (!open) return;
     setDraft(null);
     setStatus("idle");
@@ -61,6 +66,7 @@ export function ContextUsageDrawer({
   useEffect(() => {
     return () => {
       if (commitTimer.current) window.clearTimeout(commitTimer.current);
+      if (statusTimer.current) window.clearTimeout(statusTimer.current);
     };
   }, []);
 
@@ -89,15 +95,23 @@ export function ContextUsageDrawer({
   const commit = useCallback(
     (next: number) => {
       if (!detail) return;
+      const targetRoomId = detail.roomId;
+      const targetModel = detail.model;
+      const targetProvider = detail.provider;
       setStatus("saving");
       if (commitTimer.current) window.clearTimeout(commitTimer.current);
       commitTimer.current = window.setTimeout(async () => {
-        const res = await updateContextSoftLimit(next);
+        commitTimer.current = null;
+        const res = await updateContextSoftLimit(next, {
+          provider: targetProvider,
+          model: targetModel,
+        });
         if (res.ok) {
           setStatus("saved");
-          requestContextUsageRefresh(detail.roomId);
+          requestContextUsageRefresh(targetRoomId);
           setDraft((cur) => (cur === next ? null : cur));
-          window.setTimeout(() => setStatus((s) => (s === "saved" ? "idle" : s)), 1800);
+          if (statusTimer.current) window.clearTimeout(statusTimer.current);
+          statusTimer.current = window.setTimeout(() => setStatus((s) => (s === "saved" ? "idle" : s)), 1800);
         } else {
           setStatus("error");
         }
@@ -113,14 +127,22 @@ export function ContextUsageDrawer({
 
   const handleAuto = async () => {
     if (!detail) return;
+    if (commitTimer.current) {
+      window.clearTimeout(commitTimer.current);
+      commitTimer.current = null;
+    }
     setAutoBusy(true);
-    const res = await resetContextSoftLimitToAuto();
+    const res = await resetContextSoftLimitToAuto({
+      provider: detail.provider,
+      model: detail.model,
+    });
     setAutoBusy(false);
     if (res.ok) {
       setDraft(null);
       setStatus("saved");
       requestContextUsageRefresh(detail.roomId);
-      window.setTimeout(() => setStatus((s) => (s === "saved" ? "idle" : s)), 1800);
+      if (statusTimer.current) window.clearTimeout(statusTimer.current);
+      statusTimer.current = window.setTimeout(() => setStatus((s) => (s === "saved" ? "idle" : s)), 1800);
     } else {
       setStatus("error");
     }

@@ -257,7 +257,7 @@ app.post("/api/setup/auto-bootstrap", async (c) => {
 
 app.get("/api/token-optimization/summary", (c) => {
   const daysRaw = c.req.query("days");
-  const parsedDays = daysRaw !== undefined ? Number(daysRaw) : 14;
+  const parsedDays = daysRaw !== undefined && daysRaw.trim() !== "" ? Number(daysRaw) : 14;
   const days = Number.isFinite(parsedDays) && parsedDays >= 0 ? Math.floor(parsedDays) : 14;
   const baseline = c.req.query("baseline") || "standard";
   const tokenOptimization = getActiveTokenOptimizationState({ syncIfAuto: true });

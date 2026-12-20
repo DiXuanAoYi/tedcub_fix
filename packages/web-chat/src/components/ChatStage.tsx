@@ -2750,11 +2750,14 @@ export function ChatStage({
   // falling back to the message-based estimate before the first report arrives.
   const contextUsage = useMemo(() => {
     const activeModel = room.preferredLlm?.model?.trim() || health?.llm?.model?.trim() || "";
+    const activeProvider = room.preferredLlm?.mode?.trim() || health?.llm?.mode?.trim() || "";
     const softLimit =
       health?.tokenOptimization?.effectiveLimit ||
       health?.kernelConfig?.rolloverSoftTokenLimit ||
-      128000;
+      60000;
+    const roomMod = health?.modules?.find((m) => m.id === activeProvider);
     const contextWindow =
+      (activeModel && roomMod?.modelMetadata?.[activeModel]?.contextWindow) ||
       (activeModel && health?.llm?.modelMetadata?.[activeModel]?.contextWindow) ||
       health?.llm?.availableModels?.find((m) => m.id === activeModel)?.contextWindow ||
       undefined;

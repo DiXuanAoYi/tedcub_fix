@@ -42,7 +42,10 @@ function getZenHome(): string {
       "zen-gate",
     );
   }
-  return path.join(os.homedir(), "Library", "Application Support", "zen-gate");
+  if (process.platform === "darwin") {
+    return path.join(os.homedir(), "Library", "Application Support", "zen-gate");
+  }
+  return path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "zen-gate");
 }
 
 function readZenConfig(): { port: number; mainKey: string; exists: boolean } {
@@ -86,6 +89,62 @@ async function isHealthOk(baseUrl: string): Promise<boolean> {
   }
 }
 
+let startZenGateInFlight: Promise<boolean> | null = null;
+
+async function startZenGateHeadless(bin: string, baseUrl: string, port: number): Promise<boolean> {
+  if (startZenGateInFlight) {
+    return startZenGateInFlight;
+  }
+  startZenGateInFlight = (async () => {
+    let logFd: number | null = null;
+    try {
+      const zenHome = getZenHome();
+      fs.mkdirSync(zenHome, { recursive: true });
+      logFd = fs.openSync(path.join(zenHome, "headless.out.log"), "a");
+      const launch = resolvePlatformSpawn(bin, ["-no-tray"]);
+      const child = spawn(launch.command, launch.args, {
+        detached: true,
+        shell: launch.shell,
+        windowsVerbatimArguments: launch.windowsVerbatimArguments,
+        windowsHide: true,
+        stdio: ["ignore", logFd, logFd],
+      });
+      let spawnFailed = false;
+      child.on("error", () => {
+        spawnFailed = true;
+      });
+      if (child.pid) {
+        recordManagedServicePid("zengate", child.pid, port);
+      }
+      child.unref();
+      fs.closeSync(logFd);
+      logFd = null;
+
+      for (let i = 0; i < 16; i += 1) {
+        if (spawnFailed) break;
+        await new Promise((r) => setTimeout(r, 400));
+        if (await isHealthOk(baseUrl)) {
+          return true;
+        }
+      }
+    } catch {
+      // ignore spawn error
+    } finally {
+      if (logFd !== null) {
+        try {
+          fs.closeSync(logFd);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return false;
+  })().finally(() => {
+    startZenGateInFlight = null;
+  });
+  return startZenGateInFlight;
+}
+
 export async function ensureZenGateRunning(options?: {
   autoStart?: boolean;
 }): Promise<ZenGateRuntimeInfo> {
@@ -96,30 +155,7 @@ export async function ensureZenGateRunning(options?: {
   if (!running && options?.autoStart !== false) {
     const bin = findZenBinary();
     if (bin) {
-      const zenHome = getZenHome();
-      fs.mkdirSync(zenHome, { recursive: true });
-      const logFd = fs.openSync(path.join(zenHome, "headless.out.log"), "a");
-      const launch = resolvePlatformSpawn(bin, ["-no-tray"]);
-      const child = spawn(launch.command, launch.args, {
-        detached: true,
-        shell: launch.shell,
-        windowsVerbatimArguments: launch.windowsVerbatimArguments,
-        windowsHide: true,
-        stdio: ["ignore", logFd, logFd],
-      });
-      if (child.pid) {
-        recordManagedServicePid("zengate", child.pid, cfg.port);
-      }
-      child.unref();
-      fs.closeSync(logFd);
-
-      for (let i = 0; i < 16; i += 1) {
-        await new Promise((r) => setTimeout(r, 400));
-        if (await isHealthOk(baseUrl)) {
-          running = true;
-          break;
-        }
-      }
+      running = await startZenGateHeadless(bin, baseUrl, cfg.port);
     }
   }
 

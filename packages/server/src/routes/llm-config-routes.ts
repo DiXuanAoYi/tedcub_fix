@@ -1,15 +1,17 @@
 import type { Hono } from "hono";
 import type { SopKernel } from "@chat-sop/sop-kernel";
-import type { ChatSopEngine, EngineMode } from "@chat-sop/harness-pi";
+import {
+  baseUrlOriginChanged,
+  type ChatSopEngine,
+  type EngineMode,
+} from "@chat-sop/harness-pi";
 import {
   isApiProtocol,
   isClientCompatibilityProfile,
-  isReasoningLevel,
   isValidApiVersion,
   type ApiProtocol,
   type ClientCompatibilityProfile,
   type ModelMetadataEntry,
-  type ReasoningLevel,
 } from "@chat-sop/provider-plugins";
 import type { LlmConfigStore } from "../llm-config.js";
 import { toPublicStandaloneProvider, type StandaloneProviderManager } from "../standalone-providers.js";
@@ -29,8 +31,6 @@ interface ParsedModelConnectionFields {
   apiVersion?: string;
   clientCompatibility?: ClientCompatibilityProfile;
   headers?: Record<string, string>;
-  /** `null` is an explicit command to clear the saved reasoning level. */
-  reasoningLevel?: ReasoningLevel | null;
   modelMetadata?: Record<string, ModelMetadataEntry>;
 }
 
@@ -70,15 +70,6 @@ function parseModelConnectionFields(
   }
   if (body.headers !== undefined) {
     fields.headers = body.headers as Record<string, string>;
-  }
-  if (body.reasoningLevel === null) {
-    // Explicit clear command: removes any persisted reasoning level.
-    fields.reasoningLevel = null;
-  } else if (body.reasoningLevel !== undefined) {
-    if (!isReasoningLevel(body.reasoningLevel)) {
-      return { fields, error: "不支持的 reasoningLevel" };
-    }
-    fields.reasoningLevel = body.reasoningLevel;
   }
   if (body.modelMetadata !== undefined) {
     fields.modelMetadata = body.modelMetadata as Record<string, ModelMetadataEntry>;
@@ -186,7 +177,6 @@ export function registerLlmConfigRoutes(app: Hono, deps: LlmConfigRouteDeps): vo
       models: provider.models,
       clientCompatibility: provider.clientCompatibility,
       headers: provider.headers,
-      reasoningLevel: provider.reasoningLevel,
       modelMetadata: provider.modelMetadata,
     });
     if (options?.activateMode && provider.enabled) {
@@ -199,7 +189,6 @@ export function registerLlmConfigRoutes(app: Hono, deps: LlmConfigRouteDeps): vo
         model: provider.defaultModel || provider.models?.[0] || "",
         clientCompatibility: provider.clientCompatibility,
         headers: provider.headers,
-        reasoningLevel: provider.reasoningLevel,
         modelMetadata: provider.modelMetadata,
       });
     }
@@ -268,6 +257,32 @@ export function registerLlmConfigRoutes(app: Hono, deps: LlmConfigRouteDeps): vo
     if (res.activeStandaloneProviderId) {
       const nextActive = standaloneProviders.getById(res.activeStandaloneProviderId);
       if (nextActive) await syncActiveStandaloneToEngine(nextActive);
+    } else {
+      // Last standalone provider removed: wipe credentials & disable the openai-compatible slot in memory
+      await engine.updateProviderModule("openai-compatible", {
+        enabled: false,
+        baseUrl: "",
+        defaultModel: "",
+        models: [],
+        headers: {},
+        modelMetadata: {},
+        clearApiKey: true,
+      });
+      const effective = engine.getLlmPublicConfig();
+      const fbCfg = engine.getPersistedFallbackConfig();
+      const snapshot = engine.getPersistedModulesSnapshot();
+      llmConfigStore.save({
+        mode: effective.mode,
+        apiProtocol: effective.apiProtocol,
+        apiVersion: effective.apiVersion || undefined,
+        baseUrl: effective.baseUrl || undefined,
+        model: effective.model,
+        apiKey:
+          effective.mode === "openai-compatible" ? (snapshot["openai-compatible"]?.apiKey ?? "") : "",
+        modules: snapshot,
+        fallbackModule: fbCfg.fallbackModule,
+        lastWorking: fbCfg.lastWorking,
+      });
     }
     return c.json({ ok: true, ...standaloneProviders.listPublic() });
   });
@@ -376,16 +391,21 @@ export function registerLlmConfigRoutes(app: Hono, deps: LlmConfigRouteDeps): vo
       const standaloneId =
         typeof body.standaloneProviderId === "string" ? body.standaloneProviderId.trim() : "";
       const savedStandalone = standaloneId ? standaloneProviders.getById(standaloneId) : null;
+      const requestedBaseUrl =
+        typeof body.baseUrl === "string" && body.baseUrl.trim() ? body.baseUrl.trim() : "";
+      const targetBaseUrl = requestedBaseUrl || savedStandalone?.baseUrl;
+      const canReuseSavedKey =
+        Boolean(savedStandalone?.apiKey) &&
+        (!requestedBaseUrl || !baseUrlOriginChanged(savedStandalone?.baseUrl, requestedBaseUrl));
       const effectiveDiscoverApiKey =
         typeof body.apiKey === "string" && body.apiKey.trim()
           ? body.apiKey
-          : savedStandalone?.apiKey;
+          : canReuseSavedKey
+            ? savedStandalone?.apiKey
+            : undefined;
       const result = await engine.discoverModels({
         apiProtocol: parsedFields.fields.apiProtocol ?? savedStandalone?.apiProtocol,
-        baseUrl:
-          typeof body.baseUrl === "string" && body.baseUrl.trim()
-            ? body.baseUrl.trim()
-            : savedStandalone?.baseUrl,
+        baseUrl: targetBaseUrl,
         apiKey: effectiveDiscoverApiKey,
         apiVersion: parsedFields.fields.apiVersion,
         headers: parsedFields.fields.headers,

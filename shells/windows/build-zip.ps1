@@ -11,8 +11,8 @@ $StageDir = Join-Path $RootDir "dist\windows-portable"
 
 $PkgJson = Get-Content (Join-Path $RootDir "package.json") -Raw | ConvertFrom-Json
 $ServerPkg = Get-Content (Join-Path $RootDir "packages\server\package.json") -Raw | ConvertFrom-Json
-$AppVersion = if ($PkgJson.version) { [string]$PkgJson.version } else { "0.1.40" }
-$AppBuild = if ($PkgJson.tedcubBuild) { [string]$PkgJson.tedcubBuild } else { "048" }
+$AppVersion = if ($PkgJson.version) { [string]$PkgJson.version } else { "0.1.41" }
+$AppBuild = if ($PkgJson.tedcubBuild) { [string]$PkgJson.tedcubBuild } else { "049" }
 
 Write-Host "[tedcub-win-zip] Packaging Tedcub v$AppVersion ($AppBuild) portable Windows x64 archive..."
 
@@ -123,9 +123,11 @@ foreach ($depName in @("@earendil-works/pi-agent-core", "@earendil-works/pi-ai",
     $RuntimeDeps[$depName] = [string]$PkgJson.dependencies.$depName
   }
 }
-foreach ($depName in @("dotenv", "hono", "@hono/node-server")) {
-  if ($ServerPkg.dependencies.$depName) {
-    $RuntimeDeps[$depName] = [string]$ServerPkg.dependencies.$depName
+# Dynamically include all non-workspace server runtime dependencies (hono, dotenv, ws, etc.)
+foreach ($prop in $ServerPkg.dependencies.PSObject.Properties) {
+  $depName = [string]$prop.Name
+  if ($depName -notlike "@chat-sop/*") {
+    $RuntimeDeps[$depName] = [string]$prop.Value
   }
 }
 

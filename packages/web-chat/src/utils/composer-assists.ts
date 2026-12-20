@@ -136,7 +136,7 @@ export interface ContextUsageInfo {
 }
 
 export function computeContextUsage(args: {
-  messages?: ReadonlyArray<{ estimatedTokens?: number }>;
+  messages?: ReadonlyArray<{ estimatedTokens?: number; segmentId?: string }>;
   segments?: ReadonlyArray<{ segmentId: string; estimatedTokens?: number }>;
   activeSegmentId?: string;
   softLimit?: number;
@@ -144,12 +144,16 @@ export function computeContextUsage(args: {
   model?: string;
 }): ContextUsageInfo {
   const msgs = args.messages || [];
-  const loadedSum = msgs.reduce((acc, m) => acc + (Number.isFinite(m.estimatedTokens) ? Number(m.estimatedTokens) : 0), 0);
+  const activeSegId = args.activeSegmentId;
+  const loadedSum = msgs.reduce((acc, m) => {
+    if (activeSegId && m.segmentId && m.segmentId !== activeSegId) return acc;
+    return acc + (Number.isFinite(m.estimatedTokens) ? Number(m.estimatedTokens) : 0);
+  }, 0);
   const segMeta = (args.segments || []).find((s) => s.segmentId === args.activeSegmentId);
   const segTokens = segMeta && Number.isFinite(segMeta.estimatedTokens) ? Number(segMeta.estimatedTokens) : 0;
   const used = Math.max(0, Math.round(Math.max(loadedSum, segTokens)));
   const soft = Number(args.softLimit) || 0;
-  const limit = soft > 0 ? Math.round(soft) : 128000;
+  const limit = soft > 0 ? Math.round(soft) : 60000;
   const ratio = Math.max(0, Math.min(1, used / limit));
   const tone: ContextUsageTone = ratio >= 0.85 ? "danger" : ratio >= 0.6 ? "warn" : "ok";
   const win = Number(args.contextWindow) || 0;

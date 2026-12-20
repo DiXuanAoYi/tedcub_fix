@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import type { SopKernel } from "@chat-sop/sop-kernel";
 import type { ChatSopEngine } from "@chat-sop/harness-pi";
 import { isSensitiveSecretPath, isUncOrDevicePath } from "../lan-access.js";
@@ -28,6 +28,7 @@ export interface ArtifactRouteDeps {
   prototypeRoot: string;
   defaultDataDir: string;
   computeLineDiff: typeof computeLineDiff;
+  isLocalDesktopRequest?: (c: Context) => boolean;
 }
 
 /**
@@ -35,7 +36,7 @@ export interface ArtifactRouteDeps {
  * 逻辑与原 index.ts 内联实现逐字一致，仅把运行时路径与依赖改为 deps 注入。
  */
 export function registerArtifactRoutes(app: Hono, deps: ArtifactRouteDeps): void {
-  const { kernel, engine, prototypeRoot, defaultDataDir, computeLineDiff } = deps;
+  const { kernel, engine, prototypeRoot, defaultDataDir, computeLineDiff, isLocalDesktopRequest } = deps;
 
   // ==================== Uploads (Images & Files) ====================
 
@@ -294,6 +295,12 @@ export function registerArtifactRoutes(app: Hono, deps: ArtifactRouteDeps): void
           } finally {
             fs.closeSync(fd);
           }
+          const sandboxCsp =
+            ext === ".html" || ext === ".htm"
+              ? "sandbox allow-scripts allow-forms"
+              : ext === ".svg"
+                ? "sandbox"
+                : undefined;
           return new Response(chunk, {
             status: 206,
             headers: {
@@ -303,6 +310,7 @@ export function registerArtifactRoutes(app: Hono, deps: ArtifactRouteDeps): void
               "Content-Length": String(chunkLen),
               "X-Content-Type-Options": "nosniff",
               "Cache-Control": "no-store",
+              ...(sandboxCsp ? { "Content-Security-Policy": sandboxCsp } : {}),
             },
           });
         }
@@ -317,11 +325,16 @@ export function registerArtifactRoutes(app: Hono, deps: ArtifactRouteDeps): void
     c.header("Cache-Control", "no-store");
     if (ext === ".html" || ext === ".htm") {
       c.header("Content-Security-Policy", "sandbox allow-scripts allow-forms");
+    } else if (ext === ".svg") {
+      c.header("Content-Security-Policy", "sandbox");
     }
     return c.body(buf);
   });
 
   app.post("/api/artifacts/reveal", async (c) => {
+    if (isLocalDesktopRequest && !isLocalDesktopRequest(c)) {
+      return c.json({ error: "仅允许本机桌面端打开系统文件夹" }, 403);
+    }
     const body = (await c.req.json().catch(() => ({}))) as { path?: string };
     let rawPath = String(body.path || "").trim();
     if (!rawPath) return c.json({ error: "path is required" }, 400);
@@ -420,33 +433,64 @@ export function registerArtifactRoutes(app: Hono, deps: ArtifactRouteDeps): void
   });
 
   app.get("/api/artifacts/diff", (c) => {
+    const MAX_DIFF_BYTES = 2 * 1024 * 1024;
     const targetPath = (c.req.query("path") || "").trim();
     const backupPath = (c.req.query("backupPath") || "").trim();
     if (!targetPath) return c.json({ ok: false, error: "Missing path" }, 400);
+    if (isUncOrDevicePath(targetPath) || (backupPath && isUncOrDevicePath(backupPath))) {
+      return c.json({ ok: false, error: "安全策略拒绝 UNC 或设备路径" }, 400);
+    }
     try {
-      const resolvedTarget = path.resolve(targetPath);
-      const afterText =
-        fs.existsSync(resolvedTarget) && fs.statSync(resolvedTarget).isFile()
-          ? fs.readFileSync(resolvedTarget, "utf8")
-          : "";
+      const safeTarget = resolveSafeArtifactPath(targetPath);
+      if (!safeTarget.ok) {
+        // Allow diffing a deleted file ONLY if its resolved path is non-sensitive and inside allowed roots
+        if (safeTarget.status !== 404) {
+          return c.json({ ok: false, error: safeTarget.error }, safeTarget.status);
+        }
+        const cand = path.resolve(targetPath);
+        if (isSensitiveSecretPath(cand)) {
+          return c.json({ ok: false, error: "安全策略禁止查看密钥/凭证类敏感文件 Diff" }, 403);
+        }
+      }
+      const resolvedTarget = safeTarget.ok ? safeTarget.absPath : path.resolve(targetPath);
+      let afterText = "";
+      if (safeTarget.ok) {
+        const st = fs.statSync(resolvedTarget);
+        if (st.isFile()) {
+          if (st.size > MAX_DIFF_BYTES) {
+            return c.json({ ok: false, error: "文件过大，超出 Diff 上限（2MB）" }, 413);
+          }
+          afterText = fs.readFileSync(resolvedTarget, "utf8");
+        }
+      }
       let beforeText = "";
+      let backupExists = false;
       if (backupPath) {
-        const resolvedBackup = path.resolve(backupPath);
         const allowedBackupRoot = path.resolve(path.join(defaultDataDir, "rewind-backups"));
-        if (
-          (resolvedBackup.startsWith(allowedBackupRoot + path.sep) ||
-            resolvedBackup === allowedBackupRoot) &&
-          fs.existsSync(resolvedBackup) &&
-          fs.statSync(resolvedBackup).isFile()
-        ) {
-          beforeText = fs.readFileSync(resolvedBackup, "utf8");
+        if (fs.existsSync(allowedBackupRoot)) {
+          const realBackupRoot = fs.realpathSync(allowedBackupRoot);
+          const candidateBackup = path.resolve(backupPath);
+          if (fs.existsSync(candidateBackup)) {
+            const realBackup = fs.realpathSync(candidateBackup);
+            if (
+              realBackup.startsWith(realBackupRoot + path.sep) &&
+              fs.statSync(realBackup).isFile()
+            ) {
+              const bStat = fs.statSync(realBackup);
+              if (bStat.size > MAX_DIFF_BYTES) {
+                return c.json({ ok: false, error: "备份文件过大，超出 Diff 上限（2MB）" }, 413);
+              }
+              beforeText = fs.readFileSync(realBackup, "utf8");
+              backupExists = true;
+            }
+          }
         }
       }
       const diff = computeLineDiff(beforeText, afterText);
       return c.json({
         ok: true,
         path: resolvedTarget,
-        hasBackup: Boolean(backupPath && beforeText.length > 0),
+        hasBackup: backupExists,
         added: diff.added,
         removed: diff.removed,
         lines: diff.lines,

@@ -203,11 +203,17 @@ export function HtmlPreviewViewport({
     [effectiveScale, applyManualScale],
   );
 
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (viewMode !== "preview" || (!e.ctrlKey && !e.metaKey)) return;
-    e.preventDefault();
-    applyManualScale(effectiveScale * (e.deltaY < 0 ? 1.1 : 1 / 1.1));
-  };
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (viewMode !== "preview" || (!e.ctrlKey && !e.metaKey)) return;
+      e.preventDefault();
+      applyManualScale(effectiveScale * (e.deltaY < 0 ? 1.1 : 1 / 1.1));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [viewMode, effectiveScale, applyManualScale]);
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-slate-100/70">
@@ -247,7 +253,7 @@ export function HtmlPreviewViewport({
         }
       />
 
-      <div ref={containerRef} onWheel={handleWheel} className="relative flex-1 overflow-auto p-2">
+      <div ref={containerRef} className="relative flex-1 overflow-auto p-2">
         {viewMode === "source" ? (
           <div
             className="relative min-h-full rounded-lg border border-slate-200/80 bg-white p-3.5 shadow-xs"
@@ -304,7 +310,7 @@ export function HtmlPreviewViewport({
                 measureIframeContent();
                 window.setTimeout(measureIframeContent, 350);
               }}
-              sandbox="allow-scripts allow-forms allow-same-origin"
+              sandbox="allow-scripts allow-forms"
               style={{
                 width: `${contentSize.width}px`,
                 height: `${contentSize.height}px`,

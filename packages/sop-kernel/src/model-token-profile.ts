@@ -5,7 +5,7 @@ import type { ModelTokenOverride } from "./types.js";
  * Standard soft-rollover token presets exposed in the Token Optimization UI.
  * Hard limit = 1.5x softLimit; Emergency in-turn watermark = max(1.35x hardLimit, 120K).
  */
-export const TOKEN_LIMIT_PRESETS = [32000, 64000, 128000, 256000, 500000, 1000000] as const;
+export const TOKEN_LIMIT_PRESETS = [16000, 32000, 60000, 90000, 120000, 256000] as const;
 export type TokenLimitPreset = (typeof TOKEN_LIMIT_PRESETS)[number];
 
 export type RolloverSoftTokenMode = "auto" | "manual";
@@ -180,7 +180,7 @@ const MODEL_PROFILE_RULES: ModelProfileRule[] = [
     id: "ollama-local",
     familyLabel: "Ollama Local",
     providerMatch: /^ollama$/i,
-    recommendedSoftTokenLimit: 32000,
+    recommendedSoftTokenLimit: 16000,
     contextTier: "local-compact",
     referenceInputUsdPer1M: 0.2,
     referenceOutputUsdPer1M: 0.6,
@@ -194,7 +194,7 @@ const MODEL_PROFILE_RULES: ModelProfileRule[] = [
     familyLabel: "Claude",
     providerMatch: /^claude-cli$/i,
     modelMatch: /\bclaude\b/i,
-    recommendedSoftTokenLimit: 128000,
+    recommendedSoftTokenLimit: 60000,
     contextTier: "large-200k+",
     referenceInputUsdPer1M: 3.0,
     referenceOutputUsdPer1M: 15.0,
@@ -208,7 +208,7 @@ const MODEL_PROFILE_RULES: ModelProfileRule[] = [
     familyLabel: "Gemini",
     providerMatch: /^gemini-cli$/i,
     modelMatch: /\bgemini\b/i,
-    recommendedSoftTokenLimit: 128000,
+    recommendedSoftTokenLimit: 60000,
     contextTier: "large-200k+",
     referenceInputUsdPer1M: 2.0,
     referenceOutputUsdPer1M: 12.0,
@@ -222,7 +222,7 @@ const MODEL_PROFILE_RULES: ModelProfileRule[] = [
     familyLabel: "OpenAI GPT / Codex",
     providerMatch: /^codex-cli$/i,
     modelMatch: /\b(?:gpt-[45](?:o)?|codex|o1|o3|o4)\b/i,
-    recommendedSoftTokenLimit: 128000,
+    recommendedSoftTokenLimit: 60000,
     contextTier: "large-200k+",
     referenceInputUsdPer1M: 2.0,
     referenceOutputUsdPer1M: 10.0,
@@ -235,7 +235,7 @@ const MODEL_PROFILE_RULES: ModelProfileRule[] = [
     id: "deepseek",
     familyLabel: "DeepSeek",
     modelMatch: /\bdeepseek\b/i,
-    recommendedSoftTokenLimit: 64000,
+    recommendedSoftTokenLimit: 32000,
     contextTier: "mid-64k-128k",
     referenceInputUsdPer1M: 0.28,
     referenceOutputUsdPer1M: 0.42,
@@ -248,7 +248,7 @@ const MODEL_PROFILE_RULES: ModelProfileRule[] = [
     id: "cn-flagship-128k",
     familyLabel: "Qwen / GLM / Kimi",
     modelMatch: /\b(?:qwen|glm-?[45]|kimi|moonshot|minimax|doubao|hunyuan)\b/i,
-    recommendedSoftTokenLimit: 64000,
+    recommendedSoftTokenLimit: 32000,
     contextTier: "mid-64k-128k",
     referenceInputUsdPer1M: 0.5,
     referenceOutputUsdPer1M: 1.5,
@@ -447,12 +447,12 @@ export function computeGeneralizedEoqPrediction(params: {
   // Guardrails A & B: allowed discrete presets
   const maxAllowedSoft =
     params.contextTier === "local-compact"
-      ? 32000
+      ? 16000
       : params.contextTier === "mid-64k-128k"
-        ? 64000
+        ? 32000
         : cliffLimit > 0
           ? Math.floor((cliffLimit - 1) / 1.5)
-          : 1_000_000;
+          : 256_000;
 
   const allowedPresets = TOKEN_LIMIT_PRESETS.filter((p) => p <= maxAllowedSoft);
   const candidates: TokenLimitPreset[] =
@@ -496,10 +496,10 @@ export function computeGeneralizedEoqPrediction(params: {
     b.equivTokensPerStep < a.equivTokensPerStep ? b : a,
   );
   // Guardrail C: U-curve flat valley preference -> favor 60K when within 5% of optimal
-  const sweetSpot = presetCosts.find((c) => c.preset === 128000);
+  const sixty = presetCosts.find((c) => c.preset === 60000);
   const recommendedPreset =
-    sweetSpot && sweetSpot.deltaVsBestPct <= 5.0 && bestEntry.preset > 128000
-      ? 128000
+    sixty && sixty.deltaVsBestPct <= 5.0 && bestEntry.preset > 60000
+      ? 60000
       : bestEntry.preset;
 
   return {

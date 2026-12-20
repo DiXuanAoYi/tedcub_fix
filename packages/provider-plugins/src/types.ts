@@ -2,14 +2,12 @@ import type {
   ApiProtocol,
   ClientCompatibilityProfile,
   ModelMetadataEntry,
-  ReasoningLevel,
 } from "./api-protocols.js";
 
 export type {
   ApiProtocol,
   ClientCompatibilityProfile,
   ModelMetadataEntry,
-  ReasoningLevel,
 } from "./api-protocols.js";
 
 export type ExternalCliPluginId =
@@ -99,8 +97,6 @@ export interface ProviderModuleConfig {
   clientCompatibility?: ClientCompatibilityProfile;
   /** Extra request headers (validated; never echoed back in public state). */
   headers?: Record<string, string>;
-  /** Reasoning effort passed to the agent loop. Defaults to off. */
-  reasoningLevel?: ReasoningLevel;
   /** Per-model capability overrides, keyed by model id. */
   modelMetadata?: Record<string, ModelMetadataEntry>;
 }
@@ -119,7 +115,6 @@ export interface StandaloneApiProviderConfig {
   pinnedModels?: string[];
   clientCompatibility?: ClientCompatibilityProfile;
   headers?: Record<string, string>;
-  reasoningLevel?: ReasoningLevel;
   modelMetadata?: Record<string, ModelMetadataEntry>;
 }
 
@@ -157,7 +152,6 @@ export interface ProviderModulePublicState {
   clientCompatibility?: ClientCompatibilityProfile;
   /** Names (never values) of configured extra request headers. */
   headerNames?: string[];
-  reasoningLevel?: ReasoningLevel;
   modelMetadata?: Record<string, ModelMetadataEntry>;
   statusHint?: string;
   statusHintZh?: string;

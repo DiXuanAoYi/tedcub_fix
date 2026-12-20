@@ -244,7 +244,8 @@ export class AndroidEmulatorPluginManager {
           }),
       },
     );
-    const { releaseTag, assetName, assetUrl, assetSize } = resolvedRelease;
+    const { releaseTag, assetName: rawAssetName, assetUrl, assetSize } = resolvedRelease;
+    const assetName = path.basename(rawAssetName).replace(/[^A-Za-z0-9._-]/g, "_") || "android-plugin.zip";
     const archivePath = path.join(this.pluginDir, assetName);
     const tmpPath = `${archivePath}.downloading`;
 
@@ -335,8 +336,19 @@ export class AndroidEmulatorPluginManager {
       if (process.platform === "win32") {
         await execFileAsync(
           "powershell.exe",
-          ["-NoProfile", "-Command", `Expand-Archive -Force -Path '${archivePath}' -DestinationPath '${extractDir}'`],
-          { timeout: 60_000 },
+          [
+            "-NoProfile",
+            "-Command",
+            "Expand-Archive -Force -LiteralPath $env:TEDCUB_ZIP_SRC -DestinationPath $env:TEDCUB_ZIP_DST",
+          ],
+          {
+            timeout: 60_000,
+            env: {
+              ...process.env,
+              TEDCUB_ZIP_SRC: archivePath,
+              TEDCUB_ZIP_DST: extractDir,
+            },
+          },
         );
       } else {
         await execFileAsync("unzip", ["-o", archivePath, "-d", extractDir], { timeout: 60_000 });

@@ -86,8 +86,20 @@ test("computeContextUsage: uses the larger of loaded messages and segment meta",
     softLimit: 0,
   });
   assert.equal(loadedOnly.used, 3000);
-  assert.equal(loadedOnly.limit, 128000);
+  assert.equal(loadedOnly.limit, 60000);
   assert.equal(loadedOnly.window, undefined);
+
+  // Messages from previous segments must not inflate active segment occupancy
+  const multiSeg = computeContextUsage({
+    messages: [
+      { estimatedTokens: 50000, segmentId: "seg_old" },
+      { estimatedTokens: 2000, segmentId: "seg_new" },
+    ],
+    segments: [{ segmentId: "seg_new", estimatedTokens: 1500 }],
+    activeSegmentId: "seg_new",
+    softLimit: 60000,
+  });
+  assert.equal(multiSeg.used, 2000);
 });
 
 test("computeContextUsage: tone thresholds (60% warn / 85% danger) and clamping", () => {

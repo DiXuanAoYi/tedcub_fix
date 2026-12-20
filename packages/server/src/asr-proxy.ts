@@ -64,12 +64,22 @@ export async function testAsrProviderConnection(
 export function attachAsrWebSocketProxy(
   httpServer: { on: (event: string, listener: (...args: any[]) => void) => void },
   asrConfigStore: AsrConfigStore,
+  authorizeUpgrade?: (req: IncomingMessage) => boolean,
 ): void {
   const wss = new WebSocketServer({ noServer: true });
 
   httpServer.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     const rawUrl = req.url || "";
     if (!rawUrl.startsWith("/api/asr/stream")) return;
+    if (authorizeUpgrade && !authorizeUpgrade(req)) {
+      try {
+        socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+      } catch {
+        // ignore
+      }
+      socket.destroy();
+      return;
+    }
     wss.handleUpgrade(req, socket, head, (clientWs) => {
       wss.emit("connection", clientWs, req);
     });

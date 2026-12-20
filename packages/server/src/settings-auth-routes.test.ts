@@ -127,8 +127,8 @@ test("POST restore: 恢复镜像、ASR、独立 API，并跳过缺 id/baseUrl �
   );
   assert.deepEqual(upserted.map((u) => u.id), ["p1", "p3"]);
   assert.equal("apiKey" in upserted[0], false);
-  // 提示文案按备份文件里的原始条数计（5 条，其中 2 条被跳过）
-  assert.match(body.restored[2], /5 项/);
+  // 提示文案按实际成功恢复条数计（5 条原始记录中 2 条有效，3 条被跳过）
+  assert.match(body.restored[2], /2 项/);
 });
 
 test("POST restore: 仅 githubMirrors 时只恢复一项", async () => {

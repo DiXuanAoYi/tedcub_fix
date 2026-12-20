@@ -8,24 +8,20 @@
 import {
   API_PROTOCOL_DESCRIPTORS,
   CLIENT_COMPATIBILITY_PROFILES,
-  REASONING_LEVELS,
   getApiProtocolDescriptor,
   isApiProtocol,
   isClientCompatibilityProfile,
-  isReasoningLevel,
   isValidApiVersion,
   type ApiProtocol,
   type ClientCompatibilityProfile,
   type ModelMetadataEntry,
   type ProviderModulePublicState,
-  type ReasoningLevel,
 } from "@chat-sop/provider-plugins";
 import type { DiscoveredLlmModel, HealthInfo, ModelConnectionFields } from "../api";
 
 export {
   API_PROTOCOL_DESCRIPTORS,
   CLIENT_COMPATIBILITY_PROFILES,
-  REASONING_LEVELS,
   getApiProtocolDescriptor,
 };
 
@@ -116,7 +112,6 @@ export interface LlmFormFieldErrors {
 export interface ModelMetadataDraft {
   contextWindow: string;
   maxTokens: string;
-  reasoning: "" | "true" | "false";
 }
 
 export interface LlmSettingsFormState {
@@ -129,8 +124,6 @@ export interface LlmSettingsFormState {
   modelsText: string;
   defaultModel: string;
   clientCompatibility: ClientCompatibilityProfile;
-  /** "" = leave unset (server keeps whatever was saved before / default). */
-  reasoningLevel: ReasoningLevel | "";
   modelMetadataDrafts: Record<string, ModelMetadataDraft>;
   /** New header lines (`Name: Value` per line); write-only, never seeded from saved values. */
   headersText: string;
@@ -147,7 +140,6 @@ export interface LlmSettingsFormSnapshot {
   customApiVersion: string;
   customDefaultModel: string;
   customClientCompatibility: ClientCompatibilityProfile;
-  customReasoningLevel: ReasoningLevel | "";
   customContextWindow?: number;
   customMaxOutputTokens?: number;
   customModelMetadata: Record<string, ModelMetadataEntry>;
@@ -169,7 +161,6 @@ export interface SavedCustomApiState {
   models: string[];
   apiKeySaved: boolean;
   clientCompatibility: ClientCompatibilityProfile;
-  reasoningLevel: ReasoningLevel | "";
   modelMetadata: Record<string, ModelMetadataEntry>;
   headerNames: string[];
 }
@@ -303,12 +294,6 @@ export function extractSavedCustomApiState(health: HealthInfo): SavedCustomApiSt
       ? llm.clientCompatibility
       : "default";
 
-  const reasoningLevel: ReasoningLevel | "" = isReasoningLevel(customMod?.reasoningLevel)
-    ? customMod.reasoningLevel
-    : !customMod && llmIsCustom && isReasoningLevel(llm.reasoningLevel)
-      ? llm.reasoningLevel
-      : "";
-
   const rawMetadata =
     customMod?.modelMetadata ??
     (!customMod && llmIsCustom ? llm.modelMetadata : undefined) ??
@@ -337,7 +322,6 @@ export function extractSavedCustomApiState(health: HealthInfo): SavedCustomApiSt
     models,
     apiKeySaved,
     clientCompatibility,
-    reasoningLevel,
     modelMetadata,
     headerNames,
   };
@@ -348,7 +332,7 @@ export function extractSavedCustomApiState(health: HealthInfo): SavedCustomApiSt
 // ---------------------------------------------------------------------------
 
 export function createEmptyMetadataDraft(): ModelMetadataDraft {
-  return { contextWindow: "", maxTokens: "", reasoning: "" };
+  return { contextWindow: "", maxTokens: "" };
 }
 
 export function metadataDraftsFromEntries(
@@ -368,7 +352,6 @@ export function metadataDraftsFromEntries(
         typeof entry.maxTokens === "number" && Number.isFinite(entry.maxTokens)
           ? String(entry.maxTokens)
           : "",
-      reasoning: entry.reasoning === true ? "true" : entry.reasoning === false ? "false" : "",
     };
   }
   return drafts;
@@ -384,7 +367,6 @@ export function createInitialLlmSettingsFormState(): LlmSettingsFormState {
     modelsText: "",
     defaultModel: "",
     clientCompatibility: "default",
-    reasoningLevel: "",
     modelMetadataDrafts: {},
     headersText: "",
     headersCleared: false,
@@ -412,7 +394,7 @@ export function createLlmSettingsFormState(
     ) {
       draft.maxTokens = String(snapshot.customMaxOutputTokens);
     }
-    if (draft.contextWindow || draft.maxTokens || draft.reasoning) {
+    if (draft.contextWindow || draft.maxTokens) {
       modelMetadataDrafts[defaultModel] = draft;
     }
   }
@@ -429,9 +411,6 @@ export function createLlmSettingsFormState(
     clientCompatibility: isClientCompatibilityProfile(snapshot.customClientCompatibility)
       ? snapshot.customClientCompatibility
       : "default",
-    reasoningLevel: isReasoningLevel(snapshot.customReasoningLevel)
-      ? snapshot.customReasoningLevel
-      : "",
     modelMetadataDrafts,
     // Saved header values are write-only and never exposed, so the text box always starts empty.
     headersText: "",
@@ -636,7 +615,6 @@ export function rebaseCustomApiFormAfterSave(
     clientCompatibility: isClientCompatibilityProfile(module.clientCompatibility)
       ? module.clientCompatibility
       : "default",
-    reasoningLevel: isReasoningLevel(module.reasoningLevel) ? module.reasoningLevel : "",
     modelsText:
       Array.isArray(module.models) && module.models.length > 0
         ? module.models.join(", ")
@@ -803,8 +781,6 @@ export function buildModelMetadataFromDrafts(drafts: Record<string, ModelMetadat
     const entry: ModelMetadataEntry = {};
     if (contextWindow.value !== undefined) entry.contextWindow = contextWindow.value;
     if (maxTokens.value !== undefined) entry.maxTokens = maxTokens.value;
-    if (draft.reasoning === "true") entry.reasoning = true;
-    else if (draft.reasoning === "false") entry.reasoning = false;
     if (Object.keys(entry).length > 0) metadata[id] = entry;
   }
   return { metadata, errors };
@@ -949,8 +925,6 @@ export function buildCustomApiSavePayload(
     clientCompatibility: state.clientCompatibility,
     // Always send the metadata map so clearing a field on disk works ({} removes all overrides).
     modelMetadata: metadataResult.metadata,
-    // Always send reasoningLevel: the unset option explicitly clears any saved level (null).
-    reasoningLevel: state.reasoningLevel ? state.reasoningLevel : null,
     ...(typedKey ? { apiKey: typedKey } : {}),
     ...(state.clearApiKey && !typedKey ? { clearApiKey: true } : {}),
     ...(headersToSend !== undefined ? { headers: headersToSend } : {}),

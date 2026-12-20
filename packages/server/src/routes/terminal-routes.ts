@@ -10,8 +10,12 @@ import { getRecentTerminalOutput } from "../terminal-ws.js";
  */
 export function registerTerminalRoutes(app: Hono): void {
   app.get("/api/terminal/recent", (c) => {
-    const maxRaw = Number(c.req.query("maxChars"));
-    const maxChars = Number.isFinite(maxRaw) ? Math.max(500, Math.min(40000, Math.floor(maxRaw))) : 6000;
+    const maxParam = c.req.query("maxChars");
+    const maxRaw = maxParam !== undefined && maxParam.trim() !== "" ? Number(maxParam) : NaN;
+    const maxChars =
+      Number.isFinite(maxRaw) && maxRaw > 0
+        ? Math.max(500, Math.min(40000, Math.floor(maxRaw)))
+        : 6000;
     const snap = getRecentTerminalOutput();
     const full = snap.text;
     if (!full.trim()) {

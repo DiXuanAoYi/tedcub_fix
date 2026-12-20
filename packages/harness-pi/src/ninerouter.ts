@@ -50,7 +50,7 @@ function getNineRouterDataDir(): string {
 
 function getNineRouterPort(): number {
   const port = Number(process.env.NINEROUTER_PORT);
-  return Number.isFinite(port) && port > 0 ? port : 20128;
+  return Number.isFinite(port) && port >= 1 && port <= 65535 ? Math.floor(port) : 20128;
 }
 
 function findNineRouterBinary(): string | null {
@@ -280,6 +280,73 @@ async function fetchFreeModelsCatalog(
   });
 }
 
+let startNineRouterInFlight: Promise<boolean> | null = null;
+
+async function startNineRouterHeadless(
+  bin: string,
+  dataDir: string,
+  origin: string,
+  port: number,
+): Promise<boolean> {
+  if (startNineRouterInFlight) {
+    return startNineRouterInFlight;
+  }
+  startNineRouterInFlight = (async () => {
+    let logFd: number | null = null;
+    try {
+      fs.mkdirSync(dataDir, { recursive: true });
+      logFd = fs.openSync(path.join(dataDir, "tedcub-headless.log"), "a");
+      const launch = resolvePlatformSpawn(bin, [
+        "--no-browser",
+        "--skip-update",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        String(port),
+      ]);
+      const child = spawn(launch.command, launch.args, {
+        detached: true,
+        shell: launch.shell,
+        windowsVerbatimArguments: launch.windowsVerbatimArguments,
+        windowsHide: true,
+        stdio: ["ignore", logFd, logFd],
+      });
+      let spawnFailed = false;
+      child.on("error", () => {
+        spawnFailed = true;
+      });
+      if (child.pid) {
+        recordManagedServicePid("ninerouter", child.pid, port);
+      }
+      child.unref();
+      fs.closeSync(logFd);
+      logFd = null;
+
+      for (let i = 0; i < 24; i += 1) {
+        if (spawnFailed) break;
+        await new Promise((r) => setTimeout(r, 400));
+        if (await isNineRouterAlive(origin)) {
+          return true;
+        }
+      }
+    } catch {
+      // ignore spawn error
+    } finally {
+      if (logFd !== null) {
+        try {
+          fs.closeSync(logFd);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return false;
+  })().finally(() => {
+    startNineRouterInFlight = null;
+  });
+  return startNineRouterInFlight;
+}
+
 /**
  * Ensures local 9Router gateway is running (spawning headless if installed) and returns
  * a zero-cost, intelligence-ranked free model list ready for Tedcub's Pi Harness.
@@ -295,44 +362,7 @@ export async function ensureNineRouterRunning(options?: {
   let running = await isNineRouterAlive(origin);
 
   if (!running && options?.autoStart !== false && bin) {
-    try {
-      fs.mkdirSync(dataDir, { recursive: true });
-      const logFd = fs.openSync(path.join(dataDir, "tedcub-headless.log"), "a");
-      const launch = resolvePlatformSpawn(bin, [
-        "--no-browser",
-        "--skip-update",
-        "--host",
-        "127.0.0.1",
-        "--port",
-        String(port),
-      ]);
-      const child = spawn(
-        launch.command,
-        launch.args,
-        {
-          detached: true,
-          shell: launch.shell,
-          windowsVerbatimArguments: launch.windowsVerbatimArguments,
-          windowsHide: true,
-          stdio: ["ignore", logFd, logFd],
-        },
-      );
-      if (child.pid) {
-        recordManagedServicePid("ninerouter", child.pid, port);
-      }
-      child.unref();
-      fs.closeSync(logFd);
-
-      for (let i = 0; i < 24; i += 1) {
-        await new Promise((r) => setTimeout(r, 400));
-        if (await isNineRouterAlive(origin)) {
-          running = true;
-          break;
-        }
-      }
-    } catch {
-      // ignore spawn error
-    }
+    running = await startNineRouterHeadless(bin, dataDir, origin, port);
   }
 
   let apiKey = "";

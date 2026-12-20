@@ -7,8 +7,8 @@ import { type UiPluginStateMap } from "../plugins";
 import { extractGroupReviewFromMessage, extractSquadPlanFromMessage, getActiveSquadGroupForRoom, getPausedSquadRecordForRoom, getSquadDispatchRecord, isAutoConjuredHostPersona, isEphemeralSquadPersona, isShortExecuteConfirmation, pauseSquadFlowForSteer, recordSquadFollowUpForGroup, resolveExplicitMentionInGroupClient, resolveGroupDefaultSpeakerClient, resolveGroupLeadPersonaClient, resolveGroupReviewTargets, type SquadDelegateSpec, type SquadDispatchRunRecord, type SquadLiveFlowSnapshot, type SquadPlanSpec, type SquadRemoveSpec } from "../plugins/squad-board";
 import { getComposerDraftKey, isSystemSquadDispatchText } from "../utils/composer-drafts";
 import { findDirectRoomForPersona, isManagerRoom } from "../utils/manager-registry";
-import { getRoomReasoningOverride } from "../utils/room-reasoning";
 import { type LiveRoomTurnStatus, type UnreadRoomStatus } from "../utils/room-status";
+import { requestContextUsageRefresh } from "../utils/context-usage";
 
 export interface UseTurnSendOptions {
   activeSquadLiveFlow: SquadLiveFlowSnapshot | null;
@@ -799,6 +799,7 @@ export function useTurnSend(options: UseTurnSendOptions) {
             ]),
           );
           syncSegmentPaginationState(targetRoomId, freshSeg);
+          requestContextUsageRefresh(targetRoomId);
         } else {
           setMessages((prev) => {
             const nextMsgs = dedup([
@@ -961,7 +962,6 @@ export function useTurnSend(options: UseTurnSendOptions) {
             window.localStorage.getItem("tedcub_steer_mode") === "pause_and_answer"
               ? "pause_and_answer"
               : "steer_and_continue",
-          reasoningLevelOverride: getRoomReasoningOverride(effectiveTargetRoom.id),
           signal: streamController.signal,
           locale: language,
           runId: clientRunId,

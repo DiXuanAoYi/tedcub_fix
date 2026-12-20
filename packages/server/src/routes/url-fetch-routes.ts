@@ -1,15 +1,17 @@
 import type { Hono } from "hono";
+import { readResponseBytesCapped, safeFetchPublicUrl } from "../ssrf-guard.js";
 
 /**
  * Web page text extraction for the composer `@网页 URL` context reference.
  *
  * GET /api/fetch-url?url=https://…&maxChars=8000
- * - Only http/https, 10s timeout, 2MB body cap, text/html or text/plain only
+ * - Public http/https only (SSRF-guarded with DNS & redirect checks), 10s timeout, 2MB streamed byte cap
+ * - text/html or text/plain only
  * - Removes script/style/noscript scaffolding, decodes common entities, collapses whitespace
  * - Returns { ok, url, title, text, truncated }
  */
 const FETCH_TIMEOUT_MS = 10_000;
-const MAX_BODY_CHARS = 2_000_000;
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
 function decodeEntities(s: string): string {
   return s
@@ -54,23 +56,15 @@ export function extractReadableText(html: string): { title: string; text: string
 export function registerUrlFetchRoutes(app: Hono): void {
   app.get("/api/fetch-url", async (c) => {
     const rawUrl = (c.req.query("url") || "").trim();
-    const maxRaw = Number(c.req.query("maxChars"));
+    const maxParam = c.req.query("maxChars");
+    const maxRaw = maxParam && maxParam.trim() ? Number(maxParam) : NaN;
     const maxChars = Number.isFinite(maxRaw) ? Math.max(500, Math.min(40000, Math.floor(maxRaw))) : 8000;
     if (!rawUrl) return c.json({ ok: false, error: "缺少 url 参数" }, 400);
-    let parsed: URL;
-    try {
-      parsed = new URL(rawUrl);
-    } catch {
-      return c.json({ ok: false, error: "URL 格式不正确" }, 400);
-    }
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      return c.json({ ok: false, error: "仅支持 http / https 链接" }, 400);
-    }
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
     try {
-      const res = await fetch(parsed.toString(), {
-        redirect: "follow",
+      const { response: res, finalUrl } = await safeFetchPublicUrl(rawUrl, {
         signal: controller.signal,
         headers: {
           "User-Agent": "Mozilla/5.0 (compatible; TedcubFetch/1.0; +https://github.com/DiXuanAoYi/tedcub_fix)",
@@ -82,19 +76,27 @@ export function registerUrlFetchRoutes(app: Hono): void {
       }
       const ctype = (res.headers.get("content-type") || "").toLowerCase();
       const isHtml = ctype.includes("text/html") || ctype.includes("application/xhtml");
-      const isText = ctype.includes("text/plain") || ctype.includes("application/json");
+      const isText = ctype.includes("text/plain");
       if (!isHtml && !isText) {
         return c.json({ ok: false, error: `暂不支持该内容类型：${ctype || "未知"}` }, 415);
       }
-      const raw = (await res.text()).slice(0, MAX_BODY_CHARS);
+      const { buffer, truncated: bodyTruncated } = await readResponseBytesCapped(res, MAX_BODY_BYTES);
+      const raw = buffer.toString("utf8");
       const extracted = isHtml ? extractReadableText(raw) : { title: "", text: raw };
       const fullText = extracted.text.trim();
-      const truncated = fullText.length > maxChars;
+      const truncated = bodyTruncated || fullText.length > maxChars;
+      const finalHost = (() => {
+        try {
+          return new URL(finalUrl).hostname;
+        } catch {
+          return rawUrl;
+        }
+      })();
       return c.json({
         ok: true,
-        url: res.url || parsed.toString(),
-        title: extracted.title || parsed.hostname,
-        text: truncated ? fullText.slice(0, maxChars) : fullText,
+        url: finalUrl,
+        title: extracted.title || finalHost,
+        text: fullText.length > maxChars ? fullText.slice(0, maxChars) : fullText,
         truncated,
       });
     } catch (err) {

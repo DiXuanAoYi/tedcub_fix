@@ -51,7 +51,6 @@ import {
   createDefaultProviderRegistry,
   isApiProtocol,
   isClientCompatibilityProfile,
-  isReasoningLevel,
   isValidApiVersion,
   type ApiProtocol,
   type ClientCompatibilityProfile,
@@ -60,9 +59,9 @@ import {
   type ProviderModulePublicState,
   type ProviderPluginDescriptor,
   type ProviderPluginRegistry,
-  type ReasoningLevel,
 } from "@chat-sop/provider-plugins";
 import {
+  DEFAULT_CONTEXT_WINDOW,
   baseUrlOriginChanged,
   buildPiModel,
   isLiveModelApiConfig,
@@ -213,7 +212,7 @@ import { TurnFileMutationCollector } from "./turn-file-mutations.js";
 import { TurnToolLedger } from "./turn-tool-ledger.js";
 export { stripContextCompactDisclaimers };
 export type EngineMode = ProviderPluginId;
-export type { ApiProtocol, ClientCompatibilityProfile, ReasoningLevel, ModelMetadataEntry };
+export type { ApiProtocol, ClientCompatibilityProfile, ModelMetadataEntry };
 
 /** Public name kept for existing imports; the shape + pure resolver live in provider-routing.ts. */
 export type FallbackPolicyStatus = FallbackRouteStatus;
@@ -229,20 +228,16 @@ export interface LlmRuntimeConfig extends ModelGatewayConfig {
 
 /**
  * Patch accepted by `updateLlmConfig`; `clearApiKey` is a command, never persisted as config.
- * `reasoningLevel: null` is an explicit "clear the saved reasoning level" command.
  */
-export type LlmConfigUpdatePatch = Omit<Partial<LlmRuntimeConfig>, "reasoningLevel"> & {
+export type LlmConfigUpdatePatch = Partial<LlmRuntimeConfig> & {
   clearApiKey?: boolean;
-  reasoningLevel?: ReasoningLevel | null;
 };
 
 /**
  * Patch accepted by `updateProviderModule`; `clearApiKey` is a command, never persisted as config.
- * `reasoningLevel: null` is an explicit "clear the saved reasoning level" command.
  */
-export type ProviderModuleUpdatePatch = Omit<Partial<ProviderModuleConfig>, "reasoningLevel"> & {
+export type ProviderModuleUpdatePatch = Partial<ProviderModuleConfig> & {
   clearApiKey?: boolean;
-  reasoningLevel?: ReasoningLevel | null;
 };
 
 export interface EngineModelDiscoveryRequest {
@@ -460,7 +455,6 @@ export class ChatSopEngine {
     models?: string[];
     clientCompatibility?: ClientCompatibilityProfile;
     headers?: Record<string, string>;
-    reasoningLevel?: ReasoningLevel;
     modelMetadata?: Record<string, ModelMetadataEntry>;
   } | null) | null = null;
 
@@ -855,7 +849,6 @@ export class ChatSopEngine {
   private clearCustomRuntimeProjection(): void {
     delete this.llmConfig.apiVersion;
     delete this.llmConfig.clientCompatibility;
-    delete this.llmConfig.reasoningLevel;
     delete this.llmConfig.modelMetadata;
     delete this.llmConfig.headers;
   }
@@ -1828,7 +1821,6 @@ export class ChatSopEngine {
             ? { clientCompatibility: connection.clientCompatibility }
             : {}),
           headerNames: Object.keys(connection.headers ?? {}),
-          ...(connection.reasoningLevel ? { reasoningLevel: connection.reasoningLevel } : {}),
           ...(connection.modelMetadata ? { modelMetadata: connection.modelMetadata } : {}),
           statusHint: configured
             ? `${models.length} model${models.length > 1 ? "s" : ""} configured · Stateless API`
@@ -1913,17 +1905,6 @@ export class ChatSopEngine {
           module: this.getModulesPublicState().find((m) => m.id === id),
         };
       }
-      if (
-        patch.reasoningLevel !== undefined &&
-        patch.reasoningLevel !== null &&
-        !isReasoningLevel(patch.reasoningLevel)
-      ) {
-        return {
-          applied: false,
-          warning: `不支持的推理等级：${String(patch.reasoningLevel)}`,
-          module: this.getModulesPublicState().find((m) => m.id === id),
-        };
-      }
       if (patch.apiVersion !== undefined) {
         const candidateVersion =
           typeof patch.apiVersion === "string" ? patch.apiVersion.trim() : "";
@@ -1989,10 +1970,6 @@ export class ChatSopEngine {
       patch.clientCompatibility !== undefined
         ? patch.clientCompatibility
         : prevConnection.clientCompatibility;
-    const nextReasoningLevel: ReasoningLevel | undefined =
-      patch.reasoningLevel !== undefined
-        ? (patch.reasoningLevel ?? undefined)
-        : prevConnection.reasoningLevel;
     const nextHeaders =
       patch.headers !== undefined
         ? (() => {
@@ -2015,7 +1992,6 @@ export class ChatSopEngine {
             ...(nextApiVersion ? { apiVersion: nextApiVersion } : {}),
             ...(nextClientCompatibility ? { clientCompatibility: nextClientCompatibility } : {}),
             ...(nextHeaders && Object.keys(nextHeaders).length > 0 ? { headers: nextHeaders } : {}),
-            ...(nextReasoningLevel ? { reasoningLevel: nextReasoningLevel } : {}),
             ...(nextModelMetadata ? { modelMetadata: nextModelMetadata } : {}),
           }
         : {};
@@ -2881,7 +2857,6 @@ export class ChatSopEngine {
       model: this.llmConfig.model,
       apiVersion: this.llmConfig.apiVersion,
       clientCompatibility: this.llmConfig.clientCompatibility,
-      reasoningLevel: this.llmConfig.reasoningLevel,
       modelMetadata: this.llmConfig.modelMetadata,
       // Only header names are public — header values and the API key are never echoed.
       headerNames: Object.keys(this.llmConfig.headers ?? {}),
@@ -3048,13 +3023,6 @@ export class ChatSopEngine {
         warning: `不支持的客户端兼容标识：${String(patch.clientCompatibility)}`,
       };
     }
-    if (
-      patch.reasoningLevel !== undefined &&
-      patch.reasoningLevel !== null &&
-      !isReasoningLevel(patch.reasoningLevel)
-    ) {
-      return { applied: false, warning: `不支持的推理等级：${String(patch.reasoningLevel)}` };
-    }
     let sanitizedHeaders: Record<string, string> | undefined;
     if (patch.headers !== undefined) {
       const sanitized = sanitizeCustomHeaders(patch.headers);
@@ -3124,10 +3092,6 @@ export class ChatSopEngine {
       patch.clientCompatibility !== undefined
         ? patch.clientCompatibility
         : prevConnection.clientCompatibility;
-    const resolvedReasoningLevel: ReasoningLevel | undefined =
-      patch.reasoningLevel !== undefined
-        ? (patch.reasoningLevel ?? undefined)
-        : prevConnection.reasoningLevel;
     const resolvedHeaders =
       patch.headers !== undefined
         ? sanitizedHeaders
@@ -3169,7 +3133,6 @@ export class ChatSopEngine {
         ...(resolvedHeaders && Object.keys(resolvedHeaders).length > 0
           ? { headers: resolvedHeaders }
           : {}),
-        ...(resolvedReasoningLevel ? { reasoningLevel: resolvedReasoningLevel } : {}),
         ...(resolvedMetadata ? { modelMetadata: resolvedMetadata } : {}),
       };
       this.clearFallbackStateForModule("openai-compatible");
@@ -3214,7 +3177,6 @@ export class ChatSopEngine {
       nextConfig.apiProtocol = nextProtocol;
       nextConfig.apiVersion = resolvedApiVersion;
       nextConfig.clientCompatibility = resolvedClientCompatibility;
-      nextConfig.reasoningLevel = resolvedReasoningLevel;
       nextConfig.headers = resolvedHeaders;
       nextConfig.modelMetadata = resolvedMetadata;
       const mergedModels = Array.from(
@@ -3232,12 +3194,11 @@ export class ChatSopEngine {
         ...(resolvedHeaders && Object.keys(resolvedHeaders).length > 0
           ? { headers: resolvedHeaders }
           : {}),
-        ...(resolvedReasoningLevel ? { reasoningLevel: resolvedReasoningLevel } : {}),
         ...(resolvedMetadata ? { modelMetadata: resolvedMetadata } : {}),
       };
       nextConfig.availableModels = mergedModels.map((id) => ({
         id,
-        contextWindow: resolvedMetadata?.[id]?.contextWindow ?? 128000,
+        contextWindow: resolvedMetadata?.[id]?.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
         state: "ready" as const,
       }));
       this.llmConfig = nextConfig;
@@ -3468,6 +3429,7 @@ export class ChatSopEngine {
     options.signal?.addEventListener("abort", onAbort, { once: true });
 
     try {
+      if (options.signal?.aborted) throw new Error("优化已取消");
       await agent.prompt(sections.join("\n\n"));
       if (options.signal?.aborted) throw new Error("优化已取消");
       const assistants = agent.state.messages.filter(
@@ -3475,7 +3437,9 @@ export class ChatSopEngine {
       );
       const last = assistants[assistants.length - 1];
       if (!last) throw new Error("模型未返回内容");
-      if (last.errorMessage) throw new Error(`模型调用失败：${last.errorMessage}`);
+      if (last.errorMessage) {
+        throw new Error(`模型调用失败：${sanitizeErrorMessage(last.errorMessage, [llmConfig.apiKey])}`);
+      }
       const text = last.content
         .filter((c): c is { type: "text"; text: string } => c.type === "text")
         .map((c) => c.text)
@@ -3489,7 +3453,7 @@ export class ChatSopEngine {
         throw new Error("优化超时，请稍后重试或改用「套模板填入」");
       }
       if ((err as Error)?.name === "AbortError") throw new Error("优化已取消");
-      throw err;
+      throw new Error(sanitizeErrorMessage(err instanceof Error ? err.message : String(err), [llmConfig.apiKey]));
     } finally {
       clearTimeout(timer);
       timeoutController.signal.removeEventListener("abort", onAbort);
@@ -3554,6 +3518,7 @@ export class ChatSopEngine {
     options.signal?.addEventListener("abort", onAbort, { once: true });
 
     try {
+      if (options.signal?.aborted) throw new Error("已取消");
       await agent.prompt(prompts.userPrompt);
       if (options.signal?.aborted) throw new Error("已取消");
       const assistants = agent.state.messages.filter(
@@ -3561,7 +3526,9 @@ export class ChatSopEngine {
       );
       const last = assistants[assistants.length - 1];
       if (!last) throw new Error("模型未返回内容");
-      if (last.errorMessage) throw new Error(`模型调用失败：${last.errorMessage}`);
+      if (last.errorMessage) {
+        throw new Error(`模型调用失败：${sanitizeErrorMessage(last.errorMessage, [llmConfig.apiKey])}`);
+      }
       const text = last.content
         .filter((c): c is { type: "text"; text: string } => c.type === "text")
         .map((c) => c.text)
@@ -3576,7 +3543,7 @@ export class ChatSopEngine {
         throw new Error("推荐生成超时");
       }
       if ((err as Error)?.name === "AbortError") throw new Error("已取消");
-      throw err;
+      throw new Error(sanitizeErrorMessage(err instanceof Error ? err.message : String(err), [llmConfig.apiKey]));
     } finally {
       clearTimeout(timer);
       timeoutController.signal.removeEventListener("abort", onAbort);
@@ -4128,7 +4095,6 @@ export class ChatSopEngine {
       skipPersistUserMessage?: boolean;
       steerContinuation?: boolean;
       steerMode?: "steer_and_continue" | "pause_and_answer";
-      reasoningLevelOverride?: ReasoningLevel;
       llmOverride?: { mode?: EngineMode; model?: string };
       initialAuthPreset?: PermissionProfilePreset;
       preserveRestoreOnAbort?: boolean;
@@ -4226,12 +4192,6 @@ export class ChatSopEngine {
       this.channelHealth.resetCooldown(options.llmOverride.mode);
     }
     let turnLlmConfig = await this.resolveTurnLlmConfig(roomId, options?.llmOverride);
-    if (options?.reasoningLevelOverride && isReasoningLevel(options.reasoningLevelOverride)) {
-      turnLlmConfig = {
-        ...turnLlmConfig,
-        reasoningLevel: options.reasoningLevelOverride,
-      };
-    }
     let turnModelInfo = this.resolveModelInfoFromConfig(turnLlmConfig);
 
     let sopActivation: SopActivationSummary;
@@ -4549,6 +4509,7 @@ export class ChatSopEngine {
     let watermarkCacheReadTokens = 0;
     let watermarkCacheWriteTokens = 0;
     let watermarkOutputTokens = 0;
+    let hasWatermarkStep = false;
     let runError: string | undefined;
     let outputTruncated = false;
     let turnTimedOut = false;
@@ -4734,6 +4695,8 @@ export class ChatSopEngine {
         watermarkCacheReadTokens = 0;
         watermarkCacheWriteTokens = 0;
         watermarkOutputTokens = 0;
+        hasWatermarkStep = false;
+        promptBlocksChars = null;
       }
 
       if (isExternalCliMode(turnLlmConfig.mode)) {
@@ -5344,7 +5307,7 @@ export class ChatSopEngine {
                 : nextRes.text || prevRes.text,
             ttftMs: prevRes.ttftMs ?? nextRes.ttftMs,
             durationMs: prevRes.durationMs + nextRes.durationMs,
-            inputTokens: Math.max(prevRes.inputTokens, nextRes.inputTokens),
+            inputTokens: prevRes.inputTokens + nextRes.inputTokens,
             outputTokens: prevRes.outputTokens + nextRes.outputTokens,
             cacheReadTokens: prevRes.cacheReadTokens + nextRes.cacheReadTokens,
             cacheWriteTokens: prevRes.cacheWriteTokens + nextRes.cacheWriteTokens,
@@ -5835,6 +5798,183 @@ export class ChatSopEngine {
       let piResourceDeferred = false;
       let piResourceDeferredKind: "heavy" | "scan" | undefined;
 
+      const releasePiLease = (toolCallId: string) => {
+        const rel = activePiLeases.get(toolCallId);
+        if (rel) {
+          activePiLeases.delete(toolCallId);
+          rel();
+        }
+      };
+
+      const guardAndAuthorizePiToolCall = async ({
+        toolCall,
+        args,
+      }: {
+        toolCall: { id: string; name: string };
+        args: unknown;
+      }): Promise<{ block: true; reason?: string } | undefined> => {
+        // Pure UI/plan-progress & interactive question tools: zero side effects, always auto-allowed without audit spam.
+        if (isPlanToolName(toolCall.name) || isInteractivePromptToolName(toolCall.name)) {
+          return undefined;
+        }
+        const safeArgs = (args ?? {}) as Record<string, unknown>;
+        const decision = this.kernel.guardToolCall(roomId, toolCall.name, safeArgs);
+        if (!decision.allowed) {
+          toolLedger.markBlocked(toolCall.id);
+          toolLedger.recordAudit({
+            name: toolCall.name,
+            status: "blocked",
+            summary: decision.reason || "命中 SOP 门禁拦截",
+          });
+          toolLedger.trace({
+            name: toolCall.name,
+            status: "blocked",
+            durationMs: 0,
+            summary: decision.reason,
+          });
+          emitStep({
+            id: `tool_${toolCall.id}`,
+            kind: "tool",
+            title: `SOP 门禁拦截 · ${toolCall.name}`,
+            detail: decision.reason,
+            state: "blocked",
+            durationMs: 0,
+          });
+          onEvent?.({
+            type: "tool_end",
+            toolName: toolCall.name,
+            status: "blocked",
+            durationMs: 0,
+          });
+          return { block: true, reason: decision.reason };
+        }
+        const { capability: piCapability, targetPaths: piTargetPaths, command: piCommand } =
+          resolvePiToolCapabilityAndPaths(toolCall.name, safeArgs, activeWorkDirForPi);
+        const authDecision = await this.authManager.authorize(
+          {
+            roomId,
+            source: "harness-pi",
+            toolName: toolCall.name,
+            capability: piCapability,
+            title: toolCall.name,
+            command: piCommand,
+            targetPaths: piTargetPaths,
+            detail:
+              args && typeof args === "object"
+                ? JSON.stringify(args).slice(0, 140)
+                : undefined,
+          },
+          {
+            signal: turnSignal,
+            onPending: (pendingReq) => {
+              piPendingApprovalCount += 1;
+              pausePiIdleWatchdog();
+              onEvent?.({ type: "permission_request", request: pendingReq });
+            },
+          },
+        );
+        if (authDecision.requestId) {
+          piPendingApprovalCount = Math.max(0, piPendingApprovalCount - 1);
+          touchPiActivity();
+          onEvent?.({
+            type: "permission_resolved",
+            requestId: authDecision.requestId,
+            roomId,
+            allowed: authDecision.allowed,
+            decision: authDecision.decision,
+            reason: authDecision.reason,
+          });
+        }
+        if (!authDecision.allowed) {
+          toolLedger.markBlocked(toolCall.id);
+          toolLedger.recordAudit({
+            name: toolCall.name,
+            status: "blocked",
+            summary: authDecision.reason,
+          });
+          toolLedger.trace({
+            name: toolCall.name,
+            status: "blocked",
+            durationMs: 0,
+            summary: authDecision.reason,
+          });
+          emitStep({
+            id: `tool_${toolCall.id}`,
+            kind: "tool",
+            title: `授权策略拦截 · ${toolCall.name}`,
+            detail: authDecision.reason,
+            state: "blocked",
+            durationMs: 0,
+          });
+          onEvent?.({
+            type: "tool_end",
+            toolName: toolCall.name,
+            status: "blocked",
+            durationMs: 0,
+          });
+          return { block: true, reason: authDecision.reason };
+        }
+        const resourceIntent = classifyResourceIntent(toolCall.name, piCommand, safeArgs);
+        if (resourceIntent.kind !== "light") {
+          const acq = await this.resourceGate.acquire({
+            kind: resourceIntent.kind,
+            roomId,
+            ownerName: context.persona.name,
+            label: resourceIntent.label,
+            signal: turnSignal,
+            onQueued: (snap) => {
+              const holder = snap.holders[0];
+              const waitNote = holder
+                ? `${holder.ownerName || holder.roomId}: ${holder.label}`
+                : snap.reason;
+              onEvent?.({
+                type: "status",
+                text: isZhUi
+                  ? `🚦 宿主机算力排队中（等待 ${waitNote}）…`
+                  : `🚦 Host compute queued (waiting for ${waitNote})…`,
+              });
+              emitStep({
+                id: `resource_queue_${toolCall.id}`,
+                kind: "sop",
+                title: isZhUi ? "算力红绿灯 · 自动排队" : "Host Traffic Light · Queued",
+                detail: waitNote,
+                state: "done",
+              });
+            },
+          });
+          if (!acq.granted) {
+            const denyReason = acq.reason || "宿主机算力繁忙，已延后重任务";
+            piResourceDeferred = true;
+            piResourceDeferredKind = resourceIntent.kind;
+            toolLedger.markBlocked(toolCall.id);
+            toolLedger.recordAudit({ name: toolCall.name, status: "blocked", summary: denyReason });
+            toolLedger.trace({ name: toolCall.name, status: "blocked", durationMs: 0, summary: denyReason });
+            emitStep({
+              id: `tool_${toolCall.id}`,
+              kind: "tool",
+              title: isZhUi ? `算力红绿灯延后 · ${toolCall.name}` : `Resource Gate Deferred · ${toolCall.name}`,
+              detail: denyReason,
+              state: "blocked",
+              durationMs: 0,
+            });
+            onEvent?.({
+              type: "tool_end",
+              toolName: toolCall.name,
+              status: "blocked",
+              durationMs: 0,
+            });
+            return { block: true, reason: denyReason };
+          }
+          activePiLeases.set(toolCall.id, acq.release);
+        }
+        toolLedger.recordAudit({
+          name: toolCall.name,
+          status: "allowed",
+          summary: "参数已通过 SOP 与授权策略核验",
+        });
+        return undefined;
+      };
+
       const piTools = createNativeSopTools(this.kernel, roomId, {
             onPlanUpdate: emitPlan,
             onInteractivePrompt: emitInteractivePrompt,
@@ -5847,11 +5987,25 @@ export class ChatSopEngine {
             workspaceHost: this.workspaceHost || undefined,
             runtimeHost: this.runtimeHost || undefined,
             onDispatchSubagents: async (tasks) => {
+              const roomAuth = resolveEffectiveRoomAuth(
+                this.kernel,
+                this.authManager.getPolicy(),
+                roomId,
+              );
+              const isReadonlyRoom = roomAuth?.authState.preset === "readonly";
+              if (isReadonlyRoom && tasks.some((t) => t.role !== "explore")) {
+                throw new Error(
+                  "当前房间处于只读观察（readonly）策略，仅允许派生只读 explore 子代理，禁止派生 verify/worker 子代理。",
+                );
+              }
               const allCurrentTools = agent.state.tools;
               return runStatelessSubagents({
                 tasks,
                 model: agent.state.model,
                 getApiKey: useLive ? () => turnLlmConfig.apiKey : undefined,
+                streamFn: useLive ? streamSimple : createDemoStreamFn(context),
+                beforeToolCall: guardAndAuthorizePiToolCall,
+                onToolExecutionEnd: releasePiLease,
                 allTools: allCurrentTools,
                 workDir: activeWorkDirForPi,
                 signal: turnSignal,
@@ -5895,8 +6049,7 @@ export class ChatSopEngine {
         initialState: {
           systemPrompt: piSystemPrompt,
           model,
-          // Reasoning defaults to off unless the connection explicitly opts in.
-          thinkingLevel: (turnLlmConfig.reasoningLevel === "xhigh" ? "high" : turnLlmConfig.reasoningLevel) ?? "off",
+          thinkingLevel: "off",
           tools: piTools,
           messages: toPiHistory(
             context.windowMessages,
@@ -5931,172 +6084,7 @@ export class ChatSopEngine {
             ),
           ) as unknown as typeof messages;
         },
-        beforeToolCall: async ({ toolCall, args }) => {
-          // Pure UI/plan-progress & interactive question tools: zero side effects, always auto-allowed without audit spam.
-          if (isPlanToolName(toolCall.name) || isInteractivePromptToolName(toolCall.name)) {
-            return undefined;
-          }
-          const decision = this.kernel.guardToolCall(
-            roomId,
-            toolCall.name,
-            (args ?? {}) as Record<string, unknown>,
-          );
-          if (!decision.allowed) {
-            toolLedger.markBlocked(toolCall.id);
-            toolLedger.recordAudit({
-              name: toolCall.name,
-              status: "blocked",
-              summary: decision.reason || "命中 SOP 门禁拦截",
-            });
-            toolLedger.trace({
-              name: toolCall.name,
-              status: "blocked",
-              durationMs: 0,
-              summary: decision.reason,
-            });
-            emitStep({
-              id: `tool_${toolCall.id}`,
-              kind: "tool",
-              title: `SOP 门禁拦截 · ${toolCall.name}`,
-              detail: decision.reason,
-              state: "blocked",
-              durationMs: 0,
-            });
-            onEvent?.({
-              type: "tool_end",
-              toolName: toolCall.name,
-              status: "blocked",
-              durationMs: 0,
-            });
-            return { block: true, reason: decision.reason };
-          }
-          const safeArgs = (args ?? {}) as Record<string, unknown>;
-          const { capability: piCapability, targetPaths: piTargetPaths, command: piCommand } =
-            resolvePiToolCapabilityAndPaths(toolCall.name, safeArgs);
-          const authDecision = await this.authManager.authorize(
-            {
-              roomId,
-              source: "harness-pi",
-              toolName: toolCall.name,
-              capability: piCapability,
-              title: toolCall.name,
-              command: piCommand,
-              targetPaths: piTargetPaths,
-              detail:
-                args && typeof args === "object"
-                  ? JSON.stringify(args).slice(0, 140)
-                  : undefined,
-            },
-            {
-              signal: turnSignal,
-              onPending: (pendingReq) => {
-                piPendingApprovalCount += 1;
-                pausePiIdleWatchdog();
-                onEvent?.({ type: "permission_request", request: pendingReq });
-              },
-            },
-          );
-          if (authDecision.requestId) {
-            piPendingApprovalCount = Math.max(0, piPendingApprovalCount - 1);
-            touchPiActivity();
-            onEvent?.({
-              type: "permission_resolved",
-              requestId: authDecision.requestId,
-              roomId,
-              allowed: authDecision.allowed,
-              decision: authDecision.decision,
-              reason: authDecision.reason,
-            });
-          }
-          if (!authDecision.allowed) {
-            toolLedger.markBlocked(toolCall.id);
-            toolLedger.recordAudit({
-              name: toolCall.name,
-              status: "blocked",
-              summary: authDecision.reason,
-            });
-            toolLedger.trace({
-              name: toolCall.name,
-              status: "blocked",
-              durationMs: 0,
-              summary: authDecision.reason,
-            });
-            emitStep({
-              id: `tool_${toolCall.id}`,
-              kind: "tool",
-              title: `授权策略拦截 · ${toolCall.name}`,
-              detail: authDecision.reason,
-              state: "blocked",
-              durationMs: 0,
-            });
-            onEvent?.({
-              type: "tool_end",
-              toolName: toolCall.name,
-              status: "blocked",
-              durationMs: 0,
-            });
-            return { block: true, reason: authDecision.reason };
-          }
-          const resourceIntent = classifyResourceIntent(toolCall.name, piCommand, safeArgs);
-          if (resourceIntent.kind !== "light") {
-            const acq = await this.resourceGate.acquire({
-              kind: resourceIntent.kind,
-              roomId,
-              ownerName: context.persona.name,
-              label: resourceIntent.label,
-              signal: turnSignal,
-              onQueued: (snap) => {
-                const holder = snap.holders[0];
-                const waitNote = holder
-                  ? `${holder.ownerName || holder.roomId}: ${holder.label}`
-                  : snap.reason;
-                onEvent?.({
-                  type: "status",
-                  text: isZhUi
-                    ? `🚦 宿主机算力排队中（等待 ${waitNote}）…`
-                    : `🚦 Host compute queued (waiting for ${waitNote})…`,
-                });
-                emitStep({
-                  id: `resource_queue_${toolCall.id}`,
-                  kind: "sop",
-                  title: isZhUi ? "算力红绿灯 · 自动排队" : "Host Traffic Light · Queued",
-                  detail: waitNote,
-                  state: "done",
-                });
-              },
-            });
-            if (!acq.granted) {
-              const denyReason = acq.reason || "宿主机算力繁忙，已延后重任务";
-              piResourceDeferred = true;
-              piResourceDeferredKind = resourceIntent.kind;
-              toolLedger.markBlocked(toolCall.id);
-              toolLedger.recordAudit({ name: toolCall.name, status: "blocked", summary: denyReason });
-              toolLedger.trace({ name: toolCall.name, status: "blocked", durationMs: 0, summary: denyReason });
-              emitStep({
-                id: `tool_${toolCall.id}`,
-                kind: "tool",
-                title: isZhUi ? `算力红绿灯延后 · ${toolCall.name}` : `Resource Gate Deferred · ${toolCall.name}`,
-                detail: denyReason,
-                state: "blocked",
-                durationMs: 0,
-              });
-              onEvent?.({
-                type: "tool_end",
-                toolName: toolCall.name,
-                status: "blocked",
-                durationMs: 0,
-              });
-              return { block: true, reason: denyReason };
-            }
-            activePiLeases.set(toolCall.id, acq.release);
-          }
-          toolLedger.recordAudit({
-            name: toolCall.name,
-            status: "allowed",
-            summary: "参数已通过 SOP 与授权策略核验",
-          });
-          return undefined;
-        },
+        beforeToolCall: guardAndAuthorizePiToolCall,
       });
 
       let piThinkingBuf = "";
@@ -6404,6 +6392,7 @@ export class ChatSopEngine {
           );
         };
         try {
+          const prePromptMessages = [...agent.state.messages];
           try {
             await agent.prompt(piTurnPrompt);
           } catch (firstErr) {
@@ -6428,10 +6417,10 @@ export class ChatSopEngine {
                   model: backupModelId,
                   clientCompatibility: backup.clientCompatibility,
                   headers: backup.headers,
-                  reasoningLevel: backup.reasoningLevel,
                   modelMetadata: backup.modelMetadata,
                 });
                 agent.state.model = backupPiModel;
+                agent.state.messages = [...prePromptMessages];
                 turnLlmConfig = {
                   ...turnLlmConfig,
                   apiProtocol: backup.apiProtocol,
@@ -6466,6 +6455,7 @@ export class ChatSopEngine {
                 if (!recovery.recovered) {
                   throw firstErr;
                 }
+                agent.state.messages = [...prePromptMessages];
                 onEvent?.({
                   type: "status",
                   text: isZhUi
@@ -6546,13 +6536,19 @@ export class ChatSopEngine {
           if (piAndonTrippedReason) {
             runError = piAndonTrippedReason;
           } else if (piTimedOut) {
-            const secs = Math.round(
-              (piTimeoutReason === "idle" ? piIdleTimeoutMs : piMaxTimeoutMs) / 1000,
-            );
+            const timeoutWindowMs =
+              piTimeoutReason === "idle"
+                ? piIdleTimeoutMs
+                : piTimeoutReason === "tool_idle"
+                  ? piToolIdleTimeoutMs
+                  : piMaxTimeoutMs;
+            const secs = Math.round(timeoutWindowMs / 1000);
             runError =
               piTimeoutReason === "idle"
                 ? `执行无响应超时 (连续 ${secs}s 无进展)，已自动中止`
-                : `长任务达到单轮最长上限 (${Math.round(secs / 60)} 分钟)，已自动中止`;
+                : piTimeoutReason === "tool_idle"
+                  ? `工具执行长时间无输出超时 (连续 ${secs}s 无进展)，已自动中止`
+                  : `长任务达到单轮最长上限 (${Math.round(secs / 60)} 分钟)，已自动中止`;
           } else if (turnSignal.aborted) {
             wasAborted = true;
           } else {
@@ -6644,7 +6640,8 @@ export class ChatSopEngine {
         turnUsage.peakWindow.cacheWrite;
       const watermarkWindowTokens =
         watermarkInputTokens + watermarkCacheReadTokens + watermarkCacheWriteTokens;
-      if (stepUsages.length > 0 && peakWindowTokens >= watermarkWindowTokens) {
+      if (stepUsages.length > 0 && (!hasWatermarkStep || peakWindowTokens >= watermarkWindowTokens)) {
+        hasWatermarkStep = true;
         watermarkInputTokens = turnUsage.peakWindow.input;
         watermarkCacheReadTokens = turnUsage.peakWindow.cacheRead;
         watermarkCacheWriteTokens = turnUsage.peakWindow.cacheWrite;
@@ -7610,9 +7607,17 @@ export class ChatSopEngine {
       const estimatedOut = Math.max(1, Math.ceil(assistantText.length / 3.2));
       inputTokens = estimatedIn;
       outputTokens = estimatedOut;
-      if (watermarkInputTokens === 0) watermarkInputTokens = estimatedIn;
-      if (watermarkOutputTokens === 0) watermarkOutputTokens = estimatedOut;
+      if (!hasWatermarkStep) {
+        hasWatermarkStep = true;
+        watermarkInputTokens = estimatedIn;
+        watermarkOutputTokens = estimatedOut;
+      }
     }
+
+    const effectiveWatermarkInput = usePerStepWatermark && hasWatermarkStep ? watermarkInputTokens : inputTokens;
+    const effectiveWatermarkOutput = usePerStepWatermark && hasWatermarkStep ? watermarkOutputTokens : outputTokens;
+    const effectiveWatermarkCacheRead = usePerStepWatermark && hasWatermarkStep ? watermarkCacheReadTokens : cacheReadTokens;
+    const effectiveWatermarkCacheWrite = usePerStepWatermark && hasWatermarkStep ? watermarkCacheWriteTokens : cacheWriteTokens;
 
     const postRes = this.kernel.postTurn(roomId, assistantText, {
       persona: effectivePersona,
@@ -7629,10 +7634,10 @@ export class ChatSopEngine {
       ...(runError && (!streamedRawText.trim() || autoRecoveryScheduled) ? { skipAutoRollover: true } : {}),
       model: turnModelInfo.model,
       provider: turnModelInfo.provider,
-      inputTokens: watermarkInputTokens || inputTokens,
-      outputTokens: usePerStepWatermark ? (watermarkOutputTokens || outputTokens) : outputTokens,
-      cacheReadTokens: usePerStepWatermark ? (watermarkCacheReadTokens || cacheReadTokens) : cacheReadTokens,
-      cacheWriteTokens: usePerStepWatermark ? watermarkCacheWriteTokens : cacheWriteTokens,
+      inputTokens: effectiveWatermarkInput,
+      outputTokens: effectiveWatermarkOutput,
+      cacheReadTokens: effectiveWatermarkCacheRead,
+      cacheWriteTokens: effectiveWatermarkCacheWrite,
       usageSemantics: providerUsageSemantics,
       toolCount: effectiveTurnToolCount,
       harvestedPaths: harvestedPaths.size > 0 ? Array.from(harvestedPaths) : undefined,
@@ -7675,10 +7680,10 @@ export class ChatSopEngine {
         // Same normalized watermark postTurn uses (per-step peak in, cumulative CLIs divided by steps),
         // so the Context Usage series shows true live window occupancy, not summed multi-step traffic.
         windowTokens: computeEffectiveWindowWatermark({
-          inputTokens: watermarkInputTokens || inputTokens,
-          outputTokens: usePerStepWatermark ? watermarkOutputTokens || outputTokens : outputTokens,
-          cacheReadTokens: usePerStepWatermark ? watermarkCacheReadTokens || cacheReadTokens : cacheReadTokens,
-          cacheWriteTokens: usePerStepWatermark ? watermarkCacheWriteTokens : cacheWriteTokens,
+          inputTokens: effectiveWatermarkInput,
+          outputTokens: effectiveWatermarkOutput,
+          cacheReadTokens: effectiveWatermarkCacheRead,
+          cacheWriteTokens: effectiveWatermarkCacheWrite,
           toolCount: effectiveTurnToolCount,
           usageSemantics: providerUsageSemantics,
         }),
@@ -7820,7 +7825,6 @@ export class ChatSopEngine {
       skipPersistUserMessage?: boolean;
       steerContinuation?: boolean;
       steerMode?: "steer_and_continue" | "pause_and_answer";
-      reasoningLevelOverride?: ReasoningLevel;
       llmOverride?: { mode?: EngineMode; model?: string };
       initialAuthPreset?: PermissionProfilePreset;
       origin?: "user";
@@ -7981,7 +7985,6 @@ export class ChatSopEngine {
           skipPersistUserMessage: options?.skipPersistUserMessage,
           steerContinuation: options?.steerContinuation,
           steerMode: options?.steerMode,
-          reasoningLevelOverride: options?.reasoningLevelOverride,
           llmOverride: effectiveLlmOverride,
           initialAuthPreset: options?.initialAuthPreset,
           preserveRestoreOnAbort: true,
@@ -8312,7 +8315,7 @@ export class ChatSopEngine {
               initialState: {
                 systemPrompt: ctx.systemPrompt,
                 model,
-                thinkingLevel: (reviewLlmConfig.reasoningLevel === "xhigh" ? "high" : reviewLlmConfig.reasoningLevel) ?? "off",
+                thinkingLevel: "off",
                 tools: createNativeSopTools(this.kernel, ctx.room.id),
                 messages: toPiHistory(ctx.windowMessages.slice(-4), "", reviewLlmConfig.apiProtocol),
               },
@@ -8327,6 +8330,7 @@ export class ChatSopEngine {
                 const { capability, targetPaths } = resolvePiToolCapabilityAndPaths(
                   toolCall.name,
                   safeArgs,
+                  this.kernel.resolveDefaultWorkDir(),
                 );
                 const authDecision = await this.authManager.authorize(
                   {

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import type { GithubMirrorConfigStore } from "@chat-sop/harness-pi";
 import {
@@ -16,16 +16,18 @@ import {
   toPublicStandaloneProvider,
   type StandaloneProviderManager,
 } from "../standalone-providers.js";
+import { isPrivateOrReservedIp } from "../ssrf-guard.js";
 
 export interface Agent2ApiRouteDeps {
   standaloneProviders: StandaloneProviderManager;
   githubMirrorStore: GithubMirrorConfigStore;
   downloadDir: string;
+  isLocalDesktopRequest?: (c: Context) => boolean;
 }
 
 /** Agent2API 扩展：/api/extensions/agent2api/* */
 export function registerAgent2ApiRoutes(app: Hono, deps: Agent2ApiRouteDeps): void {
-  const { standaloneProviders, githubMirrorStore, downloadDir } = deps;
+  const { standaloneProviders, githubMirrorStore, downloadDir, isLocalDesktopRequest } = deps;
 
   app.get("/api/extensions/agent2api/ping", async (c) => {
     const saved = standaloneProviders.getById(AGENT2API_STANDALONE_ID);
@@ -34,9 +36,19 @@ export function registerAgent2ApiRoutes(app: Hono, deps: Agent2ApiRouteDeps): vo
       .replace(/\/+$/, "");
     const t0 = Date.now();
     try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        return c.json({ ok: false, online: false, error: "仅支持 http/https 地址", latencyMs: 0, url: rawUrl }, 400);
+      }
+      const host = parsed.hostname.toLowerCase();
+      const isLoopback = host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+      // Block cloud metadata & arbitrary non-loopback private IPs when user passes a custom URL
+      if (!isLoopback && (host === "169.254.169.254" || host === "metadata.google.internal" || isPrivateOrReservedIp(host))) {
+        return c.json({ ok: false, online: false, error: "禁止探测内网保留/元数据地址", latencyMs: 0, url: rawUrl }, 403);
+      }
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 1800);
-      const res = await fetch(`${rawUrl}/health`, { signal: ctrl.signal });
+      const res = await fetch(`${rawUrl}/health`, { redirect: "error", signal: ctrl.signal });
       clearTimeout(timer);
       return c.json({ ok: res.ok, online: res.ok, status: res.status, latencyMs: Date.now() - t0, url: rawUrl });
     } catch {
@@ -111,6 +123,9 @@ export function registerAgent2ApiRoutes(app: Hono, deps: Agent2ApiRouteDeps): vo
   });
 
   app.post("/api/extensions/agent2api/install", async (c) => {
+    if (isLocalDesktopRequest && !isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "仅允许本机桌面端启动安装程序" }, 403);
+    }
     const body = (await c.req.json().catch(() => ({}))) as {
       filePath?: string;
       mode?: "run" | "reveal";

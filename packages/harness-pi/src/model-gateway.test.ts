@@ -362,15 +362,14 @@ test("buildPiModel: four protocols map api/provider/baseUrl, metadata overrides 
   const withMeta = buildPiModel({
     ...base,
     apiProtocol: "openai-completions",
-    reasoningLevel: "high",
     clientCompatibility: "codex-cli",
     headers: { "X-Title": "Tedcub", "User-Agent": "override-agent/2.0" },
     modelMetadata: {
-      "gpt-x": { contextWindow: 64000, maxTokens: 2048, reasoning: true },
+      "gpt-x": { contextWindow: 64000, maxTokens: 2048 },
       "other": { contextWindow: 999999 },
     },
   }) as any;
-  assert.equal(withMeta.reasoning, true);
+  assert.equal(withMeta.reasoning, false);
   assert.equal(withMeta.contextWindow, 64000);
   assert.equal(withMeta.maxTokens, 2048);
   assert.equal(withMeta.headers["User-Agent"], "override-agent/2.0");
@@ -753,8 +752,7 @@ test("engine: connection fields round-trip through updateProviderModule → snap
       apiVersion: "2025-03-01",
       clientCompatibility: "codex-cli",
       headers: { "X-Title": "Tedcub-Test", "X-Secret-Value": "header-secret-roundtrip" },
-      reasoningLevel: "low",
-      modelMetadata: { "gpt-x": { contextWindow: 64000, maxTokens: 2048, reasoning: true } },
+      modelMetadata: { "gpt-x": { contextWindow: 64000, maxTokens: 2048 } },
     });
     assert.equal(applied.applied, true);
     assert.equal(applied.module?.apiProtocol, "openai-responses");
@@ -765,9 +763,8 @@ test("engine: connection fields round-trip through updateProviderModule → snap
     assert.equal(pub.apiVersion, "2025-03-01");
     assert.equal(pub.clientCompatibility, "codex-cli");
     assert.deepEqual([...(pub.headerNames ?? [])].sort(), ["X-Secret-Value", "X-Title"]);
-    assert.equal(pub.reasoningLevel, "low");
     assert.deepEqual(pub.modelMetadata, {
-      "gpt-x": { contextWindow: 64000, maxTokens: 2048, reasoning: true },
+      "gpt-x": { contextWindow: 64000, maxTokens: 2048 },
     });
     const pubJson = JSON.stringify(pub);
     assert.equal(pubJson.includes("sk-roundtrip-999"), false, "public state must never echo the API key");
@@ -779,10 +776,9 @@ test("engine: connection fields round-trip through updateProviderModule → snap
     assert.equal(llmPub.apiProtocol, "openai-responses");
     assert.equal(llmPub.apiVersion, "2025-03-01");
     assert.equal(llmPub.clientCompatibility, "codex-cli");
-    assert.equal(llmPub.reasoningLevel, "low");
     assert.deepEqual(llmPub.headerNames.sort(), ["X-Secret-Value", "X-Title"]);
     assert.deepEqual(llmPub.modelMetadata, {
-      "gpt-x": { contextWindow: 64000, maxTokens: 2048, reasoning: true },
+      "gpt-x": { contextWindow: 64000, maxTokens: 2048 },
     });
     const llmJson = JSON.stringify(llmPub);
     assert.equal(llmJson.includes("sk-roundtrip-999"), false);
@@ -795,10 +791,9 @@ test("engine: connection fields round-trip through updateProviderModule → snap
     assert.equal(slot.apiProtocol, "openai-responses");
     assert.equal(slot.apiVersion, "2025-03-01");
     assert.equal(slot.clientCompatibility, "codex-cli");
-    assert.equal(slot.reasoningLevel, "low");
     assert.equal(slot.headers?.["X-Title"], "Tedcub-Test");
     assert.deepEqual(slot.modelMetadata, {
-      "gpt-x": { contextWindow: 64000, maxTokens: 2048, reasoning: true },
+      "gpt-x": { contextWindow: 64000, maxTokens: 2048 },
     });
 
     const runtime = await engine.resolveTurnLlmConfig();
@@ -806,13 +801,12 @@ test("engine: connection fields round-trip through updateProviderModule → snap
     assert.equal(runtime.apiProtocol, "openai-responses");
     assert.equal(runtime.apiVersion, "2025-03-01");
     assert.equal(runtime.clientCompatibility, "codex-cli");
-    assert.equal(runtime.reasoningLevel, "low");
     assert.equal(runtime.headers?.["X-Secret-Value"], "header-secret-roundtrip");
     const piModel = buildPiModel(runtime) as any;
     assert.equal(piModel.api, "openai-responses");
     assert.equal(piModel.provider, "openai");
     assert.equal(piModel.baseUrl, "https://api.example.com/v1");
-    assert.equal(piModel.reasoning, true);
+    assert.equal(piModel.reasoning, false);
     assert.equal(piModel.contextWindow, 64000);
     assert.equal(piModel.maxTokens, 2048);
     assert.equal(piModel.headers["User-Agent"], "codex_cli_rs/0.98.0");
@@ -835,16 +829,14 @@ test("engine: connection fields round-trip through updateProviderModule → snap
     assert.equal(pub2.apiVersion, "2025-03-01");
     assert.equal(pub2.clientCompatibility, "codex-cli");
     assert.deepEqual([...(pub2.headerNames ?? [])].sort(), ["X-Secret-Value", "X-Title"]);
-    assert.equal(pub2.reasoningLevel, "low");
     assert.deepEqual(pub2.modelMetadata, {
-      "gpt-x": { contextWindow: 64000, maxTokens: 2048, reasoning: true },
+      "gpt-x": { contextWindow: 64000, maxTokens: 2048 },
     });
     const runtime2 = await engine2.resolveTurnLlmConfig();
     assert.equal(runtime2.apiProtocol, "openai-responses");
     assert.equal(runtime2.apiVersion, "2025-03-01");
     assert.equal(runtime2.clientCompatibility, "codex-cli");
     assert.equal(runtime2.headers?.["X-Title"], "Tedcub-Test");
-    assert.equal(runtime2.reasoningLevel, "low");
     const slot2 = engine2.getPersistedModulesSnapshot()["openai-compatible"];
     assert.ok(slot2);
     assert.deepEqual(slot2.headers, slot.headers);
@@ -983,8 +975,7 @@ test("engine: updateLlmConfig persists four-protocol fields and enforces the sam
       apiVersion: "2025-04-01",
       clientCompatibility: "claude-code",
       headers: { "X-Client-Trace": "trace-secret-1" },
-      reasoningLevel: "medium",
-      modelMetadata: { "gpt-llm": { maxTokens: 4096, contextWindow: 100000, reasoning: true } },
+      modelMetadata: { "gpt-llm": { maxTokens: 4096, contextWindow: 100000 } },
     });
     assert.equal(res.applied, true);
     let pub = engine.getLlmPublicConfig();
@@ -992,10 +983,9 @@ test("engine: updateLlmConfig persists four-protocol fields and enforces the sam
     assert.equal(pub.apiProtocol, "openai-responses");
     assert.equal(pub.apiVersion, "2025-04-01");
     assert.equal(pub.clientCompatibility, "claude-code");
-    assert.equal(pub.reasoningLevel, "medium");
     assert.deepEqual(pub.headerNames, ["X-Client-Trace"]);
     assert.deepEqual(pub.modelMetadata, {
-      "gpt-llm": { maxTokens: 4096, contextWindow: 100000, reasoning: true },
+      "gpt-llm": { maxTokens: 4096, contextWindow: 100000 },
     });
     assert.equal(JSON.stringify(pub).includes("trace-secret-1"), false);
     assert.equal(JSON.stringify(pub).includes("sk-llm-1"), false);
@@ -1003,14 +993,13 @@ test("engine: updateLlmConfig persists four-protocol fields and enforces the sam
     assert.equal(slot?.apiProtocol, "openai-responses");
     assert.equal(slot?.apiVersion, "2025-04-01");
     assert.equal(slot?.clientCompatibility, "claude-code");
-    assert.equal(slot?.reasoningLevel, "medium");
     assert.equal(slot?.headers?.["X-Client-Trace"], "trace-secret-1");
     const model = buildPiModel(await engine.resolveTurnLlmConfig()) as any;
     assert.equal(model.api, "openai-responses");
     assert.equal(model.baseUrl, "https://api.llm.example/v1");
     assert.equal(model.maxTokens, 4096);
     assert.equal(model.contextWindow, 100000);
-    assert.equal(model.reasoning, true);
+    assert.equal(model.reasoning, false);
     assert.equal(model.headers["User-Agent"], "claude-cli/2.1.0 (external, cli)");
 
     // Origin change without a new key is rejected and the old saved config stays untouched.
@@ -1319,7 +1308,6 @@ test("engine: stopReason=length keeps partial text, appends a visible warning, s
       baseUrl: "https://api.length.example/v1",
       apiKey: "sk-length-test",
       apiProtocol: "openai-completions",
-      reasoningLevel: "low",
     });
     assert.equal(res.applied, true);
     const room = kernel.createRoom({ name: "LengthRoom", kind: "direct" });
@@ -1330,7 +1318,7 @@ test("engine: stopReason=length keeps partial text, appends a visible warning, s
     assert.match(result.error || "", /max_tokens/);
     assert.equal(engine.channelHealth.getStatus("openai-compatible", true).failureCount, 0);
     assert.equal(engine.channelHealth.getStatus("openai-compatible", true).consecutiveFailures, 0);
-    assert.equal(observed.thinkingLevel, "low", "reasoningLevel drives Agent thinkingLevel");
+    assert.equal(observed.thinkingLevel, "off", "Agent thinkingLevel stays off (upstream default)");
     // Terminal truncation: exactly one visible warning, no auto-recovery retry/notice/task.
     const content = result.assistantMessage.content;
     assert.equal(
@@ -1653,8 +1641,7 @@ test("engine: explicit clearApiKey works when mode is omitted, demo, or CLI (pro
         apiVersion: "2024-01-01",
         clientCompatibility: "codex-cli",
         headers: { "X-Trace": "hdr-value" },
-        reasoningLevel: "high",
-        modelMetadata: { m: { maxTokens: 2048, contextWindow: 64000, reasoning: true } },
+        modelMetadata: { m: { maxTokens: 2048, contextWindow: 64000 } },
       });
       assert.equal(res.applied, true);
       assert.equal(engine.getLlmPublicConfig().mode, "openai-compatible");
@@ -1682,7 +1669,6 @@ test("engine: explicit clearApiKey works when mode is omitted, demo, or CLI (pro
     assert.equal(demoPub.hasApiKey, false);
     assert.equal(demoPub.apiVersion, undefined);
     assert.equal(demoPub.clientCompatibility, undefined);
-    assert.equal(demoPub.reasoningLevel, undefined);
     assert.equal(demoPub.modelMetadata, undefined);
     assert.deepEqual(demoPub.headerNames, []);
 
@@ -1714,7 +1700,6 @@ test("engine: explicit clearApiKey works when mode is omitted, demo, or CLI (pro
     assert.equal(cliPub.mode, "claude-cli");
     assert.equal(cliPub.apiVersion, undefined);
     assert.equal(cliPub.clientCompatibility, undefined);
-    assert.equal(cliPub.reasoningLevel, undefined);
     assert.equal(cliPub.modelMetadata, undefined);
     assert.deepEqual(cliPub.headerNames, []);
   } finally {
@@ -2116,67 +2101,10 @@ test("engine: fresh custom slot projects no fabricated gpt-4.1 and enabling with
   }
 });
 
-test("engine: reasoningLevel null explicitly clears it (PATCH module and POST llm); invalid values rejected", async () => {
-  const tmp = makeTempDataDir("tedcub-gw-reasoning-clear-");
-  try {
-    const kernel = makeKernel(tmp);
-    const engine = makeEngine(kernel);
-    const slotOf = () => engine.getPersistedModulesSnapshot()["openai-compatible"];
-    const pubOf = () => engine.getModulesPublicState().find((m) => m.id === "openai-compatible");
-
-    let res = await engine.updateProviderModule("openai-compatible", {
-      enabled: true,
-      defaultModel: "m",
-      baseUrl: "https://api.reasoning.example/v1",
-      apiKey: "sk-reasoning-1",
-      models: ["m"],
-      reasoningLevel: "high",
-    });
-    assert.equal(res.applied, true);
-    assert.equal(pubOf()?.reasoningLevel, "high");
-    assert.equal(slotOf()?.reasoningLevel, "high");
-
-    // Invalid enum values are still rejected and leave the saved level untouched.
-    res = await engine.updateProviderModule("openai-compatible", {
-      reasoningLevel: "extreme" as never,
-    });
-    assert.equal(res.applied, false);
-    assert.equal(slotOf()?.reasoningLevel, "high");
-
-    // Explicit null clears the persisted field (it is omitted, not stored as null/"").
-    res = await engine.updateProviderModule("openai-compatible", { reasoningLevel: null });
-    assert.equal(res.applied, true);
-    assert.equal(pubOf()?.reasoningLevel, undefined);
-    assert.equal(slotOf()?.reasoningLevel, undefined);
-    assert.equal("reasoningLevel" in (slotOf() ?? {}), false);
-    assert.equal(engine.getLlmPublicConfig().reasoningLevel, undefined);
-    const runtime = await engine.resolveTurnLlmConfig();
-    assert.equal(runtime.reasoningLevel, undefined);
-
-    // Set then clear through updateLlmConfig (POST /api/config/llm path) behaves identically.
-    let llmRes = await engine.updateLlmConfig({ reasoningLevel: "low" });
-    assert.equal(llmRes.applied, true);
-    assert.equal(engine.getLlmPublicConfig().reasoningLevel, "low");
-    assert.equal(pubOf()?.reasoningLevel, "low");
-    llmRes = await engine.updateLlmConfig({ reasoningLevel: null });
-    assert.equal(llmRes.applied, true);
-    assert.equal(engine.getLlmPublicConfig().reasoningLevel, undefined);
-    assert.equal(pubOf()?.reasoningLevel, undefined);
-    assert.equal("reasoningLevel" in (slotOf() ?? {}), false);
-
-    const bad = await engine.updateLlmConfig({ reasoningLevel: "bogus" as never });
-    assert.equal(bad.applied, false);
-  } finally {
-    cleanupDir(tmp);
-  }
-});
-
 // Type-level sanity: the exported update patch accepts clearApiKey while persisted config does not carry it.
 const _patch: ProviderModuleUpdatePatch = { clearApiKey: true, apiProtocol: "openai-responses" };
-const _clearReasoning: ProviderModuleUpdatePatch = { reasoningLevel: null };
 const _persisted: ProviderModuleConfig = { enabled: false, apiProtocol: "google-generative-ai" };
 void _patch;
-void _clearReasoning;
 void _persisted;
 
 test("api-key safety: CR/LF keys are rejected before fetch and never echoed by discovery or probe", async () => {

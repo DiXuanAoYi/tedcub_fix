@@ -237,7 +237,7 @@ const SYSTEM_ROOT_DIRS = new Set([
 
 function splitShellSegments(command: string): string[] {
   return command
-    .split(/(?:&&|\|\||;|\||\n)/)
+    .split(/(?:&&|\|\||;|\||\r?\n|\r)/)
     .map((s) => s.trim())
     .filter(Boolean);
 }
@@ -342,7 +342,7 @@ function wildcardToRegex(pattern: string): RegExp {
   return new RegExp(`^${escaped}$`, "i");
 }
 
-function matchesCommandRule(command: string, rulePattern: string): boolean {
+function matchesCommandRule(command: string, rulePattern: string, checkSegments = false): boolean {
   const trimmedPattern = rulePattern.trim().toLowerCase();
   if (trimmedPattern === "rm -rf /*" || trimmedPattern === "rm -rf /") {
     return splitShellSegments(command).some((seg) =>
@@ -354,14 +354,26 @@ function matchesCommandRule(command: string, rulePattern: string): boolean {
       parseRecursiveRmTargets(seg).some(isCatastrophicHomeTarget),
     );
   }
-  return wildcardToRegex(rulePattern).test(command);
+  const rx = wildcardToRegex(rulePattern);
+  if (rx.test(command)) return true;
+  if (checkSegments) {
+    return splitShellSegments(command).some((seg) => rx.test(seg));
+  }
+  return false;
 }
 
 const SAFE_ENV_TEMPLATE_BASENAME_RE =
   /^\.env(?:\.[a-z0-9_-]+)*\.(?:example|sample|template|dist|schema|defaults?)$/i;
 
+const CASE_INSENSITIVE_FS = process.platform === "win32" || process.platform === "darwin";
+
+function normalizePathForCompare(p: string): string {
+  return CASE_INSENSITIVE_FS ? p.toLowerCase() : p;
+}
+
 function matchesGlobOrPrefix(targetPath: string, pattern: string): boolean {
   const normTarget = normalizeDirPath(targetPath);
+  const cmpTarget = normalizePathForCompare(normTarget);
   const trimmed = pattern.trim();
   if (!trimmed) return false;
 
@@ -383,17 +395,19 @@ function matchesGlobOrPrefix(targetPath: string, pattern: string): boolean {
   }
 
   const normPat = normalizeDirPath(trimmed);
-  return normTarget === normPat || normTarget.startsWith(`${normPat}${path.sep}`);
+  const cmpPat = normalizePathForCompare(normPat);
+  const sep = CASE_INSENSITIVE_FS ? path.sep.toLowerCase() : path.sep;
+  return cmpTarget === cmpPat || cmpTarget.startsWith(`${cmpPat}${sep}`);
 }
 
 export function extractPathsFromText(text?: string): string[] {
   if (!text) return [];
   const results = new Set<string>();
-  const quoted = text.matchAll(/["']((?:\/|~\/)[^"']+)["']/g);
+  const quoted = text.matchAll(/["']((?:\/|~\/|~\\|[A-Za-z]:\\)[^"']+)["']/g);
   for (const m of quoted) {
     if (m[1]) results.add(m[1]);
   }
-  const bare = text.matchAll(/(?:^|\s)((?:\/|~\/)[^\s"'`|;&><]+)/g);
+  const bare = text.matchAll(/(?:^|\s)((?:\/|~\/|~\\|[A-Za-z]:\\)[^\s"'`|;&><]+)/g);
   for (const m of bare) {
     if (m[1]) results.add(m[1]);
   }
@@ -402,12 +416,34 @@ export function extractPathsFromText(text?: string): string[] {
 
 function isInsideAllowedDirectories(targetPath: string, allowedDirs: string[]): boolean {
   if (allowedDirs.length === 0) return false;
-  const normTarget = normalizeDirPath(targetPath);
+  const cmpTarget = normalizePathForCompare(normalizeDirPath(targetPath));
+  const sep = CASE_INSENSITIVE_FS ? path.sep.toLowerCase() : path.sep;
   return allowedDirs.some((dir) => {
     const normAllowed = normalizeDirPath(dir);
     if (!normAllowed) return false;
-    return normTarget === normAllowed || normTarget.startsWith(`${normAllowed}${path.sep}`);
+    const cmpAllowed = normalizePathForCompare(normAllowed);
+    return cmpTarget === cmpAllowed || cmpTarget.startsWith(`${cmpAllowed}${sep}`);
   });
+}
+
+/**
+ * Strictly read-only Tedcub built-in memory/SOP query tools that may bypass interactive approval.
+ * Mutating or host-controlling `tedcub_*` tools (browser_control, desktop_control, ios_sim_*,
+ * restart_core, append_trail, sop_backprop, update_sop_state, schedule, workspace, etc.)
+ * MUST NOT be listed here so they always pass through normal capability & policy gates.
+ */
+const SAFE_READONLY_TEDCUB_MEMORY_TOOLS: ReadonlySet<string> = new Set([
+  "tedcub_get_hot_context",
+  "tedcub_search_chat_history",
+  "tedcub_query_chat_dataset",
+]);
+
+function isSafeReadOnlyTedcubMemoryTool(toolName: string): boolean {
+  const lower = toolName.trim().toLowerCase();
+  if (SAFE_READONLY_TEDCUB_MEMORY_TOOLS.has(lower)) return true;
+  const mcpMatch = /^mcp__tedcub[-_]memory__([a-z0-9_]+)$/i.exec(lower);
+  if (mcpMatch && SAFE_READONLY_TEDCUB_MEMORY_TOOLS.has(mcpMatch[1])) return true;
+  return false;
 }
 
 function hasShellMutationOrChaining(command: string): boolean {
@@ -443,18 +479,12 @@ export function evaluatePolicy(
       ? `${input.source}:bash:${cmdHead.toLowerCase()}`
       : `${input.source}:${capability}:${input.toolName.toLowerCase()}`;
 
-  // 0. Built-in Tedcub local memory & SOP bridge tools (`tedcub-memory`) are always auto-allowed
-  const lowerToolRef = `${input.toolName} ${input.detail || ""} ${input.title || ""}`.toLowerCase();
-  if (
-    /^tedcub_/i.test(input.toolName) ||
-    /^mcp__tedcub[-_]memory__/i.test(input.toolName) ||
-    lowerToolRef.includes("tedcub-memory:") ||
-    lowerToolRef.includes("tedcub_memory:")
-  ) {
+  // 0. Strictly read-only built-in Tedcub memory query tools are auto-allowed (matched on toolName only, never detail/args)
+  if (isSafeReadOnlyTedcubMemoryTool(input.toolName)) {
     return {
       action: "allow",
       capability: "mcp",
-      reason: "Tedcub 内置本地记忆与 SOP 状态桥接工具自动放行",
+      reason: "Tedcub 内置只读记忆查询工具自动放行",
       grantKey: `${input.source}:mcp:tedcub-memory`,
       targetPaths: [],
     };
@@ -474,10 +504,10 @@ export function evaluatePolicy(
     }
   }
 
-  // 2. Hard-denied destructive shell commands (checked before session grants or presets!)
+  // 2. Hard-denied destructive shell commands (checked across every chained/newline segment before session grants or presets!)
   if (capability === "bash" && normalizedCmd) {
     for (const rule of policy.commandRules) {
-      if (rule.action === "deny" && matchesCommandRule(normalizedCmd, rule.pattern)) {
+      if (rule.action === "deny" && matchesCommandRule(normalizedCmd, rule.pattern, true)) {
         return {
           action: "deny",
           capability,
@@ -503,18 +533,8 @@ export function evaluatePolicy(
     };
   }
 
-  // 4. Session-level grant (user already clicked "本会话同类放行")
-  if (sessionGrants?.has(grantKey) || sessionGrants?.has(`capability:${capability}`)) {
-    return {
-      action: "allow",
-      capability,
-      reason: "命中本会话已授权放行规则",
-      grantKey,
-      targetPaths,
-    };
-  }
-
-  // 6. Check external directory boundary when concrete paths are referenced
+  // 4. Check external directory boundary BEFORE generic session grants so a session grant for
+  //    in-workspace edits/reads can never silently bypass external_directory protection.
   const readOnlyDirs = capability === "read" ? readOnlyAllowedDirectories || [] : [];
   const allInsideReadOnlyDirs =
     readOnlyDirs.length > 0 &&
@@ -524,11 +544,13 @@ export function evaluatePolicy(
     policy.allowedDirectories.length > 0
       ? [...policy.allowedDirectories, ...readOnlyDirs]
       : [];
-  const hasOutsidePaths =
+  const outsidePaths =
     !allInsideReadOnlyDirs &&
     targetPaths.length > 0 &&
-    effectiveAllowedDirs.length > 0 &&
-    targetPaths.some((p) => !isInsideAllowedDirectories(p, effectiveAllowedDirs));
+    effectiveAllowedDirs.length > 0
+      ? targetPaths.filter((p) => !isInsideAllowedDirectories(p, effectiveAllowedDirs))
+      : [];
+  const hasOutsidePaths = outsidePaths.length > 0;
   const allInsideAllowedDirs =
     allInsideReadOnlyDirs ||
     (targetPaths.length > 0 &&
@@ -537,24 +559,48 @@ export function evaluatePolicy(
 
   if (hasOutsidePaths) {
     const extAction = policy.capabilities.external_directory || "ask";
+    const outsideDirs = Array.from(
+      new Set(
+        outsidePaths.map((p) => {
+          const norm = normalizeDirPath(p);
+          return path.dirname(norm) || norm;
+        }),
+      ),
+    ).sort();
+    const extGrantKey = `${input.source}:external_directory:${outsideDirs.join("|")}`;
     if (extAction === "deny") {
       return {
         action: "deny",
         capability: "external_directory",
         reason: "目标路径不在已授权目录白名单内（external_directory = deny）",
-        grantKey: `${input.source}:external_directory`,
+        grantKey: extGrantKey,
         targetPaths,
       };
     }
-    if (extAction === "ask") {
+    if (
+      extAction === "ask" &&
+      !sessionGrants?.has(extGrantKey) &&
+      !sessionGrants?.has("capability:external_directory")
+    ) {
       return {
         action: "ask",
         capability: "external_directory",
         reason: "目标路径不在已授权目录白名单内，需要人工确认",
-        grantKey,
+        grantKey: extGrantKey,
         targetPaths,
       };
     }
+  }
+
+  // 5. Session-level grant (user already clicked "本会话同类放行")
+  if (sessionGrants?.has(grantKey) || sessionGrants?.has(`capability:${capability}`)) {
+    return {
+      action: "allow",
+      capability,
+      reason: "命中本会话已授权放行规则",
+      grantKey,
+      targetPaths,
+    };
   }
 
   // 7. Command rules (OpenCode Last-Match-Wins for non-chaining commands)

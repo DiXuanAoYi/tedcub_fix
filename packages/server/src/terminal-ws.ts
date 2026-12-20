@@ -28,12 +28,17 @@ const ANSI_ESCAPE_RE =
   // eslint-disable-next-line no-control-regex
   /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[()][A-Za-z0-9]/g;
 
-let recentTerminal: { text: string; updatedAt: number; cwd: string; shell: string } = {
-  text: "",
-  updatedAt: 0,
-  cwd: "",
-  shell: "",
-};
+interface TerminalBufferEntry {
+  id: number;
+  text: string;
+  updatedAt: number;
+  cwd: string;
+  shell: string;
+}
+
+let nextTerminalSessionId = 1;
+const terminalBuffers = new Map<number, TerminalBufferEntry>();
+let latestTerminalSessionId = 0;
 
 export function stripTerminalAnsi(raw: string): string {
   return String(raw || "")
@@ -42,31 +47,68 @@ export function stripTerminalAnsi(raw: string): string {
     .replace(/\r/g, "\n");
 }
 
-function appendRecentTerminal(chunk: string): void {
+function appendRecentTerminal(sessionId: number, chunk: string): void {
+  const entry = terminalBuffers.get(sessionId);
+  if (!entry) return;
   const clean = stripTerminalAnsi(chunk);
   if (!clean) return;
-  const next = recentTerminal.text + clean;
-  recentTerminal.text =
+  const next = entry.text + clean;
+  entry.text =
     next.length > MAX_RECENT_TERMINAL_CHARS
       ? next.slice(next.length - MAX_RECENT_TERMINAL_CHARS)
       : next;
-  recentTerminal.updatedAt = Date.now();
+  entry.updatedAt = Date.now();
+  latestTerminalSessionId = sessionId;
 }
 
 /** Latest terminal session output (ANSI-stripped, capped). Empty when the terminal never ran. */
 export function getRecentTerminalOutput(): { text: string; updatedAt: number; cwd: string; shell: string } {
-  return { ...recentTerminal };
+  const entry = terminalBuffers.get(latestTerminalSessionId);
+  if (!entry) return { text: "", updatedAt: 0, cwd: "", shell: "" };
+  return { text: entry.text, updatedAt: entry.updatedAt, cwd: entry.cwd, shell: entry.shell };
 }
+
+function buildSafeCdCommand(targetDir: string): string | null {
+  const trimmed = targetDir.trim();
+  if (!trimmed || /[\r\n\0]/.test(trimmed)) return null;
+  let resolved: string;
+  try {
+    resolved = fs.realpathSync(path.resolve(trimmed));
+    if (!fs.statSync(resolved).isDirectory()) return null;
+  } catch {
+    return null;
+  }
+  if (process.platform === "win32") {
+    // PowerShell single-quoted string: only `'` needs doubling (`''`), no `$`/backtick expansion.
+    const psEscaped = resolved.replace(/'/g, "''");
+    return `Set-Location -LiteralPath '${psEscaped}'\r\n`;
+  }
+  // POSIX sh/bash/zsh single-quoted string: close/escape/reopen single quotes.
+  const shEscaped = resolved.replace(/'/g, "'\\''");
+  return `cd -- '${shEscaped}'\n`;
+}
+
+export type WebSocketUpgradeAuthorizer = (req: IncomingMessage) => boolean;
 
 export function attachTerminalWebSocket(
   httpServer: { on: (event: string, listener: (...args: any[]) => void) => void },
   defaultCwd: string,
+  authorizeUpgrade?: WebSocketUpgradeAuthorizer,
 ): void {
   const wss = new WebSocketServer({ noServer: true });
 
   httpServer.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     const rawUrl = req.url || "";
     if (!rawUrl.startsWith("/api/terminal/ws")) return;
+    if (authorizeUpgrade && !authorizeUpgrade(req)) {
+      try {
+        socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+      } catch {
+        // ignore
+      }
+      socket.destroy();
+      return;
+    }
     wss.handleUpgrade(req, socket, head, (ws) => {
       wss.emit("connection", ws, req);
     });
@@ -76,7 +118,7 @@ export function attachTerminalWebSocket(
     const parsed = new URL(req.url || "/api/terminal/ws", "http://127.0.0.1");
     const reqCwd = (parsed.searchParams.get("cwd") || "").trim();
     const cwd =
-      reqCwd && fs.existsSync(reqCwd) && fs.statSync(reqCwd).isDirectory()
+      reqCwd && !/[\r\n\0]/.test(reqCwd) && fs.existsSync(reqCwd) && fs.statSync(reqCwd).isDirectory()
         ? path.resolve(reqCwd)
         : fs.existsSync(defaultCwd)
           ? defaultCwd
@@ -84,6 +126,7 @@ export function attachTerminalWebSocket(
 
     const { bin, args } = resolveDefaultShell();
     let shellProc: ChildProcessWithoutNullStreams | null = null;
+    const sessionId = nextTerminalSessionId++;
 
     const sendJson = (obj: Record<string, unknown>) => {
       if (ws.readyState === WebSocket.OPEN) {
@@ -102,8 +145,21 @@ export function attachTerminalWebSocket(
         stdio: "pipe",
       });
 
-      // A new session becomes the "most recent terminal" for `@终端输出`.
-      recentTerminal = { text: "", updatedAt: Date.now(), cwd, shell: path.basename(bin) };
+      // Each terminal connection owns its own ring buffer; bound map size to prevent leaks.
+      if (terminalBuffers.size >= 16) {
+        const oldestKey = terminalBuffers.keys().next().value;
+        if (oldestKey !== undefined && oldestKey !== latestTerminalSessionId) {
+          terminalBuffers.delete(oldestKey);
+        }
+      }
+      terminalBuffers.set(sessionId, {
+        id: sessionId,
+        text: "",
+        updatedAt: Date.now(),
+        cwd,
+        shell: path.basename(bin),
+      });
+      latestTerminalSessionId = sessionId;
 
       sendJson({
         type: "ready",
@@ -114,13 +170,13 @@ export function attachTerminalWebSocket(
 
       shellProc.stdout.on("data", (chunk: Buffer) => {
         const data = chunk.toString("utf8");
-        appendRecentTerminal(data);
+        appendRecentTerminal(sessionId, data);
         sendJson({ type: "stdout", data });
       });
 
       shellProc.stderr.on("data", (chunk: Buffer) => {
         const data = chunk.toString("utf8");
-        appendRecentTerminal(data);
+        appendRecentTerminal(sessionId, data);
         sendJson({ type: "stderr", data });
       });
 
@@ -173,9 +229,11 @@ export function attachTerminalWebSocket(
           } else {
             shellProc.kill("SIGINT");
           }
-        } else if (msg.type === "cd" && typeof msg.cwd === "string" && fs.existsSync(msg.cwd)) {
-          const escaped = msg.cwd.replace(/"/g, '\\"');
-          shellProc.stdin.write(`cd "${escaped}"${process.platform === "win32" ? "\r\n" : "\n"}`);
+        } else if (msg.type === "cd" && typeof msg.cwd === "string") {
+          const safeCd = buildSafeCdCommand(msg.cwd);
+          if (safeCd) {
+            shellProc.stdin.write(safeCd);
+          }
         }
       } catch {
         // ignore invalid frames

@@ -1,14 +1,15 @@
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import type { AndroidEmulatorPluginManager } from "../android-emulator-plugin.js";
 
 export interface AndroidEmulatorRouteDeps {
   androidEmulatorPlugin: AndroidEmulatorPluginManager;
+  isLocalDesktopRequest?: (c: Context) => boolean;
 }
 
 /** On-Demand Android Emulator 扩展：/api/plugins/android-emulator* */
 export function registerAndroidEmulatorRoutes(app: Hono, deps: AndroidEmulatorRouteDeps): void {
-  const { androidEmulatorPlugin } = deps;
+  const { androidEmulatorPlugin, isLocalDesktopRequest } = deps;
 
   app.get("/api/plugins/android-emulator/status", async (c) => {
     const status = await androidEmulatorPlugin.getStatus();
@@ -47,6 +48,9 @@ export function registerAndroidEmulatorRoutes(app: Hono, deps: AndroidEmulatorRo
   });
 
   app.post("/api/plugins/android-emulator/launch", async (c) => {
+    if (isLocalDesktopRequest && !isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "仅允许本机桌面端启动模拟器进程" }, 403);
+    }
     const body = (await c.req.json().catch(() => ({}))) as {
       avdName?: string;
       serial?: string;

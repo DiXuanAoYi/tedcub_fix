@@ -18,24 +18,6 @@ interface SlashCmdDef {
 
 const SLASH_COMMANDS: SlashCmdDef[] = [
   {
-    cmd: "/think high",
-    labelZh: "/think high · 开启高强度深度思考",
-    labelEn: "/think high · High reasoning effort",
-    descZh: "仅当前房间临时切为高思考强度",
-    descEn: "Set room-only reasoning effort to high",
-    insertText: "/think high ",
-    exec: true,
-  },
-  {
-    cmd: "/think off",
-    labelZh: "/think off · 关闭思考（快速响应）",
-    labelEn: "/think off · Disable reasoning",
-    descZh: "仅当前房间临时关闭思考",
-    descEn: "Set room-only reasoning effort to off",
-    insertText: "/think off ",
-    exec: true,
-  },
-  {
     cmd: "/export",
     labelZh: "/export · 导出当前会话为 Markdown",
     labelEn: "/export · Export chat as Markdown",

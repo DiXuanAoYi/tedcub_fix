@@ -1,30 +1,27 @@
 import type { Context } from "hono";
+import { readResponseBytesCapped, safeFetchPublicUrl } from "./ssrf-guard.js";
 
-const BLOCKED_HOSTS = new Set(["169.254.169.254", "metadata.google.internal"]);
+const MAX_PROXY_BODY_BYTES = 5 * 1024 * 1024; // 5 MiB cap to prevent OOM
 
-function isSafeProxyTarget(raw: string): URL | null {
-  try {
-    const u = new URL(raw.trim());
-    if (u.protocol !== "http:" && u.protocol !== "https:") return null;
-    if (BLOCKED_HOSTS.has(u.hostname.toLowerCase())) return null;
-    return u;
-  } catch {
-    return null;
-  }
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 /**
  * Local-only read-only proxy for Tedcub's Right-Pane Built-in Browser.
- * Strips X-Frame-Options and frame-ancestors CSP headers and injects <base href> so
- * documentation sites (MDN, GitHub, blogs, etc.) render cleanly inside the right pane
- * without spawning external OS browser windows.
+ * Enforces strict SSRF protection, response body caps, and a sandboxed CSP so
+ * proxied third-party pages cannot access Tedcub's local APIs or same-origin storage.
  */
 export async function handleBuiltInBrowserProxy(c: Context) {
   const rawUrl = (c.req.query("url") || "").trim();
-  const target = isSafeProxyTarget(rawUrl);
-  if (!target) {
+  if (!rawUrl) {
     return c.html(
-      `<!doctype html><meta charset="utf-8"><body style="font-family:system-ui;padding:24px;color:#475569"><h3>无效的网页地址</h3><p>仅支持 http:// 或 https:// 协议。</p></body>`,
+      `<!doctype html><meta charset="utf-8"><body style="font-family:system-ui;padding:24px;color:#475569"><h3>无效的网页地址</h3><p>仅支持公网 http:// 或 https:// 协议。</p></body>`,
       400,
     );
   }
@@ -32,9 +29,8 @@ export async function handleBuiltInBrowserProxy(c: Context) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 15_000);
   try {
-    const upstream = await fetch(target.toString(), {
+    const { response: upstream, finalUrl } = await safeFetchPublicUrl(rawUrl, {
       method: "GET",
-      redirect: "follow",
       headers: {
         "User-Agent":
           "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -46,19 +42,23 @@ export async function handleBuiltInBrowserProxy(c: Context) {
     clearTimeout(timer);
 
     const contentType = upstream.headers.get("content-type") || "text/html; charset=utf-8";
-    const finalUrl = upstream.url || target.toString();
+    const { buffer } = await readResponseBytesCapped(upstream, MAX_PROXY_BODY_BYTES);
 
     if (/text\/html|application\/xhtml\+xml/i.test(contentType)) {
-      let html = await upstream.text();
+      let html = buffer.toString("utf8");
       // Remove frame-busting meta tags if present
       html = html.replace(
         /<meta[^>]+http-equiv=["']?(?:X-Frame-Options|Content-Security-Policy)["']?[^>]*>/gi,
         "",
       );
-      const baseTag = `<base href="${finalUrl.replace(/"/g, "&quot;")}" target="_self">`;
+      const baseTag = `<base href="${escapeHtml(finalUrl)}" target="_self">`;
+      const reqHost = c.req.header("host") || "";
+      const reqProto = c.req.header("x-forwarded-proto") || "http";
+      const parentOrigin = reqHost ? `${reqProto}://${reqHost}` : "*";
       // Intercept link clicks inside proxied page so navigation stays inside Tedcub built-in browser!
       const navBridgeScript = `<script>
         (function(){
+          var targetOrigin = ${JSON.stringify(parentOrigin)};
           document.addEventListener("click", function(e){
             var a = e.target && e.target.closest ? e.target.closest("a[href]") : null;
             if (!a) return;
@@ -68,7 +68,7 @@ export async function handleBuiltInBrowserProxy(c: Context) {
               var resolved = new URL(href, document.baseURI).href;
               if (/^https?:\\/\\//i.test(resolved)) {
                 e.preventDefault();
-                window.parent.postMessage({ type: "tedcub:browser-navigate", url: resolved }, "*");
+                window.parent.postMessage({ type: "tedcub:browser-navigate", url: resolved }, targetOrigin);
               }
             } catch(_) {}
           }, true);
@@ -84,16 +84,18 @@ export async function handleBuiltInBrowserProxy(c: Context) {
         headers: {
           "Content-Type": "text/html; charset=utf-8",
           "Cache-Control": "no-store",
+          // Opaque sandbox origin: blocks same-origin access to Tedcub APIs/cookies/localStorage
+          "Content-Security-Policy": "sandbox allow-scripts allow-forms",
         },
       });
     }
 
-    const bytes = await upstream.arrayBuffer();
-    return new Response(bytes, {
+    return new Response(new Uint8Array(buffer), {
       status: upstream.status,
       headers: {
         "Content-Type": contentType,
         "Cache-Control": "private, max-age=60",
+        "Content-Security-Policy": "sandbox",
       },
     });
   } catch (err) {
@@ -103,8 +105,8 @@ export async function handleBuiltInBrowserProxy(c: Context) {
       `<!doctype html><meta charset="utf-8"><body style="font-family:system-ui;padding:28px;color:#334155;background:#f8fafc">
         <div style="max-width:520px;margin:24px auto;background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:20px">
           <h3 style="margin:0 0 8px;color:#0f172a;font-size:15px">内置浏览器暂时无法加载此页面</h3>
-          <p style="margin:0 0 12px;font-size:12.5px;color:#64748b">目标地址：<code>${target.toString().replace(/</g, "&lt;")}</code></p>
-          <p style="margin:0;font-size:12px;color:#b91c1c">原因：${msg.replace(/</g, "&lt;")}</p>
+          <p style="margin:0 0 12px;font-size:12.5px;color:#64748b">目标地址：<code>${escapeHtml(rawUrl)}</code></p>
+          <p style="margin:0;font-size:12px;color:#b91c1c">原因：${escapeHtml(msg)}</p>
           <p style="margin:12px 0 0;font-size:12px;color:#475569">可点击右上角「↗ 新窗口打开」在系统外部浏览器中访问。</p>
         </div>
       </body>`,

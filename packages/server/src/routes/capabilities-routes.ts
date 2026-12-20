@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import type { SopKernel } from "@chat-sop/sop-kernel";
 import {
   handleTedcubMcpRequestAsync,
@@ -17,11 +17,12 @@ export interface CapabilitiesRouteDeps {
   coreCapabilities: CoreCapabilitiesManager;
   workspaceHost: TedcubToolSurfaceContext["workspaceHost"] | null;
   runtimeHost: TedcubToolSurfaceContext["runtimeHost"] | null;
+  isLocalDesktopRequest?: (c: Context) => boolean;
 }
 
 /** Built-in capabilities & MCP bridge: /api/mcp, /api/capabilities/* */
 export function registerCapabilitiesRoutes(app: Hono, deps: CapabilitiesRouteDeps): void {
-  const { kernel, engine, iosSimulatorPlugin, coreCapabilities, workspaceHost, runtimeHost } = deps;
+  const { kernel, engine, iosSimulatorPlugin, coreCapabilities, workspaceHost, runtimeHost, isLocalDesktopRequest } = deps;
 
 // Streamable HTTP MCP endpoint for local `agy acp` / external agents (Bearer-token gated, localhost only)
 app.post("/api/mcp", async (c) => {
@@ -82,7 +83,7 @@ app.post("/api/capabilities/toggle", async (c) => {
 app.post("/api/capabilities/agentlimb/prepare-extension", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { reveal?: boolean };
   const result = coreCapabilities.prepareAgentLimbExtension();
-  if (result.ok && body.reveal) {
+  if (result.ok && body.reveal && (!isLocalDesktopRequest || isLocalDesktopRequest(c))) {
     if (process.platform === "darwin") {
       execFile("open", ["-R", result.extensionDir], () => {});
     } else if (process.platform === "win32") {

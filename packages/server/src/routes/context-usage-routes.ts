@@ -76,7 +76,11 @@ export function registerContextUsageRoutes(app: Hono, deps: ContextUsageRouteDep
       modelTokenOverrides: ctxCfg.modelTokenOverrides,
     });
 
+    const modules = engine.getModulesPublicState();
+    const roomModule = modules.find((m) => m.id === provider);
     const metadataWindow =
+      (roomModule?.modelMetadata as Record<string, { contextWindow?: number } | undefined> | undefined)?.[model]
+        ?.contextWindow ||
       (llm.modelMetadata as Record<string, { contextWindow?: number } | undefined> | undefined)?.[model]
         ?.contextWindow ||
       llm.availableModels?.find((m) => m.id === model)?.contextWindow ||
@@ -98,16 +102,22 @@ export function registerContextUsageRoutes(app: Hono, deps: ContextUsageRouteDep
     const series = segTraces.map((t, i) => {
       const cs = t.contextStats;
       const window = traceWindowTokens(t);
-      const cacheHitTokens = (cs?.cacheReadTokens || 0) + (cs?.cacheWriteTokens || 0);
+      const inTok = Math.max(0, cs?.inputTokens || 0);
+      const cacheRead = Math.max(0, cs?.cacheReadTokens || 0);
+      const cacheWrite = Math.max(0, cs?.cacheWriteTokens || 0);
+      // True cache hit ratio = cacheRead / total prompt tokens of this trace (never count cacheWrite as hit,
+      // and always use matching cumulative denominator so multi-step cacheRead never divides single-step window).
+      const promptTotal = inTok + cacheRead + cacheWrite;
+      const cacheHit = promptTotal > 0 ? Math.max(0, Math.min(1, cacheRead / promptTotal)) : null;
       return {
         turn: i + 1,
         timestamp: t.timestamp,
         windowTokens: window,
-        inputTokens: cs?.inputTokens || 0,
-        cacheReadTokens: cs?.cacheReadTokens || 0,
-        cacheWriteTokens: cs?.cacheWriteTokens || 0,
+        inputTokens: inTok,
+        cacheReadTokens: cacheRead,
+        cacheWriteTokens: cacheWrite,
         outputTokens: cs?.outputTokens || 0,
-        cacheHit: window > 0 ? Math.max(0, Math.min(1, cacheHitTokens / window)) : null,
+        cacheHit,
         model: t.model || null,
       };
     });
@@ -116,12 +126,12 @@ export function registerContextUsageRoutes(app: Hono, deps: ContextUsageRouteDep
     const latestMeasured = latest ? { tokens: traceWindowTokens(latest), timestamp: latest.timestamp, turn: segTraces.length } : null;
 
     // ---- Prompt block ledger ----
-    // 1) Prefer the latest trace of THIS segment that carries the instrumented ledger.
+    // 1) Prefer the latest trace of THIS segment (including traces without provider usage) that carries the instrumented ledger.
     let blocksChars: ContextUsageBlocksChars | null = null;
     let blocksBasis: "measured" | "predicted" = "measured";
     let blocksFromSegment: string | null = null;
-    for (let i = segTraces.length - 1; i >= 0; i -= 1) {
-      const pb = segTraces[i].contextStats?.promptBlocks;
+    for (let i = segAllTraces.length - 1; i >= 0; i -= 1) {
+      const pb = segAllTraces[i].contextStats?.promptBlocks;
       if (pb) {
         blocksChars = { ...pb };
         blocksFromSegment = activeSegmentId;
@@ -174,8 +184,7 @@ export function registerContextUsageRoutes(app: Hono, deps: ContextUsageRouteDep
       };
       blocksBasis = "predicted";
     } else {
-      // Even when measured blocks exist, refresh history with live chars if the segment has grown
-      // since the last trace (e.g. the user just sent a message that hasn't been answered yet).
+      // Always sync live history chars (handles both new messages AND shrinking after rewind/delete)
       let liveHistoryChars = 0;
       try {
         const segMsgs = kernel.getSegmentMessages(roomId, activeSegmentId).messages;
@@ -183,7 +192,7 @@ export function registerContextUsageRoutes(app: Hono, deps: ContextUsageRouteDep
       } catch {
         liveHistoryChars = 0;
       }
-      if (liveHistoryChars > blocksChars.history) {
+      if (liveHistoryChars !== blocksChars.history) {
         blocksChars = { ...blocksChars, history: liveHistoryChars };
       }
     }

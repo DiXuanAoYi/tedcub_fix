@@ -70,8 +70,6 @@ test("defaultModel save keeps the explicitly selected model and never falls back
   assert.equal("clearApiKey" in (result.payload as object), false);
   // Header text is empty -> omit headers so previously saved headers stay untouched.
   assert.equal("headers" in (result.payload as object), false);
-  // reasoningLevel is unset -> an explicit null clears any previously saved level (backend accepts null).
-  assert.equal(result.payload.reasoningLevel, null);
 });
 
 test("empty model list is invalid and never fabricates gpt-4.1", () => {
@@ -214,12 +212,11 @@ test("model metadata overrides are validated and sent as numbers; invalid number
   state = withMetadataDraft(state, "model-b", {
     contextWindow: " 200000 ",
     maxTokens: "16000",
-    reasoning: "true",
   });
   const ok = buildCustomApiSavePayload(state, BASE_CTX);
   assert.deepEqual(ok.errors, {});
   assert.deepEqual(ok.payload?.modelMetadata, {
-    "model-b": { contextWindow: 200000, maxTokens: 16000, reasoning: true },
+    "model-b": { contextWindow: 200000, maxTokens: 16000 },
   });
 
   const badNumber = withMetadataDraft(formState(), "model-b", { contextWindow: "12abc" });
@@ -244,11 +241,6 @@ test("model metadata overrides are validated and sent as numbers; invalid number
     "metadata.maxTokens.exceedsContextWindow",
   );
 
-  const unsupported = withMetadataDraft(formState(), "model-b", { reasoning: "false" });
-  assert.deepEqual(buildCustomApiSavePayload(unsupported, BASE_CTX).payload?.modelMetadata, {
-    "model-b": { reasoning: false },
-  });
-
   // Empty drafts produce an empty map (explicitly clearing all overrides).
   const empty = buildCustomApiSavePayload(formState(), BASE_CTX);
   assert.deepEqual(empty.payload?.modelMetadata, {});
@@ -256,9 +248,9 @@ test("model metadata overrides are validated and sent as numbers; invalid number
 
 test("buildModelMetadataFromDrafts ignores cleared entries and prototype-polluting keys", () => {
   const result = buildModelMetadataFromDrafts({
-    " model-a ": { contextWindow: "", maxTokens: "", reasoning: "" },
-    ["__proto__"]: { contextWindow: "1", maxTokens: "", reasoning: "" },
-    "model-c": { contextWindow: "", maxTokens: "4096", reasoning: "" },
+    " model-a ": { contextWindow: "", maxTokens: "" },
+    ["__proto__"]: { contextWindow: "1", maxTokens: "" },
+    "model-c": { contextWindow: "", maxTokens: "4096" },
   });
   assert.deepEqual(result.errors, {});
   assert.deepEqual(result.metadata, { "model-c": { maxTokens: 4096 } });
@@ -467,8 +459,7 @@ test("rebaseCustomApiFormAfterSave mirrors the saved module and clears secret dr
     apiProtocol: "anthropic-messages",
     apiVersion: "2023-06-01",
     clientCompatibility: "codex-cli",
-    reasoningLevel: "medium",
-    modelMetadata: { "stale-default": { contextWindow: 200000, maxTokens: 16000, reasoning: true } },
+    modelMetadata: { "stale-default": { contextWindow: 200000, maxTokens: 16000 } },
     hasApiKey: true,
   } as ProviderModulePublicState;
   const next = rebaseCustomApiFormAfterSave(prev, module);
@@ -482,9 +473,8 @@ test("rebaseCustomApiFormAfterSave mirrors the saved module and clears secret dr
   assert.equal(next.apiProtocol, "anthropic-messages");
   assert.equal(next.apiVersion, "2023-06-01");
   assert.equal(next.clientCompatibility, "codex-cli");
-  assert.equal(next.reasoningLevel, "medium");
   assert.deepEqual(next.modelMetadataDrafts, {
-    "stale-default": { contextWindow: "200000", maxTokens: "16000", reasoning: "true" },
+    "stale-default": { contextWindow: "200000", maxTokens: "16000" },
   });
 });
 
@@ -657,11 +647,10 @@ test("snapshot -> form state round-trips all standalone API fields (write-only s
     customApiVersion: "2023-06-01",
     customDefaultModel: "claude-sonnet-4-5",
     customClientCompatibility: "claude-code" as const,
-    customReasoningLevel: "high" as const,
     customContextWindow: 200000,
     customMaxOutputTokens: 16000,
     customModelMetadata: {
-      "claude-sonnet-4-5": { contextWindow: 200000, maxTokens: 16000, reasoning: true },
+      "claude-sonnet-4-5": { contextWindow: 200000, maxTokens: 16000 },
     },
     hasSavedCustomHeaders: true,
     savedCustomHeaderNames: ["X-Trace"],
@@ -678,11 +667,9 @@ test("snapshot -> form state round-trips all standalone API fields (write-only s
   assert.equal(state.modelsText, snapshot.customModelsText);
   assert.equal(state.defaultModel, "claude-sonnet-4-5");
   assert.equal(state.clientCompatibility, "claude-code");
-  assert.equal(state.reasoningLevel, "high");
   assert.deepEqual(state.modelMetadataDrafts["claude-sonnet-4-5"], {
     contextWindow: "200000",
     maxTokens: "16000",
-    reasoning: "true",
   });
   assert.equal(state.apiKey, "");
   assert.equal(state.clearApiKey, false);
@@ -710,8 +697,7 @@ test("snapshot -> form state round-trips all standalone API fields (write-only s
         apiVersion: "2023-06-01",
         clientCompatibility: "claude-code",
         headerNames: ["X-Trace"],
-        reasoningLevel: "high",
-        modelMetadata: { "claude-sonnet-4-5": { contextWindow: 200000, maxTokens: 16000, reasoning: true } },
+        modelMetadata: { "claude-sonnet-4-5": { contextWindow: 200000, maxTokens: 16000 } },
         hasApiKey: true,
       },
     ],
@@ -724,10 +710,9 @@ test("snapshot -> form state round-trips all standalone API fields (write-only s
   assert.deepEqual(saved.models, ["claude-sonnet-4-5", "claude-haiku-4-5"]);
   assert.equal(saved.apiKeySaved, true);
   assert.equal(saved.clientCompatibility, "claude-code");
-  assert.equal(saved.reasoningLevel, "high");
   assert.deepEqual(saved.headerNames, ["X-Trace"]);
   assert.deepEqual(saved.modelMetadata, {
-    "claude-sonnet-4-5": { contextWindow: 200000, maxTokens: 16000, reasoning: true },
+    "claude-sonnet-4-5": { contextWindow: 200000, maxTokens: 16000 },
   });
 });
 
@@ -747,7 +732,6 @@ test("extractSavedCustomApiState never invents a hardcoded model when no module 
   assert.equal(demo.baseUrl, "");
   assert.equal(demo.apiProtocol, "openai-completions");
   assert.equal(demo.clientCompatibility, "default");
-  assert.equal(demo.reasoningLevel, "");
 
   // Only when the active mode is the standalone custom API and no module slot exists may the
   // live runtime model be used as the default model text.
@@ -761,7 +745,6 @@ test("extractSavedCustomApiState never invents a hardcoded model when no module 
       hasApiKey: true,
       headerNames: ["X-Live"],
       clientCompatibility: "codex-cli",
-      reasoningLevel: "low",
       modelMetadata: { "live-model": { contextWindow: 64000 } },
     },
     modules: [],
@@ -772,7 +755,6 @@ test("extractSavedCustomApiState never invents a hardcoded model when no module 
   assert.equal(liveCustom.apiVersion, "v2");
   assert.equal(liveCustom.baseUrl, "https://live.example.com/v1");
   assert.equal(liveCustom.clientCompatibility, "codex-cli");
-  assert.equal(liveCustom.reasoningLevel, "low");
   assert.deepEqual(liveCustom.headerNames, ["X-Live"]);
   assert.equal(liveCustom.apiKeySaved, true);
 });
@@ -840,8 +822,6 @@ test("rendered fields expose accessible labels, four protocols, saved-key contro
     "llm-custom-api-version",
     "llm-custom-models",
     "llm-custom-default-model",
-    "llm-custom-reasoning-level",
-    "llm-custom-model-reasoning",
     "llm-custom-client-compat",
     "llm-custom-context-window",
     "llm-custom-max-output",
@@ -901,38 +881,6 @@ test("rendered fields expose accessible labels, four protocols, saved-key contro
   assert.ok(metadataErrorsHtml.includes("能力覆盖无效"));
 });
 
-test("reasoningLevel: explicit null clears an unset level; a saved level is sent; rebase to a cleared module stays empty", () => {
-  const unset = buildCustomApiSavePayload(formState({ reasoningLevel: "" }), BASE_CTX);
-  assert.equal(unset.payload?.reasoningLevel, null);
-  const set = buildCustomApiSavePayload(formState({ reasoningLevel: "high" }), BASE_CTX);
-  assert.equal(set.payload?.reasoningLevel, "high");
-  const clearing = buildCustomApiSavePayload(formState({ reasoningLevel: "" }), BASE_CTX);
-  assert.equal(clearing.payload?.reasoningLevel, null);
-
-  // The backend projection after a clear omits reasoningLevel; rebase must not snap to the old value.
-  const prev = formState({ reasoningLevel: "high" });
-  const module = {
-    id: "openai-compatible",
-    enabled: true,
-    available: true,
-    defaultModel: "model-b",
-    models: ["model-a", "model-b"],
-    apiProtocol: "openai-completions",
-    hasApiKey: true,
-  } as ProviderModulePublicState;
-  const next = rebaseCustomApiFormAfterSave(prev, module);
-  assert.equal(next.reasoningLevel, "");
-  // The next save explicitly clears the server-side value instead of omitting the field.
-  assert.equal(
-    buildCustomApiSavePayload(next, {
-      ...BASE_CTX,
-      hasSavedApiKey: true,
-      savedBaseUrl: "https://api.example.com/v1",
-    }).payload?.reasoningLevel,
-    null,
-  );
-});
-
 test("maxTokens without a context override is validated only against the 128000 backend default", () => {
   assert.equal(DEFAULT_CONTEXT_WINDOW, 128_000);
   const noContext = withMetadataDraft(formState(), "model-b", { maxTokens: "200000" });
@@ -965,9 +913,9 @@ test("applyCustomFormPatch clears typed header secrets on origin/protocol change
   const draft: LlmSettingsFormState = {
     ...formState({ headersText: "X-Secret: abc" }),
     modelMetadataDrafts: {
-      "model-a": { contextWindow: "32000", maxTokens: "", reasoning: "" },
-      "model-b": { contextWindow: "64000", maxTokens: "", reasoning: "" },
-      "removed-model": { contextWindow: "bad", maxTokens: "", reasoning: "" },
+      "model-a": { contextWindow: "32000", maxTokens: "" },
+      "model-b": { contextWindow: "64000", maxTokens: "" },
+      "removed-model": { contextWindow: "bad", maxTokens: "" },
     },
   };
 
@@ -1049,8 +997,8 @@ test("metadata drafts for models no longer listed are ignored/dropped; listed no
   const state: LlmSettingsFormState = {
     ...formState({ modelsText: "model-a, model-b", defaultModel: "model-b" }),
     modelMetadataDrafts: {
-      "removed-model": { contextWindow: "oops", maxTokens: "", reasoning: "" },
-      "model-a": { contextWindow: "12abc", maxTokens: "", reasoning: "" },
+      "removed-model": { contextWindow: "oops", maxTokens: "" },
+      "model-a": { contextWindow: "12abc", maxTokens: "" },
     },
   };
   const blocked = buildCustomApiSavePayload(state, BASE_CTX);
@@ -1065,7 +1013,7 @@ test("metadata drafts for models no longer listed are ignored/dropped; listed no
   const onlyRemoved: LlmSettingsFormState = {
     ...state,
     modelMetadataDrafts: {
-      "removed-model": { contextWindow: "oops", maxTokens: "", reasoning: "" },
+      "removed-model": { contextWindow: "oops", maxTokens: "" },
     },
   };
   const ok = buildCustomApiSavePayload(onlyRemoved, BASE_CTX);

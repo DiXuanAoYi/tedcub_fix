@@ -192,7 +192,7 @@ export function buildContextUsageFromReport(
   report: ContextUsageReport,
   fallback: { contextWindow?: number; model?: string },
 ): ContextUsageInfo {
-  const softLimit = Math.round(finite(report.softLimit) || 128000);
+  const softLimit = Math.round(finite(report.softLimit) || 60000);
   const measuredTokens = report.measured && finite(report.measured.tokens) > 0 ? Math.round(report.measured.tokens) : 0;
   const measured = measuredTokens > 0;
   const predictedTokens = Math.round(finite(report.predictedTokens) || 0);
@@ -302,16 +302,29 @@ export async function fetchContextUsageReport(roomId: string): Promise<ContextUs
   }
 }
 
-/** Persist a new soft rollover threshold (switches to manual so the number takes effect verbatim). */
-export async function updateContextSoftLimit(limit: number): Promise<{ ok: boolean; error?: string }> {
+/** Persist a new soft rollover threshold (switches to manual and updates/clears per-model override so it takes effect verbatim). */
+export async function updateContextSoftLimit(
+  limit: number,
+  options?: { provider?: string; model?: string; clearModelOverride?: boolean },
+): Promise<{ ok: boolean; error?: string }> {
   try {
+    const rounded = Math.round(limit);
+    const body: Record<string, unknown> = {
+      rolloverSoftTokenMode: "manual",
+      rolloverSoftTokenLimit: rounded,
+    };
+    if (options?.provider || options?.model) {
+      body.modelTokenOverride = {
+        provider: options.provider,
+        model: options.model,
+        softTokenLimit: options.clearModelOverride ? null : rounded,
+        source: "manual",
+      };
+    }
     const res = await fetch("/api/config/context", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        rolloverSoftTokenMode: "manual",
-        rolloverSoftTokenLimit: Math.round(limit),
-      }),
+      body: JSON.stringify(body),
     });
     const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
     if (!res.ok || data?.ok === false) {
@@ -323,13 +336,23 @@ export async function updateContextSoftLimit(limit: number): Promise<{ ok: boole
   }
 }
 
-/** Restore the automatic (model-suggested) soft rollover threshold. */
-export async function resetContextSoftLimitToAuto(): Promise<{ ok: boolean; error?: string }> {
+/** Restore the automatic (model-suggested) soft rollover threshold and clear any active per-model override. */
+export async function resetContextSoftLimitToAuto(
+  options?: { provider?: string; model?: string },
+): Promise<{ ok: boolean; error?: string }> {
   try {
+    const body: Record<string, unknown> = {
+      rolloverSoftTokenMode: "auto",
+      modelTokenOverride: {
+        ...(options?.provider ? { provider: options.provider } : {}),
+        ...(options?.model ? { model: options.model } : {}),
+        softTokenLimit: null,
+      },
+    };
     const res = await fetch("/api/config/context", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ rolloverSoftTokenMode: "auto" }),
+      body: JSON.stringify(body),
     });
     const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
     if (!res.ok || data?.ok === false) {

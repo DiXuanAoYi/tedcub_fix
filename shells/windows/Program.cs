@@ -277,9 +277,79 @@ namespace TedcubWindowsShell
             Activate();
         }
 
+        private static bool IsRemoteTagNewer(string remoteTag, string localVersion)
+        {
+            if (string.IsNullOrWhiteSpace(remoteTag)) return false;
+            int[] remoteParts = ParseSemverParts(remoteTag);
+            int[] localParts = ParseSemverParts(localVersion);
+            int maxLen = Math.Max(remoteParts.Length, localParts.Length);
+            for (int i = 0; i < maxLen; i++)
+            {
+                int rv = i < remoteParts.Length ? remoteParts[i] : 0;
+                int lv = i < localParts.Length ? localParts[i] : 0;
+                if (rv != lv) return rv > lv;
+            }
+            return false;
+        }
+
+        private static int[] ParseSemverParts(string raw)
+        {
+            string cleaned = (raw ?? "").Trim();
+            if (cleaned.StartsWith("v", StringComparison.OrdinalIgnoreCase)) cleaned = cleaned.Substring(1);
+            int dashIdx = cleaned.IndexOf('-');
+            if (dashIdx >= 0) cleaned = cleaned.Substring(0, dashIdx);
+            string[] tokens = cleaned.Split('.');
+            int[] parts = new int[tokens.Length];
+            for (int i = 0; i < tokens.Length; i++)
+            {
+                int val;
+                parts[i] = int.TryParse(tokens[i], out val) ? val : 0;
+            }
+            return parts;
+        }
+
+        private DialogResult ShowMessageBoxOnUiThread(string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon)
+        {
+            if (IsDisposed || _isClosing) return DialogResult.Cancel;
+            if (InvokeRequired)
+            {
+                try
+                {
+                    return (DialogResult)Invoke(new Func<DialogResult>(() =>
+                        (IsDisposed || _isClosing) ? DialogResult.Cancel : MessageBox.Show(this, text, caption, buttons, icon)));
+                }
+                catch
+                {
+                    return DialogResult.Cancel;
+                }
+            }
+            return MessageBox.Show(this, text, caption, buttons, icon);
+        }
+
+        private void ShowTrayBalloonOnUiThread(int timeoutMs, string title, string text, ToolTipIcon icon)
+        {
+            if (IsDisposed || _isClosing || _trayIcon == null) return;
+            Action show = () =>
+            {
+                if (!IsDisposed && !_isClosing && _trayIcon != null)
+                {
+                    try { _trayIcon.ShowBalloonTip(timeoutMs, title, text, icon); } catch { }
+                }
+            };
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(show); } catch { }
+            }
+            else
+            {
+                show();
+            }
+        }
+
         private async Task CheckForUpdatesSilentlyAsync()
         {
             await Task.Delay(8000);
+            if (IsDisposed || _isClosing) return;
             await CheckForUpdatesAsync(false);
         }
 
@@ -318,6 +388,20 @@ namespace TedcubWindowsShell
                     Dictionary<string, object> data = serializer.Deserialize<Dictionary<string, object>>(json);
                     string tag = data != null && data.ContainsKey("tag_name") ? Convert.ToString(data["tag_name"]) : "";
                     string htmlUrl = data != null && data.ContainsKey("html_url") ? Convert.ToString(data["html_url"]) : "";
+                    bool hasNewer = IsRemoteTagNewer(tag, _appVersion);
+                    if (!hasNewer)
+                    {
+                        if (notifyIfLatest)
+                        {
+                            ShowMessageBoxOnUiThread(
+                                "当前版本 v" + _appVersion + " 已是最新版本（远端：" + (string.IsNullOrWhiteSpace(tag) ? "无" : tag) + "）。",
+                                "Tedcub 更新检查",
+                                MessageBoxButtons.OK,
+                                MessageBoxIcon.Information
+                            );
+                        }
+                        return;
+                    }
                     string winAssetUrl = "";
                     string winAssetName = "";
                     ArrayList assetList = data != null && data.ContainsKey("assets") ? data["assets"] as ArrayList : null;
@@ -332,18 +416,18 @@ namespace TedcubWindowsShell
                             string nl = n.ToLowerInvariant();
                             if ((nl.EndsWith(".exe") || nl.EndsWith(".msi") || (nl.Contains("win") && nl.EndsWith(".zip"))) && !string.IsNullOrWhiteSpace(u))
                             {
-                                winAssetName = n;
+                                winAssetName = Path.GetFileName(n);
                                 winAssetUrl = u;
                                 break;
                             }
                         }
                     }
-                    if (!string.IsNullOrWhiteSpace(tag) && notifyIfLatest)
+                    if (notifyIfLatest)
                     {
                         string prompt = !string.IsNullOrWhiteSpace(winAssetUrl)
-                            ? "检测到最新版本：" + tag + " (" + winAssetName + ")\n点击「是」通过多镜像源直接下载安装包，点击「否」取消。"
-                            : "检测到最新版本：" + tag + "\n是否打开 GitHub 发布页查看或下载更新？";
-                        DialogResult r = MessageBox.Show(prompt, "Tedcub 更新检查", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+                            ? "检测到新版本：" + tag + "（当前 v" + _appVersion + "，安装包：" + winAssetName + "）\n点击「是」下载更新包到本地目录，点击「否」取消。"
+                            : "检测到新版本：" + tag + "（当前 v" + _appVersion + "）\n是否打开 GitHub 发布页查看或下载更新？";
+                        DialogResult r = ShowMessageBoxOnUiThread(prompt, "Tedcub 更新检查", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
                         if (r == DialogResult.Yes)
                         {
                             if (!string.IsNullOrWhiteSpace(winAssetUrl))
@@ -356,9 +440,9 @@ namespace TedcubWindowsShell
                             }
                         }
                     }
-                    else if (!string.IsNullOrWhiteSpace(tag) && _trayIcon != null)
+                    else
                     {
-                        _trayIcon.ShowBalloonTip(4000, "Tedcub 发现新版本", "最新版本 " + tag + " 已发布，右键托盘可前往下载。", ToolTipIcon.Info);
+                        ShowTrayBalloonOnUiThread(4000, "Tedcub 发现新版本", "最新版本 " + tag + " 已发布（当前 v" + _appVersion + "），右键托盘可前往下载。", ToolTipIcon.Info);
                     }
                 }
             }
@@ -366,7 +450,7 @@ namespace TedcubWindowsShell
             {
                 if (notifyIfLatest)
                 {
-                    MessageBox.Show("检查更新失败：" + ex.Message, "Tedcub 更新检查", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    ShowMessageBoxOnUiThread("检查更新失败：" + ex.Message, "Tedcub 更新检查", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
             }
         }
@@ -375,7 +459,12 @@ namespace TedcubWindowsShell
         {
             string updateDir = Path.Combine(Path.GetTempPath(), "TedcubUpdate");
             Directory.CreateDirectory(updateDir);
-            string destPath = Path.Combine(updateDir, fileName);
+            string safeName = Path.GetFileName(fileName ?? "");
+            if (string.IsNullOrWhiteSpace(safeName) || safeName == "." || safeName == "..")
+            {
+                safeName = "Tedcub-Update.zip";
+            }
+            string destPath = Path.Combine(updateDir, safeName);
             using (HttpClient dlClient = new HttpClient { Timeout = TimeSpan.FromMinutes(5) })
             {
                 dlClient.DefaultRequestHeaders.UserAgent.ParseAdd("Tedcub-Windows-Updater/1.0");
@@ -392,18 +481,17 @@ namespace TedcubWindowsShell
                             }
                             if (new FileInfo(destPath).Length > 50000)
                             {
-                                DialogResult runNow = MessageBox.Show(
-                                    "更新包已下载完成：\n" + destPath + "\n\n是否立即打开安装包/所在文件夹？",
+                                // Always reveal the downloaded archive/installer in Explorer rather than
+                                // auto-executing unverified binaries downloaded through third-party mirrors.
+                                DialogResult openDir = ShowMessageBoxOnUiThread(
+                                    "更新包已下载完成：\n" + destPath + "\n\n为确保安全，请核对文件后手动解压或运行。是否立即打开所在文件夹？",
                                     "Tedcub 更新下载完成",
                                     MessageBoxButtons.YesNo,
                                     MessageBoxIcon.Information
                                 );
-                                if (runNow == DialogResult.Yes)
+                                if (openDir == DialogResult.Yes)
                                 {
-                                    if (destPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || destPath.EndsWith(".msi", StringComparison.OrdinalIgnoreCase))
-                                        Process.Start(new ProcessStartInfo(destPath) { UseShellExecute = true });
-                                    else
-                                        Process.Start("explorer.exe", "/select,\"" + destPath + "\"");
+                                    Process.Start("explorer.exe", "/select,\"" + destPath + "\"");
                                 }
                                 return;
                             }
@@ -415,7 +503,7 @@ namespace TedcubWindowsShell
                     }
                 }
             }
-            MessageBox.Show("所有镜像源均下载失败，请稍后重试或前往 GitHub 手动下载。", "Tedcub 更新失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            ShowMessageBoxOnUiThread("所有镜像源均下载失败，请稍后重试或前往 GitHub 手动下载。", "Tedcub 更新失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
 
         private static int ResolvePort()

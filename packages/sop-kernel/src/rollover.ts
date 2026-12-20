@@ -107,7 +107,7 @@ export function computeEmergencyWatermark(softLimit: number): number {
   const envRaw = Number(process.env.TEDCUB_MIDTURN_ROLLOVER_TOKENS || 0);
   if (Number.isFinite(envRaw) && envRaw > 0) return Math.floor(envRaw);
   const hardLimit = Math.ceil(softLimit * 1.5);
-  return softLimit >= 10_000 ? Math.max(Math.ceil(hardLimit * 1.35), 120_000) : hardLimit;
+  return softLimit >= 10_000 ? Math.ceil(hardLimit * 1.35) : hardLimit;
 }
 
 export function shouldTriggerRollover(
@@ -119,7 +119,7 @@ export function shouldTriggerRollover(
   const softLimit = config.rolloverSoftTokenLimit;
   const hardLimit = Math.ceil(softLimit * 1.5);
   const isRealScale = softLimit >= 10_000;
-  const emergencyLimit = isRealScale ? Math.max(Math.ceil(hardLimit * 1.35), 120_000) : hardLimit;
+  const emergencyLimit = isRealScale ? Math.ceil(hardLimit * 1.35) : hardLimit;
   const turnToolCount =
     typeof options?.toolCount === "number" && Number.isFinite(options.toolCount) && options.toolCount > 0
       ? Math.floor(options.toolCount)

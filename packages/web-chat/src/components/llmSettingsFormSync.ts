@@ -20,7 +20,7 @@ export function extractLlmSettingsFormSnapshot(health: HealthInfo): LlmSettingsF
     typeof health.tokenOptimization?.effectiveLimit === "number" &&
     Number.isFinite(health.tokenOptimization.effectiveLimit)
       ? health.tokenOptimization.effectiveLimit
-      : health.kernelConfig?.rolloverSoftTokenLimit || 128000;
+      : health.kernelConfig?.rolloverSoftTokenLimit || 60000;
   return {
     customBaseUrl: saved.baseUrl,
     customApiKey: "",
@@ -29,7 +29,6 @@ export function extractLlmSettingsFormSnapshot(health: HealthInfo): LlmSettingsF
     customApiVersion: saved.apiVersion,
     customDefaultModel: saved.defaultModel,
     customClientCompatibility: saved.clientCompatibility,
-    customReasoningLevel: saved.reasoningLevel,
     customContextWindow: defaultMeta?.contextWindow,
     customMaxOutputTokens: defaultMeta?.maxTokens,
     customModelMetadata: saved.modelMetadata,

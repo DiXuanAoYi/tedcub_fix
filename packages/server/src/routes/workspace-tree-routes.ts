@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import type { Hono } from "hono";
+import { isSensitiveSecretPath, isUncOrDevicePath } from "../lan-access.js";
 
 /**
  * Workspace File Tree (right-pane「文件树」tab).
@@ -57,13 +58,28 @@ function toPosix(p: string): string {
   return p.replace(/\\/g, "/");
 }
 
-function readGitChanges(rootDir: string): { isRepo: boolean; changes: Record<string, ChangeKind> } {
+function execGitAsync(args: string[], timeoutMs = 4000): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      "git",
+      args,
+      { encoding: "utf8", timeout: timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
+      (err, stdout) => {
+        if (err) reject(err);
+        else resolve(stdout);
+      },
+    );
+  });
+}
+
+async function readGitChanges(rootDir: string): Promise<{ isRepo: boolean; changes: Record<string, ChangeKind> }> {
   const changes: Record<string, ChangeKind> = {};
   try {
-    const out = execFileSync(
-      "git",
+    const topLevelRaw = await execGitAsync(["-C", rootDir, "rev-parse", "--show-toplevel"], 3000);
+    const gitBaseDir = path.resolve(topLevelRaw.trim() || rootDir);
+    const out = await execGitAsync(
       ["-C", rootDir, "-c", "core.quotepath=false", "status", "--porcelain", "-uall"],
-      { encoding: "utf8", timeout: 4000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
+      4000,
     );
     for (const rawLine of out.split(/\r?\n/)) {
       if (!rawLine.trim()) continue;
@@ -73,7 +89,7 @@ function readGitChanges(rootDir: string): { isRepo: boolean; changes: Record<str
       if ((rel.startsWith('"') && rel.endsWith('"')) || rel.startsWith('"')) {
         rel = rel.replace(/^"|"$/g, "");
       }
-      const abs = toPosix(path.resolve(rootDir, rel));
+      const abs = toPosix(path.resolve(gitBaseDir, rel));
       const kind: ChangeKind = xy === "??" || xy.includes("A") ? "A" : xy.includes("D") ? "D" : "M";
       changes[abs] = kind;
     }
@@ -145,15 +161,18 @@ export function registerWorkspaceTreeRoutes(app: Hono, deps: WorkspaceTreeRouteD
       }
     }
     if (!rootDir) return c.json({ ok: false, error: "dir or roomId is required" }, 400);
+    if (isUncOrDevicePath(rootDir)) return c.json({ ok: false, error: "安全策略拒绝 UNC 或设备路径" }, 400);
     if (!path.isAbsolute(rootDir)) return c.json({ ok: false, error: "dir must be an absolute path" }, 400);
+    if (isSensitiveSecretPath(rootDir)) return c.json({ ok: false, error: "安全策略禁止浏览敏感凭证目录" }, 403);
     try {
       if (!fs.statSync(rootDir).isDirectory()) {
         return c.json({ ok: false, error: "dir must be a directory" }, 400);
       }
+      rootDir = fs.realpathSync(rootDir);
     } catch {
       return c.json({ ok: false, error: `目录不存在：${rootDir}` }, 404);
     }
-    rootDir = path.resolve(rootDir);
+    if (isSensitiveSecretPath(rootDir)) return c.json({ ok: false, error: "安全策略禁止浏览敏感凭证目录" }, 403);
     const cacheKey = `${toPosix(rootDir)}|${limit}`;
     const now = Date.now();
     let hit = filesIndexCache.get(cacheKey);
@@ -171,7 +190,7 @@ export function registerWorkspaceTreeRoutes(app: Hono, deps: WorkspaceTreeRouteD
     });
   });
 
-  app.get("/api/workspace/tree", (c) => {
+  app.get("/api/workspace/tree", async (c) => {
     const qDir = (c.req.query("dir") || "").trim();
     const roomId = (c.req.query("roomId") || "").trim();
     const showIgnored = c.req.query("showIgnored") === "1" || c.req.query("showIgnored") === "true";
@@ -187,19 +206,22 @@ export function registerWorkspaceTreeRoutes(app: Hono, deps: WorkspaceTreeRouteD
       }
     }
     if (!rootDir) return c.json({ ok: false, error: "dir or roomId is required" }, 400);
+    if (isUncOrDevicePath(rootDir)) return c.json({ ok: false, error: "安全策略拒绝 UNC 或设备路径" }, 400);
     if (!path.isAbsolute(rootDir)) return c.json({ ok: false, error: "dir must be an absolute path" }, 400);
+    if (isSensitiveSecretPath(rootDir)) return c.json({ ok: false, error: "安全策略禁止浏览敏感凭证目录" }, 403);
 
     let stat: fs.Stats;
     try {
       stat = fs.statSync(rootDir);
+      rootDir = fs.realpathSync(rootDir);
     } catch {
       return c.json({ ok: false, error: `目录不存在：${rootDir}` }, 404);
     }
     if (!stat.isDirectory()) return c.json({ ok: false, error: "dir must be a directory" }, 400);
+    if (isSensitiveSecretPath(rootDir)) return c.json({ ok: false, error: "安全策略禁止浏览敏感凭证目录" }, 403);
 
-    rootDir = path.resolve(rootDir);
     const rootPosix = toPosix(rootDir);
-    const { isRepo, changes } = readGitChanges(rootDir);
+    const { isRepo, changes } = await readGitChanges(rootDir);
 
     let fileCount = 0;
     let changedCount = 0;

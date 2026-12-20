@@ -637,6 +637,15 @@ export function isAllowedLocalOrLanOrigin(
     }
   }
   const host = parsed.hostname;
+  const originPort = parsed.port || (parsed.protocol === "https:" ? "443" : "80");
+  const expectedPortStr = expectedPort ? String(expectedPort) : "";
+  const portMatches =
+    !expectedPortStr ||
+    originPort === expectedPortStr ||
+    originPort === "5178" ||
+    originPort === "80" ||
+    originPort === "443";
+  if (!portMatches) return false;
   if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
     const kind = classifyIpv4Kind(host);
     return kind === "lan" || kind === "tailscale";
@@ -685,6 +694,9 @@ export function isSensitiveSecretPath(absPath: string): boolean {
     base === ".npmrc" ||
     base === ".netrc" ||
     base === ".git-credentials" ||
+    base === "lan-access.json" ||
+    base === "tedcub-llm-config.json" ||
+    base === "tedcub-asr-config.json" ||
     base === "id_rsa" ||
     base === "id_ed25519" ||
     base === "id_ecdsa" ||

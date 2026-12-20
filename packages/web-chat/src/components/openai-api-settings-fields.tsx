@@ -3,14 +3,12 @@ import { ChevronDown, ChevronRight, Loader2, RefreshCw, Trash2 } from "lucide-re
 import type {
   ApiProtocol,
   ClientCompatibilityProfile,
-  ReasoningLevel,
 } from "@chat-sop/provider-plugins";
 import {
   API_PROTOCOL_DESCRIPTORS,
   CLIENT_COMPATIBILITY_CAVEAT_EN,
   CLIENT_COMPATIBILITY_CAVEAT_ZH,
   CLIENT_COMPATIBILITY_PROFILES,
-  REASONING_LEVELS,
   buildEndpointPreview,
   formatLlmFieldError,
   getApiProtocolDescriptor,
@@ -47,14 +45,6 @@ const COMPAT_LABELS: Record<ClientCompatibilityProfile, string> = {
   "claude-code": "Claude Code CLI (UA)",
   "codex-cli": "Codex CLI (UA)",
   "gemini-cli": "Gemini CLI (UA)",
-};
-
-const REASONING_LABELS: Record<ReasoningLevel, string> = {
-  off: "Off",
-  low: "Low",
-  medium: "Medium",
-  high: "High",
-  xhigh: "Extra High",
 };
 
 const COMPAT_CAVEAT_ZH = CLIENT_COMPATIBILITY_CAVEAT_ZH;
@@ -558,7 +548,7 @@ export function OpenAiApiSettingsFields({
         </div>
       )}
 
-      {/* 7. Advanced: capability overrides, reasoning level, compatibility, custom headers */}
+      {/* 7. Advanced: capability overrides, compatibility, custom headers */}
       <div className="rounded-lg border border-slate-200/80 bg-slate-50/50">
         <button
           type="button"
@@ -569,8 +559,8 @@ export function OpenAiApiSettingsFields({
         >
           <span>
             {isZh
-              ? "高级：模型能力覆盖、reasoning、客户端兼容与自定义请求头"
-              : "Advanced: capability overrides, reasoning, client compatibility & custom headers"}
+              ? "高级：模型能力覆盖、客户端兼容与自定义请求头"
+              : "Advanced: capability overrides, client compatibility & custom headers"}
           </span>
           {showAdvanced ? (
             <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
@@ -644,57 +634,6 @@ export function OpenAiApiSettingsFields({
                 : isZh
                   ? `仅作用于当前默认模型「${selectedDefault}」；留空表示不覆盖（后端默认上下文 128000、最大输出 8192）。`
                   : `Applies only to the selected default model "${selectedDefault}". Leave blank to keep the backend defaults (128000 context / 8192 max output).`}
-            </p>
-
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label htmlFor="llm-custom-reasoning-level" className={LABEL_CLASS}>
-                  {isZh ? "Reasoning level" : "Reasoning level"}
-                </label>
-                <select
-                  id="llm-custom-reasoning-level"
-                  value={state.reasoningLevel}
-                  disabled={isBusy}
-                  onChange={(e) =>
-                    onChange({ reasoningLevel: e.target.value as ReasoningLevel | "" })
-                  }
-                  className={`${INPUT_CLASS} font-sans`}
-                >
-                  <option value="">{isZh ? "默认（不设置）" : "Default (unset)"}</option>
-                  {REASONING_LEVELS.map((level) => (
-                    <option key={level} value={level}>
-                      {REASONING_LABELS[level]}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label htmlFor="llm-custom-model-reasoning" className={LABEL_CLASS}>
-                  {isZh ? "模型 reasoning 能力覆盖" : "Model reasoning capability override"}
-                </label>
-                <select
-                  id="llm-custom-model-reasoning"
-                  value={metadataDraft.reasoning}
-                  disabled={metadataDisabled}
-                  onChange={(e) =>
-                    onMetadataChange(selectedDefault, {
-                      reasoning: e.target.value as ModelMetadataDraft["reasoning"],
-                    })
-                  }
-                  className={`${INPUT_CLASS} font-sans`}
-                >
-                  <option value="">{isZh ? "未设置（不猜测）" : "Unset (do not guess)"}</option>
-                  <option value="true">{isZh ? "支持 reasoning" : "Supports reasoning"}</option>
-                  <option value="false">
-                    {isZh ? "不支持 reasoning" : "Does not support reasoning"}
-                  </option>
-                </select>
-              </div>
-            </div>
-            <p className="text-[10.5px] leading-relaxed text-slate-500">
-              {isZh
-                ? "只保存后端支持的模型能力覆盖字段（contextWindow / maxTokens / reasoning）；不提供 vision 等尚无后端字段的开关。"
-                : "Only fields the backend actually stores are saved (contextWindow / maxTokens / reasoning); there is no fake vision toggle."}
             </p>
 
             <div>

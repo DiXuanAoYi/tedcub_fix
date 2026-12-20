@@ -35,6 +35,7 @@ export function registerSettingsBackupRoutes(app: Hono, deps: SettingsBackupRout
       return c.json({ ok: false, error: "无效的备份文件格式（需要 tedcub-settings-backup-v1）" }, 400);
     }
     const restored: string[] = [];
+    const warnings: string[] = [];
     if (body.githubMirrors && typeof body.githubMirrors === "object") {
       githubMirrorStore.save(body.githubMirrors);
       restored.push("GitHub 加速镜像");
@@ -49,10 +50,28 @@ export function registerSettingsBackupRoutes(app: Hono, deps: SettingsBackupRout
       });
       restored.push("语音识别偏好");
     }
+    if (body.contextConfig && typeof body.contextConfig === "object") {
+      const cc = body.contextConfig as Record<string, unknown>;
+      const patch: Record<string, unknown> = {};
+      if (typeof cc.rolloverSoftTokenLimit === "number" && Number.isFinite(cc.rolloverSoftTokenLimit)) {
+        patch.rolloverSoftTokenLimit = cc.rolloverSoftTokenLimit;
+      }
+      if (typeof cc.rolloverCarryoverTurns === "number" && Number.isFinite(cc.rolloverCarryoverTurns)) {
+        patch.rolloverCarryoverTurns = cc.rolloverCarryoverTurns;
+      }
+      if (typeof cc.rolloverAuto === "boolean") {
+        patch.rolloverAuto = cc.rolloverAuto;
+      }
+      if (Object.keys(patch).length > 0) {
+        kernel.updateContextConfig(patch);
+        restored.push("上下文切段配置");
+      }
+    }
     if (Array.isArray(body.standaloneProviders?.providers)) {
+      let okCount = 0;
       for (const item of body.standaloneProviders.providers) {
         if (item && typeof item.id === "string" && typeof item.baseUrl === "string") {
-          standaloneProviders.upsert({
+          const res = standaloneProviders.upsert({
             id: item.id,
             name: item.name,
             enabled: item.enabled,
@@ -64,14 +83,20 @@ export function registerSettingsBackupRoutes(app: Hono, deps: SettingsBackupRout
             models: item.models,
             pinnedModels: item.pinnedModels,
             clientCompatibility: item.clientCompatibility,
-            reasoningLevel: item.reasoningLevel,
             modelMetadata: item.modelMetadata,
           });
+          if (res.error) {
+            warnings.push(`独立 API「${item.name || item.id}」恢复失败：${res.error}`);
+          } else {
+            okCount += 1;
+          }
         }
       }
-      restored.push(`独立 API 结构（${body.standaloneProviders.providers.length} 项，密钥需按需补填）`);
+      if (okCount > 0) {
+        restored.push(`独立 API 结构（${okCount} 项，密钥需按需补填）`);
+      }
     }
-    return c.json({ ok: true, restored });
+    return c.json({ ok: true, restored, ...(warnings.length > 0 ? { warnings } : {}) });
   });
 
   app.get("/api/settings/github-mirrors", (c) => {

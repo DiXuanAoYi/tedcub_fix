@@ -89,7 +89,8 @@ export async function waitForNetworkRecovery(
       const res = await fetch(probeUrl, { method: "HEAD", signal: ctrl.signal });
       clearTimeout(timer);
       options.signal?.removeEventListener("abort", onParentAbort);
-      if (res.status < 500 || res.status === 501) {
+      // Treat 429 (rate-limited) as not yet recovered so caller doesn't immediately slam a throttled endpoint
+      if (res.status !== 429 && (res.status < 500 || res.status === 501)) {
         return {
           recovered: true,
           aborted: false,

@@ -228,13 +228,71 @@ __pycache__/
 Thumbs.db
 `;
 
+import { isSensitiveSecretPath, isUncOrDevicePath } from "./lan-access.js";
+
+const MAX_GIT_DIFF_FILE_BYTES = 2 * 1024 * 1024;
+
+function validateGitRemoteUrl(raw: string): string {
+  const clean = raw.trim();
+  if (!clean) throw new Error("请输入有效的 Git 仓库地址（HTTPS 或 SSH）");
+  if (clean.startsWith("-") || /[\r\n\0]/.test(clean)) {
+    throw new Error("远程仓库地址包含非法前导符或控制字符");
+  }
+  const isHttps = /^https?:\/\/[^\s]+$/i.test(clean);
+  const isSshUrl = /^ssh:\/\/[^\s]+$/i.test(clean);
+  const isScpSsh = /^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:[^\s]+$/.test(clean);
+  if (!isHttps && !isSshUrl && !isScpSsh) {
+    throw new Error("仅支持 https://、http://、ssh:// 或 git@host:path 格式的远程仓库地址");
+  }
+  return clean;
+}
+
+function validateGitBranchName(raw: string): string {
+  const branch = raw.trim();
+  if (
+    !branch ||
+    branch.startsWith("-") ||
+    branch.includes("..") ||
+    branch.endsWith(".lock") ||
+    !/^[a-zA-Z0-9._/-]+$/.test(branch)
+  ) {
+    throw new Error("分支名格式不合法（不得以 - 开头或包含 ..，仅允许字母、数字、点、下划线、连字符和斜杠）");
+  }
+  return branch;
+}
+
+function resolveContainedRepoFile(repoDir: string, filePath: string): string {
+  if (!filePath || isUncOrDevicePath(filePath)) {
+    throw new Error("文件路径不合法");
+  }
+  const realRepo = fs.realpathSync(path.resolve(repoDir));
+  const candidate = path.resolve(realRepo, filePath);
+  if (!candidate.startsWith(realRepo + path.sep)) {
+    throw new Error("文件路径超出当前 Git 仓库范围");
+  }
+  if (isSensitiveSecretPath(candidate)) {
+    throw new Error("安全策略禁止读取或删除密钥/凭证类敏感文件");
+  }
+  if (fs.existsSync(candidate)) {
+    const realTarget = fs.realpathSync(candidate);
+    if (!realTarget.startsWith(realRepo + path.sep) || isSensitiveSecretPath(realTarget)) {
+      throw new Error("目标文件（或符号链接指向）超出当前 Git 仓库安全范围");
+    }
+    return realTarget;
+  }
+  return candidate;
+}
+
 export async function gitInitRepo(
   targetDir: string,
   options?: { branch?: string; remoteUrl?: string; createGitignore?: boolean },
 ): Promise<{ ok: boolean; message: string; status: GitStatusSnapshot }> {
+  if (isUncOrDevicePath(targetDir)) throw new Error("安全策略拒绝 UNC 或设备路径");
   const dir = path.resolve(targetDir);
+  if (isSensitiveSecretPath(dir)) throw new Error("安全策略禁止在敏感目录初始化 Git 仓库");
   fs.mkdirSync(dir, { recursive: true });
-  const branch = (options?.branch || "main").trim().replace(/[^a-zA-Z0-9._/-]/g, "") || "main";
+  const rawBranch = (options?.branch || "main").trim().replace(/[^a-zA-Z0-9._/-]/g, "").replace(/^-+/, "") || "main";
+  const branch = validateGitBranchName(rawBranch);
 
   try {
     await runGit(dir, ["init", "-b", branch], 10_000);
@@ -254,19 +312,20 @@ export async function gitInitRepo(
     }
   }
 
-  const remoteUrl = (options?.remoteUrl || "").trim();
-  if (remoteUrl) {
+  const remoteUrlRaw = (options?.remoteUrl || "").trim();
+  if (remoteUrlRaw) {
+    const remoteUrl = validateGitRemoteUrl(remoteUrlRaw);
     try {
-      await runGit(dir, ["remote", "set-url", "origin", remoteUrl], 5000);
+      await runGit(dir, ["remote", "set-url", "origin", "--", remoteUrl], 5000);
     } catch {
-      await runGit(dir, ["remote", "add", "origin", remoteUrl], 5000);
+      await runGit(dir, ["remote", "add", "origin", "--", remoteUrl], 5000);
     }
   }
 
   const status = await getGitStatus(dir);
   return {
     ok: true,
-    message: remoteUrl
+    message: remoteUrlRaw
       ? `已初始化 Git 仓库（分支 ${branch}）并绑定远程 origin`
       : `已初始化 Git 仓库（分支 ${branch}）`,
     status,
@@ -278,12 +337,11 @@ export async function gitSetRemote(
   remoteUrl: string,
 ): Promise<{ ok: boolean; message: string; status: GitStatusSnapshot }> {
   const dir = path.resolve(targetDir);
-  const clean = remoteUrl.trim();
-  if (!clean) throw new Error("请输入有效的 GitHub 仓库地址（HTTPS 或 SSH）");
+  const clean = validateGitRemoteUrl(remoteUrl);
   try {
-    await runGit(dir, ["remote", "set-url", "origin", clean], 5000);
+    await runGit(dir, ["remote", "set-url", "origin", "--", clean], 5000);
   } catch {
-    await runGit(dir, ["remote", "add", "origin", clean], 5000);
+    await runGit(dir, ["remote", "add", "origin", "--", clean], 5000);
   }
   return { ok: true, message: `已更新远程仓库 origin：${clean}`, status: await getGitStatus(dir) };
 }
@@ -293,14 +351,11 @@ export async function gitSwitchBranch(
   params: { branch: string; create?: boolean },
 ): Promise<{ ok: boolean; message: string; status: GitStatusSnapshot }> {
   const dir = path.resolve(targetDir);
-  const branch = params.branch.trim();
-  if (!branch || !/^[a-zA-Z0-9._/-]+$/.test(branch)) {
-    throw new Error("分支名格式不合法（仅允许字母、数字、点、下划线、连字符和斜杠）");
-  }
+  const branch = validateGitBranchName(params.branch);
   if (params.create) {
-    await runGit(dir, ["checkout", "-b", branch], 10_000);
+    await runGit(dir, ["checkout", "-b", branch, "--"], 10_000);
   } else {
-    await runGit(dir, ["checkout", branch], 10_000);
+    await runGit(dir, ["checkout", branch, "--"], 10_000);
   }
   return {
     ok: true,
@@ -339,10 +394,15 @@ export async function gitUnstageFiles(targetDir: string, files: string[] | "all"
 
 export async function gitDiscardFile(targetDir: string, filePath: string, untracked?: boolean): Promise<GitStatusSnapshot> {
   const dir = path.resolve(targetDir);
+  // Verify targetDir is a real git repository before allowing destructive discard/delete
+  const status = await getGitStatus(dir);
+  if (!status.isRepo) {
+    throw new Error("目标目录不是有效的 Git 仓库，已拒绝丢弃/删除操作");
+  }
+  const safeAbs = resolveContainedRepoFile(dir, filePath);
   if (untracked) {
-    const abs = path.resolve(dir, filePath);
-    if (abs.startsWith(dir + path.sep) && fs.existsSync(abs)) {
-      fs.rmSync(abs, { recursive: true, force: true });
+    if (fs.existsSync(safeAbs)) {
+      fs.rmSync(safeAbs, { recursive: true, force: true });
     }
   } else {
     await runGit(dir, ["checkout", "--", filePath], 10_000);
@@ -356,13 +416,14 @@ export async function gitGetFileDiff(
   staged = false,
 ): Promise<{ path: string; added: number; removed: number; lines: DiffLineItem[] }> {
   const dir = path.resolve(targetDir);
+  const safeAbs = resolveContainedRepoFile(dir, filePath);
   let beforeText = "";
   let afterText = "";
 
   try {
     const rev = staged ? `HEAD:${filePath}` : `:${filePath}`;
     const res = await runGit(dir, ["show", rev], 6000);
-    beforeText = res.stdout;
+    beforeText = res.stdout.slice(0, MAX_GIT_DIFF_FILE_BYTES);
   } catch {
     beforeText = "";
   }
@@ -370,14 +431,17 @@ export async function gitGetFileDiff(
   if (staged) {
     try {
       const res = await runGit(dir, ["show", `:${filePath}`], 6000);
-      afterText = res.stdout;
+      afterText = res.stdout.slice(0, MAX_GIT_DIFF_FILE_BYTES);
     } catch {
       afterText = "";
     }
   } else {
-    const abs = path.resolve(dir, filePath);
-    if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
-      afterText = fs.readFileSync(abs, "utf8");
+    if (fs.existsSync(safeAbs) && fs.statSync(safeAbs).isFile()) {
+      const st = fs.statSync(safeAbs);
+      if (st.size > MAX_GIT_DIFF_FILE_BYTES) {
+        throw new Error("文件过大，超出 Diff 上限（2MB）");
+      }
+      afterText = fs.readFileSync(safeAbs, "utf8");
     }
   }
 
