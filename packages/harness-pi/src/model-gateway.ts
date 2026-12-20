@@ -13,10 +13,88 @@ import {
  * package.json; intentionally a plain constant so the gateway has no file-system
  * dependency and can be bundled safely.
  */
-export const TEDCUB_GATEWAY_VERSION = "0.1.41";
+export const TEDCUB_GATEWAY_VERSION = "0.1.42";
 
 export const DEFAULT_CONTEXT_WINDOW = 128_000;
 export const DEFAULT_MAX_TOKENS = 8_192;
+
+export interface InferredModelDefaults {
+  contextWindow: number;
+  maxTokens: number;
+  input: Array<"text" | "image">;
+}
+
+/**
+ * Infers safe per-model contextWindow / maxTokens / input defaults when neither the
+ * provider's discovery payload nor the user's explicit modelMetadata supplied an override.
+ *
+ * Key DeepSeek rules:
+ * - `deepseek-reasoner` / `deepseek-r1` / `deepseek-*-thinking`: `reasoning_content` + `content`
+ *   share `max_tokens`, so 8192 truncates mid-thought; 32768 matches DeepSeek's recommended
+ *   default while staying within common third-party relay caps (user can raise to 65536).
+ * - `deepseek-chat` / `deepseek-v3`: official `api.deepseek.com` enforces a hard 8192 ceiling
+ *   (sending >8192 returns HTTP 400), and official DeepSeek V3/R1 endpoints are text-only.
+ * - `deepseek-v4*` / `deepseek-flash`: 1M context, 32768 output, multimodal.
+ * - Unknown/custom model IDs fall back to DEFAULT_CONTEXT_WINDOW (128K), DEFAULT_MAX_TOKENS (8192),
+ *   and `["text", "image"]` so existing custom relays behave predictably.
+ */
+export function inferKnownModelDefaults(
+  modelId: string,
+  baseUrl = "",
+): InferredModelDefaults {
+  const id = String(modelId || "").trim().toLowerCase();
+  const host = (() => {
+    try {
+      return baseUrl ? new URL(baseUrl).hostname.toLowerCase() : "";
+    } catch {
+      return "";
+    }
+  })();
+
+  if (id.includes("deepseek")) {
+    if (/(?:deepseek-v4|deepseek-flash)/i.test(id)) {
+      return { contextWindow: 1_000_000, maxTokens: 32_768, input: ["text", "image"] };
+    }
+    if (/(?:reasoner|\br1\b|deepseek-r1|thinking|speciale)/i.test(id)) {
+      return { contextWindow: 128_000, maxTokens: 32_768, input: ["text"] };
+    }
+    // deepseek-chat / deepseek-v3* (api.deepseek.com enforces max_tokens <= 8192)
+    return { contextWindow: 128_000, maxTokens: 8_192, input: ["text"] };
+  }
+
+  if (/\bclaude-(?:3-7|3\.7|sonnet-4|opus-4|haiku-4|4)/i.test(id)) {
+    return { contextWindow: 200_000, maxTokens: 16_384, input: ["text", "image"] };
+  }
+  if (/\bgemini-(?:2\.5|3)/i.test(id)) {
+    return { contextWindow: 1_000_000, maxTokens: 32_768, input: ["text", "image"] };
+  }
+  if (/\b(?:gpt-5|o1|o3|o4|codex)/i.test(id)) {
+    return { contextWindow: 200_000, maxTokens: 32_768, input: ["text", "image"] };
+  }
+  if (/\bgpt-4(?:\.1|o)/i.test(id)) {
+    return { contextWindow: 128_000, maxTokens: 16_384, input: ["text", "image"] };
+  }
+  if (/\b(?:qwen3|qwq|kimi-k2|glm-4\.5|glm-5)/i.test(id)) {
+    return { contextWindow: 128_000, maxTokens: 16_384, input: ["text", "image"] };
+  }
+  if (host.includes("deepseek.com")) {
+    return { contextWindow: 128_000, maxTokens: 8_192, input: ["text"] };
+  }
+  return {
+    contextWindow: DEFAULT_CONTEXT_WINDOW,
+    maxTokens: DEFAULT_MAX_TOKENS,
+    input: ["text", "image"],
+  };
+}
+
+function isOfficialOpenAiHost(baseUrl: string): boolean {
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase();
+    return host === "api.openai.com" || host.endsWith(".openai.com");
+  } catch {
+    return false;
+  }
+}
 
 export const CLIENT_USER_AGENTS: Readonly<Record<ClientCompatibilityProfile, string>> = {
   default: `Tedcub/${TEDCUB_GATEWAY_VERSION}`,
@@ -375,6 +453,18 @@ export function buildPiModel(config: ModelGatewayConfig): Model<any> {
   if (protocol === "anthropic-messages" && config.apiVersion && config.apiVersion.trim()) {
     headers["anthropic-version"] = config.apiVersion.trim();
   }
+  const inferred = inferKnownModelDefaults(modelId, baseUrl);
+  // For non-OpenAI `openai-completions` endpoints (DeepSeek, SiliconFlow, Volcengine, OneAPI/NewAPI,
+  // Ollama/vLLM, etc.), explicitly send `max_tokens` instead of `max_completion_tokens` and disable
+  // `store` / `developer` role so relays never silently ignore max_completion_tokens and fall back to 4K.
+  const openAiCompat =
+    protocol === "openai-completions" && !isOfficialOpenAiHost(baseUrl)
+      ? {
+          maxTokensField: "max_tokens" as const,
+          supportsStore: false,
+          supportsDeveloperRole: false,
+        }
+      : undefined;
   return {
     id: modelId,
     name: modelId,
@@ -382,10 +472,11 @@ export function buildPiModel(config: ModelGatewayConfig): Model<any> {
     provider: binding.provider,
     baseUrl,
     reasoning: false,
-    input: metadata?.input && metadata.input.length > 0 ? metadata.input : ["text", "image"],
+    input: metadata?.input && metadata.input.length > 0 ? metadata.input : inferred.input,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: positiveInt(metadata?.contextWindow) ?? DEFAULT_CONTEXT_WINDOW,
-    maxTokens: positiveInt(metadata?.maxTokens) ?? DEFAULT_MAX_TOKENS,
+    contextWindow: positiveInt(metadata?.contextWindow) ?? inferred.contextWindow,
+    maxTokens: positiveInt(metadata?.maxTokens) ?? inferred.maxTokens,
     headers,
+    ...(openAiCompat ? { compat: openAiCompat } : {}),
   };
 }

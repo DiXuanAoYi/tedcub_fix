@@ -69,6 +69,8 @@ function expandLocalPath(rawPath: string, baseDir?: string): string {
 
 const ReadFileSchema = Type.Object({
   path: Type.String({ description: "要读取的本地文件绝对路径（支持 ~ 开头）" }),
+  startLine: Type.Optional(Type.Number({ description: "可选：起始行号（1-based，含）。大文件优先按行区间读取以节省 Token" })),
+  endLine: Type.Optional(Type.Number({ description: "可选：结束行号（1-based，含），配合 startLine 使用" })),
   maxChars: Type.Optional(Type.Number({ description: "最大读取字符数，默认 16000" })),
 });
 
@@ -338,7 +340,7 @@ export function createNativeSopTools(
   const readFileTool: AgentTool<typeof ReadFileSchema> = {
     name: "read_file",
     label: "读取本地文件",
-    description: "读取已授权目录内的本地文件内容，用于检查、分析或二次编辑文件。",
+    description: "读取已授权目录内的本地文件内容，支持按 startLine/endLine 精准区间读取大文件以节省上下文 Token。",
     parameters: ReadFileSchema,
     execute: async (_id, params: Static<typeof ReadFileSchema>) => {
       const absPath = expandLocalPath(params.path, kernel.resolveDefaultWorkDir(roomId));
@@ -356,6 +358,45 @@ export function createNativeSopTools(
         };
       }
       const maxChars = Math.min(Math.max(500, params.maxChars ?? 16000), 60000);
+      const hasLineRange =
+        (typeof params.startLine === "number" && Number.isFinite(params.startLine)) ||
+        (typeof params.endLine === "number" && Number.isFinite(params.endLine));
+      if (hasLineRange) {
+        const MAX_RANGED_FILE_BYTES = 4 * 1024 * 1024;
+        const maxReadBytes = Math.min(stat.size, MAX_RANGED_FILE_BYTES);
+        const buf = Buffer.allocUnsafe(maxReadBytes);
+        let bytesRead = 0;
+        const fd = fs.openSync(absPath, "r");
+        try {
+          bytesRead = fs.readSync(fd, buf, 0, maxReadBytes, 0);
+        } finally {
+          fs.closeSync(fd);
+        }
+        const allLines = buf.subarray(0, bytesRead).toString("utf8").split(/\r?\n/);
+        const totalLines = allLines.length;
+        const start = Math.max(1, Math.floor(params.startLine ?? 1));
+        const end = Math.min(
+          totalLines,
+          Math.max(start, Math.floor(params.endLine ?? Math.min(totalLines, start + 399))),
+        );
+        const sliced = allLines
+          .slice(start - 1, end)
+          .map((line, i) => `${start + i}: ${line}`)
+          .join("\n");
+        const truncated = sliced.length > maxChars || bytesRead < stat.size;
+        const body = sliced.length > maxChars
+          ? `${sliced.slice(0, maxChars)}\n... (已按 maxChars=${maxChars} 截断)`
+          : sliced;
+        return {
+          content: [
+            {
+              type: "text",
+              text: `【${absPath}】(${stat.size}B, 行 ${start}-${end}/${totalLines}${bytesRead < stat.size ? "+" : ""})\n${body}`,
+            },
+          ],
+          details: { ok: true, path: absPath, size: stat.size, startLine: start, endLine: end, totalLines, truncated },
+        };
+      }
       // Bounded byte read (maxChars * 4 bytes for UTF-8) so huge files never OOM Node before slicing
       const maxReadBytes = Math.min(stat.size, maxChars * 4 + 4096);
       const buf = Buffer.allocUnsafe(maxReadBytes);
@@ -369,7 +410,7 @@ export function createNativeSopTools(
       const raw = buf.subarray(0, bytesRead).toString("utf8");
       const truncated = raw.length > maxChars || bytesRead < stat.size;
       const body = truncated
-        ? `${raw.slice(0, maxChars)}\n... (已截断，文件总大小 ${stat.size}B)`
+        ? `${raw.slice(0, maxChars)}\n... (已截断，文件总大小 ${stat.size}B；可用 startLine/endLine 分段读取)`
         : raw;
       return {
         content: [{ type: "text", text: `【${absPath}】(${stat.size}B)\n${body}` }],

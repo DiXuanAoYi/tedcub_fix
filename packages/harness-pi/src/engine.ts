@@ -444,6 +444,8 @@ export class ChatSopEngine {
   private abortOptionsByRoom = new Map<string, { reason?: string; keepUserMessage?: boolean }>();
   private delegatedDirectRoomByGroupRoom = new Map<string, string>();
   private steerCheckpointsByRoom = new Map<string, SteerCheckpoint>();
+  /** Monotonic per-segment tool profile latch (prevents work <-> full flapping from busting KV prefix cache). */
+  private segmentToolProfiles = new Map<string, "chat" | "work" | "full">();
   private standaloneBackupResolver: (() => {
     id: string;
     name: string;
@@ -5730,22 +5732,45 @@ export class ChatSopEngine {
               : []),
           ].join("\n");
 
+      const roomStableWorkDirForPi = this.kernel.resolveDefaultWorkDir(roomId);
       const activeWorkDirForPi = this.kernel.resolveDefaultWorkDir(roomId, userText);
-      const loadedProjectRules = loadProjectRules(activeWorkDirForPi, {
-        disabled: this.isProjectRulesDisabledForRoom?.(roomId) === true,
+      const projectRulesDisabled = this.isProjectRulesDisabledForRoom?.(roomId) === true;
+      const loadedProjectRules = loadProjectRules(roomStableWorkDirForPi, {
+        disabled: projectRulesDisabled,
       });
+      // If the user explicitly referenced an external directory different from the room's stable
+      // workspace, inject its extra project rules at the turn tail (piDynamicBlocks) so the static
+      // system prompt prefix stays byte-frozen and preserves DeepSeek / OpenAI KV Prefix Cache.
+      const extraWorkDirRules =
+        activeWorkDirForPi && activeWorkDirForPi !== roomStableWorkDirForPi
+          ? loadProjectRules(activeWorkDirForPi, { disabled: projectRulesDisabled })
+          : null;
+      // Keep builtinSkillsCatalogBlock consistent across turns within a segment so fast-path hits
+      // on turn 2+ never drop the block and bust KV prefix cache for the whole conversation.
+      const piSkillsCatalogBlock =
+        context.windowMessages.length <= 1 && fastPathCheck.hit
+          ? ""
+          : builtinSkillsCatalogBlock ||
+            buildBuiltinSkillsCatalogPrompt(turnLocale, options?.disabledContextPlugins);
 
       // Keep piSystemPrompt 100% static across turns within a segment to preserve Prefix KV Cache;
       // inject per-turn dynamic runtime state & context plugin blocks at turn tail.
       const piSystemPrompt = [
         context.systemPrompt,
         loadedProjectRules?.promptBlock || "",
-        builtinSkillsCatalogBlock,
+        piSkillsCatalogBlock,
         piInteractiveHint,
       ]
         .filter(Boolean)
         .join("\n\n");
-      const piDynamicBlocks = [context.dynamicTurnContext, extraContextPromptBlock]
+      const piDynamicBlocks = [
+        context.dynamicTurnContext,
+        extraContextPromptBlock,
+        extraWorkDirRules?.promptBlock &&
+        extraWorkDirRules.promptBlock !== loadedProjectRules?.promptBlock
+          ? extraWorkDirRules.promptBlock
+          : "",
+      ]
         .filter((b): b is string => Boolean(b && b.trim()))
         .join("\n\n");
       const piTurnPrompt =
@@ -5790,10 +5815,23 @@ export class ChatSopEngine {
         }, waitMs);
       };
 
-      const resolvedToolProfile = resolveToolProfile(userText, context.room, {
+      const segProfileKey = `${roomId}:${context.segmentId}`;
+      const turnRequestedToolProfile = resolveToolProfile(userText, context.room, {
         fastPath: fastPathCheck.hit,
         hasAttachments: Boolean(options?.attachments && options.attachments.length > 0),
       });
+      const priorSegProfile = this.segmentToolProfiles.get(segProfileKey);
+      // Monotonic latch within a segment: once promoted to "full", never flap back to "work"
+      // mid-segment (changing the tools array invalidates DeepSeek / OpenAI KV prefix caches).
+      const resolvedToolProfile =
+        priorSegProfile === "full" || turnRequestedToolProfile === "full"
+          ? "full"
+          : turnRequestedToolProfile;
+      if (this.segmentToolProfiles.size >= 200 && !this.segmentToolProfiles.has(segProfileKey)) {
+        const oldestKey = this.segmentToolProfiles.keys().next().value;
+        if (oldestKey) this.segmentToolProfiles.delete(oldestKey);
+      }
+      this.segmentToolProfiles.set(segProfileKey, resolvedToolProfile);
       const activePiLeases = new Map<string, () => void>();
       let piResourceDeferred = false;
       let piResourceDeferredKind: "heavy" | "scan" | undefined;
@@ -6376,6 +6414,9 @@ export class ChatSopEngine {
       const priorAssistantCount = agent.state.messages.filter(
         (m): m is AssistantMessage => m.role === "assistant",
       ).length;
+      const MAX_LENGTH_CONTINUATIONS = 2;
+      const lengthContinuationChunks: string[] = [];
+      let lengthContinuationsUsed = 0;
 
       if (turnSignal.aborted) {
         wasAborted = true;
@@ -6503,6 +6544,93 @@ export class ChatSopEngine {
             } else {
               throw firstErr;
             }
+          }
+          // Bounded in-turn auto-continuation when the model hits max_tokens (stopReason=length).
+          // Crucial for models with strict per-call output caps (e.g. DeepSeek-Chat 8192) or
+          // reasoning models hitting output limits: reuses the warm KV prefix cache seamlessly.
+          const extractAsstText = (msg: AssistantMessage): string =>
+            msg.content
+              .filter((c): c is { type: "text"; text: string } => c.type === "text")
+              .map((c) => c.text)
+              .join("");
+          let prevTruncatedChunk = "";
+          while (
+            !piTimedOut &&
+            !turnSignal.aborted &&
+            !piAndonTrippedReason &&
+            lengthContinuationsUsed < MAX_LENGTH_CONTINUATIONS
+          ) {
+            const turnAssts = agent.state.messages
+              .filter((m): m is AssistantMessage => m.role === "assistant")
+              .slice(priorAssistantCount);
+            const curLast = turnAssts[turnAssts.length - 1];
+            if (!curLast || curLast.errorMessage || curLast.stopReason !== "length") {
+              break;
+            }
+            const chunkText = extractAsstText(curLast);
+            const chunkTrimmed = chunkText.trim();
+            const hasTruncatedToolCall = curLast.content.some((c) => c.type === "toolCall");
+            if (!hasTruncatedToolCall && chunkTrimmed && chunkTrimmed === prevTruncatedChunk) {
+              break;
+            }
+            if (!hasTruncatedToolCall && !chunkTrimmed && lengthContinuationsUsed > 0) {
+              break;
+            }
+            if (chunkTrimmed && chunkTrimmed !== prevTruncatedChunk) {
+              lengthContinuationChunks.push(chunkText);
+            }
+            prevTruncatedChunk = chunkTrimmed;
+            // If a tool call JSON was cut off mid-stream, strip the orphaned toolCall block from
+            // the message history before prompting again so strict OpenAI/DeepSeek APIs do not
+            // reject the follow-up with HTTP 400 (missing tool_call_id response).
+            if (hasTruncatedToolCall) {
+              const lastIdx = agent.state.messages.lastIndexOf(curLast);
+              if (lastIdx >= 0) {
+                const textOnlyBlocks = curLast.content.filter((c) => c.type === "text");
+                const sanitizedLast: AssistantMessage = {
+                  ...curLast,
+                  content:
+                    textOnlyBlocks.length > 0
+                      ? textOnlyBlocks
+                      : [{ type: "text", text: isZhTurn ? "[上一次工具调用因达到输出上限被截断]" : "[Previous tool call truncated at max_tokens]" }],
+                };
+                const nextMsgs = [...agent.state.messages];
+                nextMsgs[lastIdx] = sanitizedLast;
+                agent.state.messages = nextMsgs;
+              }
+            }
+            lengthContinuationsUsed += 1;
+            emitStep({
+              id: `pi_length_continue_${lengthContinuationsUsed}`,
+              kind: "thinking",
+              title: isZhUi
+                ? `输出达单次上限，自动无缝续写 (${lengthContinuationsUsed}/${MAX_LENGTH_CONTINUATIONS})`
+                : `Output limit reached, auto-continuing (${lengthContinuationsUsed}/${MAX_LENGTH_CONTINUATIONS})`,
+              detail: hasTruncatedToolCall
+                ? isZhUi
+                  ? "工具参数被截断，自动提示拆分写入并续跑"
+                  : "Tool arguments truncated; guiding model to split output"
+                : isZhUi
+                  ? "复用当前 KV 缓存紧接中断处续写剩余内容"
+                  : "Continuing seamlessly from warm KV prefix cache",
+              state: "done",
+            });
+            onEvent?.({
+              type: "status",
+              text: isZhUi
+                ? `单次输出已达上限，正在自动无缝续写（${lengthContinuationsUsed}/${MAX_LENGTH_CONTINUATIONS}）…`
+                : `Single output cap reached; continuing seamlessly (${lengthContinuationsUsed}/${MAX_LENGTH_CONTINUATIONS})…`,
+            });
+            touchPiActivity();
+            await agent.prompt(
+              hasTruncatedToolCall
+                ? isZhTurn
+                  ? "你上一次输出（含工具调用参数）达到单次 max_tokens 上限被截断，该工具调用未执行。请减小单次输出体积（例如写大文件时先用 write_file 写主干框架，再用 edit_file 分段补全），直接继续完成任务。"
+                  : "Your previous output (including tool call arguments) hit max_tokens and was truncated before execution. Split the operation into smaller chunks (e.g., write a concise skeleton with write_file then incrementally expand with edit_file) and continue."
+                : isZhTurn
+                  ? "你的上一条回复达到单次 max_tokens 上限被截断。请紧接中断处直接继续输出剩余内容，不要重复已输出的部分，也不要道歉或解释。"
+                  : "Your previous response hit max_tokens and was truncated. Continue directly from where you stopped without repeating prior text or apologizing.",
+            );
           }
           if (
             shouldTriggerSteerAutoContinue({
@@ -6694,24 +6822,43 @@ export class ChatSopEngine {
           runError = safeAssistantError;
           assistantText = `⚠️ 模型接口返回错误：${safeAssistantError}\n\n（可在左下角「设置 → 运行诊断与权限体检」查看详情，或切换模型引擎。）`;
         } else if (lastAssistant.stopReason === "length") {
-          // Truncated output is NOT a normal success: keep the partial body, mark the run as
-          // failed with an explicit max_tokens truncation error and append a visible warning.
+          // Truncated output is NOT a normal success: keep the partial body (including any
+          // earlier continuation chunks), mark the run as failed with an explicit max_tokens
+          // truncation error and append a visible warning.
           outputTruncated = true;
-          const truncatedBody = (
+          const lastChunkBody =
             lastAssistant.content
               .filter((c): c is { type: "text"; text: string } => c.type === "text")
               .map((c) => c.text)
-              .join("\n") || streamedRawText
-          ).trim();
+              .join("") || streamedRawText;
+          const combinedChunks = [...lengthContinuationChunks];
+          if (
+            lastChunkBody.trim() &&
+            combinedChunks[combinedChunks.length - 1]?.trim() !== lastChunkBody.trim()
+          ) {
+            combinedChunks.push(lastChunkBody);
+          }
+          const truncatedBody = combinedChunks.join("").trim();
           runError =
             "模型回复达到 max_tokens 输出上限被截断（stopReason=length），内容不完整；请提高模型最大输出（maxTokens）或继续对话。";
           assistantText = truncatedBody ? `${truncatedBody}\n\n---\n⚠️ ${runError}` : `⚠️ ${runError}`;
         } else {
-          assistantText = lastAssistant.content
+          const finalChunkBody = lastAssistant.content
             .filter((c): c is { type: "text"; text: string } => c.type === "text")
             .map((c) => c.text)
-            .join("\n")
-            .trim();
+            .join("");
+          if (lengthContinuationChunks.length > 0) {
+            const combined = [...lengthContinuationChunks];
+            if (
+              finalChunkBody.trim() &&
+              combined[combined.length - 1]?.trim() !== finalChunkBody.trim()
+            ) {
+              combined.push(finalChunkBody);
+            }
+            assistantText = combined.join("").trim();
+          } else {
+            assistantText = finalChunkBody.trim();
+          }
         }
       }
       if (

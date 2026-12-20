@@ -51,18 +51,56 @@ interface StandalonePreset {
   protocol: ApiProtocol;
   baseUrl: string;
   sampleModel: string;
+  sampleModels?: string[];
+  modelMetadata?: Record<string, ModelMetadataEntry>;
 }
 
 const STANDALONE_PRESETS: StandalonePreset[] = [
   { key: "custom", labelZh: "空白自定义", labelEn: "Blank Custom", protocol: "openai-completions", baseUrl: "", sampleModel: "" },
-  { key: "deepseek", labelZh: "DeepSeek 官方", labelEn: "DeepSeek Official", protocol: "openai-completions", baseUrl: "https://api.deepseek.com/v1", sampleModel: "deepseek-chat" },
+  {
+    key: "deepseek",
+    labelZh: "DeepSeek 官方",
+    labelEn: "DeepSeek Official",
+    protocol: "openai-completions",
+    baseUrl: "https://api.deepseek.com/v1",
+    sampleModel: "deepseek-chat",
+    sampleModels: ["deepseek-chat", "deepseek-reasoner"],
+    modelMetadata: {
+      "deepseek-chat": { contextWindow: 128000, maxTokens: 8192, input: ["text"] },
+      "deepseek-reasoner": { contextWindow: 128000, maxTokens: 32768, input: ["text"] },
+    },
+  },
   { key: "openrouter", labelZh: "OpenRouter 聚合", labelEn: "OpenRouter", protocol: "openai-completions", baseUrl: "https://openrouter.ai/api/v1", sampleModel: "anthropic/claude-sonnet-4" },
-  { key: "siliconflow", labelZh: "硅基流动 SiliconFlow", labelEn: "SiliconFlow", protocol: "openai-completions", baseUrl: "https://api.siliconflow.cn/v1", sampleModel: "deepseek-ai/DeepSeek-V3" },
+  {
+    key: "siliconflow",
+    labelZh: "硅基流动 SiliconFlow",
+    labelEn: "SiliconFlow",
+    protocol: "openai-completions",
+    baseUrl: "https://api.siliconflow.cn/v1",
+    sampleModel: "deepseek-ai/DeepSeek-V3",
+    sampleModels: ["deepseek-ai/DeepSeek-V3", "deepseek-ai/DeepSeek-R1"],
+  },
   { key: "volcengine", labelZh: "火山方舟 / 豆包", labelEn: "Volcengine Ark", protocol: "openai-completions", baseUrl: "https://ark.cn-beijing.volces.com/api/v3", sampleModel: "doubao-1-5-pro-32k" },
   { key: "anthropic", labelZh: "Anthropic 官方 / 兼容", labelEn: "Anthropic Messages", protocol: "anthropic-messages", baseUrl: "https://api.anthropic.com", sampleModel: "claude-sonnet-4-5" },
   { key: "gemini", labelZh: "Google Gemini 原生", labelEn: "Google Gemini Native", protocol: "google-generative-ai", baseUrl: "https://generativelanguage.googleapis.com/v1beta", sampleModel: "gemini-2.5-flash" },
   { key: "local", labelZh: "本地 Ollama / vLLM", labelEn: "Local Ollama / vLLM", protocol: "openai-completions", baseUrl: "http://127.0.0.1:11434/v1", sampleModel: "qwen2.5:14b" },
 ];
+
+/** Mirrors runtime model defaults in model-gateway.ts for UI badges & placeholders. */
+function inferUiModelDefaults(modelId: string): { contextWindow: number; maxTokens: number; vision: boolean } {
+  const id = modelId.trim().toLowerCase();
+  if (id.includes("deepseek")) {
+    if (/(?:deepseek-v4|deepseek-flash)/i.test(id)) return { contextWindow: 1000000, maxTokens: 32768, vision: true };
+    if (/(?:reasoner|\br1\b|deepseek-r1|thinking|speciale)/i.test(id)) return { contextWindow: 128000, maxTokens: 32768, vision: false };
+    return { contextWindow: 128000, maxTokens: 8192, vision: false };
+  }
+  if (/\bclaude-(?:3-7|3\.7|sonnet-4|opus-4|haiku-4|4)/i.test(id)) return { contextWindow: 200000, maxTokens: 16384, vision: true };
+  if (/\bgemini-(?:2\.5|3)/i.test(id)) return { contextWindow: 1000000, maxTokens: 32768, vision: true };
+  if (/\b(?:gpt-5|o1|o3|o4|codex)/i.test(id)) return { contextWindow: 200000, maxTokens: 32768, vision: true };
+  if (/\bgpt-4(?:\.1|o)/i.test(id)) return { contextWindow: 128000, maxTokens: 16384, vision: true };
+  if (/\b(?:qwen3|qwq|kimi-k2|glm-4\.5|glm-5)/i.test(id)) return { contextWindow: 128000, maxTokens: 16384, vision: true };
+  return { contextWindow: 128000, maxTokens: 8192, vision: true };
+}
 
 const PROTOCOL_OPTIONS: Array<{ id: ApiProtocol; short: string; label: string }> = [
   { id: "openai-completions", short: "Chat", label: "OpenAI Chat" },
@@ -229,7 +267,8 @@ export function StandaloneApiManagerPanel({
           apiProtocol: preset.protocol,
           baseUrl: preset.baseUrl,
           defaultModel: preset.sampleModel,
-          models: preset.sampleModel ? [preset.sampleModel] : [],
+          models: preset.sampleModels ?? (preset.sampleModel ? [preset.sampleModel] : []),
+          ...(preset.modelMetadata ? { modelMetadata: preset.modelMetadata } : {}),
         }),
       });
       const data = await res.json();
@@ -372,6 +411,28 @@ export function StandaloneApiManagerPanel({
       const discovered: string[] = normalizeModelIdList(data.models);
       const merged = Array.from(new Set([...draftModels, ...discovered]));
       setDraftModels(merged);
+      if (Array.isArray(data.models)) {
+        const discoveredMeta: Record<string, ModelMetadataEntry> = {};
+        for (const item of data.models) {
+          if (!item || typeof item !== "object") continue;
+          const rec = item as { id?: unknown; contextWindow?: unknown; maxTokens?: unknown };
+          const id = typeof rec.id === "string" ? rec.id.trim() : "";
+          if (!id) continue;
+          const entry: ModelMetadataEntry = {};
+          if (typeof rec.contextWindow === "number" && rec.contextWindow > 0) entry.contextWindow = Math.floor(rec.contextWindow);
+          if (typeof rec.maxTokens === "number" && rec.maxTokens > 0) entry.maxTokens = Math.floor(rec.maxTokens);
+          if (Object.keys(entry).length > 0) discoveredMeta[id] = entry;
+        }
+        if (Object.keys(discoveredMeta).length > 0) {
+          setDraftModelMeta((prev) => {
+            const next = { ...prev };
+            for (const [id, entry] of Object.entries(discoveredMeta)) {
+              next[id] = { ...entry, ...prev[id] };
+            }
+            return next;
+          });
+        }
+      }
       if (!draftDefaultModel && merged[0]) setDraftDefaultModel(merged[0]);
       setStatusMap((prev) => ({ ...prev, [selectedId]: { ok: true, latencyMs } }));
       setNotice({
@@ -715,6 +776,18 @@ export function StandaloneApiManagerPanel({
                         </span>
                         <span className="truncate font-mono text-slate-800">{m}</span>
                         {isDefault && <span className="shrink-0 rounded bg-emerald-100 px-1 text-[9.5px] text-emerald-700">{isZh ? "默认" : "Default"}</span>}
+                        {(() => {
+                          const inferred = inferUiModelDefaults(m);
+                          const effOut = draftModelMeta[m]?.maxTokens ?? inferred.maxTokens;
+                          return (
+                            <span
+                              title={isZh ? "单次最大输出 Token（点击右侧齿轮可覆盖）" : "Effective max output tokens (click gear to override)"}
+                              className="shrink-0 rounded bg-slate-200/70 px-1 font-mono text-[9.5px] text-slate-500"
+                            >
+                              {effOut >= 1024 ? `${Math.round(effOut / 1024)}K out` : `${effOut} out`}
+                            </span>
+                          );
+                        })()}
                       </button>
                       <div className="flex shrink-0 items-center gap-1">
                         <button
@@ -764,7 +837,7 @@ export function StandaloneApiManagerPanel({
                           },
                         }));
                       }}
-                      placeholder="128000"
+                      placeholder={String(inferUiModelDefaults(editingMetaModel).contextWindow)}
                       className="w-full rounded border border-slate-200 bg-white px-2 py-1 font-mono text-[11px]"
                     />
                   </label>
@@ -784,7 +857,7 @@ export function StandaloneApiManagerPanel({
                           },
                         }));
                       }}
-                      placeholder="8192"
+                      placeholder={String(inferUiModelDefaults(editingMetaModel).maxTokens)}
                       className="w-full rounded border border-slate-200 bg-white px-2 py-1 font-mono text-[11px]"
                     />
                   </label>
@@ -792,8 +865,9 @@ export function StandaloneApiManagerPanel({
                     <input
                       type="checkbox"
                       checked={
-                        !draftModelMeta[editingMetaModel]?.input ||
-                        draftModelMeta[editingMetaModel]!.input!.includes("image")
+                        draftModelMeta[editingMetaModel]?.input
+                          ? draftModelMeta[editingMetaModel]!.input!.includes("image")
+                          : inferUiModelDefaults(editingMetaModel).vision
                       }
                       onChange={(e) =>
                         setDraftModelMeta((prev) => ({

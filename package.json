@@ -29,6 +29,7 @@
     "verify:macos:dmg": "node scripts/verify-macos-release.mjs",
     "build:windows:app": "powershell -NoProfile -ExecutionPolicy Bypass -File shells/windows/build-app.ps1",
     "desktop:windows": "powershell -NoProfile -ExecutionPolicy Bypass -File shells/windows/build-app.ps1 -Launch",
+    "deploy:win-local": "powershell -NoProfile -ExecutionPolicy Bypass -File shells/windows/hot-deploy.ps1",
     "package:windows:zip": "powershell -NoProfile -ExecutionPolicy Bypass -File shells/windows/build-zip.ps1",
     "typecheck": "tsc --noEmit"
   },
