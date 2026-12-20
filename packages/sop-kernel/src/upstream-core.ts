@@ -181,6 +181,37 @@ function parseLatestTrailRow(
   };
 }
 
+function resolveDefaultPythonBin(): string {
+  const envBin = process.env.PYTHON_BIN?.trim();
+  if (envBin) return envBin;
+  if (process.platform !== "win32") return "python3";
+  // On Windows, `python3` is often the Microsoft Store execution alias stub (exits non-zero
+  // after ~180ms with "Python was not found"). Prefer whichever command actually runs Python.
+  for (const candidate of ["python3", "python"]) {
+    try {
+      const out = execFileSync(candidate, ["--version"], {
+        encoding: "utf8",
+        timeout: 1500,
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+      if (/^Python\s+\d+/i.test(out)) return candidate;
+    } catch {
+      // try next candidate
+    }
+  }
+  return "python";
+}
+
+let cachedDefaultPythonBin: string | null = null;
+function getCachedDefaultPythonBin(): string {
+  const envBin = process.env.PYTHON_BIN?.trim();
+  if (envBin) return envBin;
+  if (!cachedDefaultPythonBin) {
+    cachedDefaultPythonBin = resolveDefaultPythonBin();
+  }
+  return cachedDefaultPythonBin;
+}
+
 export class UpstreamSopCoreBridge {
   private readonly sopCoreDir: string | null;
   private readonly vendorCoreDir: string;
@@ -189,11 +220,14 @@ export class UpstreamSopCoreBridge {
 
   private smellCache = new Map<
     string,
-    { at: number; signature: string; data: UpstreamSmellResponse }
+    { at: number; signature: string; data: UpstreamSmellResponse | null }
   >();
-  private catalogCache = new Map<string, { at: number; data: UpstreamActivateResponse }>();
+  private catalogCache = new Map<string, { at: number; data: UpstreamActivateResponse | null }>();
+  private statusCache: { at: number; data: UpstreamCoreStatus } | null = null;
   private readonly cacheTtlMs = 15_000;
+  private readonly statusCacheTtlMs = 30_000;
   private readonly smellCacheMaxTtlMs = 120_000;
+  private readonly smellNullCacheTtlMs = 30_000;
   private watcher: fs.FSWatcher | null = null;
   private watching = false;
   private hotReloadCount = 0;
@@ -209,7 +243,7 @@ export class UpstreamSopCoreBridge {
     this.sopCoreDir = options?.sopCoreDir?.trim() || null;
     this.vendorCoreDir = options?.vendorCoreDir?.trim() || defaultVendorDir;
     this.syncScriptPath = options?.syncScriptPath?.trim() || defaultSyncScript;
-    this.pythonBin = options?.pythonBin || process.env.PYTHON_BIN || "python3";
+    this.pythonBin = options?.pythonBin || getCachedDefaultPythonBin();
 
     if (options?.enableWatch !== false) {
       this.startLocalCoreWatcher();
@@ -249,6 +283,7 @@ export class UpstreamSopCoreBridge {
   invalidateCache(): void {
     this.smellCache.clear();
     this.catalogCache.clear();
+    this.statusCache = null;
   }
 
   private resolveSource(): {
@@ -275,6 +310,15 @@ export class UpstreamSopCoreBridge {
   }
 
   getStatus(): UpstreamCoreStatus {
+    if (this.statusCache && Date.now() - this.statusCache.at < this.statusCacheTtlMs) {
+      return this.statusCache.data;
+    }
+    const status = this.computeStatusUncached();
+    this.statusCache = { at: Date.now(), data: status };
+    return status;
+  }
+
+  private computeStatusUncached(): UpstreamCoreStatus {
     const localDevConfigured = hasSopCore(this.sopCoreDir);
     const vendorReady = hasSopCore(this.vendorCoreDir);
     const resolved = this.resolveSource();
@@ -425,9 +469,7 @@ export class UpstreamSopCoreBridge {
       "--",
       workspaceDir,
     ]);
-    if (res && res.ok) {
-      this.catalogCache.set(workspaceDir, { at: Date.now(), data: res });
-    }
+    this.catalogCache.set(workspaceDir, { at: Date.now(), data: res && res.ok ? res : null });
     return res;
   }
 
@@ -464,10 +506,11 @@ export class UpstreamSopCoreBridge {
     if (!targetFilter) {
       sig = this.computeTrailsSignature(workspaceDir);
       const cached = this.smellCache.get(workspaceDir);
+      const maxAge = cached?.data ? this.smellCacheMaxTtlMs : this.smellNullCacheTtlMs;
       if (
         cached &&
         cached.signature === sig &&
-        Date.now() - cached.at < this.smellCacheMaxTtlMs
+        Date.now() - cached.at < maxAge
       ) {
         return cached.data;
       }
@@ -478,11 +521,11 @@ export class UpstreamSopCoreBridge {
     }
     args.push("--", workspaceDir);
     const res = this.execJsonSync<UpstreamSmellResponse>(args);
-    if (res && res.ok && !targetFilter) {
+    if (!targetFilter) {
       this.smellCache.set(workspaceDir, {
         at: Date.now(),
         signature: sig || this.computeTrailsSignature(workspaceDir),
-        data: res,
+        data: res && res.ok ? res : null,
       });
     }
     return res;

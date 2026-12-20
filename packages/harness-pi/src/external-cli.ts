@@ -275,7 +275,48 @@ export function findExecutableInPath(binName: string, extraDirs: string[] = []):
   return null;
 }
 
+const EXTERNAL_CLI_CACHE_TTL_MS = 15_000;
+let detectedClisCache: { key: string; at: number; data: DetectedCliRuntime[] } | null = null;
+const resolvedCliBinaryCache = new Map<string, { key: string; at: number; value: string | null }>();
+
+function getCliEnvCacheKey(): string {
+  return [
+    process.env.PATH || "",
+    process.env.PATHEXT || "",
+    process.env.AGY_CLI_BIN || "",
+    process.env.CLAUDE_CLI_BIN || "",
+    process.env.CODEBUDDY_CLI_BIN || "",
+    process.env.CODEX_CLI_BIN || "",
+    process.env.OPENCODE_CLI_BIN || "",
+    process.env.NINEROUTER_BIN || "",
+    process.env.OLLAMA_BIN || "",
+    process.env.ZEN_GATE_BIN || "",
+    process.env.ZENGATE_BIN || "",
+  ].join("\0");
+}
+
+export function clearExternalCliDetectionCache(): void {
+  detectedClisCache = null;
+  resolvedCliBinaryCache.clear();
+}
+
 export function resolveExternalCliBinary(
+  provider: ExternalCliPluginId | "ninerouter" | "zengate" | "ollama",
+  options?: { forceRefresh?: boolean },
+): string | null {
+  const key = getCliEnvCacheKey();
+  if (!options?.forceRefresh) {
+    const cached = resolvedCliBinaryCache.get(provider);
+    if (cached && cached.key === key && Date.now() - cached.at < EXTERNAL_CLI_CACHE_TTL_MS) {
+      return cached.value;
+    }
+  }
+  const value = resolveExternalCliBinaryUncached(provider);
+  resolvedCliBinaryCache.set(provider, { key, at: Date.now(), value });
+  return value;
+}
+
+function resolveExternalCliBinaryUncached(
   provider: ExternalCliPluginId | "ninerouter" | "zengate" | "ollama",
 ): string | null {
   const envOverride =
@@ -385,7 +426,18 @@ export function resolveExternalCliBinary(
   return findExecutableInPath(binaryName);
 }
 
-export function detectInstalledExternalClis(): DetectedCliRuntime[] {
+export function detectInstalledExternalClis(
+  options?: { forceRefresh?: boolean },
+): DetectedCliRuntime[] {
+  const key = getCliEnvCacheKey();
+  if (
+    !options?.forceRefresh &&
+    detectedClisCache &&
+    detectedClisCache.key === key &&
+    Date.now() - detectedClisCache.at < EXTERNAL_CLI_CACHE_TTL_MS
+  ) {
+    return detectedClisCache.data;
+  }
   const targets: Array<{ id: ExternalCliPluginId | "ninerouter" | "zengate" | "ollama"; binary: string }> = [
     { id: "gemini-cli", binary: "agy" },
     { id: "claude-cli", binary: "claude" },
@@ -396,8 +448,8 @@ export function detectInstalledExternalClis(): DetectedCliRuntime[] {
     { id: "zengate", binary: "zengate" },
     { id: "ollama", binary: "ollama" },
   ];
-  return targets.map((t) => {
-    const resolvedPath = resolveExternalCliBinary(t.id);
+  const data = targets.map((t) => {
+    const resolvedPath = resolveExternalCliBinary(t.id, options);
     return {
       id: t.id,
       binary: t.binary,
@@ -405,6 +457,8 @@ export function detectInstalledExternalClis(): DetectedCliRuntime[] {
       resolvedPath,
     };
   });
+  detectedClisCache = { key, at: Date.now(), data };
+  return data;
 }
 
 function unwrapScopedSessionId(

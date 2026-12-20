@@ -63,7 +63,16 @@ app.get("/api/rooms", (c) => {
 });
 
 app.post("/api/rooms", async (c) => {
-  const body = await c.req.json();
+  let body: Record<string, unknown>;
+  try {
+    const parsed = await c.req.json();
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return c.json({ error: "Invalid JSON object payload" }, 400);
+    }
+    body = parsed as Record<string, unknown>;
+  } catch {
+    return c.json({ error: "Invalid JSON payload" }, 400);
+  }
   const room = kernel.createRoom({
     name: String(body.name || "新建群聊"),
     description: body.description ? String(body.description) : undefined,
@@ -81,7 +90,16 @@ app.post("/api/rooms", async (c) => {
 });
 
 app.post("/api/groups", async (c) => {
-  const body = await c.req.json();
+  let body: Record<string, unknown>;
+  try {
+    const parsed = await c.req.json();
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return c.json({ error: "Invalid JSON object payload" }, 400);
+    }
+    body = parsed as Record<string, unknown>;
+  } catch {
+    return c.json({ error: "Invalid JSON payload" }, 400);
+  }
   const personaIds = Array.isArray(body.personaIds) ? body.personaIds.map(String) : [];
   try {
     const room = kernel.createGroupFromPersonas({
