@@ -79,6 +79,15 @@ test("aborted / errored replies keep the recovery set and name the touched files
   assert.ok(items[2].prompt.includes("file-refs.tsx"));
 });
 
+test("visual follow-ups trigger on inline svg/html blocks, not on a hand-written 交付成果 heading", () => {
+  const visual = makeMsg({ content: "方案如下：\n\n```html\n<div>hi</div>\n```" });
+  assert.equal(deriveNextStepSuggestions(visual)[0].id, "polish");
+
+  const handWritten = makeMsg({ content: "已完成。\n\n### 交付成果\n- context-usage-prototype.html" });
+  const items = deriveNextStepSuggestions(handWritten);
+  assert.equal(items[0].id, "plan", "hand-written 交付成果 heading no longer counts as a deliverable");
+});
+
 test("non-assistant or missing messages yield no suggestions", () => {
   assert.deepEqual(deriveNextStepSuggestions(null), []);
   assert.deepEqual(deriveNextStepSuggestions(makeMsg({ role: "user", content: "hi" })), []);

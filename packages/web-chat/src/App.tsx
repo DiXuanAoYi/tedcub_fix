@@ -3332,6 +3332,24 @@ export default function App() {
     return () => window.removeEventListener("tedcub:open-usage-dashboard", onOpenUsage);
   }, []);
 
+  // /compact 成功后（ChatComposer 派发 tedcub:context-compacted）：
+  // 服务端已把房间切到新段，这里立刻同步 room + 重载当前段消息，
+  // 让「上下文用量」水位条跟着回落到新段读数（否则界面停在旧段，看起来点了没反应）。
+  useEffect(() => {
+    const onContextCompacted = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ roomId?: string; room?: VirtualRoom | null }>).detail || {};
+      const rid = detail.roomId;
+      if (!rid) return;
+      invalidateRoomMessagesCache(rid);
+      if (detail.room) upsertFreshRoom(detail.room);
+      if (!draftModeRef.current && activeRoomIdRef.current === rid) {
+        void loadRoomMessages(rid).catch(() => {});
+      }
+    };
+    window.addEventListener("tedcub:context-compacted", onContextCompacted);
+    return () => window.removeEventListener("tedcub:context-compacted", onContextCompacted);
+  }, [invalidateRoomMessagesCache, loadRoomMessages, upsertFreshRoom]);
+
   useEffect(() => {
     const onPaletteKey = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;

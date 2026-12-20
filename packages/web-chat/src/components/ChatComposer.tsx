@@ -42,6 +42,7 @@ import {
 } from "../composer";
 import { useAppPreferences } from "../preferences";
 import { ContextUsagePill } from "./ContextUsagePill";
+import { ContextUsageDrawer } from "./ContextUsageDrawer";
 import {
   buildPastedFileName,
   parseSlashCommand,
@@ -228,6 +229,7 @@ export function ChatComposer({
     Array<{ id: string; text: string; attachments: ChatAttachment[] }>
   >([]);
   const [usageOpen, setUsageOpen] = useState(false);
+  const [usageDetailOpen, setUsageDetailOpen] = useState(false);
   const [compactingContext, setCompactingContext] = useState(false);
   const [workspaceFiles, setWorkspaceFiles] = useState<string[]>([]);
   // `@` context references (terminal output / git diff / history / url) — picker state for history & url
@@ -347,15 +349,30 @@ ${text}` : text);
     try {
       const res = await fetch(`/api/rooms/${encodeURIComponent(currentRoomId)}/compact`, {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "用户手动触发压缩（/compact）" }),
       });
-      const data = await res.json();
-      onNotice?.(
-        data.ok
-          ? isZh
-            ? "已完成安全子任务边界上下文压缩（/compact）"
-            : "Context compacted cleanly"
-          : data.error || "压缩失败",
-      );
+      const data = await res.json().catch(() => ({} as { ok?: boolean; error?: string }));
+      if (res.ok && data?.ok) {
+        // 服务端已静默切到新段：把 room / segment 广播出去，让 App 立刻重载消息与水位条。
+        // （不刷新的话界面还停留在旧段，进度条看起来「点了没反应」。）
+        try {
+          window.dispatchEvent(
+            new CustomEvent("tedcub:context-compacted", {
+              detail: { roomId: currentRoomId, room: (data as { room?: unknown }).room ?? null },
+            }),
+          );
+        } catch {
+          // ignore
+        }
+        onNotice?.(
+          isZh
+            ? "已切到新段（/compact）：旧段原样保留，新段已接上接力摘要与最近原话"
+            : "Compacted (/compact): started a new segment; the previous segment is kept intact",
+        );
+      } else {
+        onNotice?.(data?.error || (isZh ? "压缩失败" : "Compact failed"));
+      }
     } catch {
       onNotice?.(isZh ? "/compact 请求失败" : "/compact failed");
     } finally {
@@ -2546,6 +2563,15 @@ ${text}` : text);
               }}
               compacting={compactingContext}
               compactDisabled={!currentRoomId || streaming}
+              sending={streaming}
+              onOpenDetail={() => setUsageDetailOpen(true)}
+            />
+            <ContextUsageDrawer
+              open={usageDetailOpen}
+              onClose={() => setUsageDetailOpen(false)}
+              usage={contextUsage}
+              isZh={isZh}
+              sending={streaming}
             />
 
             {/* Inline 3-Level Permission Preset Switcher */}

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Pencil, Sparkles, X } from "lucide-react";
 import type { ChatMessage } from "../api";
 import { useNextStepPrefs } from "../hooks/useNextStepPrefs";
+import { hasDeliverableMutation, hasInlineVisualBlock } from "../utils/deliverable-files";
 
 export interface SuggestionItem {
   id: string;
@@ -118,7 +119,10 @@ export function deriveNextStepSuggestions(
         ];
   }
 
-  const hasVisual = /```(?:svg|html|htm)\b/i.test(text) || /###\s*交付成果/i.test(text);
+  // 交付成果按「落盘的 svg / html / 图片」或内联可视化代码块判定，不再看正文里手写的 ### 交付成果 标题。
+  const hasVisual =
+    hasInlineVisualBlock(text) ||
+    hasDeliverableMutation(msg.meta?.fileMutations as Array<{ path?: unknown }> | undefined);
   if (hasVisual) {
     const subject = topic ? `「${topic}」` : "";
     return isEn

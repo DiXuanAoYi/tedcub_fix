@@ -33,6 +33,7 @@ import { ImageReadOnlyPreview } from "./ImageReadOnlyPreview";
 import { PdfReadOnlyPreview } from "./PdfReadOnlyPreview";
 import { HtmlPreviewViewport } from "./HtmlPreviewViewport";
 import { SvgPreviewViewport } from "./SvgPreviewViewport";
+import { PreviewToolbar } from "./PreviewToolbar";
 import { DiffViewerPane } from "./DiffViewerPane";
 import {
   getVirtualCodeArtifact,
@@ -1505,10 +1506,44 @@ export function ArtifactTabContent({
     };
   }, [canNavigateMedia, prevMedia, nextMedia, artifact?.previewKind, markMediaInvalid]);
 
+  // SVG / 图片 / HTML / PDF 使用各自视口内的统一顶栏：原抽屉顶栏的路径等信息已并入其中，
+  // 因此这几种格式不再渲染外层路径栏（避免出现两条顶栏）。
+  const usesUnifiedPreviewToolbar =
+    !loading &&
+    !failed &&
+    !!artifact &&
+    ["svg", "image", "html", "pdf", "markdown"].includes(artifact.previewKind);
+
+  const mergedPathTitle = isDataImageTarget
+    ? toolbarPathText
+    : isEn
+      ? `${displayPath} (Click to copy)`
+      : `${displayPath}（点击复制路径）`;
+
+  const mergedMediaNav = canNavigateMedia
+    ? {
+        index: mediaWindow.currentIndex,
+        total: mediaWindow.items.length,
+        hasPrev: Boolean(prevMedia),
+        hasNext: Boolean(nextMedia),
+        prevLabel: prevMedia?.label,
+        nextLabel: nextMedia?.label,
+        onPrev: () => handleStepMedia(prevMedia),
+        onNext: () => handleStepMedia(nextMedia),
+      }
+    : undefined;
+
+  const mergedOpenFolder =
+    !isDataImageTarget && !isRemoteHttpImageTarget
+      ? () => void handleOpenFolder()
+      : undefined;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-white">
-      {/* Ultra-Minimal Top Toolbar: Left = Click Path to Copy, Right = Open Folder */}
-      <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/60 px-3">
+      {/* Ultra-Minimal Top Toolbar: Left = Click Path to Copy, Right = Open Folder
+          （SVG / 图片 / HTML / PDF 预览时该栏信息已并入各自视口的统一顶栏里） */}
+      {!usesUnifiedPreviewToolbar && (
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 bg-white/95 px-2.5 py-1.5 text-[11px] text-slate-600">
         <button
           type="button"
           onClick={() => void handleCopyPath()}
@@ -1600,6 +1635,7 @@ export function ArtifactTabContent({
           ) : null}
         </div>
       </div>
+      )}
       {revealError && !failed && (
         <div className="shrink-0 border-b border-rose-100 bg-rose-50/80 px-3 py-1.5 text-[11px] text-rose-600">
           {revealError}
@@ -1640,6 +1676,13 @@ export function ArtifactTabContent({
             svgCode={!artifact.rawUrl ? (artifact.textContent ?? "") : undefined}
             name={artifact.name}
             isEn={isEn}
+            pathLabel={toolbarPathText}
+            pathTitle={mergedPathTitle}
+            copiedPath={copiedPath}
+            onCopyPath={() => void handleCopyPath()}
+            onOpenFolder={mergedOpenFolder}
+            openingFolder={openingFolder}
+            mediaNav={mergedMediaNav}
           />
         ) : artifact.previewKind === "image" ? (
           <ImageReadOnlyPreview
@@ -1649,6 +1692,14 @@ export function ArtifactTabContent({
             isSvg={false}
             isEn={isEn}
             onFailed={handleRenderFailure}
+            pathLabel={toolbarPathText}
+            pathTitle={mergedPathTitle}
+            copiedPath={copiedPath}
+            onCopyPath={() => void handleCopyPath()}
+            onOpenFolder={mergedOpenFolder}
+            openingFolder={openingFolder}
+            externalHref={isRemoteHttpImageTarget ? displayPath : undefined}
+            mediaNav={mergedMediaNav}
           />
         ) : artifact.previewKind === "video" ? (
           <VideoPreviewPlayer
@@ -1682,6 +1733,13 @@ export function ArtifactTabContent({
             isEn={isEn}
             expanded={expanded}
             onFailed={handleRenderFailure}
+            pathLabel={toolbarPathText}
+            pathTitle={mergedPathTitle}
+            copiedPath={copiedPath}
+            onCopyPath={() => void handleCopyPath()}
+            onOpenFolder={mergedOpenFolder}
+            openingFolder={openingFolder}
+            mediaNav={mergedMediaNav}
           />
         ) : isDiffPreviewTarget && parsedDiffParams?.filePath ? (
           <DiffViewerPane
@@ -1696,6 +1754,13 @@ export function ArtifactTabContent({
             src={artifact.rawUrl || undefined}
             srcDoc={!artifact.rawUrl ? (artifact.textContent || "") : undefined}
             isEn={isEn}
+            pathLabel={toolbarPathText}
+            pathTitle={mergedPathTitle}
+            copiedPath={copiedPath}
+            onCopyPath={() => void handleCopyPath()}
+            onOpenFolder={mergedOpenFolder}
+            openingFolder={openingFolder}
+            mediaNav={mergedMediaNav}
           />
         ) : artifact.previewKind === "docx" ? (
           <DocxReadOnlyPreview
@@ -1707,19 +1772,21 @@ export function ArtifactTabContent({
           <SpreadsheetReadOnlyPreview rawUrl={artifact.rawUrl} onFailed={handleRenderFailure} />
         ) : artifact.previewKind === "markdown" ? (
           <div className="flex min-h-full flex-col bg-white">
-            <div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200/80 bg-white/95 px-3 py-1.5 text-[11px]">
-              <button
-                type="button"
-                onClick={() => setMarkdownSourceMode((v) => !v)}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition ${
-                  markdownSourceMode
-                    ? "bg-blue-600 text-white"
-                    : "border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
-                }`}
-              >
-                <span>{markdownSourceMode ? (isEn ? "Preview" : "返回预览") : isEn ? "Source" : "源码"}</span>
-              </button>
-              <span className="font-mono text-[10px] text-slate-400">Markdown</span>
+            <div className="sticky top-0 z-10">
+              <PreviewToolbar
+                isEn={isEn}
+                onToggleViewMode={() => setMarkdownSourceMode((v) => !v)}
+                viewMode={markdownSourceMode ? "source" : "preview"}
+                pathLabel={toolbarPathText}
+                pathTitle={mergedPathTitle}
+                copiedPath={copiedPath}
+                onCopyPath={() => void handleCopyPath()}
+                onOpenFolder={mergedOpenFolder}
+                openingFolder={openingFolder}
+                rightExtra={
+                  <span className="mr-1 font-mono text-[10px] text-slate-400">Markdown</span>
+                }
+              />
             </div>
             {markdownSourceMode ? (
               <pre className="flex-1 whitespace-pre-wrap break-all p-4 font-mono text-[11.5px] leading-relaxed text-slate-800">

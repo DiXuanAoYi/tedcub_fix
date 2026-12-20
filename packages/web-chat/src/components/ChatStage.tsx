@@ -85,6 +85,7 @@ import {
 } from "../utils/file-link";
 import { requestFileTreeFocus } from "../utils/filetree-bus";
 import { computeContextUsage } from "../utils/composer-assists";
+import { buildContextUsageFromReport, fetchContextUsageReport, type ContextUsageReport } from "../utils/context-usage";
 import {
   extractGroupReviewFromMessage,
   extractSquadPlanFromMessage,
@@ -2708,7 +2709,45 @@ export function ChatStage({
     }
   };
 
-  // Context usage meter: estimated tokens in the active segment vs the soft rollover limit.
+  // ---- Live Context Usage report: provider-reported per-turn occupancy + prompt block ledger ----
+  const [usageReport, setUsageReport] = useState<ContextUsageReport | null>(null);
+  const usageReqSeqRef = useRef(0);
+  const refreshContextUsage = useCallback(() => {
+    const rid = room.id;
+    if (!rid) return;
+    const seq = ++usageReqSeqRef.current;
+    void fetchContextUsageReport(rid).then((report) => {
+      if (seq !== usageReqSeqRef.current) return;
+      if (report) setUsageReport(report);
+    });
+  }, [room.id]);
+
+  useEffect(() => {
+    setUsageReport(null);
+    refreshContextUsage();
+  }, [refreshContextUsage]);
+
+  // Refresh when a turn starts/finishes, when the segment switches, or when the message list changes.
+  useEffect(() => {
+    refreshContextUsage();
+  }, [refreshContextUsage, sending, Boolean(streamingText), messages.length, room.activeSegmentId]);
+
+  useEffect(() => {
+    const onRefresh = () => refreshContextUsage();
+    window.addEventListener("tedcub:context-usage-refresh", onRefresh);
+    window.addEventListener("tedcub:context-compacted", onRefresh);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") refreshContextUsage();
+    }, 5000);
+    return () => {
+      window.removeEventListener("tedcub:context-usage-refresh", onRefresh);
+      window.removeEventListener("tedcub:context-compacted", onRefresh);
+      window.clearInterval(timer);
+    };
+  }, [refreshContextUsage]);
+
+  // Context usage meter: real measured occupancy from the live report when available,
+  // falling back to the message-based estimate before the first report arrives.
   const contextUsage = useMemo(() => {
     const activeModel = room.preferredLlm?.model?.trim() || health?.llm?.model?.trim() || "";
     const softLimit =
@@ -2719,6 +2758,9 @@ export function ChatStage({
       (activeModel && health?.llm?.modelMetadata?.[activeModel]?.contextWindow) ||
       health?.llm?.availableModels?.find((m) => m.id === activeModel)?.contextWindow ||
       undefined;
+    if (usageReport && usageReport.roomId === room.id && usageReport.segmentId === room.activeSegmentId) {
+      return buildContextUsageFromReport(usageReport, { contextWindow, model: activeModel });
+    }
     return computeContextUsage({
       messages,
       segments: room.segments,
@@ -2727,7 +2769,7 @@ export function ChatStage({
       contextWindow,
       model: activeModel,
     });
-  }, [messages, room.segments, room.activeSegmentId, room.preferredLlm?.model, health]);
+  }, [usageReport, messages, room.segments, room.activeSegmentId, room.id, room.preferredLlm?.model, health]);
 
   const handleComposerSend = useCallback(() => {
     releaseRoomRestoreLock();

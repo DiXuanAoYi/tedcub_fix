@@ -121,7 +121,7 @@ export function buildPastedFileName(
 export type ContextUsageTone = "ok" | "warn" | "danger";
 
 export interface ContextUsageInfo {
-  /** Estimated tokens currently occupying the active segment window. */
+  /** Tokens currently occupying the window (provider-reported real peak, or a first-turn prediction). */
   used: number;
   /** Soft rollover limit (the number that triggers auto-compaction/rollover). */
   limit: number;
@@ -131,6 +131,8 @@ export interface ContextUsageInfo {
   ratio: number;
   tone: ContextUsageTone;
   model?: string;
+  /** Rich live snapshot (real measurement series + prompt block breakdown) when available. */
+  detail?: import("./context-usage").ContextUsageDetail;
 }
 
 export function computeContextUsage(args: {

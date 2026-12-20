@@ -44,6 +44,23 @@ export interface TurnTrace {
     cacheReadTokens?: number;
     /** Prompt-cache write tokens (part of the real input window, kept as its own ledger). */
     cacheWriteTokens?: number;
+    /**
+     * Provider-reported real window occupancy for this turn
+     * (input + cacheRead + cacheWrite, normalized for turn-cumulative CLIs).
+     */
+    windowTokens?: number;
+    /**
+     * Character ledger of the prompt as assembled for this turn (6 Context Usage categories).
+     * Filled by the engine when it builds the model request.
+     */
+    promptBlocks?: {
+      system: number;
+      rules: number;
+      tools: number;
+      dynamic: number;
+      carryover: number;
+      history: number;
+    };
     /** Number of earlier failed/fallback attempts whose usage was discarded from the final totals. */
     failedAttempts?: number;
     /** Real usage consumed by earlier failed attempts (preserved separately, not double counted). */
@@ -143,6 +160,28 @@ export class DiagnosticsLogger {
       if (!line) continue;
       try {
         out.push(JSON.parse(line) as TurnTrace);
+      } catch {
+        // skip malformed line
+      }
+    }
+    return out;
+  }
+
+  /** Most recent traces for one room (newest first), optionally narrowed to one segment. */
+  listRecentByRoom(roomId: string, limit = 200, segmentId?: string): TurnTrace[] {
+    if (!fs.existsSync(this.tracesFile)) return [];
+    const raw = fs.readFileSync(this.tracesFile, "utf8").trim();
+    if (!raw) return [];
+    const lines = raw.split("\n");
+    const out: TurnTrace[] = [];
+    for (let i = lines.length - 1; i >= 0 && out.length < limit; i -= 1) {
+      const line = lines[i].trim();
+      if (!line) continue;
+      try {
+        const parsed = JSON.parse(line) as TurnTrace;
+        if (parsed.roomId !== roomId) continue;
+        if (segmentId && parsed.segmentId !== segmentId) continue;
+        out.push(parsed);
       } catch {
         // skip malformed line
       }

@@ -1,11 +1,30 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Check, Code2, Copy, ExternalLink, Eye, Maximize2, RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
+import { clampZoomScale, stepZoomScale } from "../utils/pan-zoom";
+import { PreviewToolbar, type PreviewMediaNavInfo } from "./PreviewToolbar";
+
+const HTML_ZOOM_STEPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 2.5] as const;
+const MIN_HTML_SCALE = 0.15;
+const MAX_HTML_SCALE = 3;
+// 滚动区 p-2（16）+ 画布边框（2）
+const HTML_STAGE_CHROME = 18;
+
+function clampHtmlScale(z: number): number {
+  return clampZoomScale(Number(z.toFixed(3)), MIN_HTML_SCALE, MAX_HTML_SCALE);
+}
 
 interface HtmlPreviewViewportProps {
   src?: string;
   srcDoc?: string;
   title: string;
   isEn?: boolean;
+  /** 原抽屉顶栏的路径信息，合并显示在「复制源码」按钮后面 */
+  pathLabel?: string;
+  pathTitle?: string;
+  copiedPath?: boolean;
+  onCopyPath?: () => void;
+  onOpenFolder?: () => void;
+  openingFolder?: boolean;
+  mediaNav?: PreviewMediaNavInfo;
 }
 
 export function HtmlPreviewViewport({
@@ -13,32 +32,37 @@ export function HtmlPreviewViewport({
   srcDoc,
   title,
   isEn = false,
+  pathLabel,
+  pathTitle,
+  copiedPath = false,
+  onCopyPath,
+  onOpenFolder,
+  openingFolder = false,
+  mediaNav,
 }: HtmlPreviewViewportProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
-  const [mode, setMode] = useState<"fit" | "actual">("fit");
+  // fit = 自动贴合窗口宽度；manual = 用户指定绝对缩放比（1 = 100% 原始像素）
+  const [scaleMode, setScaleMode] = useState<"fit" | "manual">("fit");
+  const [manualScale, setManualScale] = useState<number>(1);
   const [viewMode, setViewMode] = useState<"preview" | "source">("preview");
   const [fetchedSource, setFetchedSource] = useState<string | null>(null);
   const [sourceError, setSourceError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [selectedQuote, setSelectedQuote] = useState("");
-  const [manualZoom, setManualZoom] = useState<number>(1);
-  const [containerWidth, setContainerWidth] = useState<number>(600);
+  const [containerSize, setContainerSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [contentSize, setContentSize] = useState<{ width: number; height: number }>({
     width: 1024,
     height: 760,
   });
 
+  // 无论预览还是源码视图都预取源码，保证「复制源码」随时可用
   useEffect(() => {
     setFetchedSource(null);
     setSourceError(null);
-  }, [src, srcDoc]);
-
-  useEffect(() => {
-    if (viewMode !== "source" || srcDoc !== undefined || !src) return;
+    if (srcDoc !== undefined || !src) return;
     let cancelled = false;
-    setSourceError(null);
     fetch(src)
       .then((r) => {
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -53,21 +77,44 @@ export function HtmlPreviewViewport({
     return () => {
       cancelled = true;
     };
-  }, [viewMode, src, srcDoc]);
+  }, [src, srcDoc]);
 
+  // 切换文档后回到「适应窗口」
+  useEffect(() => {
+    setContentSize({ width: 1024, height: 760 });
+    setScaleMode("fit");
+    setManualScale(1);
+    const el = containerRef.current;
+    if (el) {
+      el.scrollLeft = 0;
+      el.scrollTop = 0;
+    }
+  }, [src, srcDoc]);
+
+  // 测量滚动视口尺寸（抽屉拉动 / 窗口缩放 / 展开切换时实时更新）
   useEffect(() => {
     const el = containerRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        if (entry.contentRect.width > 0) {
-          setContainerWidth(entry.contentRect.width);
-        }
-      }
+    if (!el) return;
+    let rafId = 0;
+    const measure = () => {
+      const w = Math.floor(el.clientWidth);
+      const h = Math.floor(el.clientHeight);
+      setContainerSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    }
+    const ro = new ResizeObserver(() => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(measure);
     });
     ro.observe(el);
-    setContainerWidth(el.clientWidth || 600);
-    return () => ro.disconnect();
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
   }, []);
 
   const measureIframeContent = useCallback(() => {
@@ -78,29 +125,41 @@ export function HtmlPreviewViewport({
       if (!doc || !doc.documentElement) return;
       const body = doc.body;
       const measuredW = Math.max(
-        doc.documentElement.scrollWidth || 0,
-        body?.scrollWidth || 0,
-        640,
+        320,
+        Math.round(Math.max(doc.documentElement.scrollWidth || 0, body?.scrollWidth || 0)),
       );
       const measuredH = Math.max(
-        doc.documentElement.scrollHeight || 0,
-        body?.scrollHeight || 0,
-        480,
+        200,
+        Math.round(Math.max(doc.documentElement.scrollHeight || 0, body?.scrollHeight || 0)),
       );
-      setContentSize({ width: measuredW, height: measuredH });
+      setContentSize((prev) =>
+        prev.width === measuredW && prev.height === measuredH
+          ? prev
+          : { width: measuredW, height: measuredH },
+      );
     } catch {
-      setContentSize({ width: 1200, height: 820 });
+      setContentSize((prev) => (prev.width === 1200 && prev.height === 820 ? prev : { width: 1200, height: 820 }));
     }
   }, []);
 
+  // 内容宽度重排后高度可能变化，补测一次让滚动区高度同步
+  useEffect(() => {
+    if (viewMode !== "preview") return;
+    const t = window.setTimeout(() => measureIframeContent(), 180);
+    return () => window.clearTimeout(t);
+  }, [contentSize.width, viewMode, measureIframeContent]);
+
+  const availableWidth = Math.max(80, containerSize.w - HTML_STAGE_CHROME);
+  // 适应窗口：整页宽度铺满视口且绝不放大超过 100%（高度自然滚动）；容器尚未测量时按 100% 兜底
   const fitScale =
-    containerWidth > 40 && contentSize.width > containerWidth
-      ? Math.max(0.25, Math.min(1, (containerWidth - 16) / contentSize.width))
+    contentSize.width > 0 && containerSize.w > 40
+      ? Math.max(MIN_HTML_SCALE, Math.min(1, availableWidth / contentSize.width))
       : 1;
 
-  const effectiveScale = mode === "fit" ? fitScale * manualZoom : manualZoom;
+  const effectiveScale = scaleMode === "fit" ? fitScale : manualScale;
   const scaledWidth = Math.round(contentSize.width * effectiveScale);
   const scaledHeight = Math.round(contentSize.height * effectiveScale);
+  const atActual = Math.abs(effectiveScale - 1) < 0.01;
 
   const resolvedSourceText = srcDoc !== undefined ? srcDoc : fetchedSource;
 
@@ -115,124 +174,78 @@ export function HtmlPreviewViewport({
     }
   };
 
+  const applyManualScale = useCallback((next: number) => {
+    setScaleMode("manual");
+    setManualScale(clampHtmlScale(next));
+  }, []);
+
+  const handleFit = useCallback(() => {
+    setScaleMode("fit");
+    setManualScale(1);
+    const el = containerRef.current;
+    if (el) {
+      el.scrollLeft = 0;
+      el.scrollTop = 0;
+    }
+    measureIframeContent();
+  }, [measureIframeContent]);
+
+  const handleActualSize = useCallback(() => {
+    applyManualScale(1);
+  }, [applyManualScale]);
+
+  const handleStepZoom = useCallback(
+    (direction: -1 | 1) => {
+      applyManualScale(
+        stepZoomScale(effectiveScale, direction, HTML_ZOOM_STEPS, MIN_HTML_SCALE, MAX_HTML_SCALE),
+      );
+    },
+    [effectiveScale, applyManualScale],
+  );
+
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (viewMode === "source" || (!e.ctrlKey && !e.metaKey)) return;
+    if (viewMode !== "preview" || (!e.ctrlKey && !e.metaKey)) return;
     e.preventDefault();
-    const delta = e.deltaY < 0 ? 0.1 : -0.1;
-    setManualZoom((prev) => Math.max(0.3, Math.min(2.5, Number((prev + delta).toFixed(2)))));
+    applyManualScale(effectiveScale * (e.deltaY < 0 ? 1.1 : 1 / 1.1));
   };
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-slate-100/70">
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 bg-white/95 px-2.5 py-1.5 text-[11px] text-slate-600">
-        <div className="flex items-center gap-1">
-          {viewMode === "preview" && (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  setMode("fit");
-                  setManualZoom(1);
-                }}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition ${
-                  mode === "fit" && manualZoom === 1
-                    ? "bg-slate-900 text-white"
-                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-                }`}
-              >
-                <Maximize2 className="h-3 w-3" />
-                <span>{isEn ? "Fit Window" : "适应窗口"}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMode("actual");
-                  setManualZoom(1);
-                }}
-                className={`rounded-md px-2 py-0.5 font-medium transition ${
-                  mode === "actual" && manualZoom === 1
-                    ? "bg-slate-900 text-white"
-                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-                }`}
-              >
-                100%
-              </button>
-            </>
-          )}
-          <button
-            type="button"
-            onClick={() => setViewMode((v) => (v === "preview" ? "source" : "preview"))}
-            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition ${
-              viewMode === "source"
-                ? "bg-blue-600 text-white"
-                : "border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
-            }`}
-          >
-            {viewMode === "source" ? <Eye className="h-3 w-3" /> : <Code2 className="h-3 w-3" />}
-            <span>{viewMode === "source" ? (isEn ? "Preview" : "返回预览") : isEn ? "Source" : "源码"}</span>
-          </button>
-          {viewMode === "source" && resolvedSourceText && (
-            <button
-              type="button"
-              onClick={() => void handleCopySource()}
-              className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 font-medium text-slate-600 hover:bg-slate-200"
-            >
-              {copied ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
-              <span>{copied ? (isEn ? "Copied" : "已复制") : isEn ? "Copy" : "复制源码"}</span>
-            </button>
-          )}
-        </div>
-
-        <div className="flex items-center gap-1">
-          {viewMode === "preview" && (
-            <>
-              <button
-                type="button"
-                onClick={() => setManualZoom((z) => Math.max(0.3, Number((z - 0.15).toFixed(2))))}
-                title={isEn ? "Zoom Out" : "缩小"}
-                className="rounded p-1 hover:bg-slate-100"
-              >
-                <ZoomOut className="h-3.5 w-3.5" />
-              </button>
-              <span className="w-11 text-center font-mono text-[10.5px] text-slate-500">
-                {Math.round(effectiveScale * 100)}%
-              </span>
-              <button
-                type="button"
-                onClick={() => setManualZoom((z) => Math.min(2.5, Number((z + 0.15).toFixed(2))))}
-                title={isEn ? "Zoom In" : "放大"}
-                className="rounded p-1 hover:bg-slate-100"
-              >
-                <ZoomIn className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMode("fit");
-                  setManualZoom(1);
-                  measureIframeContent();
-                }}
-                title={isEn ? "Reset & Re-fit" : "重置适应"}
-                className="rounded p-1 hover:bg-slate-100"
-              >
-                <RotateCcw className="h-3 w-3" />
-              </button>
-            </>
-          )}
-          {src && (
-            <a
-              href={src}
-              target="_blank"
-              rel="noopener noreferrer"
-              title={isEn ? "Open in external window" : "新窗口打开"}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10.5px] text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-            >
-              <ExternalLink className="h-3 w-3" />
-              <span>{isEn ? "New Window" : "新窗口打开"}</span>
-            </a>
-          )}
-        </div>
-      </div>
+      <PreviewToolbar
+        isEn={isEn}
+        onFit={viewMode === "preview" ? handleFit : undefined}
+        fitActive={scaleMode === "fit"}
+        fitTitle={
+          isEn ? "Fit to window width (height scrolls)" : "缩放至适应窗口宽度（高度自然滚动）"
+        }
+        onToggleViewMode={() => setViewMode((v) => (v === "preview" ? "source" : "preview"))}
+        viewMode={viewMode}
+        onCopySource={resolvedSourceText ? handleCopySource : null}
+        copiedSource={copied}
+        pathLabel={pathLabel}
+        pathTitle={pathTitle}
+        copiedPath={copiedPath}
+        onCopyPath={onCopyPath}
+        onOpenFolder={onOpenFolder}
+        openingFolder={openingFolder}
+        externalHref={src}
+        externalTitle={isEn ? "Open in new window" : "新窗口打开"}
+        mediaNav={mediaNav}
+        zoom={
+          viewMode === "preview"
+            ? {
+                percent: effectiveScale,
+                atActual,
+                canZoomOut: effectiveScale > MIN_HTML_SCALE + 0.005,
+                canZoomIn: effectiveScale < MAX_HTML_SCALE - 0.005,
+                onZoomOut: () => handleStepZoom(-1),
+                onZoomIn: () => handleStepZoom(1),
+                onActualSize: handleActualSize,
+                onResetFit: handleFit,
+              }
+            : undefined
+        }
+      />
 
       <div ref={containerRef} onWheel={handleWheel} className="relative flex-1 overflow-auto p-2">
         {viewMode === "source" ? (
@@ -249,7 +262,11 @@ export function HtmlPreviewViewport({
                   type="button"
                   onClick={() => {
                     const snippet = `关于 \`${title}\` HTML 源码片段：\n\`\`\`html\n${selectedQuote}\n\`\`\`\n`;
-                    window.dispatchEvent(new CustomEvent("tedcub:insert-composer-quote", { detail: { text: snippet } }));
+                    window.dispatchEvent(
+                      new CustomEvent("tedcub:insert-composer-quote", {
+                        detail: { text: snippet },
+                      }),
+                    );
                     setSelectedQuote("");
                   }}
                   className="rounded-full bg-slate-900 px-3 py-1 text-[11px] font-medium text-white shadow-md hover:bg-slate-800"
@@ -261,29 +278,21 @@ export function HtmlPreviewViewport({
             {sourceError ? (
               <div className="text-xs text-rose-600">{sourceError}</div>
             ) : resolvedSourceText === null ? (
-              <div className="text-xs text-slate-400">{isEn ? "Loading HTML source…" : "正在加载 HTML 源码…"}</div>
+              <div className="text-xs text-slate-400">
+                {isEn ? "Loading HTML source…" : "正在加载 HTML 源码…"}
+              </div>
             ) : (
               <pre className="whitespace-pre-wrap break-all font-mono text-[11.5px] leading-relaxed text-slate-800">
                 {resolvedSourceText}
               </pre>
             )}
           </div>
-        ) : mode === "actual" && manualZoom === 1 ? (
-          <iframe
-            ref={iframeRef}
-            title={title}
-            src={src}
-            srcDoc={srcDoc}
-            onLoad={measureIframeContent}
-            sandbox="allow-scripts allow-forms allow-same-origin"
-            className="h-full min-h-[560px] w-full rounded-lg border border-slate-200/80 bg-white shadow-xs"
-          />
         ) : (
           <div
             className="mx-auto overflow-hidden rounded-lg border border-slate-200/80 bg-white shadow-xs"
             style={{
-              width: `${Math.max(240, scaledWidth)}px`,
-              height: `${Math.max(360, scaledHeight)}px`,
+              width: `${Math.max(160, scaledWidth)}px`,
+              height: `${Math.max(200, scaledHeight)}px`,
             }}
           >
             <iframe

@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Loader2, Maximize2, RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import {
   clampZoomScale,
   stepZoomScale,
   usePanZoomViewport,
 } from "../utils/pan-zoom";
+import { PreviewToolbar, type PreviewMediaNavInfo } from "./PreviewToolbar";
 
 interface PdfPageEntry {
   pageNumber: number;
@@ -12,14 +13,30 @@ interface PdfPageEntry {
   baseHeight: number;
 }
 
-const ZOOM_STEPS = [0.5, 0.6, 0.75, 0.9, 1, 1.25, 1.5, 1.75, 2, 2.5, 3] as const;
-const MIN_PDF_ZOOM = 0.5;
-const MAX_PDF_ZOOM = 3;
+// 缩放档位按「百分比」定义（100% = 实际大小）
+const PDF_ZOOM_PERCENT_STEPS = [25, 50, 75, 100, 125, 150, 200, 250, 300] as const;
+const MIN_PDF_PERCENT = 20;
+const MAX_PDF_PERCENT = 300;
+// 100% 实际大小：PDF 1pt = 1/72in，屏幕 96dpi 下 1pt = 4/3 CSS px
+const PDF_ACTUAL_SCALE = 96 / 72;
+const MIN_PDF_SCALE = (MIN_PDF_PERCENT / 100) * PDF_ACTUAL_SCALE;
+const MAX_PDF_SCALE = (MAX_PDF_PERCENT / 100) * PDF_ACTUAL_SCALE;
+
+function clampPdfScale(z: number): number {
+  return clampZoomScale(Number(z.toFixed(4)), MIN_PDF_SCALE, MAX_PDF_SCALE);
+}
+
+function pdfScaleToPercent(scale: number): number {
+  return (scale / PDF_ACTUAL_SCALE) * 100;
+}
+
+function pdfPercentToScale(percent: number): number {
+  return (percent / 100) * PDF_ACTUAL_SCALE;
+}
 
 /**
- * Adaptive Fit-Width PDF Previewer powered by lazy-loaded `pdfjs-dist`.
- * Solves macOS WKWebView's native PDF plugin locking A4 pages at tiny 1:1 point scale
- * inside wide or fullscreen panes by dynamically fitting container width via ResizeObserver.
+ * Adaptive Fit-Window PDF Previewer powered by lazy-loaded `pdfjs-dist`.
+ * 缩放采用绝对比例：100% = 实际大小（96dpi），适应窗口 = 整页完整落在视口内。
  */
 export function PdfReadOnlyPreview({
   rawUrl,
@@ -27,12 +44,27 @@ export function PdfReadOnlyPreview({
   isEn,
   expanded = false,
   onFailed,
+  pathLabel,
+  pathTitle,
+  copiedPath = false,
+  onCopyPath,
+  onOpenFolder,
+  openingFolder = false,
+  mediaNav,
 }: {
   rawUrl: string;
   name: string;
   isEn: boolean;
   expanded?: boolean;
   onFailed: () => void;
+  /** 原抽屉顶栏的路径信息，合并显示在工具栏里 */
+  pathLabel?: string;
+  pathTitle?: string;
+  copiedPath?: boolean;
+  onCopyPath?: () => void;
+  onOpenFolder?: () => void;
+  openingFolder?: boolean;
+  mediaNav?: PreviewMediaNavInfo;
 }) {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const pagesColumnRef = useRef<HTMLDivElement | null>(null);
@@ -41,28 +73,37 @@ export function PdfReadOnlyPreview({
   const renderGenerationRef = useRef(0);
   const activeTasksRef = useRef<Array<{ cancel: () => void }>>([]);
 
-  const [containerWidth, setContainerWidth] = useState(0);
+  const [containerSize, setContainerSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [pages, setPages] = useState<PdfPageEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [rendering, setRendering] = useState(false);
-  const [zoomFactor, setZoomFactor] = useState(1);
-  const [renderZoomFactor, setRenderZoomFactor] = useState(1);
   const [fallbackIframe, setFallbackIframe] = useState(false);
+  // fit = 整页适应窗口；manual = 绝对缩放比（1 = 100% 实际大小）
+  const [scaleMode, setScaleMode] = useState<"fit" | "manual">("fit");
+  const [manualScale, setManualScale] = useState<number>(1);
+  const [renderScale, setRenderScale] = useState<number | null>(null);
 
-  // Track live container width so toggling split <-> fullscreen immediately stretches PDF to max width
+  // Track live container size so toggling split <-> fullscreen immediately re-fits
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
 
     let rafId = 0;
     const measure = () => {
-      const nextWidth = Math.floor(el.clientWidth);
-      if (nextWidth > 0) {
-        setContainerWidth((prev) => (Math.abs(prev - nextWidth) >= 2 ? nextWidth : prev));
+      const w = Math.floor(el.clientWidth);
+      const h = Math.floor(el.clientHeight);
+      if (w > 0 && h > 0) {
+        setContainerSize((prev) =>
+          Math.abs(prev.w - w) < 2 && Math.abs(prev.h - h) < 2 ? prev : { w, h },
+        );
       }
     };
 
     measure();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    }
     const observer = new ResizeObserver(() => {
       if (rafId) window.cancelAnimationFrame(rafId);
       rafId = window.requestAnimationFrame(measure);
@@ -73,22 +114,14 @@ export function PdfReadOnlyPreview({
       if (rafId) window.cancelAnimationFrame(rafId);
       observer.disconnect();
     };
-  }, [fallbackIframe]);
+  }, []);
 
-  // Reset zoom to Fit-Width whenever opening a new PDF or toggling fullscreen expand
+  // Reset zoom to Fit-Window whenever opening a new PDF or toggling fullscreen expand
   useEffect(() => {
-    setZoomFactor(1);
-    setRenderZoomFactor(1);
+    setScaleMode("fit");
+    setManualScale(1);
+    setRenderScale(null);
   }, [rawUrl, expanded]);
-
-  // Debounce crisp PDF.js re-rendering during continuous trackpad pinch gestures
-  useEffect(() => {
-    if (Math.abs(zoomFactor - renderZoomFactor) < 0.005) return;
-    const timer = window.setTimeout(() => {
-      setRenderZoomFactor(zoomFactor);
-    }, 90);
-    return () => window.clearTimeout(timer);
-  }, [zoomFactor, renderZoomFactor]);
 
   // Load PDF document lazily when rawUrl changes
   useEffect(() => {
@@ -96,6 +129,7 @@ export function PdfReadOnlyPreview({
     setLoading(true);
     setFallbackIframe(false);
     setPages([]);
+    setRenderScale(null);
 
     const prevDoc = pdfDocRef.current;
     pdfDocRef.current = null;
@@ -177,13 +211,42 @@ export function PdfReadOnlyPreview({
     };
   }, [rawUrl, onFailed]);
 
-  const horizontalPadding = containerWidth >= 820 ? 36 : 20;
-  const availableWidth = Math.max(240, containerWidth - horizontalPadding);
+  const maxBaseW = pages.reduce((m, p) => Math.max(m, p.baseWidth), 0);
+  const maxBaseH = pages.reduce((m, p) => Math.max(m, p.baseHeight), 0);
+  // 滚动区左右 px-2.5(20)/sm:px-4(32) + 页框 2px；上下 py-3(24)/sm:py-4(32) + 页框 2px
+  const wide = containerSize.w >= 640;
+  const availW = Math.max(40, containerSize.w - (wide ? 34 : 22));
+  const availH = Math.max(40, containerSize.h - (wide ? 34 : 26));
 
-  // Render pages sharply at containerWidth * renderZoomFactor * devicePixelRatio
+  // 适应窗口：整页（含最高/最宽一页）完整落在视口内，且不放大超过 100% 实际大小
+  const fitScale =
+    maxBaseW > 0 && maxBaseH > 0 && containerSize.w > 0 && containerSize.h > 0
+      ? Math.max(
+          MIN_PDF_SCALE,
+          Math.min(PDF_ACTUAL_SCALE, availW / maxBaseW, availH / maxBaseH),
+        )
+      : PDF_ACTUAL_SCALE;
+
+  const effectiveScale =
+    pages.length === 0 ? PDF_ACTUAL_SCALE : scaleMode === "fit" ? fitScale : manualScale;
+  const effectivePercent = pdfScaleToPercent(effectiveScale);
+  const atActual = Math.abs(effectivePercent - 100) < 1;
+
+  // 连续捏合时防抖，避免每帧重渲染 canvas
+  useEffect(() => {
+    if (renderScale === null) {
+      setRenderScale(effectiveScale);
+      return;
+    }
+    if (Math.abs(effectiveScale - renderScale) < 0.005) return;
+    const timer = window.setTimeout(() => setRenderScale(effectiveScale), 90);
+    return () => window.clearTimeout(timer);
+  }, [effectiveScale, renderScale]);
+
+  // Render pages sharply at renderScale * devicePixelRatio
   useEffect(() => {
     const doc = pdfDocRef.current;
-    if (!doc || pages.length === 0 || containerWidth <= 0 || fallbackIframe) return;
+    if (!doc || pages.length === 0 || renderScale === null || fallbackIframe) return;
 
     const gen = ++renderGenerationRef.current;
     for (const task of activeTasksRef.current) {
@@ -208,9 +271,7 @@ export function PdfReadOnlyPreview({
           const page = await doc.getPage(entry.pageNumber);
           if (renderGenerationRef.current !== gen) return;
 
-          const fitScale = availableWidth / Math.max(1, entry.baseWidth);
-          const effectiveScale = Math.max(0.25, fitScale * renderZoomFactor);
-          const renderViewport = page.getViewport({ scale: effectiveScale * dpr });
+          const renderViewport = page.getViewport({ scale: renderScale * dpr });
 
           const ctx = canvas.getContext("2d");
           if (!ctx) continue;
@@ -239,10 +300,11 @@ export function PdfReadOnlyPreview({
         }
       }
     })();
-  }, [pages, containerWidth, availableWidth, renderZoomFactor, fallbackIframe]);
+  }, [pages, renderScale, fallbackIframe]);
 
   const handlePinchScale = useCallback((nextScale: number) => {
-    setZoomFactor(clampZoomScale(nextScale, MIN_PDF_ZOOM, MAX_PDF_ZOOM));
+    setScaleMode("manual");
+    setManualScale(clampPdfScale(nextScale));
   }, []);
 
   const {
@@ -254,105 +316,114 @@ export function PdfReadOnlyPreview({
   } = usePanZoomViewport({
     scrollRef: scrollContainerRef,
     contentRef: pagesColumnRef,
-    currentScale: zoomFactor,
-    minScale: MIN_PDF_ZOOM,
-    maxScale: MAX_PDF_ZOOM,
+    currentScale: effectiveScale,
+    minScale: MIN_PDF_SCALE,
+    maxScale: MAX_PDF_SCALE,
     enabled: !fallbackIframe && !loading && pages.length > 0,
     onZoomScaleChange: handlePinchScale,
   });
 
   useLayoutEffect(() => {
     applyPendingAnchor();
-  }, [zoomFactor, applyPendingAnchor]);
+  }, [effectiveScale, applyPendingAnchor]);
 
-  if (fallbackIframe) {
-    return (
-      <iframe
-        key={rawUrl}
-        title={name}
-        src={`${rawUrl}#view=FitH`}
-        className="h-full w-full border-0 bg-white"
-      />
-    );
-  }
+  const applyManualScale = useCallback(
+    (nextZoom: number) => {
+      scheduleAnchor(captureAnchor());
+      setScaleMode("manual");
+      setManualScale(clampPdfScale(nextZoom));
+    },
+    [captureAnchor, scheduleAnchor],
+  );
 
-  const applyZoomWithAnchor = (nextZoom: number) => {
-    scheduleAnchor(captureAnchor());
-    setZoomFactor(clampZoomScale(nextZoom, MIN_PDF_ZOOM, MAX_PDF_ZOOM));
-  };
+  const handleStepZoom = useCallback(
+    (delta: -1 | 1) => {
+      const nextPercent = stepZoomScale(
+        effectivePercent,
+        delta,
+        PDF_ZOOM_PERCENT_STEPS,
+        MIN_PDF_PERCENT,
+        MAX_PDF_PERCENT,
+      );
+      applyManualScale(pdfPercentToScale(nextPercent));
+    },
+    [effectivePercent, applyManualScale],
+  );
 
-  const stepZoom = (delta: -1 | 1) => {
-    const next = stepZoomScale(zoomFactor, delta, ZOOM_STEPS, MIN_PDF_ZOOM, MAX_PDF_ZOOM);
-    applyZoomWithAnchor(next);
-  };
+  const handleFit = useCallback(() => {
+    setScaleMode("fit");
+    setManualScale(1);
+    const el = scrollContainerRef.current;
+    if (el) {
+      el.scrollLeft = 0;
+      el.scrollTop = 0;
+    }
+  }, []);
+
+  const handleActualSize = useCallback(() => {
+    applyManualScale(PDF_ACTUAL_SCALE);
+  }, [applyManualScale]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === "=" || e.key === "+") {
       e.preventDefault();
-      stepZoom(1);
+      handleStepZoom(1);
     } else if (e.key === "-" || e.key === "_") {
       e.preventDefault();
-      stepZoom(-1);
+      handleStepZoom(-1);
     } else if (e.key === "0") {
       e.preventDefault();
-      applyZoomWithAnchor(1);
+      handleFit();
+    } else if (e.key === "1") {
+      e.preventDefault();
+      handleActualSize();
     }
   };
 
+  const canZoom = !fallbackIframe && !loading && pages.length > 0;
+
   return (
     <div className="relative flex h-full min-h-0 flex-col bg-[#f3f5f8]">
-      {pages.length > 0 && (
-        <div className="flex h-8 shrink-0 items-center justify-between border-b border-slate-200/70 bg-white/90 px-3 text-[11px] text-slate-500 backdrop-blur-xs">
-          <div className="flex items-center gap-2">
-            <span className="font-medium text-slate-700">
-              {isEn ? `${pages.length} page${pages.length > 1 ? "s" : ""}` : `共 ${pages.length} 页`}
-            </span>
-            {rendering && <Loader2 className="h-3 w-3 animate-spin text-slate-400" />}
-          </div>
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => stepZoom(-1)}
-              disabled={zoomFactor <= MIN_PDF_ZOOM + 0.005}
-              title={isEn ? "Zoom out (-)" : "缩小 (-)"}
-              aria-label={isEn ? "Zoom out" : "缩小"}
-              className="flex h-6 w-6 cursor-pointer items-center justify-center rounded text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 disabled:cursor-default disabled:opacity-40"
-            >
-              <ZoomOut className="h-3.5 w-3.5" />
-            </button>
-            <span className="min-w-[42px] text-center font-mono text-[10.5px] tabular-nums text-slate-700">
-              {Math.round(zoomFactor * 100)}%
-            </span>
-            <button
-              type="button"
-              onClick={() => stepZoom(1)}
-              disabled={zoomFactor >= MAX_PDF_ZOOM - 0.005}
-              title={isEn ? "Zoom in (+)" : "放大 (+)"}
-              aria-label={isEn ? "Zoom in" : "放大"}
-              className="flex h-6 w-6 cursor-pointer items-center justify-center rounded text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 disabled:cursor-default disabled:opacity-40"
-            >
-              <ZoomIn className="h-3.5 w-3.5" />
-            </button>
-            {Math.abs(zoomFactor - 1) > 0.015 ? (
-              <button
-                type="button"
-                onClick={() => applyZoomWithAnchor(1)}
-                title={isEn ? "Fit to width (0)" : "自适应最大宽度 (0)"}
-                className="ml-1 inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-[10.5px] font-medium text-slate-700 transition hover:bg-slate-50"
-              >
-                <RotateCcw className="h-2.5 w-2.5" />
-                {isEn ? "Fit Width" : "自适应宽度"}
-              </button>
-            ) : (
-              <span className="ml-1 inline-flex h-6 items-center gap-1 rounded-md bg-slate-100 px-2 text-[10.5px] font-medium text-slate-600">
-                <Maximize2 className="h-2.5 w-2.5" />
-                {isEn ? "Fit Width" : "自适应宽度"}
+      <PreviewToolbar
+        isEn={isEn}
+        onFit={canZoom ? handleFit : undefined}
+        fitActive={scaleMode === "fit"}
+        fitTitle={isEn ? "Fit page to window (0)" : "缩放至整页适应窗口 (0)"}
+        pathLabel={pathLabel}
+        pathTitle={pathTitle}
+        copiedPath={copiedPath}
+        onCopyPath={onCopyPath}
+        onOpenFolder={onOpenFolder}
+        openingFolder={openingFolder}
+        mediaNav={mediaNav}
+        rightExtra={
+          pages.length > 0 ? (
+            <span className="mr-1 inline-flex items-center gap-1 text-[10.5px] text-slate-500">
+              <span className="font-medium text-slate-600">
+                {isEn
+                  ? `${pages.length} page${pages.length > 1 ? "s" : ""}`
+                  : `共 ${pages.length} 页`}
               </span>
-            )}
-          </div>
-        </div>
-      )}
+              {rendering && <Loader2 className="h-3 w-3 animate-spin text-slate-400" />}
+            </span>
+          ) : undefined
+        }
+        zoom={
+          canZoom
+            ? {
+                percent: effectivePercent / 100,
+                atActual,
+                canZoomOut: effectivePercent > MIN_PDF_PERCENT + 0.5,
+                canZoomIn: effectivePercent < MAX_PDF_PERCENT - 0.5,
+                onZoomOut: () => handleStepZoom(-1),
+                onZoomIn: () => handleStepZoom(1),
+                onActualSize: handleActualSize,
+                onResetFit: handleFit,
+              }
+            : undefined
+        }
+      />
 
       <div
         ref={scrollContainerRef}
@@ -360,7 +431,7 @@ export function PdfReadOnlyPreview({
         onPointerDown={handlePointerDown}
         onKeyDown={handleKeyDown}
         className={`relative min-h-0 flex-1 overflow-auto overscroll-contain outline-none select-none ${
-          isDragging ? "cursor-grabbing" : zoomFactor > 1.01 ? "cursor-grab" : ""
+          isDragging ? "cursor-grabbing" : canZoom && effectivePercent > 101 ? "cursor-grab" : ""
         }`}
       >
         {loading ? (
@@ -368,16 +439,21 @@ export function PdfReadOnlyPreview({
             <Loader2 className="h-4 w-4 animate-spin" />
             <span>{isEn ? "Rendering PDF..." : "正在渲染 PDF…"}</span>
           </div>
+        ) : fallbackIframe ? (
+          <iframe
+            key={rawUrl}
+            title={name}
+            src={`${rawUrl}#view=FitH`}
+            className="h-full w-full border-0 bg-white"
+          />
         ) : (
           <div
             ref={pagesColumnRef}
             className="flex min-h-full w-max min-w-full flex-col items-center gap-3.5 px-2.5 py-3 sm:px-4 sm:py-4"
           >
             {pages.map((entry) => {
-              const fitScale =
-                containerWidth > 0 ? availableWidth / Math.max(1, entry.baseWidth) : 1;
-              const estWidth = Math.max(1, Math.floor(entry.baseWidth * fitScale * zoomFactor));
-              const estHeight = Math.max(1, Math.floor(entry.baseHeight * fitScale * zoomFactor));
+              const estWidth = Math.max(1, Math.floor(entry.baseWidth * effectiveScale));
+              const estHeight = Math.max(1, Math.floor(entry.baseHeight * effectiveScale));
               return (
                 <div
                   key={entry.pageNumber}

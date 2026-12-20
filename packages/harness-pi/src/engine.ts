@@ -12,6 +12,7 @@ import {
   isDirectFileWriteToolName,
   isScratchScriptPath,
   parsePersonaInitPayload,
+  computeEffectiveWindowWatermark,
   computeEmergencyWatermark,
   resolveEffectiveSoftTokenLimit,
   resolveTurnLocale,
@@ -4484,6 +4485,30 @@ export class ChatSopEngine {
       .filter(Boolean)
       .join("\n\n");
 
+    // Context Usage ledger (chars per prompt block). Filled from the WorkingContext assembly
+    // measurement; each runtime branch then adds the blocks it actually appends (project rules,
+    // skills catalog, tool schemas, per-turn dynamic state, carryover/history).
+    const pb = context.promptBlocks;
+    const basePromptBlocks = {
+      system: pb ? pb.systemCore : context.systemPrompt.length,
+      rules: builtinSkillsCatalogBlock ? builtinSkillsCatalogBlock.length : 0,
+      tools: 0,
+      dynamic:
+        (pb ? pb.hotContext : 0) +
+        (context.dynamicTurnContext ? context.dynamicTurnContext.length : 0) +
+        (extraContextPromptBlock ? extraContextPromptBlock.length : 0),
+      carryover: pb ? pb.baton + pb.carryoverTail : 0,
+      history: pb ? pb.activeHistory : 0,
+    };
+    let promptBlocksChars: {
+      system: number;
+      rules: number;
+      tools: number;
+      dynamic: number;
+      carryover: number;
+      history: number;
+    } | null = null;
+
     const tPreEnd = Date.now();
     const preTurnMs = tPreEnd - t0;
 
@@ -4745,6 +4770,8 @@ export class ChatSopEngine {
       // Branch A: External CLI Engine (Antigravity `agy`, Claude Code `claude`, Codex `codex`, OpenCode `opencode`)
       // with 1:1 Segment <-> CLI Session rollover sync & cross-module amnesia guard
       const cliProviderMode = turnLlmConfig.mode;
+      // External CLIs own their own tool schemas & project rule files; we only inject our prompt blocks.
+      promptBlocksChars = { ...basePromptBlocks };
       const activeSeg = this.kernel.getActiveSegmentMeta(roomId);
       const sessionMatchesProvider = Boolean(
         activeSeg.cliSessionId &&
@@ -5721,7 +5748,7 @@ export class ChatSopEngine {
       const schedulerEnabled = !options?.disabledContextPlugins?.includes("scheduler");
       const piInteractiveHint = isZhTurn
         ? [
-            "【输出与排版规范】保留自然、直接的协作语气；长篇创作、深度方案与写入本地文件的完整交付物自动豁免篇幅压缩。其余对话严格遵循：1) 结论先行与防粘连：首句直出核心结论，省去开场铺垫、过程旁白与结尾复述；单段不超过 3 行；短要点（单条≤2行）用紧凑列表，长要点改用空行短段或小标题；超过 3 列或单元格较长的表格改用「**加粗标签**：一句话说明」的空行短段。2) 绘画与可视化创作先规划：当用户要求画图、设计海报、绘制 SVG 或制作 HTML 可视化时，必须先简述构图层次、色彩光影与提示词设计规划，再生成成品（优先落盘 .svg / .html 或输出带文件名的标准代码块），严禁无规划直接甩大段裸代码。3) 链接与文件归集（同一份清单只出现一次）：严禁输出 vertexaisearch、t.co、google.com/url 等重定向长链；**正文禁止把文件名排成一行文件名串**（不要把改动过的文件名罗列出来）——需要提某个文件时，只在句子里写 1~3 个行内短路径引用（如 `src/foo.ts:42`、`styles.css`），系统会自动渲染成可点击的文件引用 chip 并在右栏「文件树 › 本轮」定位到该行；只引用本轮确实改动或已存在的文件，不要编造路径；**不要输出 `### 相关文件` 清单**——改动/涉及的文件由系统自动汇总到右栏「文件树 › 本轮」，再列一遍就是重复；`### 交付成果` 只写图片/SVG/HTML/PDF 等非代码成品（紧凑列表最多 3 个成品文件名），**代码文件（.ts/.tsx/.js/.mjs/.css/.json 等）不要列入交付成果**，它们只在右栏文件树与 Diff 里出现；文末按需只保留两块（无对应项整块省略，两块都没有就不留归集）：`### 交付成果` → `### 参考来源`（仅当引用了外部网页，最多 3 条 `- [1] https://...` 裸规范直链）。",
+            "【输出与排版规范】保留自然、直接的协作语气；长篇创作、深度方案与写入本地文件的完整交付物自动豁免篇幅压缩。其余对话严格遵循：1) 结论先行与防粘连：首句直出核心结论，省去开场铺垫、过程旁白与结尾复述；单段不超过 3 行；短要点（单条≤2行）用紧凑列表，长要点改用空行短段或小标题；超过 3 列或单元格较长的表格改用「**加粗标签**：一句话说明」的空行短段。2) 绘画与可视化创作先规划：当用户要求画图、设计海报、绘制 SVG 或制作 HTML 可视化时，必须先简述构图层次、色彩光影与提示词设计规划，再生成成品（优先落盘 .svg / .html 或输出带文件名的标准代码块），严禁无规划直接甩大段裸代码。3) 链接与文件归集（同一份清单只出现一次）：严禁输出 vertexaisearch、t.co、google.com/url 等重定向长链；**正文禁止把文件名排成一行文件名串**（不要把改动过的文件名罗列出来）——需要提某个文件时，只在句子里写 1~3 个行内短路径引用（如 `src/foo.ts:42`、`styles.css`），系统会自动渲染成可点击的文件引用 chip 并在右栏「文件树 › 本轮」定位到该行；只引用本轮确实改动或已存在的文件，不要编造路径；**不要输出 `### 相关文件` 清单**——改动/涉及的文件由系统自动汇总到右栏「文件树 › 本轮」，再列一遍就是重复；**不要在正文里手写 `### 交付成果` 清单**——本轮产出的图片/SVG/HTML/PDF 等成品由系统按文件自动汇总成消息底部的交付成果条（带缩略图、可点击预览），再写一遍就是重复；文末按需只保留一块：`### 参考来源`（仅当引用了外部网页，最多 3 条 `- [1] https://...` 裸规范直链）。",
             "【交互确认工具】当需求存在关键分叉需要用户从 2–4 个选项中选择、需要「是/否」执行前确认、或在计划模式下需要分步收集多个确认项时，优先调用 `ask_user_question` 工具，调用后简洁说明即可结束本轮等待用户选择。",
             "【算力与检索纪律】搜索代码优先用 `rg` 或窄子目录，禁止对宽父目录跑裸 `grep -rn`/`find`；严禁在同一对话或跨房并发拉起多个重视频渲染/编译任务（后端算力红绿灯会自动排队，忙时会在尾部播报占用实况）。",
             ...(schedulerEnabled
@@ -5808,14 +5835,7 @@ export class ChatSopEngine {
       let piResourceDeferred = false;
       let piResourceDeferredKind: "heavy" | "scan" | undefined;
 
-      const agent: Agent = new Agent({
-        sessionId: `${roomId}:${context.segmentId}`,
-        initialState: {
-          systemPrompt: piSystemPrompt,
-          model,
-          // Reasoning defaults to off unless the connection explicitly opts in.
-          thinkingLevel: (turnLlmConfig.reasoningLevel === "xhigh" ? "high" : turnLlmConfig.reasoningLevel) ?? "off",
-          tools: createNativeSopTools(this.kernel, roomId, {
+      const piTools = createNativeSopTools(this.kernel, roomId, {
             onPlanUpdate: emitPlan,
             onInteractivePrompt: emitInteractivePrompt,
             onFileMutation: recordPreImageMutation,
@@ -5851,7 +5871,33 @@ export class ChatSopEngine {
                 },
               });
             },
-          }),
+      });
+
+      // Context Usage ledger for the in-process model runtime: add the blocks appended to the static
+      // system prompt (project rules + skills catalog + output hints) and the tool JSON schemas.
+      const piToolsChars = piTools.reduce((sum, t) => {
+        try {
+          return sum + JSON.stringify(t).length;
+        } catch {
+          return sum;
+        }
+      }, 0);
+      const piRulesChars =
+        (loadedProjectRules?.promptBlock ? loadedProjectRules.promptBlock.length : 0) + piInteractiveHint.length;
+      promptBlocksChars = {
+        ...basePromptBlocks,
+        rules: basePromptBlocks.rules + piRulesChars,
+        tools: piToolsChars,
+      };
+
+      const agent: Agent = new Agent({
+        sessionId: `${roomId}:${context.segmentId}`,
+        initialState: {
+          systemPrompt: piSystemPrompt,
+          model,
+          // Reasoning defaults to off unless the connection explicitly opts in.
+          thinkingLevel: (turnLlmConfig.reasoningLevel === "xhigh" ? "high" : turnLlmConfig.reasoningLevel) ?? "off",
+          tools: piTools,
           messages: toPiHistory(
             context.windowMessages,
             userMessage.id,
@@ -7626,6 +7672,17 @@ export class ChatSopEngine {
         inputTokens,
         outputTokens,
         cacheReadTokens,
+        // Same normalized watermark postTurn uses (per-step peak in, cumulative CLIs divided by steps),
+        // so the Context Usage series shows true live window occupancy, not summed multi-step traffic.
+        windowTokens: computeEffectiveWindowWatermark({
+          inputTokens: watermarkInputTokens || inputTokens,
+          outputTokens: usePerStepWatermark ? watermarkOutputTokens || outputTokens : outputTokens,
+          cacheReadTokens: usePerStepWatermark ? watermarkCacheReadTokens || cacheReadTokens : cacheReadTokens,
+          cacheWriteTokens: usePerStepWatermark ? watermarkCacheWriteTokens : cacheWriteTokens,
+          toolCount: effectiveTurnToolCount,
+          usageSemantics: providerUsageSemantics,
+        }),
+        ...(promptBlocksChars ? { promptBlocks: promptBlocksChars } : {}),
         ...buildUsageTraceFields(),
       },
       toolEvents: toolLedger.traces,

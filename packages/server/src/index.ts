@@ -79,6 +79,7 @@ import { registerIosSimulatorRoutes } from "./routes/ios-simulator-routes.js";
 import { registerLlmConfigRoutes } from "./routes/llm-config-routes.js";
 import { registerSettingsBackupRoutes } from "./routes/settings-backup-routes.js";
 import { registerContextRoutes } from "./routes/context-routes.js";
+import { registerContextUsageRoutes } from "./routes/context-usage-routes.js";
 import { registerAuthPolicyRoutes } from "./routes/auth-policy-routes.js";
 import { registerArtifactRoutes } from "./routes/artifacts-routes.js";
 import { registerAgent2ApiRoutes } from "./routes/agent2api-routes.js";
@@ -1580,9 +1581,22 @@ app.post("/api/rooms/:id/compact", async (c) => {
       409,
     );
   }
+  let reason = "用户手动触发压缩（/compact）";
   try {
-    const res = kernel.forceRollover(roomId);
-    return c.json({ ok: true, rollover: res });
+    const body = await c.req.json();
+    if (body?.reason) reason = String(body.reason);
+  } catch {
+    // empty body allowed
+  }
+  try {
+    // 与 /api/rooms/:id/rollover 同源同语义：静默切段 + 接力摘要 Baton（受「切段自动生成接力摘要」开关控制）。
+    // 之前这里只调了 kernel.forceRollover，既没挂 Baton，也没把 room / segment 回给前端，
+    // 导致点完按钮水位条原地不动（前端拿不到新段，无从刷新）。
+    const rawRollover = kernel.forceRollover(roomId, reason);
+    const rollover = await engine.attachRolloverBatonIfEnabled(roomId, rawRollover);
+    const room = kernel.getRoom(roomId);
+    const segment = kernel.getSegmentMessages(roomId);
+    return c.json({ ok: true, rollover, room, segment });
   } catch (err) {
     return c.json({ ok: false, error: (err as Error)?.message || "压缩失败" }, 400);
   }
@@ -1636,6 +1650,7 @@ registerSetupRoutes(app, {
 });
 
 registerContextRoutes(app, { kernel, engine, getActiveTokenOptimizationState });
+registerContextUsageRoutes(app, { kernel, engine });
 
 // ==================== Standardized Harness Authorization (Layer 2B) ====================
 registerAuthPolicyRoutes(app, { kernel, engine, emitRoomUpdated });

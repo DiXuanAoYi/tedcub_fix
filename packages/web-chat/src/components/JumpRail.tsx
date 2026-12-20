@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { List, Star, X } from "lucide-react";
 import type { ChatMessage } from "../api";
+import { hasDeliverableMutation, hasInlineVisualBlock } from "../utils/deliverable-files";
 
 export type JumpRailFilter = "all" | "mutation" | "deliverable" | "error" | "star";
 
@@ -83,8 +84,11 @@ export const JumpRail = React.memo(function JumpRail({
         if (!replyPreview && a.content) replyPreview = compactText(a.content, 64);
         if (Array.isArray(a.meta?.fileMutations) && a.meta!.fileMutations!.length > 0) {
           hasMutation = true;
+          if (hasDeliverableMutation(a.meta!.fileMutations as Array<{ path?: unknown }>)) {
+            hasDeliverable = true;
+          }
         }
-        if (/```(?:svg|html|htm)\b/i.test(a.content || "") || /###\s*交付成果/i.test(a.content || "")) {
+        if (hasInlineVisualBlock(a.content)) {
           hasDeliverable = true;
         }
         if (Boolean(a.meta?.aborted || a.meta?.timedOut || a.meta?.error)) {

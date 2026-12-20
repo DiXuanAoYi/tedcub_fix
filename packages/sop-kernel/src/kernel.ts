@@ -1387,6 +1387,11 @@ export class SopKernel {
     return this.diagnostics.listAll();
   }
 
+  /** Newest-first traces for a single room, optionally narrowed to one segment. */
+  listRoomTraces(roomId: string, limit = 200, segmentId?: string): TurnTrace[] {
+    return this.diagnostics.listRecentByRoom(roomId, limit, segmentId);
+  }
+
   recordToolError(entry: ToolErrorLogEntry): void {
     this.diagnostics.recordToolError(entry);
   }

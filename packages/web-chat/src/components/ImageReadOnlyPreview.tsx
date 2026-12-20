@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Maximize2, RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
 import {
   clampZoomScale,
   stepZoomScale,
   usePanZoomViewport,
 } from "../utils/pan-zoom";
+import { PreviewToolbar, type PreviewMediaNavInfo } from "./PreviewToolbar";
 
 const IMAGE_ZOOM_STEPS = [
   0.1, 0.15, 0.25, 0.35, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4, 6, 8,
@@ -33,12 +33,30 @@ export function ImageReadOnlyPreview({
   isSvg = false,
   isEn,
   onFailed,
+  pathLabel,
+  pathTitle,
+  copiedPath = false,
+  onCopyPath,
+  onOpenFolder,
+  openingFolder = false,
+  externalHref,
+  mediaNav,
 }: {
   src: string;
   name: string;
   isSvg?: boolean;
   isEn: boolean;
   onFailed: () => void;
+  /** 原抽屉顶栏的路径信息，合并显示在「复制源码」/格式信息后面 */
+  pathLabel?: string;
+  pathTitle?: string;
+  copiedPath?: boolean;
+  onCopyPath?: () => void;
+  onOpenFolder?: () => void;
+  openingFolder?: boolean;
+  /** 远程图片：在浏览器中打开原图 */
+  externalHref?: string;
+  mediaNav?: PreviewMediaNavInfo;
 }) {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
@@ -229,77 +247,38 @@ export function ImageReadOnlyPreview({
 
   return (
     <div className="relative flex h-full min-h-0 flex-col bg-[#fafbfc]">
-      {/* Minimal 32px Toolbar matching PdfReadOnlyPreview */}
-      <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-slate-200/70 bg-white/90 px-3 text-[11px] text-slate-500 backdrop-blur-xs">
-        <div className="flex min-w-0 items-center gap-2">
-          {naturalSize ? (
-            <span className="truncate font-mono text-[10.5px] tabular-nums text-slate-600">
+      <PreviewToolbar
+        isEn={isEn}
+        onFit={handleResetFit}
+        fitActive={zoomState.mode === "fit"}
+        fitTitle={isEn ? "Fit to window (0)" : "缩放至适应窗口 (0)"}
+        pathLabel={pathLabel}
+        pathTitle={pathTitle}
+        copiedPath={copiedPath}
+        onCopyPath={onCopyPath}
+        onOpenFolder={onOpenFolder}
+        openingFolder={openingFolder}
+        externalHref={externalHref}
+        externalTitle={isEn ? "Open image in browser" : "在浏览器中打开原图"}
+        mediaNav={mediaNav}
+        rightExtra={
+          naturalSize ? (
+            <span className="mr-1 hidden font-mono text-[10.5px] tabular-nums text-slate-500 sm:inline">
               {naturalSize.width} × {naturalSize.height}
             </span>
-          ) : (
-            <span className="truncate text-[10.5px] text-slate-400">
-              {isEn ? "Loading…" : "加载中…"}
-            </span>
-          )}
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1">
-          <button
-            type="button"
-            onClick={() => handleStepZoom(-1)}
-            disabled={!naturalSize || effectiveScale <= minAllowedScale + 0.005}
-            title={isEn ? "Zoom out (-)" : "缩小 (-)"}
-            aria-label={isEn ? "Zoom out" : "缩小"}
-            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 disabled:cursor-default disabled:opacity-40"
-          >
-            <ZoomOut className="h-3.5 w-3.5" />
-          </button>
-          <span className="min-w-[42px] text-center font-mono text-[10.5px] tabular-nums text-slate-700">
-            {Math.round(effectiveScale * 100)}%
-          </span>
-          <button
-            type="button"
-            onClick={() => handleStepZoom(1)}
-            disabled={!naturalSize || effectiveScale >= MAX_IMAGE_SCALE - 0.005}
-            title={isEn ? "Zoom in (+)" : "放大 (+)"}
-            aria-label={isEn ? "Zoom in" : "放大"}
-            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 disabled:cursor-default disabled:opacity-40"
-          >
-            <ZoomIn className="h-3.5 w-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={handleActualSize}
-            disabled={!naturalSize}
-            title={isEn ? "Actual size 1:1 (1)" : "1:1 原图尺寸 (1)"}
-            className={`ml-0.5 inline-flex h-6 cursor-pointer items-center rounded-md px-2 font-mono text-[10.5px] font-medium tabular-nums transition disabled:cursor-default disabled:opacity-40 ${
-              isAtOneToOne && zoomState.mode === "scale"
-                ? "bg-slate-100 text-slate-800"
-                : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-            }`}
-          >
-            1:1
-          </button>
-
-          {zoomState.mode !== "fit" ? (
-            <button
-              type="button"
-              onClick={handleResetFit}
-              title={isEn ? "Fit to view (0)" : "适应窗口 (0)"}
-              className="ml-0.5 inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-[10.5px] font-medium text-slate-700 transition hover:bg-slate-50"
-            >
-              <RotateCcw className="h-2.5 w-2.5" />
-              {isEn ? "Fit" : "适应窗口"}
-            </button>
-          ) : (
-            <span className="ml-0.5 inline-flex h-6 items-center gap-1 rounded-md bg-slate-100 px-2 text-[10.5px] font-medium text-slate-600">
-              <Maximize2 className="h-2.5 w-2.5" />
-              {isEn ? "Fit" : "适应窗口"}
-            </span>
-          )}
-        </div>
-      </div>
+          ) : null
+        }
+        zoom={{
+          percent: effectiveScale,
+          atActual: isAtOneToOne,
+          canZoomOut: Boolean(naturalSize) && effectiveScale > minAllowedScale + 0.005,
+          canZoomIn: Boolean(naturalSize) && effectiveScale < MAX_IMAGE_SCALE - 0.005,
+          onZoomOut: () => handleStepZoom(-1),
+          onZoomIn: () => handleStepZoom(1),
+          onActualSize: handleActualSize,
+          onResetFit: handleResetFit,
+        }}
+      />
 
       {/* Scrollable + Hand-Draggable Pan/Zoom Viewport (m-auto avoids negative-offset left/top clipping) */}
       <div

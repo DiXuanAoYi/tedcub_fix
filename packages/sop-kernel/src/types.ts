@@ -508,6 +508,26 @@ export interface KernelConfig {
 
 export type UsageSemantics = "per-step" | "turn-cumulative";
 
+/**
+ * Character counts of the prompt blocks assembled for one turn.
+ * Used by the Context Usage panel: tokens per block are derived by normalizing these
+ * char counts against the provider-reported real prompt size.
+ */
+export interface PromptBlockChars {
+  /** Identity + runtime skeleton + SOP hub/mounts (static system prompt, excluding hot context & baton). */
+  systemCore: number;
+  /** Pinned hot-context snapshot (active projects / reusable scripts / recent decisions). */
+  hotContext: number;
+  /** Cross-segment handoff baton summary text. */
+  baton: number;
+  /** Previous-segment tail messages carried into the window verbatim. */
+  carryoverTail: number;
+  /** Current-segment messages included in the window. */
+  activeHistory: number;
+  /** Number of previous-segment tail messages carried into the window. */
+  carryoverTailMessages: number;
+}
+
 export interface WorkingContext {
   room: VirtualRoom;
   persona: Persona;
@@ -529,6 +549,8 @@ export interface WorkingContext {
   locale?: AppLocale;
   /** True when explicit single-file micro-Q&A Fast-Path bypassed heavy hub/hot-context injection. */
   fastPath?: boolean;
+  /** Per-block character counts measured while assembling this turn's prompt. */
+  promptBlocks?: PromptBlockChars;
 }
 
 export interface ToolGuardDecision {

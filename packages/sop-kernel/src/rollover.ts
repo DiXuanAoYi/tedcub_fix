@@ -4,6 +4,7 @@ import type {
   ChatMessage,
   KernelConfig,
   Persona,
+  PromptBlockChars,
   SegmentMeta,
   SopActivationSummary,
   TrailEntry,
@@ -265,6 +266,8 @@ export function buildWorkingContext(params: {
     activeSegment || room.segments.find((s) => s.segmentId === room.activeSegmentId);
 
   const nonSystemActive = activeSegmentMessages.filter((m) => m.role !== "system");
+  const charsOfMessages = (list: ChatMessage[]): number =>
+    list.reduce((sum, m) => sum + (m.content?.length || 0), 0);
 
   // Append-only in-segment history: NEVER slide/trim the front of an active segment per turn,
   // so LLM Prefix KV Cache stays hot until true segment rollover.
@@ -273,6 +276,9 @@ export function buildWorkingContext(params: {
     typeof maxActiveMessages === "number" && maxActiveMessages > 0
       ? nonSystemActive.slice(-maxActiveMessages)
       : [...nonSystemActive];
+  const activeHistoryChars = charsOfMessages(windowMessages);
+  let carryoverTailChars = 0;
+  let carryoverTailMessages = 0;
 
   // Across a rollover boundary, prepend a CONSTANT fixed slice of tail messages from the
   // previous segment (pinned at rollover time so the prefix NEVER shifts turn-to-turn).
@@ -285,6 +291,8 @@ export function buildWorkingContext(params: {
     if (fixedTailCount > 0) {
       const tail = prevNonSystem.slice(-fixedTailCount);
       windowMessages = [...tail, ...windowMessages];
+      carryoverTailChars = charsOfMessages(tail);
+      carryoverTailMessages = tail.length;
     }
   }
   void windowTurns;
@@ -607,6 +615,21 @@ export function buildWorkingContext(params: {
             ]
       ).join("\n");
 
+  // Per-block character ledger for the Context Usage panel.
+  // systemCore = systemPrompt minus the hot-context snapshot & handoff baton (those are reported
+  // as their own categories even though they are physically pinned inside the static prefix).
+  const hotContextChars = hotContextSection.length > 0 ? (hotContextPrompt?.trim().length || 0) : 0;
+  const batonChars = resolvedSegment?.carryoverBaton?.trim().length || 0;
+  const systemCoreChars = Math.max(0, systemPrompt.length - hotContextChars - batonChars);
+  const promptBlocks: PromptBlockChars = {
+    systemCore: systemCoreChars,
+    hotContext: hotContextChars,
+    baton: batonChars,
+    carryoverTail: carryoverTailChars,
+    activeHistory: activeHistoryChars,
+    carryoverTailMessages,
+  };
+
   return {
     room,
     persona,
@@ -622,5 +645,6 @@ export function buildWorkingContext(params: {
     parentGroup: parentGroup ?? null,
     locale,
     fastPath: Boolean(fastPath),
+    promptBlocks,
   };
 }

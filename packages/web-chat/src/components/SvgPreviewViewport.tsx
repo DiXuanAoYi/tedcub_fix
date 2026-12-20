@@ -1,11 +1,36 @@
-import React, { useEffect, useMemo, useState } from "react";
-import { Check, Code2, Copy, Eye, Grid, Maximize2, RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Grid } from "lucide-react";
+import {
+  PreviewToolbar,
+  type PreviewMediaNavInfo,
+} from "./PreviewToolbar";
+
+export type SvgMediaNavInfo = PreviewMediaNavInfo;
 
 interface SvgPreviewViewportProps {
   src?: string;
   svgCode?: string;
   name: string;
   isEn?: boolean;
+  /** 原抽屉顶栏的路径信息，合并显示在「复制源码」按钮后面 */
+  pathLabel?: string;
+  pathTitle?: string;
+  copiedPath?: boolean;
+  onCopyPath?: () => void;
+  onOpenFolder?: () => void;
+  openingFolder?: boolean;
+  /** 同一会话内的媒体翻页（原抽屉顶栏内容），合并进工具栏右侧 */
+  mediaNav?: PreviewMediaNavInfo;
+}
+
+// 外层滚动区 p-3（24）+ 内层画布 p-4（32）+ 边框（2）
+const STAGE_CHROME = 58;
+const SVG_ZOOM_STEPS = [0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4, 6, 8] as const;
+const MIN_SVG_SCALE = 0.05;
+const MAX_SVG_SCALE = 8;
+
+function clampSvgScale(z: number): number {
+  return Math.min(MAX_SVG_SCALE, Math.max(MIN_SVG_SCALE, Number(z.toFixed(3))));
 }
 
 export function SvgPreviewViewport({
@@ -13,13 +38,25 @@ export function SvgPreviewViewport({
   svgCode,
   name,
   isEn = false,
+  pathLabel,
+  pathTitle,
+  copiedPath = false,
+  onCopyPath,
+  onOpenFolder,
+  openingFolder = false,
+  mediaNav,
 }: SvgPreviewViewportProps) {
   const [viewMode, setViewMode] = useState<"preview" | "source">("preview");
-  const [zoom, setZoom] = useState<number>(1);
+  // fit = 始终自动贴合窗口；manual = 用户指定绝对缩放比（1 = 100% 原始像素）
+  const [scaleMode, setScaleMode] = useState<"fit" | "manual">("fit");
+  const [manualScale, setManualScale] = useState<number>(1);
   const [checkerboard, setCheckerboard] = useState(false);
   const [fetchedSource, setFetchedSource] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [selectedQuote, setSelectedQuote] = useState("");
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [viewport, setViewport] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
 
   useEffect(() => {
     if (svgCode !== undefined || !src) return;
@@ -43,6 +80,77 @@ export function SvgPreviewViewport({
     return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgCode)}`;
   }, [src, svgCode]);
 
+  // 图像源切换后重新测量固有尺寸，并回到「适应窗口」
+  useEffect(() => {
+    setNatural(null);
+    setScaleMode("fit");
+    setManualScale(1);
+    scrollRef.current?.scrollTo({ top: 0, left: 0 });
+  }, [dataUri]);
+
+  // 真实测量预览视口尺寸，随抽屉宽度/窗口尺寸变化实时更新
+  useEffect(() => {
+    if (viewMode !== "preview") return;
+    const el = scrollRef.current;
+    if (!el) return;
+    const measure = () => {
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      setViewport((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    }
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [viewMode]);
+
+  // 适应窗口 = 把整张图缩到容器内（只缩小不放大，100% 为原始像素）
+  const fitScale = useMemo(() => {
+    if (!natural || natural.w <= 0 || natural.h <= 0) return 1;
+    const availW = viewport.w - STAGE_CHROME;
+    const availH = viewport.h - STAGE_CHROME;
+    if (availW <= 40 || availH <= 40) return 1;
+    return Math.max(MIN_SVG_SCALE, Math.min(1, availW / natural.w, availH / natural.h));
+  }, [natural, viewport]);
+
+  const effectiveScale = scaleMode === "fit" ? fitScale : manualScale;
+  const isFit = scaleMode === "fit";
+  const atActual = Math.abs(effectiveScale - 1) < 0.01;
+
+  const handleFit = useCallback(() => {
+    setScaleMode("fit");
+    scrollRef.current?.scrollTo({ top: 0, left: 0 });
+  }, []);
+
+  const applyManualScale = useCallback((next: number) => {
+    setScaleMode("manual");
+    setManualScale(clampSvgScale(next));
+  }, []);
+
+  const handleActualSize = useCallback(() => {
+    applyManualScale(1);
+  }, [applyManualScale]);
+
+  const handleStepZoom = useCallback(
+    (direction: -1 | 1) => {
+      let next: number;
+      if (direction > 0) {
+        next =
+          SVG_ZOOM_STEPS.find((s) => s > effectiveScale + 0.02 && s <= MAX_SVG_SCALE) ??
+          MAX_SVG_SCALE;
+      } else {
+        next =
+          [...SVG_ZOOM_STEPS].reverse().find((s) => s < effectiveScale - 0.02) ?? MIN_SVG_SCALE;
+      }
+      applyManualScale(next);
+    },
+    [effectiveScale, applyManualScale],
+  );
+
   const handleCopy = async () => {
     if (!resolvedSource) return;
     try {
@@ -56,83 +164,55 @@ export function SvgPreviewViewport({
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-slate-100/70">
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 bg-white/95 px-2.5 py-1.5 text-[11px] text-slate-600">
-        <div className="flex items-center gap-1">
-          {viewMode === "preview" && (
-            <>
-              <button
-                type="button"
-                onClick={() => setZoom(1)}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition ${
-                  zoom === 1 ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-                }`}
-              >
-                <Maximize2 className="h-3 w-3" />
-                <span>{isEn ? "Fit Window" : "适应窗口"}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setCheckerboard((v) => !v)}
-                title={isEn ? "Toggle transparent grid" : "切换透明棋盘格背景"}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition ${
-                  checkerboard ? "bg-slate-800 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-                }`}
-              >
-                <Grid className="h-3 w-3" />
-              </button>
-            </>
-          )}
-          <button
-            type="button"
-            onClick={() => setViewMode((v) => (v === "preview" ? "source" : "preview"))}
-            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition ${
-              viewMode === "source"
-                ? "bg-blue-600 text-white"
-                : "border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
-            }`}
-          >
-            {viewMode === "source" ? <Eye className="h-3 w-3" /> : <Code2 className="h-3 w-3" />}
-            <span>{viewMode === "source" ? (isEn ? "Preview" : "返回预览") : isEn ? "Source" : "源码"}</span>
-          </button>
-          {resolvedSource && (
+      <PreviewToolbar
+        isEn={isEn}
+        onFit={viewMode === "preview" ? handleFit : undefined}
+        fitActive={isFit}
+        onToggleViewMode={() => setViewMode((v) => (v === "preview" ? "source" : "preview"))}
+        viewMode={viewMode}
+        onCopySource={resolvedSource ? handleCopy : null}
+        copiedSource={copied}
+        pathLabel={pathLabel}
+        pathTitle={pathTitle}
+        copiedPath={copiedPath}
+        onCopyPath={onCopyPath}
+        onOpenFolder={onOpenFolder}
+        openingFolder={openingFolder}
+        mediaNav={mediaNav}
+        zoom={
+          viewMode === "preview"
+            ? {
+                percent: effectiveScale,
+                atActual,
+                canZoomOut: effectiveScale > MIN_SVG_SCALE + 0.005,
+                canZoomIn: effectiveScale < MAX_SVG_SCALE - 0.005,
+                onZoomOut: () => handleStepZoom(-1),
+                onZoomIn: () => handleStepZoom(1),
+                onActualSize: handleActualSize,
+                onResetFit: handleFit,
+              }
+            : undefined
+        }
+        extraLeft={
+          viewMode === "preview" ? (
             <button
               type="button"
-              onClick={() => void handleCopy()}
-              className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 font-medium text-slate-600 hover:bg-slate-200"
+              onClick={() => setCheckerboard((v) => !v)}
+              title={isEn ? "Toggle transparent grid" : "切换透明棋盘格背景"}
+              aria-label={isEn ? "Toggle transparent grid" : "切换透明棋盘格背景"}
+              className={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 font-medium transition ${
+                checkerboard
+                  ? "bg-slate-800 text-white"
+                  : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+              }`}
             >
-              {copied ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
-              <span>{copied ? (isEn ? "Copied" : "已复制") : isEn ? "Copy SVG" : "复制源码"}</span>
+              <Grid className="h-3 w-3" />
             </button>
-          )}
-        </div>
+          ) : undefined
+        }
+      />
 
-        {viewMode === "preview" && (
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => setZoom((z) => Math.max(0.3, Number((z - 0.15).toFixed(2))))}
-              className="rounded p-1 hover:bg-slate-100"
-            >
-              <ZoomOut className="h-3.5 w-3.5" />
-            </button>
-            <span className="w-11 text-center font-mono text-[10.5px] text-slate-500">
-              {Math.round(zoom * 100)}%
-            </span>
-            <button
-              type="button"
-              onClick={() => setZoom((z) => Math.min(3, Number((z + 0.15).toFixed(2))))}
-              className="rounded p-1 hover:bg-slate-100"
-            >
-              <ZoomIn className="h-3.5 w-3.5" />
-            </button>
-            <button type="button" onClick={() => setZoom(1)} className="rounded p-1 hover:bg-slate-100">
-              <RotateCcw className="h-3 w-3" />
-            </button>
-          </div>
-        )}
-      </div>
-
-      <div className="relative flex-1 overflow-auto p-3">
+      <div ref={scrollRef} className="relative flex-1 overflow-auto p-3">
         {viewMode === "source" ? (
           <div
             className="relative min-h-full rounded-lg border border-slate-200/80 bg-white p-3.5 shadow-xs"
@@ -147,7 +227,11 @@ export function SvgPreviewViewport({
                   type="button"
                   onClick={() => {
                     const snippet = `关于 \`${name}\` SVG 源码片段：\n\`\`\`svg\n${selectedQuote}\n\`\`\`\n`;
-                    window.dispatchEvent(new CustomEvent("tedcub:insert-composer-quote", { detail: { text: snippet } }));
+                    window.dispatchEvent(
+                      new CustomEvent("tedcub:insert-composer-quote", {
+                        detail: { text: snippet },
+                      }),
+                    );
                     setSelectedQuote("");
                   }}
                   className="rounded-full bg-slate-900 px-3 py-1 text-[11px] font-medium text-white shadow-md"
@@ -162,7 +246,7 @@ export function SvgPreviewViewport({
           </div>
         ) : (
           <div
-            className="flex min-h-full w-full items-center justify-center rounded-xl border border-slate-200/80 p-4 shadow-xs"
+            className="flex min-h-full w-max min-w-full items-center justify-center rounded-xl border border-slate-200/80 p-4 shadow-xs"
             style={
               checkerboard
                 ? {
@@ -177,15 +261,30 @@ export function SvgPreviewViewport({
           >
             {dataUri ? (
               <img
+                key={dataUri}
                 src={dataUri}
                 alt={name}
-                style={{
-                  transform: `scale(${zoom})`,
-                  transformOrigin: "center center",
-                  maxWidth: zoom === 1 ? "100%" : "none",
-                  maxHeight: zoom === 1 ? "100%" : "none",
+                draggable={false}
+                onLoad={(e) => {
+                  const el = e.currentTarget;
+                  if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+                    setNatural({ w: el.naturalWidth, h: el.naturalHeight });
+                  } else {
+                    setNatural({ w: 1200, h: 800 });
+                  }
                 }}
-                className="transition-transform duration-150"
+                onError={() => setNatural((prev) => prev ?? { w: 1200, h: 800 })}
+                style={
+                  natural
+                    ? {
+                        width: Math.max(1, Math.round(natural.w * effectiveScale)),
+                        height: Math.max(1, Math.round(natural.h * effectiveScale)),
+                        maxWidth: "none",
+                        maxHeight: "none",
+                      }
+                    : { maxWidth: "100%", maxHeight: "100%" }
+                }
+                className="shrink-0 select-none"
               />
             ) : (
               <span className="text-xs text-slate-400">{isEn ? "Empty SVG" : "暂无 SVG 内容"}</span>
