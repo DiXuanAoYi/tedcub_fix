@@ -410,7 +410,8 @@ export function rewriteBareLocalPathsForDisplay(rawText: string): string {
     !rawText.includes("/tmp/") &&
     !rawText.includes("/private/tmp/") &&
     !rawText.includes("file://") &&
-    !rawText.includes("/api/uploads/")
+    !rawText.includes("/api/uploads/") &&
+    !/[A-Za-z]:[\\/]/.test(rawText)
   ) {
     return rawText;
   }
@@ -423,7 +424,7 @@ export function rewriteBareLocalPathsForDisplay(rawText: string): string {
 
       // Protect existing markdown links/images `[...](...)`, inline code `` `...` ``, and external URLs
       return segment.replace(
-        /(!?\[[^\]]*\]\([^)\n]+\)|`[^`\n]+`|https?:\/\/[^\s<>()]+)|((?:file:\/\/\/|\/api\/uploads\/|~\/|\/Users\/|\/private\/tmp\/|\/tmp\/)[^\s`"'()<>，。；：、！？\]】]+)/g,
+        /(!?\[[^\]]*\]\([^)\n]+\)|`[^`\n]+`|https?:\/\/[^\s<>()]+)|((?:file:\/\/\/|\/api\/uploads\/|~\/|\/Users\/|\/private\/tmp\/|\/tmp\/|[A-Za-z]:(?:\\|\/(?!\/)))[^\s`"'()<>，。；：、！？\]】]+)/g,
         (full, protectedToken: string | undefined, barePath: string | undefined) => {
           if (protectedToken) return protectedToken;
           if (!barePath) return full;
@@ -438,9 +439,12 @@ export function rewriteBareLocalPathsForDisplay(rawText: string): string {
             return full;
           }
           const cleanName = getCleanFileName(norm);
+          const slashNorm = norm.replace(/\\/g, "/");
           const encodedHref = norm.startsWith("/api/uploads/")
             ? norm
-            : `file://${encodeURI(norm)}`;
+            : /^[A-Za-z]:\//.test(slashNorm)
+              ? `file:///${encodeURI(slashNorm)}`
+              : `file://${encodeURI(slashNorm)}`;
           return `[${cleanName}](${encodedHref})${trailing}`;
         },
       );

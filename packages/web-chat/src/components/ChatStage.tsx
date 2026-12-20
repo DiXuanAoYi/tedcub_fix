@@ -144,9 +144,7 @@ function collectRoundPathsForMessage(msg: ChatMessage): string[] {
     new Set(
       [
         ...(msg.meta?.fileMutations ?? []).map((m) => m?.path || ""),
-        ...extractArtifactsFromMessage(msg)
-          .filter((a) => a.source === "tool-step")
-          .map((a) => a.path),
+        ...extractArtifactsFromMessage(msg).map((a) => a.path),
       ].filter((p) => Boolean(p) && !/^(data:|diff-preview:|code-preview:|https?:)/i.test(p)),
     ),
   );
@@ -1072,48 +1070,73 @@ const ChatMessageList = React.memo(function ChatMessageList({
                     key: string;
                     targetPath: string;
                     name: string;
-                    kind: "svg" | "html" | "image" | "code";
+                    kind: "svg" | "html" | "image" | "video" | "code";
                     thumbUri?: string;
                     subtitle: string;
                   };
                   const items: DeliverableEntry[] = [];
                   const seen = new Set<string>();
-
-                  for (const mut of msg.meta?.fileMutations ?? []) {
-                    if (!mut?.path || seen.has(mut.path)) continue;
-                    seen.add(mut.path);
-                    const base = mut.path.replace(/\\/g, "/").split("/").pop() || mut.path;
+                  const pushDeliverable = (rawPath: string, actionLabel?: string) => {
+                    const cleanPath = String(rawPath || "").trim();
+                    if (!cleanPath || /^(data:|diff-preview:|code-preview:|https?:)/i.test(cleanPath)) return;
+                    const dedupeKey = cleanPath.replace(/\\/g, "/").toLowerCase();
+                    if (seen.has(dedupeKey)) return;
+                    const base = cleanPath.replace(/\\/g, "/").split("/").pop() || cleanPath;
                     const ext = base.includes(".") ? base.slice(base.lastIndexOf(".")).toLowerCase() : "";
                     const kind: DeliverableEntry["kind"] =
                       ext === ".svg"
                         ? "svg"
                         : ext === ".html" || ext === ".htm"
                           ? "html"
-                          : [".png", ".jpg", ".jpeg", ".webp", ".gif"].includes(ext)
-                            ? "image"
-                            : "code";
+                          : [".mp4", ".mov", ".webm", ".m4v", ".mkv", ".avi", ".ogv"].includes(ext)
+                            ? "video"
+                            : [".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif"].includes(ext)
+                              ? "image"
+                              : "code";
                     // Output dedupe: code files (.ts/.tsx/.js/.mjs/.css/…) never become deliverable
                     // cards — they are surfaced by the right-pane File Tree + Diff instead. Only real
-                    // artifacts (svg / html / image) keep a card here.
-                    if (kind === "code") continue;
+                    // visual/media artifacts (svg / html / image / video) keep a card here.
+                    if (kind === "code") return;
+                    seen.add(dedupeKey);
                     items.push({
-                      key: mut.path,
-                      targetPath: mut.path,
+                      key: cleanPath,
+                      targetPath: cleanPath,
                       name: base,
                       kind,
                       thumbUri:
-                        kind === "image" || kind === "svg"
-                          ? `/api/artifacts/raw?path=${encodeURIComponent(mut.path)}`
+                        kind === "image" || kind === "svg" || kind === "video"
+                          ? `/api/artifacts/raw?path=${encodeURIComponent(cleanPath)}`
                           : undefined,
                       subtitle:
                         kind === "svg"
                           ? language === "en" ? "SVG Illustration · Preview & Source" : "矢量图 · 适应窗口 + 源码"
                           : kind === "html"
                             ? language === "en" ? "HTML Visual · Preview & Source" : "交互页面 · 预览 + 源码"
-                            : kind === "image"
-                              ? language === "en" ? "Image · Click to inspect" : "图片成果 · 点击右侧栏查看"
-                              : language === "en" ? `${mut.action} file` : "代码文件 · 点击查看",
+                            : kind === "video"
+                              ? language === "en" ? "Video Deliverable · Click to play" : "视频成果 · 点击右侧栏播放"
+                              : kind === "image"
+                                ? language === "en" ? "Image · Click to inspect" : "图片成果 · 点击右侧栏查看"
+                                : language === "en" ? `${actionLabel || "edit"} file` : "代码文件 · 点击查看",
                     });
+                  };
+
+                  // 1. Direct file mutations (write_file / edit_file)
+                  for (const mut of msg.meta?.fileMutations ?? []) {
+                    if (mut?.path) pushDeliverable(mut.path, mut.action);
+                  }
+                  // 2. Artifacts generated via run_command / ffmpeg / scripts (e.g. .mp4 / .png)
+                  //    Prefer markdown-link & text-path mentions before tool-step logs, and lift
+                  //    video/html/svg deliverables ahead of intermediate preview frames.
+                  const extracted = extractArtifactsFromMessage(msg, { includeToolSteps: true });
+                  const priorityOrder = { attachment: 0, "markdown-link": 1, "text-path": 2, "tool-step": 3 };
+                  const sortedExtracted = [...extracted].sort((a, b) => {
+                    const aIsVideo = [".mp4", ".mov", ".webm", ".m4v", ".mkv", ".avi", ".ogv"].includes(a.ext) ? 0 : 1;
+                    const bIsVideo = [".mp4", ".mov", ".webm", ".m4v", ".mkv", ".avi", ".ogv"].includes(b.ext) ? 0 : 1;
+                    if (aIsVideo !== bIsVideo) return aIsVideo - bIsVideo;
+                    return (priorityOrder[a.source] ?? 9) - (priorityOrder[b.source] ?? 9);
+                  });
+                  for (const art of sortedExtracted) {
+                    pushDeliverable(art.path);
                   }
 
                   const fenceRe = /```(svg|html|htm)\s*\n([\s\S]*?)```/gi;
@@ -1171,8 +1194,21 @@ const ChatMessageList = React.memo(function ChatMessageList({
                                   : "border-slate-200/90 bg-white hover:border-blue-300 hover:bg-blue-50/30"
                               }`}
                             >
-                              <div className="flex h-10 w-14 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-200/80 bg-slate-900/95">
-                                {item.thumbUri ? (
+                              <div className="relative flex h-10 w-14 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-200/80 bg-slate-900/95">
+                                {item.kind === "video" && item.thumbUri ? (
+                                  <>
+                                    <video
+                                      src={item.thumbUri}
+                                      preload="metadata"
+                                      muted
+                                      playsInline
+                                      className="h-full w-full object-cover"
+                                    />
+                                    <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/25 text-[10px] text-white">
+                                      ▶
+                                    </span>
+                                  </>
+                                ) : item.thumbUri ? (
                                   <img
                                     src={item.thumbUri}
                                     alt={item.name}

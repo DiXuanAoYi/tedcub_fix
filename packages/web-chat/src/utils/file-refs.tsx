@@ -10,6 +10,7 @@
  *      clicking the same chip again (or ✕ / Esc in the panel) clears the focus.
  */
 import React, { useContext, useSyncExternalStore } from "react";
+import { isDeliverablePath } from "./deliverable-files";
 import { getFileExtMeta } from "./file-ext-meta";
 import {
   clearFileTreeFocus,
@@ -55,10 +56,13 @@ export function buildFileRefs(roundPaths?: string[] | null): FileRefsValue | nul
 
 /** Extensions we are willing to recognise inside prose (kept in sync with the prompt norm). */
 export const FILE_REF_EXT_PATTERN =
-  "tsx|ts|jsx|js|mjs|cjs|css|scss|less|html?|json|md|png|jpe?g|gif|webp|svg|ya?ml|py|ps1|sh|sql|txt";
+  "tsx|ts|jsx|js|mjs|cjs|css|scss|less|html?|json|md|png|jpe?g|gif|webp|avif|svg|mp4|mov|webm|m4v|mkv|avi|ogv|mp3|wav|m4a|pdf|ya?ml|py|ps1|sh|sql|txt";
+
+const FILE_REF_SEG = "[A-Za-z0-9_.\\-\\u4e00-\\u9fff]+";
 
 const FILE_REF_FULL_RE = new RegExp(
-  `^((?:[A-Za-z]:[\\\\/]|[\\\\/])?(?:[A-Za-z0-9_.\\-]+[\\\\/])*[A-Za-z0-9_.\\-]+\\.(?:${FILE_REF_EXT_PATTERN}))(?::(\\d+))?$`,
+  `^((?:[A-Za-z]:[\\\\/]|[\\\\/])?(?:${FILE_REF_SEG}[\\\\/])*${FILE_REF_SEG}\\.(?:${FILE_REF_EXT_PATTERN}))(?::(\\d+))?$`,
+  "i",
 );
 
 export interface ParsedFileRef {
@@ -108,7 +112,7 @@ export function linkifyMarkdownFileRefs(text: string, refs: FileRefsValue | null
   if (!text || !refs || refs.byName.size === 0) return text;
   if (text.indexOf(".") < 0) return text;
 
-  const pathAlt = `((?:[A-Za-z]:[\\\\/]|[\\\\/])?(?:[A-Za-z0-9_.\\-]+[\\\\/])*[A-Za-z0-9_.\\-]+\\.(?:${FILE_REF_EXT_PATTERN}))(?![A-Za-z0-9_])(?::(\\d+))?`;
+  const pathAlt = `((?:[A-Za-z]:[\\\\/]|[\\\\/])?(?:${FILE_REF_SEG}[\\\\/])*${FILE_REF_SEG}\\.(?:${FILE_REF_EXT_PATTERN}))(?![A-Za-z0-9_])(?::(\\d+))?`;
   const scanRe = new RegExp(
     [
       "(`+[^`\\n]*?`+)", // 1: inline code span
@@ -116,23 +120,75 @@ export function linkifyMarkdownFileRefs(text: string, refs: FileRefsValue | null
       "(https?:\\/\\/[^\\s<>()\\[\\]]+)", // 3: bare URL
       pathAlt, // 4: path, 5: optional :line
     ].join("|"),
-    "g",
+    "gi",
   );
+
+  const trimLeadingProse = (rawPath: string, abs: string): { prefixText: string; matchedPath: string } => {
+    const rawNorm = rawPath.replace(/\\/g, "/").toLowerCase();
+    const absNorm = abs.replace(/\\/g, "/").toLowerCase();
+    if (!rawNorm.includes("/")) return { prefixText: "", matchedPath: rawPath };
+    if (absNorm.endsWith(rawNorm)) return { prefixText: "", matchedPath: rawPath };
+    // Match the longest trailing path segment sequence that exists inside `abs`
+    // (e.g. "请查看天门飞仙/天门飞仙.mp4" → prefix "请查看", path "天门飞仙/天门飞仙.mp4").
+    for (let i = 0; i < rawNorm.length; i++) {
+      const tail = rawNorm.slice(i);
+      if (!tail.includes("/")) break;
+      if (absNorm.endsWith(`/${tail}`) || absNorm === tail) {
+        return { prefixText: rawPath.slice(0, i), matchedPath: rawPath.slice(i) };
+      }
+    }
+    const lastSep = Math.max(rawPath.lastIndexOf("/"), rawPath.lastIndexOf("\\"));
+    return { prefixText: rawPath.slice(0, lastSep + 1), matchedPath: rawPath.slice(lastSep + 1) };
+  };
+
+  const resolveKnownMatch = (
+    rawPath: string,
+  ): { prefixText: string; matchedPath: string; abs: string; base: string } | null => {
+    const base = baseNameOf(rawPath);
+    const direct = refs.byName.get(base.toLowerCase());
+    if (direct) {
+      const trimmed = trimLeadingProse(rawPath, direct);
+      return { ...trimmed, abs: direct, base };
+    }
+    // When prose verbs stick to CJK filenames without whitespace (e.g. "查看天门飞仙.mp4"),
+    // trim leading text down to the longest matching known basename suffix.
+    const lowerBase = base.toLowerCase();
+    let bestKey = "";
+    for (const key of refs.byName.keys()) {
+      if (lowerBase.endsWith(key) && key.length > bestKey.length) {
+        bestKey = key;
+      }
+    }
+    if (!bestKey) return null;
+    const abs = refs.byName.get(bestKey)!;
+    const cutIdx = rawPath.toLowerCase().lastIndexOf(bestKey);
+    if (cutIdx < 0) return null;
+    const dirSepIdx = Math.max(rawPath.lastIndexOf("/", cutIdx - 1), rawPath.lastIndexOf("\\", cutIdx - 1));
+    if (dirSepIdx >= 0) {
+      return { prefixText: "", matchedPath: rawPath.slice(dirSepIdx + 1), abs, base: rawPath.slice(cutIdx) };
+    }
+    return {
+      prefixText: rawPath.slice(0, cutIdx),
+      matchedPath: rawPath.slice(cutIdx),
+      abs,
+      base: rawPath.slice(cutIdx),
+    };
+  };
 
   const rewriteChunk = (chunk: string): string =>
     chunk.replace(scanRe, (full, codeSpan, mdLink, url, rawPath: string | undefined, lineStr: string | undefined) => {
       if (codeSpan || mdLink || url) return full;
       if (!rawPath) return full;
-      const base = baseNameOf(rawPath);
-      const abs = refs.byName.get(base.toLowerCase());
-      if (!abs) return full;
+      const hit = resolveKnownMatch(rawPath);
+      if (!hit) return full;
       const parsed: ParsedFileRef = {
-        rawPath,
-        base,
-        hasDir: rawPath.replace(/\\/g, "/").includes("/"),
+        rawPath: hit.matchedPath,
+        base: hit.base,
+        hasDir: hit.matchedPath.replace(/\\/g, "/").includes("/"),
         line: lineStr ? Number(lineStr) || undefined : undefined,
       };
-      return `[${escapeMdLinkLabel(full)}](${buildRefHref(abs, parsed)})`;
+      const label = lineStr ? `${hit.matchedPath}:${lineStr}` : hit.matchedPath;
+      return `${hit.prefixText}[${escapeMdLinkLabel(label)}](${buildRefHref(hit.abs, parsed)})`;
     });
 
   // Split around fenced code blocks so multi-line code stays byte-identical
@@ -170,6 +226,7 @@ export function FileRefChip({
   line,
   showDir = false,
   roundPaths,
+  onOpenArtifact,
 }: {
   absPath: string;
   /** the path text as written by the model (used for the optional dir prefix) */
@@ -177,10 +234,12 @@ export function FileRefChip({
   line?: number;
   showDir?: boolean;
   roundPaths?: string[];
+  onOpenArtifact?: (path: string, label?: string) => void;
 }) {
   const focus = useSyncExternalStore(subscribeFileTreeFocus, getFileTreeFocus, getFileTreeFocus);
   const name = baseNameOf(absPath) || absPath;
   const meta = getFileExtMeta(name);
+  const isVisualDeliverable = isDeliverablePath(absPath) && Boolean(onOpenArtifact);
   const absKey = normalizeKey(absPath);
   const focusKey = focus.path ? normalizeKey(focus.path) : "";
   const sameFile = Boolean(focus.path) && focusKey === absKey;
@@ -197,6 +256,10 @@ export function FileRefChip({
   const handleClick = (e: React.MouseEvent) => {
     e.stopPropagation();
     e.preventDefault();
+    if (isVisualDeliverable && onOpenArtifact) {
+      onOpenArtifact(absPath, name);
+      return;
+    }
     if (isActive) {
       clearFileTreeFocus();
       return;
@@ -205,7 +268,13 @@ export function FileRefChip({
   };
 
   const title = `${absPath.replace(/\\/g, "/")}${line != null ? `:${line}` : ""} · ${
-    isActive ? "再点一次取消定位" : line != null ? `点击在右栏文件树定位并查看第 ${line} 行` : "点击在右栏文件树定位"
+    isVisualDeliverable
+      ? "点击在右栏预览"
+      : isActive
+        ? "再点一次取消定位"
+        : line != null
+          ? `点击在右栏文件树定位并查看第 ${line} 行`
+          : "点击在右栏文件树定位"
   }`;
 
   return (

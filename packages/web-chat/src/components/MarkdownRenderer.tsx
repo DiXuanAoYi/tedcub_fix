@@ -651,6 +651,7 @@ function MarkdownCode({
             line={parsed.line}
             showDir={parsed.hasDir}
             roundPaths={fileRefs.roundPaths}
+            onOpenArtifact={onOpenArtifact}
           />
         );
       }
@@ -794,6 +795,7 @@ function MarkdownLink({
           line={refHit.line}
           showDir={refHit.showDir}
           roundPaths={fileRefs.roundPaths}
+          onOpenArtifact={onOpenArtifact}
         />
       );
     }

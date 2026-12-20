@@ -85,3 +85,18 @@ test("linkifyMarkdownFileRefs is a no-op without a registry", () => {
   const src = "check styles.css:42";
   assert.equal(linkifyMarkdownFileRefs(src, null), src);
 });
+
+test("supports Chinese paths and video deliverables (.mp4) without swallowing leading prose verbs", () => {
+  const videoPath = "C:\\Users\\13727\\Documents\\Tedcub\\山水画\\天门飞仙\\天门飞仙.mp4";
+  const refs = buildFileRefs([videoPath])!;
+  assert.deepEqual(parseFileRef("天门飞仙\\天门飞仙.mp4"), {
+    rawPath: "天门飞仙\\天门飞仙.mp4",
+    base: "天门飞仙.mp4",
+    hasDir: true,
+    line: undefined,
+  });
+  const out = linkifyMarkdownFileRefs("已完成，请查看天门飞仙\\天门飞仙.mp4 或天门飞仙.mp4。", refs);
+  assert.ok(out.includes("[天门飞仙\\\\天门飞仙.mp4](fileref://locate?"), `got: ${out}`);
+  assert.ok(out.includes("或[天门飞仙.mp4](fileref://locate?"), `got: ${out}`);
+  assert.ok(!out.includes("[请查看"), `should not swallow prose verb: ${out}`);
+});

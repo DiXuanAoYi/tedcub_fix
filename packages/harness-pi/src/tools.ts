@@ -535,7 +535,9 @@ export function createNativeSopTools(
     name: "run_command",
     label: "执行终端命令",
     description:
-      "在本机执行一条 shell 命令（受授权闸门、敏感路径防火墙与危险命令黑名单约束），返回退出码与输出尾部。用于跑构建、测试、脚本、git 查询等；单次默认 120s 上限（最大 600s），更久的渲染/构建请用 `node \"$TEDCUB_DETACH_SCRIPT\" --log <日志> -- <命令>` 脱离启动后配合 tedcub_schedule(purpose=\"self_check\") 复查。严禁自行杀掉或重启 Tedcub（后端改动请调 tedcub_restart_core）。",
+      process.platform === "win32"
+        ? "在本机执行一条 Windows cmd 命令（受授权闸门、敏感路径防火墙与危险命令黑名单约束），返回退出码与输出尾部。用于跑构建、测试、脚本、git 查询等；单次默认 120s 上限（最大 600s），更久的渲染/构建请直接用 `node \"%TEDCUB_DETACH_SCRIPT%\" --log <日志> -- <命令>` 脱离启动后配合 tedcub_schedule(purpose=\"self_check\") 复查（切勿把未加引号的 %TEDCUB_DETACH_SCRIPT% 放进 `if (...)` 括号块中，以防路径含 `(1)` 等括号触发 cmd 语法错误）。严禁自行杀掉或重启 Tedcub（后端改动请调 tedcub_restart_core）。"
+        : "在本机执行一条 shell 命令（受授权闸门、敏感路径防火墙与危险命令黑名单约束），返回退出码与输出尾部。用于跑构建、测试、脚本、git 查询等；单次默认 120s 上限（最大 600s），更久的渲染/构建请用 `node \"$TEDCUB_DETACH_SCRIPT\" --log <日志> -- <命令>` 脱离启动后配合 tedcub_schedule(purpose=\"self_check\") 复查。严禁自行杀掉或重启 Tedcub（后端改动请调 tedcub_restart_core）。",
     parameters: RunCommandSchema,
     execute: async (_id, params: Static<typeof RunCommandSchema>, signal?: AbortSignal) => {
       const baseDir = kernel.resolveDefaultWorkDir(roomId) || os.homedir();
