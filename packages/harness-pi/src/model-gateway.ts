@@ -68,7 +68,7 @@ export function inferKnownModelDefaults(
   if (/\bgemini-(?:2\.5|3)/i.test(id)) {
     return { contextWindow: 1_000_000, maxTokens: 32_768, input: ["text", "image"] };
   }
-  if (/\b(?:gpt-5|o1|o3|o4|codex)/i.test(id)) {
+  if (/\b(?:gpt-[5-9]|o1|o3|o4|codex)/i.test(id)) {
     return { contextWindow: 200_000, maxTokens: 32_768, input: ["text", "image"] };
   }
   if (/\bgpt-4(?:\.1|o)/i.test(id)) {

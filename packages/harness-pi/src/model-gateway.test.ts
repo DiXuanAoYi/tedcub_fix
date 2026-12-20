@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+﻿import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -2438,6 +2438,64 @@ test("tools: read_file supports startLine/endLine surgical reads to save tokens"
   }
 });
 
+test("engine: supports up to 6 auto-continuations for long outputs and recovers from thinking-only truncation", async () => {
+  assert.equal(inferKnownModelDefaults("gpt-6.1-sol").maxTokens, 32_768);
+  const tmp = makeTempDataDir("tedcub-gw-len-multi-");
+  const originalPrompt = Agent.prototype.prompt;
+  let calls = 0;
+  const receivedPrompts: string[] = [];
+  (Agent.prototype as unknown as { prompt: (msg: string) => Promise<void> }).prompt =
+    async function (this: Agent, msg: string) {
+      calls += 1;
+      receivedPrompts.push(String(msg || ""));
+      // Call 1 & 2: thinking-only truncation; Call 3 & 4: partial text truncations; Call 5: final stop
+      const assistant =
+        calls <= 2
+          ? {
+              role: "assistant",
+              content: [{ type: "thinking", thinking: `deep thought ${calls}` }],
+              api: "openai-responses",
+              provider: "openai",
+              model: "deepseek-flash",
+              usage: { input: 100, output: 8192, cacheRead: 0, cacheWrite: 0, totalTokens: 8292, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+              stopReason: "length",
+              timestamp: Date.now(),
+            }
+          : {
+              role: "assistant",
+              content: [{ type: "text", text: `CHUNK_${calls}_` }],
+              api: "openai-responses",
+              provider: "openai",
+              model: "deepseek-flash",
+              usage: { input: 100, output: calls < 5 ? 8192 : 400, cacheRead: 0, cacheWrite: 0, totalTokens: 8292, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+              stopReason: calls < 5 ? "length" : "stop",
+              timestamp: Date.now(),
+            };
+      this.state.messages = [...this.state.messages, assistant as any];
+    };
+  try {
+    const kernel = makeKernel(tmp);
+    const engine = makeEngine(kernel);
+    await engine.updateProviderModule("openai-compatible", {
+      enabled: true,
+      defaultModel: "deepseek-flash",
+      baseUrl: "https://api.deepseek.com/v1",
+      apiKey: "sk-ds-test",
+      apiProtocol: "openai-responses",
+    });
+    const room = kernel.createRoom({ name: "MultiContinueRoom", kind: "direct" });
+    const result = await engine.sendMessage(room.id, "Generate a comprehensive guide");
+    assert.equal(calls, 5, "should complete across 4 auto-continuations without tripping cap");
+    assert.equal(result.error, undefined);
+    assert.equal(result.assistantMessage.content, "CHUNK_3_CHUNK_4_CHUNK_5_");
+    assert.match(receivedPrompts[1] || "", /精简思考|Keep reasoning minimal/i);
+    assert.ok(result.steps.some((s) => s.id === "pi_length_continue_4"));
+  } finally {
+    Agent.prototype.prompt = originalPrompt;
+    cleanupDir(tmp);
+  }
+});
+
 test("group review: live Agent error carrying a CR/LF API key is redacted from returned, emitted and persisted opinions", async () => {
   const tmp = makeTempDataDir("tedcub-gw-redact-review-");
   const server = await startMockServer((_req, res) => {
@@ -2483,192 +2541,6 @@ test("group review: live Agent error carrying a CR/LF API key is redacted from r
     assert.equal(leaks(JSON.stringify(engine.channelHealth.getStatus("openai-compatible", true))), false);
   } finally {
     await server.close();
-    cleanupDir(tmp);
-  }
-});
-
-test("buildPiModel & inferKnownModelDefaults: DeepSeek & standalone relays get safe maxTokens, text-only input, and max_tokens compat", () => {
-  const dsReasoner = buildPiModel({
-    apiProtocol: "openai-completions",
-    baseUrl: "https://api.deepseek.com/v1",
-    model: "deepseek-reasoner",
-  }) as any;
-  assert.equal(dsReasoner.contextWindow, 128000);
-  assert.equal(dsReasoner.maxTokens, 32768);
-  assert.deepEqual(dsReasoner.input, ["text"]);
-  assert.equal(dsReasoner.compat?.maxTokensField, "max_tokens");
-  assert.equal(dsReasoner.compat?.supportsStore, false);
-  assert.equal(dsReasoner.compat?.supportsDeveloperRole, false);
-
-  const dsChat = buildPiModel({
-    apiProtocol: "openai-completions",
-    baseUrl: "https://api.deepseek.com/v1",
-    model: "deepseek-chat",
-  }) as any;
-  assert.equal(dsChat.maxTokens, 8192);
-  assert.deepEqual(dsChat.input, ["text"]);
-  assert.equal(dsChat.compat?.maxTokensField, "max_tokens");
-
-  // Third-party relay (e.g. SiliconFlow) must also use max_tokens instead of max_completion_tokens
-  const relayR1 = buildPiModel({
-    apiProtocol: "openai-completions",
-    baseUrl: "https://api.siliconflow.cn/v1",
-    model: "deepseek-ai/DeepSeek-R1",
-  }) as any;
-  assert.equal(relayR1.maxTokens, 32768);
-  assert.deepEqual(relayR1.input, ["text"]);
-  assert.equal(relayR1.compat?.maxTokensField, "max_tokens");
-
-  // Explicit user metadata override always wins over inferred defaults
-  const dsCustom = buildPiModel({
-    apiProtocol: "openai-completions",
-    baseUrl: "https://api.deepseek.com/v1",
-    model: "deepseek-reasoner",
-    modelMetadata: { "deepseek-reasoner": { maxTokens: 65536 } },
-  }) as any;
-  assert.equal(dsCustom.maxTokens, 65536);
-
-  // Official OpenAI host leaves compat unset so pi-ai native OpenAI compat applies
-  const openaiGpt5 = buildPiModel({
-    apiProtocol: "openai-completions",
-    baseUrl: "https://api.openai.com/v1",
-    model: "gpt-5",
-  }) as any;
-  assert.equal(openaiGpt5.maxTokens, 32768);
-  assert.equal(openaiGpt5.compat, undefined);
-
-  assert.equal(inferKnownModelDefaults("deepseek-v4-pro").contextWindow, 1_000_000);
-});
-
-test("engine: stopReason=length seamlessly auto-continues in-turn and stitches chunks without error", async () => {
-  const tmp = makeTempDataDir("tedcub-gw-len-cont-");
-  const originalPrompt = Agent.prototype.prompt;
-  let calls = 0;
-  (Agent.prototype as unknown as { prompt: (...args: unknown[]) => Promise<void> }).prompt =
-    async function (this: Agent) {
-      calls += 1;
-      const isFirst = calls === 1;
-      const assistant = {
-        role: "assistant",
-        content: [{ type: "text", text: isFirst ? "FIRST_HALF_" : "SECOND_HALF_COMPLETE" }],
-        api: "openai-completions",
-        provider: "openai",
-        model: "deepseek-chat",
-        usage: {
-          input: 100,
-          output: isFirst ? 8192 : 420,
-          cacheRead: isFirst ? 0 : 8000,
-          cacheWrite: 0,
-          totalTokens: isFirst ? 8292 : 8520,
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-        },
-        stopReason: isFirst ? "length" : "stop",
-        timestamp: Date.now(),
-      };
-      this.state.messages = [...this.state.messages, assistant as any];
-    };
-  try {
-    const kernel = makeKernel(tmp);
-    const engine = makeEngine(kernel);
-    await engine.updateProviderModule("openai-compatible", {
-      enabled: true,
-      defaultModel: "deepseek-chat",
-      baseUrl: "https://api.deepseek.com/v1",
-      apiKey: "sk-ds-test",
-      apiProtocol: "openai-completions",
-    });
-    const room = kernel.createRoom({ name: "ContinueRoom", kind: "direct" });
-    const result = await engine.sendMessage(room.id, "Write a long report");
-    assert.equal(calls, 2);
-    assert.equal(result.error, undefined);
-    assert.equal(result.assistantMessage.content, "FIRST_HALF_SECOND_HALF_COMPLETE");
-    assert.equal(/max_tokens/.test(result.assistantMessage.content), false);
-    assert.ok(result.steps.some((s) => s.id === "pi_length_continue_1"));
-  } finally {
-    Agent.prototype.prompt = originalPrompt;
-    cleanupDir(tmp);
-  }
-});
-
-test("engine: stopReason=length during truncated toolCall strips orphan toolCall before continuation", async () => {
-  const tmp = makeTempDataDir("tedcub-gw-len-tool-");
-  const originalPrompt = Agent.prototype.prompt;
-  let calls = 0;
-  let sawOrphanToolCallOnContinuation = false;
-  (Agent.prototype as unknown as { prompt: (...args: unknown[]) => Promise<void> }).prompt =
-    async function (this: Agent) {
-      calls += 1;
-      if (calls === 2) {
-        const prevAsst = [...this.state.messages].reverse().find((m) => m.role === "assistant") as any;
-        sawOrphanToolCallOnContinuation = Boolean(
-          prevAsst?.content?.some((c: any) => c.type === "toolCall"),
-        );
-      }
-      const assistant = calls === 1
-        ? {
-            role: "assistant",
-            content: [
-              { type: "text", text: "Preparing file write..." },
-              { type: "toolCall", id: "call_trunc_1", name: "write_file", arguments: { path: "a.ts", content: "half..." } },
-            ],
-            api: "openai-completions",
-            provider: "openai",
-            model: "deepseek-chat",
-            usage: { input: 50, output: 8192, cacheRead: 0, cacheWrite: 0, totalTokens: 8242, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-            stopReason: "length",
-            timestamp: Date.now(),
-          }
-        : {
-            role: "assistant",
-            content: [{ type: "text", text: " Split write completed." }],
-            api: "openai-completions",
-            provider: "openai",
-            model: "deepseek-chat",
-            usage: { input: 60, output: 300, cacheRead: 0, cacheWrite: 0, totalTokens: 360, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-            stopReason: "stop",
-            timestamp: Date.now(),
-          };
-      this.state.messages = [...this.state.messages, assistant as any];
-    };
-  try {
-    const kernel = makeKernel(tmp);
-    const engine = makeEngine(kernel);
-    await engine.updateProviderModule("openai-compatible", {
-      enabled: true,
-      defaultModel: "deepseek-chat",
-      baseUrl: "https://api.deepseek.com/v1",
-      apiKey: "sk-ds-test",
-      apiProtocol: "openai-completions",
-    });
-    const room = kernel.createRoom({ name: "TruncToolRoom", kind: "direct" });
-    const result = await engine.sendMessage(room.id, "Write a big file");
-    assert.equal(calls, 2);
-    assert.equal(sawOrphanToolCallOnContinuation, false, "truncated toolCall must be stripped before follow-up prompt");
-    assert.equal(result.error, undefined);
-    assert.match(result.assistantMessage.content, /Split write completed/);
-  } finally {
-    Agent.prototype.prompt = originalPrompt;
-    cleanupDir(tmp);
-  }
-});
-
-test("tools: read_file supports startLine/endLine surgical reads to save tokens", async () => {
-  const tmp = makeTempDataDir("tedcub-read-range-");
-  try {
-    const kernel = makeKernel(tmp);
-    const room = kernel.createRoom({ name: "ReadRangeRoom", kind: "direct" });
-    const sampleFile = path.join(tmp, "sample.txt");
-    fs.writeFileSync(sampleFile, ["L1", "L2", "L3", "L4", "L5", "L6"].join("\n"), "utf8");
-    const tools = createNativeSopTools(kernel, room.id, { profile: "work" });
-    const readTool = tools.find((t) => t.name === "read_file");
-    assert.ok(readTool);
-    const res = await readTool.execute("tc1", { path: sampleFile, startLine: 2, endLine: 4 } as any);
-    const text = (res.content[0] as { text: string }).text;
-    assert.match(text, /行 2-4\/6/);
-    assert.match(text, /2: L2\n3: L3\n4: L4/);
-    assert.equal(text.includes("1: L1"), false);
-    assert.equal(text.includes("5: L5"), false);
-  } finally {
     cleanupDir(tmp);
   }
 });
