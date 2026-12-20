@@ -928,6 +928,7 @@ export interface BrowserControlStatus {
   hostScriptPath: string | null;
   extensionSourceDir: string | null;
   extensionDir: string;
+  vendorTargetDir?: string;
   extensionReady: boolean;
   version: string | null;
   connected: boolean;

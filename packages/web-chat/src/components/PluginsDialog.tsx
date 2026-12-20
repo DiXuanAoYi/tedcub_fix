@@ -155,7 +155,13 @@ export function PluginsDialog({
     }
   };
 
-  const buildChromeGuidePrompt = (extensionDir?: string) => {
+  const buildChromeGuidePrompt = (opts: {
+    extensionDir?: string;
+    missingBundledAssets?: boolean;
+    vendorTargetDir?: string;
+    extensionReady?: boolean;
+  }) => {
+    const { extensionDir, missingBundledAssets, vendorTargetDir, extensionReady } = opts;
     const isMac =
       typeof navigator !== "undefined" &&
       /mac/i.test(navigator.platform || navigator.userAgent || "");
@@ -169,12 +175,42 @@ export function PluginsDialog({
     const dirLineEn = extensionDir
       ? `\nExtension folder: [agentlimb-chrome](${fileUrl})\nRaw path: \`${extensionDir}\``
       : "";
+    const vendorLine = vendorTargetDir
+      ? `\n内置 Host 目标目录：\`${vendorTargetDir}\``
+      : "";
+    const vendorLineEn = vendorTargetDir
+      ? `\nBundled Host target directory: \`${vendorTargetDir}\``
+      : "";
     const shortcutZh = isMac
       ? "按 Cmd+Shift+G 粘贴上面的纯路径回车"
       : "在文件选择框顶部路径栏粘贴上面的纯路径回车";
     const shortcutEn = isMac
       ? "press Cmd+Shift+G, paste the raw path above, and hit Enter"
       : "paste the raw path above into the file picker address bar and hit Enter";
+
+    if (missingBundledAssets) {
+      return isZh
+        ? `当前构建未包含内置 AgentLimb Host / 扩展资产，请先帮我自动下载并配置本地资产，再带我把 Chrome / Edge 浏览器扩展装好并连上 Tedcub。${vendorLine}${dirLine}
+
+请按以下流程一步步执行（不需要帮我自动弹窗口）：
+0. **先自动补齐本地 AgentLimb 资产**：
+   - 直接帮我从 [${AGENTLIMB_GITHUB_URL}](${AGENTLIMB_GITHUB_URL}) 自动拉取最新资产（优先 \`git clone --depth 1 ${AGENTLIMB_GITHUB_URL}.git\`；若本机无 git 则下载仓库 zip 解压）到内置 Host 目标目录${vendorTargetDir ? `（\`${vendorTargetDir}\`）` : "（当前 Tedcub 运行目录的 `vendor/agentlimb`）"}，确保 \`host/mcp-server.mjs\` 就位（无需重启 Tedcub）；
+   - 如果需要离线加载扩展${extensionReady ? "" : "（当前本地扩展文件夹尚未生成）"}，顺手把扩展文件同步到上面的扩展文件夹路径（不含 \`.git\`）；
+   - 资产配置完成后，再用下面最简短的 3 步大白话带我操作浏览器端：
+1. 提供三种扩展安装方式任选其一（Chrome、Edge 等 Chromium 浏览器均可）：① 直接前往 [Chrome 应用商店安装 AgentLimb](${CHROME_STORE_URL})；② 前往 [GitHub 仓库（hooosberg/AgentLimb）](${AGENTLIMB_GITHUB_URL}) 下载源码或发行包；③ 或直接在浏览器打开 \`chrome://extensions\`（Edge 为 \`edge://extensions\`）开启「开发者模式」加载刚同步好的离线扩展；
+2. 如果选离线加载，把上面的扩展文件夹做成可点击链接发给我，告诉我**点击链接即可在访达/文件管理器打开**，然后给我两条路防踩坑：① 能同屏就直接把**整个**扩展文件夹拖进扩展页（提醒我别点进去拖单个文件）；② 如果浏览器是全屏或拖不进去，点「加载已解压的扩展程序」，${shortcutZh}（把纯路径单独放一行代码块方便我复制）；
+3. 最后给我「我已装好，帮我测一下」和「安装遇到问题」两个选项。我选测一下后你实测验证有没有连上；如果第一次没通，教我刷新扩展或排查。`
+        : `This build does not include the bundled AgentLimb Host / extension assets yet. Please automatically download and configure the local assets first, then walk me through installing and connecting the Chrome / Edge extension to Tedcub.${vendorLineEn}${dirLineEn}
+
+Follow these steps (no need to pop up a folder window automatically):
+0. **Auto-download & configure local AgentLimb assets first**:
+   - Pull the latest assets from [${AGENTLIMB_GITHUB_URL}](${AGENTLIMB_GITHUB_URL}) (prefer \`git clone --depth 1 ${AGENTLIMB_GITHUB_URL}.git\`, or download and extract the repo zip if git is unavailable) into the bundled Host target directory${vendorTargetDir ? ` (\`${vendorTargetDir}\`)` : " (`vendor/agentlimb` inside the active Tedcub app directory)"}, verifying \`host/mcp-server.mjs\` is in place (no Tedcub restart needed);
+   - Sync the extension files (excluding \`.git\`) into the extension folder above so offline loading works immediately;
+   - Once local assets are ready, walk me through the browser side in 3 short, plain steps:
+1. Offer three install options (works on Chrome, Edge, and other Chromium browsers): (a) one-click install from the [Chrome Web Store (AgentLimb)](${CHROME_STORE_URL}); (b) download from the [GitHub repo (hooosberg/AgentLimb)](${AGENTLIMB_GITHUB_URL}); or (c) open \`chrome://extensions\` (\`edge://extensions\` in Edge) and turn on "Developer mode" to load the synced offline folder;
+2. For offline loading, include the clickable extension folder link above and tell me I can **click it to open the folder in Finder / File Explorer**, then give two foolproof ways: (a) drag the **entire** extension folder straight into the extensions page (remind me not to drag individual files inside it); (b) if fullscreen or drag-and-drop doesn't work, click "Load unpacked", ${shortcutEn} (put the raw path on its own code line for one-click copy);
+3. End with two quick options: "I've installed it, test now" and "Need help installing". Once I click test, verify the live connection; if the first check fails, guide me to refresh the extension or troubleshoot.`;
+    }
 
     return isZh
       ? `帮我把 Chrome 浏览器扩展装好并连上 Tedcub。${dirLine}
@@ -219,9 +255,13 @@ Walk me through in 3 short, plain steps (no need to pop up a folder window autom
     setCoreBusy((prev) => ({ ...prev, aiGuide: true }));
     setCoreError(null);
     let extensionDir = coreStatus?.browser.extensionDir;
+    let latestStatus = coreStatus;
+    let prepOk = false;
     try {
       const prep = await api.prepareAgentLimbExtension(false);
       setCoreStatus(prep.status);
+      latestStatus = prep.status;
+      prepOk = Boolean(prep.ok);
       if (prep.extensionDir) extensionDir = prep.extensionDir;
     } catch {
       // still proceed with AI guide even if prepare fails
@@ -229,7 +269,18 @@ Walk me through in 3 short, plain steps (no need to pop up a folder window autom
       setCoreBusy((prev) => ({ ...prev, aiGuide: false }));
     }
 
-    const prompt = buildChromeGuidePrompt(extensionDir);
+    const browserStatus = latestStatus?.browser;
+    const missingBundledAssets = Boolean(
+      browserStatus
+        ? !browserStatus.bundled && !browserStatus.externalConfigured
+        : !prepOk,
+    );
+    const prompt = buildChromeGuidePrompt({
+      extensionDir,
+      missingBundledAssets,
+      vendorTargetDir: browserStatus?.vendorTargetDir,
+      extensionReady: Boolean(prepOk || browserStatus?.extensionReady),
+    });
     if (onStartAiGuide) {
       onStartAiGuide(prompt, isZh ? "Chrome 扩展安装引导" : "Chrome Extension Setup");
     } else {
@@ -529,8 +580,8 @@ Walk me through in 3 short, plain steps (no need to pop up a folder window autom
                               ? "让搭档读写当前网页、多标签巡检与填表。提供三种安装方式：Chrome 应用商店安装、GitHub / 打开扩展文件夹手动加载，或点「AI 引导安装」。"
                               : 'Let partners read pages, inspect tabs, and fill forms. 3 setup paths: Chrome Web Store, GitHub / local extension folder, or "AI Guided Setup".'
                             : isZh
-                              ? "未检测到内置或外部 AgentLimb 桥接服务。你仍可通过下方 Chrome 应用商店、GitHub 仓库或打开扩展文件夹手动安装恢复。"
-                              : "Built-in or external AgentLimb bridge not detected. You can still install or restore via Chrome Web Store, GitHub, or the extension folder below."}
+                              ? "未检测到内置或外部 AgentLimb 桥接服务。点「AI 引导安装」可自动下载并配置本地资产，也可通过下方商店或 GitHub 手动恢复。"
+                              : 'Built-in or external AgentLimb bridge not detected. Click "AI Guided Setup" to auto-download and configure local assets, or restore via Store / GitHub below.'}
                 </p>
               </div>
 

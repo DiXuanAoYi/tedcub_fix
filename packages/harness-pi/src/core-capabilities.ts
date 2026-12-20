@@ -37,6 +37,7 @@ export interface BrowserControlStatus {
   hostScriptPath: string | null;
   extensionSourceDir: string | null;
   extensionDir: string;
+  vendorTargetDir?: string;
   extensionReady: boolean;
   version: string | null;
   connected: boolean;
@@ -278,7 +279,14 @@ async function probeAgentLimbLiveBridge(ports = AGENTLIMB_BRIDGE_PORTS): Promise
 function copyDirRecursive(src: string, dst: string): void {
   fs.mkdirSync(dst, { recursive: true });
   for (const ent of fs.readdirSync(src, { withFileTypes: true })) {
-    if (ent.name === ".DS_Store") continue;
+    if (
+      ent.name === ".DS_Store" ||
+      ent.name === ".git" ||
+      ent.name === ".github" ||
+      ent.name === "node_modules"
+    ) {
+      continue;
+    }
     const s = path.join(src, ent.name);
     const d = path.join(dst, ent.name);
     if (ent.isDirectory()) {
@@ -531,11 +539,16 @@ export class CoreCapabilitiesManager {
       const hostScript = path.join(dir, "host", "mcp-server.mjs");
       if (fs.existsSync(hostScript)) {
         const extDir = path.join(dir, "extension");
+        const extensionSourceDir = fs.existsSync(path.join(extDir, "manifest.json"))
+          ? extDir
+          : fs.existsSync(path.join(dir, "manifest.json"))
+            ? dir
+            : null;
         const manifest = readJsonSafe(path.join(dir, "tedcub-vendor-manifest.json"));
         const pkg = readJsonSafe(path.join(dir, "package.json"));
         return {
           hostScriptPath: hostScript,
-          extensionSourceDir: fs.existsSync(path.join(extDir, "manifest.json")) ? extDir : null,
+          extensionSourceDir,
           version: String(manifest?.version || pkg?.version || "").trim() || null,
           bundled: true,
         };
@@ -603,7 +616,7 @@ export class CoreCapabilitiesManager {
         extensionDir: targetDir,
         version: null,
         synced: false,
-        message: "当前构建未包含内置 AgentLimb 扩展资产，请先运行 sync-core-capabilities.mjs。",
+        message: "当前构建未包含内置 AgentLimb 扩展资产，请点「AI 引导安装」自动下载配置，或先运行 sync-core-capabilities.mjs。",
       };
     }
 
@@ -743,6 +756,7 @@ export class CoreCapabilitiesManager {
     const limb = this.resolveBundledAgentLimb();
 
     const extensionDir = getUserExtensionStableDir(this.homeDir);
+    const vendorTargetDir = path.join(resolvePrototypeVendorDir()[0] || path.resolve(process.cwd(), "vendor"), "agentlimb");
     const extensionReady = fs.existsSync(path.join(extensionDir, "manifest.json")) || Boolean(limb.extensionSourceDir);
 
     let liveConnected = false;
@@ -796,6 +810,7 @@ export class CoreCapabilitiesManager {
         hostScriptPath: limb.hostScriptPath,
         extensionSourceDir: limb.extensionSourceDir,
         extensionDir,
+        vendorTargetDir,
         extensionReady,
         version: limb.version,
         connected: browserConnected,
