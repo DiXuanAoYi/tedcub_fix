@@ -327,6 +327,13 @@ engine
   });
 
 const app = new Hono();
+app.onError((err, c) => {
+  if (err instanceof SyntaxError) {
+    return c.json({ ok: false, error: "Invalid JSON payload" }, 400);
+  }
+  console.error("[server] unhandled route error:", err);
+  return c.json({ ok: false, error: "Internal server error" }, 500);
+});
 const activeTurnHub = new ActiveTurnHub(createInflightTurnHooks(kernel));
 const squadRunner = new SquadPipelineRunner({ kernel, engine, activeTurnHub });
 reconcileInterruptedTurns(kernel);
@@ -479,6 +486,35 @@ app.use(
       c.json({ ok: false, error: "请求体过大（上限 16MB）", code: "BODY_TOO_LARGE" }, 413),
   }),
 );
+
+// Reject tiny malformed or non-object JSON payloads (e.g. `null`, `[]`, primitives, `{bad`)
+// without buffering large uploads. Empty bodies pass through for action endpoints.
+app.use("/api/*", async (c, next) => {
+  const method = c.req.method;
+  if (method === "POST" || method === "PUT" || method === "PATCH") {
+    const reqPath = c.req.path;
+    if (reqPath !== "/api/mcp") {
+      const contentType = (c.req.header("content-type") || "").toLowerCase();
+      const rawLen = c.req.header("content-length");
+      const contentLen = rawLen !== undefined ? Number(rawLen) : NaN;
+      if (contentType.includes("application/json") && Number.isFinite(contentLen) && contentLen > 0 && contentLen <= 64) {
+        const text = (await c.req.raw.clone().text()).trim();
+        if (text.length > 0) {
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(text);
+          } catch {
+            return c.json({ ok: false, error: "Invalid JSON payload" }, 400);
+          }
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            return c.json({ ok: false, error: "Invalid JSON object payload" }, 400);
+          }
+        }
+      }
+    }
+  }
+  await next();
+});
 
 function getRemoteAddressFromContext(c: Context): string {
   const envObj = c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined;
@@ -1569,9 +1605,58 @@ app.post("/api/rooms/:id/workspace/reveal", (c) => {
   }
 });
 
+const isDirInsideRoot = (targetDir: string, rootDir: string): boolean => {
+  try {
+    const realRoot = fs.existsSync(rootDir) ? fs.realpathSync(rootDir) : path.resolve(rootDir);
+    const realTarget = fs.existsSync(targetDir) ? fs.realpathSync(targetDir) : path.resolve(targetDir);
+    const normRoot = process.platform === "win32" ? realRoot.toLowerCase() : realRoot;
+    const normTarget = process.platform === "win32" ? realTarget.toLowerCase() : realTarget;
+    return normTarget === normRoot || normTarget.startsWith(normRoot + path.sep);
+  } catch {
+    return false;
+  }
+};
+
+const isAllowedWorkspaceDir = (rawDir: string): boolean => {
+  const resolved = path.resolve(rawDir);
+  if (isSensitiveSecretPath(resolved)) return false;
+  try {
+    if (fs.existsSync(resolved) && isSensitiveSecretPath(fs.realpathSync(resolved))) return false;
+  } catch {
+    return false;
+  }
+  const policy = engine.authManager.getPolicy();
+  if (policy.preset === "full-auto") return true;
+  const cfg = kernel.getConfig();
+  const allowedRoots: string[] = [
+    prototypeRoot,
+    defaultDataDir,
+    kernel.getFallbackWorkspaceDir({ ensure: false }),
+    os.tmpdir(),
+    "/tmp",
+    "/private/tmp",
+    ...(cfg.sopHubDir ? [cfg.sopHubDir] : []),
+    ...(cfg.workspaceRootDir ? [cfg.workspaceRootDir] : []),
+    ...policy.allowedDirectories,
+  ];
+  for (const room of kernel.listRooms()) {
+    if (room.authState?.allowedDirectories) {
+      allowedRoots.push(...room.authState.allowedDirectories);
+    }
+    try {
+      const snap = roomWorkspaceStore.getSnapshot(room.id, kernel.resolveDefaultWorkDir(room.id));
+      if (snap.effectiveDir) allowedRoots.push(snap.effectiveDir);
+    } catch {
+      // ignore
+    }
+  }
+  return allowedRoots.some((root) => Boolean(root) && isDirInsideRoot(resolved, root));
+};
+
 // Workspace File Tree Route (right-pane 文件树 tab)
 registerWorkspaceTreeRoutes(app, {
   resolveDefaultWorkDir: (roomId) => kernel.resolveDefaultWorkDir(roomId),
+  isAllowedDir: isAllowedWorkspaceDir,
 });
 
 // Composer「优化」按钮：调用当前激活 API 通道模型做真实提示词改写
@@ -1588,56 +1673,10 @@ registerTerminalRoutes(app);
 registerUrlFetchRoutes(app);
 
 // Git Panel Routes
-const isDirInsideRoot = (targetDir: string, rootDir: string): boolean => {
-  try {
-    const realRoot = fs.existsSync(rootDir) ? fs.realpathSync(rootDir) : path.resolve(rootDir);
-    const realTarget = fs.existsSync(targetDir) ? fs.realpathSync(targetDir) : path.resolve(targetDir);
-    const normRoot = process.platform === "win32" ? realRoot.toLowerCase() : realRoot;
-    const normTarget = process.platform === "win32" ? realTarget.toLowerCase() : realTarget;
-    return normTarget === normRoot || normTarget.startsWith(normRoot + path.sep);
-  } catch {
-    return false;
-  }
-};
-
 registerGitRoutes(app, {
   resolveDefaultWorkDir: (roomId) => kernel.resolveDefaultWorkDir(roomId),
   defaultDir: prototypeRoot,
-  isAllowedGitDir: (rawDir) => {
-    const resolved = path.resolve(rawDir);
-    if (isSensitiveSecretPath(resolved)) return false;
-    try {
-      if (fs.existsSync(resolved) && isSensitiveSecretPath(fs.realpathSync(resolved))) return false;
-    } catch {
-      return false;
-    }
-    const policy = engine.authManager.getPolicy();
-    if (policy.preset === "full-auto") return true;
-    const cfg = kernel.getConfig();
-    const allowedRoots: string[] = [
-      prototypeRoot,
-      defaultDataDir,
-      kernel.getFallbackWorkspaceDir({ ensure: false }),
-      os.tmpdir(),
-      "/tmp",
-      "/private/tmp",
-      ...(cfg.sopHubDir ? [cfg.sopHubDir] : []),
-      ...(cfg.workspaceRootDir ? [cfg.workspaceRootDir] : []),
-      ...policy.allowedDirectories,
-    ];
-    for (const room of kernel.listRooms()) {
-      if (room.authState?.allowedDirectories) {
-        allowedRoots.push(...room.authState.allowedDirectories);
-      }
-      try {
-        const snap = roomWorkspaceStore.getSnapshot(room.id, kernel.resolveDefaultWorkDir(room.id));
-        if (snap.effectiveDir) allowedRoots.push(snap.effectiveDir);
-      } catch {
-        // ignore
-      }
-    }
-    return allowedRoots.some((root) => Boolean(root) && isDirInsideRoot(resolved, root));
-  },
+  isAllowedGitDir: isAllowedWorkspaceDir,
 });
 
 app.get("/api/browser/proxy", (c) => handleBuiltInBrowserProxy(c));
@@ -1791,6 +1830,7 @@ const lanListenerManager = new LanListenerManager({
   logger: console,
   onServerCreated: (lanSrv) => {
     attachAsrWebSocketProxy(lanSrv, asrConfigStore, authorizeWebSocketUpgrade);
+    attachUpgradeFallback404(lanSrv, new Set(["/api/asr/stream"]));
   },
 });
 
@@ -1972,9 +2012,33 @@ app.get("*", (c) => {
 engine.setStandaloneBackupResolver(() => standaloneProviders.getBackup());
 engine.setProjectRulesDisabledResolver((roomId) => roomWorkspaceStore.isRulesDisabled(roomId));
 
+const attachUpgradeFallback404 = (
+  srv: { on: (event: string, listener: (...args: any[]) => void) => void },
+  allowedPaths: ReadonlySet<string>,
+) => {
+  srv.on("upgrade", (req: { url?: string }, socket: { writable?: boolean; write: (s: string) => void; destroy: () => void }) => {
+    let pathname = "";
+    try {
+      pathname = new URL(req.url || "/", "http://127.0.0.1").pathname;
+    } catch {
+      pathname = "";
+    }
+    if (allowedPaths.has(pathname)) return;
+    if (socket.writable !== false) {
+      try {
+        socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+      } catch {
+        // ignore
+      }
+    }
+    socket.destroy();
+  });
+};
+
 const httpServer = serve({ fetch: app.fetch, port, hostname: bindHost }, (info) => {
   attachAsrWebSocketProxy(httpServer, asrConfigStore, authorizeWebSocketUpgrade);
   attachTerminalWebSocket(httpServer, prototypeRoot, authorizeLocalDesktopWebSocketUpgrade);
+  attachUpgradeFallback404(httpServer, new Set(["/api/asr/stream", "/api/terminal/ws"]));
   engine.setLocalMcpEndpoint({
     url: `http://127.0.0.1:${info.port}/api/mcp`,
     authToken: mcpAuthToken,

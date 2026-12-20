@@ -15,6 +15,7 @@ import { isSensitiveSecretPath, isUncOrDevicePath } from "../lan-access.js";
 
 export interface WorkspaceTreeRouteDeps {
   resolveDefaultWorkDir: (roomId: string) => string;
+  isAllowedDir?: (dir: string) => boolean;
 }
 
 type ChangeKind = "A" | "M" | "D";
@@ -173,6 +174,9 @@ export function registerWorkspaceTreeRoutes(app: Hono, deps: WorkspaceTreeRouteD
       return c.json({ ok: false, error: `目录不存在：${rootDir}` }, 404);
     }
     if (isSensitiveSecretPath(rootDir)) return c.json({ ok: false, error: "安全策略禁止浏览敏感凭证目录" }, 403);
+    if (deps.isAllowedDir && !deps.isAllowedDir(rootDir)) {
+      return c.json({ ok: false, error: "目标目录不在已授权的工作区范围内" }, 403);
+    }
     const cacheKey = `${toPosix(rootDir)}|${limit}`;
     const now = Date.now();
     let hit = filesIndexCache.get(cacheKey);
@@ -219,6 +223,9 @@ export function registerWorkspaceTreeRoutes(app: Hono, deps: WorkspaceTreeRouteD
     }
     if (!stat.isDirectory()) return c.json({ ok: false, error: "dir must be a directory" }, 400);
     if (isSensitiveSecretPath(rootDir)) return c.json({ ok: false, error: "安全策略禁止浏览敏感凭证目录" }, 403);
+    if (deps.isAllowedDir && !deps.isAllowedDir(rootDir)) {
+      return c.json({ ok: false, error: "目标目录不在已授权的工作区范围内" }, 403);
+    }
 
     const rootPosix = toPosix(rootDir);
     const { isRepo, changes } = await readGitChanges(rootDir);

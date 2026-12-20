@@ -73,8 +73,10 @@ app.post("/api/rooms", async (c) => {
   } catch {
     return c.json({ error: "Invalid JSON payload" }, 400);
   }
+  const kind = body.kind === "direct" ? "direct" : body.kind === "group" ? "group" : undefined;
   const room = kernel.createRoom({
-    name: String(body.name || "新建群聊"),
+    name: String(body.name || (kind === "direct" ? "新对话" : "新建群聊")),
+    kind,
     description: body.description ? String(body.description) : undefined,
     icon: body.icon ? String(body.icon) : undefined,
     goal: body.goal ? String(body.goal) : undefined,

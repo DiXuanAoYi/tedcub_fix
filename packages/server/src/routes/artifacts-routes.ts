@@ -43,7 +43,11 @@ export function registerArtifactRoutes(app: Hono, deps: ArtifactRouteDeps): void
   app.post("/api/uploads", async (c) => {
     let body: Record<string, unknown>;
     try {
-      body = (await c.req.json()) as Record<string, unknown>;
+      const parsed = await c.req.json();
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return c.json({ error: "Invalid JSON object upload payload" }, 400);
+      }
+      body = parsed as Record<string, unknown>;
     } catch {
       return c.json({ error: "Invalid JSON upload payload" }, 400);
     }
@@ -269,7 +273,7 @@ export function registerArtifactRoutes(app: Hono, deps: ArtifactRouteDeps): void
     });
   });
 
-  app.get("/api/artifacts/raw", (c) => {
+  app.get("/api/artifacts/raw", async (c) => {
     const rawPath = c.req.query("path") || "";
     const resolved = resolveSafeArtifactPath(rawPath);
     if (!resolved.ok) {
@@ -299,6 +303,12 @@ export function registerArtifactRoutes(app: Hono, deps: ArtifactRouteDeps): void
         if (!match[1] && match[2]) {
           // Suffix-byte-range-spec: bytes=-N means last N bytes
           const suffixLen = Number.parseInt(match[2], 10);
+          if (!Number.isFinite(suffixLen) || suffixLen <= 0 || stat.size === 0) {
+            return new Response(null, {
+              status: 416,
+              headers: { "Content-Range": `bytes */${stat.size}`, "Accept-Ranges": "bytes" },
+            });
+          }
           start = Math.max(0, stat.size - suffixLen);
           requestedEnd = stat.size - 1;
         } else {
@@ -308,41 +318,59 @@ export function registerArtifactRoutes(app: Hono, deps: ArtifactRouteDeps): void
             : stat.size - 1;
         }
         const end = Math.min(stat.size - 1, requestedEnd, start + MAX_RANGE_CHUNK_BYTES - 1);
-        if (!Number.isNaN(start) && !Number.isNaN(end) && start >= 0 && start <= end && start < stat.size) {
-          const chunkLen = end - start + 1;
-          const chunk = Buffer.alloc(chunkLen);
-          let bytesRead = 0;
-          const fd = fs.openSync(absPath, "r");
-          try {
-            bytesRead = fs.readSync(fd, chunk, 0, chunkLen, start);
-          } finally {
-            fs.closeSync(fd);
-          }
-          const actual = chunk.subarray(0, bytesRead);
-          const actualEnd = bytesRead > 0 ? start + bytesRead - 1 : start;
-          const sandboxCsp =
-            ext === ".html" || ext === ".htm"
-              ? "sandbox allow-scripts allow-forms"
-              : ext === ".svg"
-                ? "sandbox"
-                : undefined;
-          return new Response(actual, {
-            status: 206,
-            headers: {
-              "Content-Type": mime,
-              "Content-Range": `bytes ${start}-${actualEnd}/${stat.size}`,
-              "Accept-Ranges": "bytes",
-              "Content-Length": String(actual.length),
-              "X-Content-Type-Options": "nosniff",
-              "Cache-Control": "no-store",
-              ...(sandboxCsp ? { "Content-Security-Policy": sandboxCsp } : {}),
-            },
+        if (
+          Number.isNaN(start) ||
+          Number.isNaN(end) ||
+          start < 0 ||
+          start > end ||
+          start >= stat.size ||
+          (match[2] && match[1] && Number.parseInt(match[2], 10) < start)
+        ) {
+          return new Response(null, {
+            status: 416,
+            headers: { "Content-Range": `bytes */${stat.size}`, "Accept-Ranges": "bytes" },
           });
         }
+        const chunkLen = end - start + 1;
+        const chunk = Buffer.alloc(chunkLen);
+        let bytesRead = 0;
+        const fh = await fs.promises.open(absPath, "r");
+        try {
+          const readRes = await fh.read(chunk, 0, chunkLen, start);
+          bytesRead = readRes.bytesRead;
+        } finally {
+          await fh.close();
+        }
+        const actual = chunk.subarray(0, bytesRead);
+        const actualEnd = bytesRead > 0 ? start + bytesRead - 1 : start;
+        const sandboxCsp =
+          ext === ".html" || ext === ".htm"
+            ? "sandbox allow-scripts allow-forms"
+            : ext === ".svg"
+              ? "sandbox"
+              : undefined;
+        return new Response(actual, {
+          status: 206,
+          headers: {
+            "Content-Type": mime,
+            "Content-Range": `bytes ${start}-${actualEnd}/${stat.size}`,
+            "Accept-Ranges": "bytes",
+            "Content-Length": String(actual.length),
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+            ...(sandboxCsp ? { "Content-Security-Policy": sandboxCsp } : {}),
+          },
+        });
+      }
+      if (/^bytes=/i.test(rangeHeader.trim())) {
+        return new Response(null, {
+          status: 416,
+          headers: { "Content-Range": `bytes */${stat.size}`, "Accept-Ranges": "bytes" },
+        });
       }
     }
 
-    const buf = fs.readFileSync(absPath);
+    const buf = await fs.promises.readFile(absPath);
     c.header("Content-Type", mime);
     c.header("Accept-Ranges", "bytes");
     c.header("Content-Length", String(buf.length));

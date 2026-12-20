@@ -119,11 +119,21 @@ export function isMacOSPackagePath(targetPath: string): boolean {
 }
 
 export function decodeFileUriToLocalPath(raw: string): string {
+  const withoutScheme = raw.replace(/^file:\/\//i, "");
   let decoded: string;
   try {
-    decoded = decodeURIComponent(raw.replace(/^file:\/\//i, ""));
+    decoded = decodeURIComponent(withoutScheme);
   } catch {
-    decoded = raw.replace(/^file:\/\//i, "");
+    decoded = withoutScheme;
+  }
+  // Preserve non-empty remote authority (e.g. file://evil/share/a.txt) as a UNC path
+  // so downstream UNC/device security guards reject it with 400 instead of resolving it relatively.
+  if (decoded && !decoded.startsWith("/") && !decoded.startsWith("\\")) {
+    if (/^localhost(?:[\\/]|$)/i.test(decoded)) {
+      decoded = decoded.replace(/^localhost/i, "") || "/";
+    } else {
+      return `\\\\${decoded.replace(/\//g, "\\")}`;
+    }
   }
   // Windows file:///C:/... URIs have a leading slash before the drive letter
   if (process.platform === "win32" && /^\/[a-zA-Z]:[\\/]/.test(decoded)) {

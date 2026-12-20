@@ -96,11 +96,17 @@ export function attachTerminalWebSocket(
   defaultCwd: string,
   authorizeUpgrade?: WebSocketUpgradeAuthorizer,
 ): void {
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 1 * 1024 * 1024 });
 
   httpServer.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     const rawUrl = req.url || "";
-    if (!rawUrl.startsWith("/api/terminal/ws")) return;
+    let pathname = "";
+    try {
+      pathname = new URL(rawUrl, "http://127.0.0.1").pathname;
+    } catch {
+      return;
+    }
+    if (pathname !== "/api/terminal/ws") return;
     if (authorizeUpgrade && !authorizeUpgrade(req)) {
       try {
         socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");

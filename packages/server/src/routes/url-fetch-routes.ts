@@ -1,5 +1,5 @@
 import type { Hono } from "hono";
-import { readResponseBytesCapped, safeFetchPublicUrl } from "../ssrf-guard.js";
+import { readResponseBytesCapped, safeFetchPublicUrl, UrlValidationError } from "../ssrf-guard.js";
 
 /**
  * Web page text extraction for the composer `@网页 URL` context reference.
@@ -110,6 +110,12 @@ export function registerUrlFetchRoutes(app: Hono): void {
         truncated,
       });
     } catch (err) {
+      if (err instanceof UrlValidationError) {
+        return c.json({ ok: false, error: err.message }, err.status);
+      }
+      if ((err as Error)?.name === "TypeError" && /Invalid URL/i.test((err as Error)?.message || "")) {
+        return c.json({ ok: false, error: "URL 格式无效" }, 400);
+      }
       const msg = (err as Error)?.name === "AbortError" ? "抓取超时（10 秒）" : (err as Error)?.message || "抓取失败";
       return c.json({ ok: false, error: msg }, 502);
     } finally {

@@ -553,16 +553,21 @@ export function createNativeSopTools(
         let timedOut = false;
         let settled = false;
         let cancelKillEscalation: (() => void) | null = null;
-        const child = spawn(isWin ? "cmd.exe" : "/bin/sh", isWin ? ["/d", "/s", "/c", params.command] : ["-c", params.command], {
-          cwd,
-          detached: !isWin,
-          env: {
-            ...process.env,
-            TEDCUB_ROOM_ID: roomId,
+        const child = spawn(
+          isWin ? process.env.ComSpec || "cmd.exe" : "/bin/sh",
+          isWin ? ["/d", "/s", "/c", `"${params.command}"`] : ["-c", params.command],
+          {
+            cwd,
+            detached: !isWin,
+            env: {
+              ...process.env,
+              TEDCUB_ROOM_ID: roomId,
+            },
+            windowsHide: true,
+            windowsVerbatimArguments: isWin,
+            stdio: ["ignore", "pipe", "pipe"],
           },
-          windowsHide: true,
-          stdio: ["ignore", "pipe", "pipe"],
-        });
+        );
         const onData = (b: Buffer) => {
           out += b.toString("utf8");
           if (out.length > 200_000) out = out.slice(-200_000);

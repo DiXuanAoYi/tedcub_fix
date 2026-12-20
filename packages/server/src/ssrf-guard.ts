@@ -4,6 +4,16 @@ import https from "node:https";
 import net from "node:net";
 import { Readable } from "node:stream";
 
+export class UrlValidationError extends Error {
+  constructor(
+    message: string,
+    public readonly status: 400 | 403,
+  ) {
+    super(message);
+    this.name = "UrlValidationError";
+  }
+}
+
 const BLOCKED_HOSTNAMES = new Set([
   "localhost",
   "localhost.localdomain",
@@ -154,13 +164,13 @@ async function resolveAndValidateHttpTarget(
   try {
     parsed = new URL(rawUrl.trim());
   } catch {
-    throw new Error("URL 格式不正确");
+    throw new UrlValidationError("URL 格式不正确", 400);
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error("仅支持 http:// 或 https:// 协议");
+    throw new UrlValidationError("仅支持 http:// 或 https:// 协议", 400);
   }
   const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
-  if (!host) throw new Error("URL 缺少主机名");
+  if (!host) throw new UrlValidationError("URL 缺少主机名", 400);
 
   const allowLoopback = Boolean(options?.allowLoopback);
   const isBlockedHostname =
@@ -172,7 +182,7 @@ async function resolveAndValidateHttpTarget(
   if (isBlockedHostname) {
     const isLoopbackHost = LOOPBACK_HOSTNAMES.has(host) || host.endsWith(".localhost");
     if (!allowLoopback || !isLoopbackHost) {
-      throw new Error("禁止访问本机或内网保留地址");
+      throw new UrlValidationError("禁止访问本机或内网保留地址", 403);
     }
   }
 
@@ -180,7 +190,7 @@ async function resolveAndValidateHttpTarget(
   const ipFamily = net.isIP(unbracketed);
   if (ipFamily === 4 || ipFamily === 6) {
     if (isPrivateOrReservedIp(unbracketed) && !(allowLoopback && isLoopbackIp(unbracketed))) {
-      throw new Error("禁止访问本机、私网或保留 IP 地址");
+      throw new UrlValidationError("禁止访问本机、私网或保留 IP 地址", 403);
     }
     return { url: parsed, pinnedIp: unbracketed, pinnedFamily: ipFamily };
   }
@@ -196,7 +206,7 @@ async function resolveAndValidateHttpTarget(
   }
   for (const entry of resolved) {
     if (isPrivateOrReservedIp(entry.address) && !(allowLoopback && isLoopbackIp(entry.address))) {
-      throw new Error("目标域名解析到本机或内网地址，已被安全策略拦截");
+      throw new UrlValidationError("目标域名解析到本机或内网地址，已被安全策略拦截", 403);
     }
   }
   const first = resolved[0];

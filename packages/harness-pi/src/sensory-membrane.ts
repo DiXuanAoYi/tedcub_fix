@@ -11,7 +11,7 @@
  */
 
 const HIGH_NOISE_OBSERVATION_TOOL_RE =
-  /^(?:read_page|get_window_state|get_desktop_state|get_browser_state|tabs_context|list_windows|read_console_messages|read_network_requests|agentlimb:(?:read_page|tabs_context|read_console_messages|read_network_requests)|cua-driver:(?:get_window_state|get_desktop_state|get_browser_state|list_windows))$/i;
+  /^(?:read_page|browser_snapshot|get_window_state|get_desktop_state|get_browser_state|tabs_context|list_windows|read_console_messages|read_network_requests|agentlimb:(?:read_page|tabs_context|read_console_messages|read_network_requests)|cua-driver:(?:get_window_state|get_desktop_state|get_browser_state|list_windows))$/i;
 
 const INTERACTIVE_ROLE_RE =
   /^(?:button|link|textfield|textbox|input|textarea|checkbox|radio|combobox|select|menuitem|tab|switch|slider|searchbox|option|axbutton|axtextfield|axtextarea|axcheckbox|axpopupbutton|axmenuitem|axlink|axtab)$/i;

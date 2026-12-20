@@ -364,12 +364,16 @@ export function buildWorkingContext(params: {
 
   const isGroup = (room.kind || (room.personas.length > 1 ? "group" : "direct")) === "group";
   const isUnknownPersona = persona.profileInitialized === false;
+  const fmtPersonaLabel = (p: Persona, zh: boolean): string => {
+    if (!p.role || p.name.includes(p.role)) return p.name;
+    return zh ? `${p.name}（${p.role}）` : `${p.name} (${p.role})`;
+  };
   const identityHeader = isZh
     ? isGroup
       ? [
-          `你现在在群聊「${room.name}」中发言，你的身份是：${persona.name}（${persona.role}）。`,
+          `你现在在群聊「${room.name}」中发言，你的身份是：${fmtPersonaLabel(persona, true)}。`,
           persona.bio ? `角色备注：${persona.bio}` : "",
-          `本群成员：${room.personas.map((p) => `${p.name}（${p.role}）`).join("、")}`,
+          `本群成员：${room.personas.map((p) => fmtPersonaLabel(p, true)).join("、")}`,
           persona.systemPrompt,
         ]
           .filter(Boolean)
@@ -382,7 +386,7 @@ export function buildWorkingContext(params: {
             .filter(Boolean)
             .join("\n")
         : [
-            `你是用户的专属协作搭档：${persona.name}（${persona.role}）。`,
+            `你是用户的专属协作搭档：${fmtPersonaLabel(persona, true)}。`,
             persona.bio ? `备注定位：${persona.bio}` : "",
             persona.systemPrompt,
           ]
@@ -390,9 +394,9 @@ export function buildWorkingContext(params: {
             .join("\n")
     : isGroup
       ? [
-          `You are speaking in the group chat "${room.name}" as ${persona.name} (${persona.role}).`,
+          `You are speaking in the group chat "${room.name}" as ${fmtPersonaLabel(persona, false)}.`,
           persona.bio ? `Profile note: ${persona.bio}` : "",
-          `Group members: ${room.personas.map((p) => `${p.name} (${p.role})`).join(", ")}`,
+          `Group members: ${room.personas.map((p) => fmtPersonaLabel(p, false)).join(", ")}`,
           persona.systemPrompt,
         ]
           .filter(Boolean)

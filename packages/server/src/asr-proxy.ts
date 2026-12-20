@@ -66,11 +66,17 @@ export function attachAsrWebSocketProxy(
   asrConfigStore: AsrConfigStore,
   authorizeUpgrade?: (req: IncomingMessage) => boolean,
 ): void {
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024 });
 
   httpServer.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     const rawUrl = req.url || "";
-    if (!rawUrl.startsWith("/api/asr/stream")) return;
+    let pathname = "";
+    try {
+      pathname = new URL(rawUrl, "http://127.0.0.1").pathname;
+    } catch {
+      return;
+    }
+    if (pathname !== "/api/asr/stream") return;
     if (authorizeUpgrade && !authorizeUpgrade(req)) {
       try {
         socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
