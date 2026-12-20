@@ -60,44 +60,74 @@ export function ImageReadOnlyPreview({
 }) {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const prevSrcRef = useRef(src);
 
   const [viewportSize, setViewportSize] = useState<{ width: number; height: number } | null>(null);
   const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null);
   const [zoomState, setZoomState] = useState<ImageZoomState>({ mode: "fit" });
 
-  // Reset zoom and natural dimensions when opening a different image
-  useEffect(() => {
-    setZoomState({ mode: "fit" });
-    setNaturalSize(null);
+  const measureViewport = useCallback(() => {
     const el = scrollContainerRef.current;
-    if (el) {
-      el.scrollLeft = 0;
-      el.scrollTop = 0;
+    if (!el) return;
+    const w = Math.floor(el.clientWidth);
+    const h = Math.floor(el.clientHeight);
+    if (w > 0 && h > 0) {
+      setViewportSize((prev) =>
+        prev && Math.abs(prev.width - w) < 2 && Math.abs(prev.height - h) < 2
+          ? prev
+          : { width: w, height: h },
+      );
     }
-  }, [src]);
+  }, []);
 
-  // Measure live viewport dimensions via ResizeObserver (adapts cleanly on pane resize / fullscreen expand)
-  useEffect(() => {
+  const syncNaturalFromImg = useCallback((imgEl?: HTMLImageElement | null) => {
+    const target = imgEl ?? imgRef.current;
+    if (!target || !target.complete) return;
+    const nw = target.naturalWidth;
+    const nh = target.naturalHeight;
+    if (nw > 0 && nh > 0) {
+      setNaturalSize((prev) =>
+        prev && prev.width === nw && prev.height === nh ? prev : { width: nw, height: nh },
+      );
+    }
+  }, []);
+
+  // Only reset when src actually changes (never wipe naturalSize after a fast/cached onLoad on initial mount)
+  useLayoutEffect(() => {
+    if (prevSrcRef.current !== src) {
+      prevSrcRef.current = src;
+      setZoomState({ mode: "fit" });
+      setNaturalSize(null);
+      const el = scrollContainerRef.current;
+      if (el) {
+        el.scrollLeft = 0;
+        el.scrollTop = 0;
+      }
+    }
+    syncNaturalFromImg(imgRef.current);
+  }, [src, syncNaturalFromImg]);
+
+  // Measure live viewport dimensions synchronously before first paint + via ResizeObserver
+  useLayoutEffect(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
 
     let rafId = 0;
-    const measure = () => {
-      const w = Math.floor(el.clientWidth);
-      const h = Math.floor(el.clientHeight);
-      if (w > 0 && h > 0) {
-        setViewportSize((prev) =>
-          prev && Math.abs(prev.width - w) < 2 && Math.abs(prev.height - h) < 2
-            ? prev
-            : { width: w, height: h },
-        );
-      }
-    };
+    measureViewport();
+    rafId = window.requestAnimationFrame(measureViewport);
 
-    measure();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measureViewport);
+      return () => {
+        if (rafId) window.cancelAnimationFrame(rafId);
+        window.removeEventListener("resize", measureViewport);
+      };
+    }
+
     const observer = new ResizeObserver(() => {
       if (rafId) window.cancelAnimationFrame(rafId);
-      rafId = window.requestAnimationFrame(measure);
+      rafId = window.requestAnimationFrame(measureViewport);
     });
     observer.observe(el);
 
@@ -105,7 +135,7 @@ export function ImageReadOnlyPreview({
       if (rafId) window.cancelAnimationFrame(rafId);
       observer.disconnect();
     };
-  }, []);
+  }, [measureViewport]);
 
   // Outer p-4 (32px) + 1px border (2px) + optional SVG p-4 (32px)
   const frameChromePx = isSvg ? 34 : 2;
@@ -191,12 +221,14 @@ export function ImageReadOnlyPreview({
 
   const handleResetFit = useCallback(() => {
     setZoomState({ mode: "fit" });
+    measureViewport();
+    syncNaturalFromImg(imgRef.current);
     const el = scrollContainerRef.current;
     if (el) {
       el.scrollLeft = 0;
       el.scrollTop = 0;
     }
-  }, []);
+  }, [measureViewport, syncNaturalFromImg]);
 
   const handleActualSize = useCallback(() => {
     applyScaleWithAnchor({ mode: "scale", scale: 1 });
@@ -246,7 +278,7 @@ export function ImageReadOnlyPreview({
         : "cursor-zoom-out";
 
   return (
-    <div className="relative flex h-full min-h-0 flex-col bg-[#fafbfc]">
+    <div className="relative flex min-h-0 flex-1 h-full w-full flex-col bg-[#fafbfc]">
       <PreviewToolbar
         isEn={isEn}
         onFit={handleResetFit}
@@ -294,7 +326,7 @@ export function ImageReadOnlyPreview({
           isDragging ? "cursor-grabbing" : canPan ? "cursor-grab" : ""
         }`}
       >
-        <div className="flex min-h-full w-max min-w-full p-4">
+        <div className={`flex min-h-full p-4 ${displaySize ? "w-max min-w-full" : "w-full"}`}>
           <div
             ref={frameRef}
             onClick={(e) => {
@@ -306,15 +338,13 @@ export function ImageReadOnlyPreview({
             } ${cursorClass}`}
           >
             <img
+              ref={imgRef}
               src={src}
               alt={name}
               draggable={false}
               onLoad={(e) => {
-                const nw = e.currentTarget.naturalWidth;
-                const nh = e.currentTarget.naturalHeight;
-                if (nw > 0 && nh > 0) {
-                  setNaturalSize({ width: nw, height: nh });
-                }
+                measureViewport();
+                syncNaturalFromImg(e.currentTarget);
               }}
               onError={onFailed}
               style={

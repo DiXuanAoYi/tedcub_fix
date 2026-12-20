@@ -1,20 +1,32 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { clampZoomScale, stepZoomScale } from "../utils/pan-zoom";
+import {
+  computeHtmlViewportLayout,
+  injectHtmlMeasureScript,
+  MAX_HTML_SCALE,
+  MIN_HTML_SCALE,
+  type HtmlMeasureSnapshot,
+} from "../utils/preview-viewport";
 import { PreviewToolbar, type PreviewMediaNavInfo } from "./PreviewToolbar";
 
 const HTML_ZOOM_STEPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 2.5] as const;
-const MIN_HTML_SCALE = 0.15;
-const MAX_HTML_SCALE = 3;
-// 滚动区 p-2（16）+ 画布边框（2）
-const HTML_STAGE_CHROME = 18;
 
 function clampHtmlScale(z: number): number {
   return clampZoomScale(Number(z.toFixed(3)), MIN_HTML_SCALE, MAX_HTML_SCALE);
 }
 
+function createMeasureToken(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `html-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 interface HtmlPreviewViewportProps {
   src?: string;
   srcDoc?: string;
+  /** File-backed HTML source preloaded from /api/artifacts/meta so opaque sandboxed srcDoc can measure & fit on Frame 0 */
+  initialSource?: string;
   title: string;
   isEn?: boolean;
   /** 原抽屉顶栏的路径信息，合并显示在「复制源码」按钮后面 */
@@ -30,6 +42,7 @@ interface HtmlPreviewViewportProps {
 export function HtmlPreviewViewport({
   src,
   srcDoc,
+  initialSource,
   title,
   isEn = false,
   pathLabel,
@@ -43,27 +56,37 @@ export function HtmlPreviewViewport({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
+  const docKey = `${src ?? ""}\0${srcDoc ?? ""}`;
+  const prevDocKeyRef = useRef(docKey);
+  const measureToken = useMemo(() => createMeasureToken(), [docKey]);
+
   // fit = 自动贴合窗口宽度；manual = 用户指定绝对缩放比（1 = 100% 原始像素）
   const [scaleMode, setScaleMode] = useState<"fit" | "manual">("fit");
   const [manualScale, setManualScale] = useState<number>(1);
   const [viewMode, setViewMode] = useState<"preview" | "source">("preview");
-  const [fetchedSource, setFetchedSource] = useState<string | null>(null);
+  const [fetchedSource, setFetchedSource] = useState<string | null>(() =>
+    srcDoc === undefined && initialSource !== undefined ? initialSource : null,
+  );
   const [sourceError, setSourceError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [selectedQuote, setSelectedQuote] = useState("");
   const [containerSize, setContainerSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
-  const [contentSize, setContentSize] = useState<{ width: number; height: number }>({
-    width: 1024,
-    height: 760,
-  });
-  // Opaque sandboxed iframes cannot expose contentDocument; track whether we got a real DOM measurement.
-  const [hasMeasuredDom, setHasMeasuredDom] = useState(false);
+  const [measured, setMeasured] = useState<HtmlMeasureSnapshot | null>(null);
+  const [overflowWidth, setOverflowWidth] = useState<number | null>(null);
 
-  // 无论预览还是源码视图都预取源码，保证「复制源码」随时可用
+  // 无论预览还是源码视图都预取源码，保证「复制源码」以及 opaque 沙箱测量随时可用
   useEffect(() => {
-    setFetchedSource(null);
     setSourceError(null);
-    if (srcDoc !== undefined || !src) return;
+    if (srcDoc !== undefined) {
+      setFetchedSource(null);
+      return;
+    }
+    if (initialSource !== undefined) {
+      setFetchedSource(initialSource);
+      return;
+    }
+    setFetchedSource(null);
+    if (!src) return;
     let cancelled = false;
     fetch(src)
       .then((r) => {
@@ -79,103 +102,129 @@ export function HtmlPreviewViewport({
     return () => {
       cancelled = true;
     };
-  }, [src, srcDoc]);
+  }, [src, srcDoc, initialSource]);
 
-  // 切换文档后回到「适应窗口」
-  useEffect(() => {
-    setHasMeasuredDom(false);
-    setContentSize({ width: 1024, height: 760 });
-    setScaleMode("fit");
-    setManualScale(1);
+  const measureContainer = useCallback(() => {
     const el = containerRef.current;
-    if (el) {
-      el.scrollLeft = 0;
-      el.scrollTop = 0;
+    if (!el) return;
+    const w = Math.floor(el.clientWidth);
+    const h = Math.floor(el.clientHeight);
+    if (w > 0 && h > 0) {
+      setContainerSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
     }
-  }, [src, srcDoc]);
+  }, []);
 
-  // 测量滚动视口尺寸（抽屉拉动 / 窗口缩放 / 展开切换时实时更新）
-  useEffect(() => {
+  const requestIframeMeasure = useCallback(() => {
+    const iframe = iframeRef.current;
+    if (!iframe) return;
+    // Also try postMessage probe for opaque sandboxed srcDoc iframes
+    try {
+      iframe.contentWindow?.postMessage({ __tedcubHtmlMeasureRequest: measureToken }, "*");
+    } catch {
+      // ignore cross-origin postMessage errors
+    }
+  }, [measureToken]);
+
+  // 仅在文档实际切换时重置状态（避免初次挂载的 passive useEffect 抹掉已经到达的测量结果）
+  useLayoutEffect(() => {
+    if (prevDocKeyRef.current !== docKey) {
+      prevDocKeyRef.current = docKey;
+      setMeasured(null);
+      setOverflowWidth(null);
+      setScaleMode("fit");
+      setManualScale(1);
+      const el = containerRef.current;
+      if (el) {
+        el.scrollLeft = 0;
+        el.scrollTop = 0;
+      }
+    }
+  }, [docKey]);
+
+  // 同步测量滚动视口尺寸（首帧即拿到真实宽高，抽屉拉动 / 窗口缩放 / 展开切换时实时更新）
+  useLayoutEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     let rafId = 0;
-    const measure = () => {
-      const w = Math.floor(el.clientWidth);
-      const h = Math.floor(el.clientHeight);
-      setContainerSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
-    };
-    measure();
+    measureContainer();
+    rafId = window.requestAnimationFrame(measureContainer);
     if (typeof ResizeObserver === "undefined") {
-      window.addEventListener("resize", measure);
-      return () => window.removeEventListener("resize", measure);
+      window.addEventListener("resize", measureContainer);
+      return () => {
+        if (rafId) window.cancelAnimationFrame(rafId);
+        window.removeEventListener("resize", measureContainer);
+      };
     }
     const ro = new ResizeObserver(() => {
       if (rafId) window.cancelAnimationFrame(rafId);
-      rafId = window.requestAnimationFrame(measure);
+      rafId = window.requestAnimationFrame(measureContainer);
     });
     ro.observe(el);
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
       ro.disconnect();
     };
-  }, []);
+  }, [measureContainer]);
 
-  const measureIframeContent = useCallback(() => {
-    const iframe = iframeRef.current;
-    if (!iframe) return;
-    try {
-      const doc = iframe.contentDocument;
-      if (!doc || !doc.documentElement) {
-        // Opaque-origin sandboxed iframe: contentDocument is null by spec.
-        // Fall back to fluid container fill so the iframe scrolls internally instead of clipping at 1024x760.
-        setHasMeasuredDom(false);
-        return;
-      }
-      const body = doc.body;
-      const measuredW = Math.max(
-        320,
-        Math.round(Math.max(doc.documentElement.scrollWidth || 0, body?.scrollWidth || 0)),
-      );
-      const measuredH = Math.max(
-        200,
-        Math.round(Math.max(doc.documentElement.scrollHeight || 0, body?.scrollHeight || 0)),
-      );
-      setHasMeasuredDom(true);
-      setContentSize((prev) =>
-        prev.width === measuredW && prev.height === measuredH
-          ? prev
-          : { width: measuredW, height: measuredH },
-      );
-    } catch {
-      setHasMeasuredDom(false);
-    }
-  }, []);
-
-  // 内容宽度重排后高度可能变化，补测一次让滚动区高度同步
+  // 接收来自 opaque 沙箱 iframe 的只读尺寸上报（严格校验 event.source 与每挂载随机 nonce）
   useEffect(() => {
-    if (viewMode !== "preview") return;
-    const t = window.setTimeout(() => measureIframeContent(), 180);
+    const onMessage = (event: MessageEvent) => {
+      if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) return;
+      const data = event.data as Record<string, unknown> | null;
+      if (!data || data.__tedcubHtmlMeasure !== measureToken) return;
+      const rawW = Number(data.scrollWidth);
+      const rawH = Number(data.scrollHeight);
+      const rawVw = Number(data.viewportWidth);
+      if (!Number.isFinite(rawW) || !Number.isFinite(rawH)) return;
+      const scrollWidth = Math.max(320, Math.min(12000, Math.round(rawW)));
+      const scrollHeight = Math.max(200, Math.min(30000, Math.round(rawH)));
+      const viewportWidth = Number.isFinite(rawVw) && rawVw > 0 ? Math.round(rawVw) : 0;
+
+      if (viewportWidth > 0 && scrollWidth > viewportWidth + 2) {
+        setOverflowWidth((prev) => (prev && prev >= scrollWidth ? prev : scrollWidth));
+      }
+      setMeasured((prev) => {
+        if (
+          prev &&
+          Math.abs(prev.scrollWidth - scrollWidth) <= 2 &&
+          Math.abs(prev.scrollHeight - scrollHeight) <= 2 &&
+          Math.abs(prev.viewportWidth - viewportWidth) <= 2
+        ) {
+          return prev;
+        }
+        return { scrollWidth, scrollHeight, viewportWidth };
+      });
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [measureToken]);
+
+  // 容器宽度确定或变化后，通知 iframe 补测一次尺寸
+  useEffect(() => {
+    if (viewMode !== "preview" || containerSize.w <= 0) return;
+    requestIframeMeasure();
+    const t = window.setTimeout(requestIframeMeasure, 180);
     return () => window.clearTimeout(t);
-  }, [contentSize.width, viewMode, measureIframeContent]);
-
-  const availableWidth = Math.max(80, containerSize.w - HTML_STAGE_CHROME);
-  const availableHeight = Math.max(360, containerSize.h - HTML_STAGE_CHROME);
-  const useFluidOpaqueViewport = !hasMeasuredDom && scaleMode === "fit";
-  // 适应窗口：整页宽度铺满视口且绝不放大超过 100%（高度自然滚动）；opaque 沙箱下铺满视口并由 iframe 内部滚动
-  const fitScale = useFluidOpaqueViewport
-    ? 1
-    : contentSize.width > 0 && containerSize.w > 40
-      ? Math.max(MIN_HTML_SCALE, Math.min(1, availableWidth / contentSize.width))
-      : 1;
-
-  const effectiveScale = scaleMode === "fit" ? fitScale : manualScale;
-  const effectiveContentWidth = hasMeasuredDom ? contentSize.width : Math.max(320, availableWidth);
-  const effectiveContentHeight = hasMeasuredDom ? contentSize.height : Math.max(360, availableHeight);
-  const scaledWidth = Math.round(effectiveContentWidth * effectiveScale);
-  const scaledHeight = Math.round(effectiveContentHeight * effectiveScale);
-  const atActual = Math.abs(effectiveScale - 1) < 0.01;
+  }, [containerSize.w, viewMode, requestIframeMeasure]);
 
   const resolvedSourceText = srcDoc !== undefined ? srcDoc : fetchedSource;
+  const instrumentedSrcDoc = useMemo(() => {
+    if (resolvedSourceText === null) return undefined;
+    return injectHtmlMeasureScript(resolvedSourceText, measureToken);
+  }, [resolvedSourceText, measureToken]);
+
+  const waitingForSourceFetch = srcDoc === undefined && Boolean(src) && resolvedSourceText === null && !sourceError;
+
+  const layout = computeHtmlViewportLayout({
+    containerWidth: containerSize.w,
+    containerHeight: containerSize.h,
+    scaleMode,
+    manualScale,
+    measured,
+    overflowWidth,
+  });
+  const effectiveScale = layout.effectiveScale;
+  const atActual = Math.abs(effectiveScale - 1) < 0.01;
 
   const handleCopySource = async () => {
     if (!resolvedSourceText) return;
@@ -196,13 +245,14 @@ export function HtmlPreviewViewport({
   const handleFit = useCallback(() => {
     setScaleMode("fit");
     setManualScale(1);
+    measureContainer();
     const el = containerRef.current;
     if (el) {
       el.scrollLeft = 0;
       el.scrollTop = 0;
     }
-    measureIframeContent();
-  }, [measureIframeContent]);
+    requestIframeMeasure();
+  }, [measureContainer, requestIframeMeasure]);
 
   const handleActualSize = useCallback(() => {
     applyManualScale(1);
@@ -230,7 +280,7 @@ export function HtmlPreviewViewport({
   }, [viewMode, effectiveScale, applyManualScale]);
 
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden bg-slate-100/70">
+    <div className="flex min-h-0 flex-1 h-full w-full flex-col overflow-hidden bg-slate-100/70">
       <PreviewToolbar
         isEn={isEn}
         onFit={viewMode === "preview" ? handleFit : undefined}
@@ -267,7 +317,7 @@ export function HtmlPreviewViewport({
         }
       />
 
-      <div ref={containerRef} className="relative flex-1 overflow-auto p-2">
+      <div ref={containerRef} className="relative min-h-0 flex-1 overflow-auto p-2">
         {viewMode === "source" ? (
           <div
             className="relative min-h-full rounded-lg border border-slate-200/80 bg-white p-3.5 shadow-xs"
@@ -307,34 +357,39 @@ export function HtmlPreviewViewport({
               </pre>
             )}
           </div>
+        ) : waitingForSourceFetch ? (
+          <div className="flex h-full min-h-[200px] items-center justify-center text-xs text-slate-400">
+            {isEn ? "Loading preview…" : "正在加载预览…"}
+          </div>
         ) : (
           <div
             className="mx-auto overflow-hidden rounded-lg border border-slate-200/80 bg-white shadow-xs"
             style={
-              useFluidOpaqueViewport
-                ? { width: "100%", height: `${availableHeight}px` }
+              layout.useFluidFallback
+                ? { width: "100%", height: `${layout.availableHeight}px` }
                 : {
-                    width: `${Math.max(160, scaledWidth)}px`,
-                    height: `${Math.max(200, scaledHeight)}px`,
+                    width: `${Math.max(160, layout.scaledWidth)}px`,
+                    height: `${Math.max(200, layout.scaledHeight)}px`,
                   }
             }
           >
             <iframe
               ref={iframeRef}
               title={title}
-              src={src}
-              srcDoc={srcDoc}
+              src={instrumentedSrcDoc !== undefined ? undefined : src}
+              srcDoc={instrumentedSrcDoc}
               onLoad={() => {
-                measureIframeContent();
-                window.setTimeout(measureIframeContent, 350);
+                measureContainer();
+                requestIframeMeasure();
+                window.setTimeout(requestIframeMeasure, 300);
               }}
               sandbox="allow-scripts allow-forms"
               style={
-                useFluidOpaqueViewport
+                layout.useFluidFallback
                   ? { width: "100%", height: "100%" }
                   : {
-                      width: `${effectiveContentWidth}px`,
-                      height: `${effectiveContentHeight}px`,
+                      width: `${layout.iframeWidth}px`,
+                      height: `${layout.iframeHeight}px`,
                       transform: `scale(${effectiveScale})`,
                       transformOrigin: "top left",
                     }

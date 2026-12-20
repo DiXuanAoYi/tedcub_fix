@@ -1753,6 +1753,11 @@ export function ArtifactTabContent({
             title={artifact.name}
             src={artifact.rawUrl || undefined}
             srcDoc={!artifact.rawUrl ? (artifact.textContent || "") : undefined}
+            initialSource={
+              artifact.rawUrl && !artifact.truncated && artifact.textContent !== undefined
+                ? artifact.textContent
+                : undefined
+            }
             isEn={isEn}
             pathLabel={toolbarPathText}
             pathTitle={mergedPathTitle}

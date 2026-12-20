@@ -83,30 +83,37 @@ export function PdfReadOnlyPreview({
   const [manualScale, setManualScale] = useState<number>(1);
   const [renderScale, setRenderScale] = useState<number | null>(null);
 
-  // Track live container size so toggling split <-> fullscreen immediately re-fits
-  useEffect(() => {
+  const measureContainer = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const w = Math.floor(el.clientWidth);
+    const h = Math.floor(el.clientHeight);
+    if (w > 0 && h > 0) {
+      setContainerSize((prev) =>
+        Math.abs(prev.w - w) < 2 && Math.abs(prev.h - h) < 2 ? prev : { w, h },
+      );
+    }
+  }, []);
+
+  // Track live container size synchronously before paint so first open & split <-> fullscreen immediately fit
+  useLayoutEffect(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
 
     let rafId = 0;
-    const measure = () => {
-      const w = Math.floor(el.clientWidth);
-      const h = Math.floor(el.clientHeight);
-      if (w > 0 && h > 0) {
-        setContainerSize((prev) =>
-          Math.abs(prev.w - w) < 2 && Math.abs(prev.h - h) < 2 ? prev : { w, h },
-        );
-      }
-    };
+    measureContainer();
+    rafId = window.requestAnimationFrame(measureContainer);
 
-    measure();
     if (typeof ResizeObserver === "undefined") {
-      window.addEventListener("resize", measure);
-      return () => window.removeEventListener("resize", measure);
+      window.addEventListener("resize", measureContainer);
+      return () => {
+        if (rafId) window.cancelAnimationFrame(rafId);
+        window.removeEventListener("resize", measureContainer);
+      };
     }
     const observer = new ResizeObserver(() => {
       if (rafId) window.cancelAnimationFrame(rafId);
-      rafId = window.requestAnimationFrame(measure);
+      rafId = window.requestAnimationFrame(measureContainer);
     });
     observer.observe(el);
 
@@ -114,7 +121,7 @@ export function PdfReadOnlyPreview({
       if (rafId) window.cancelAnimationFrame(rafId);
       observer.disconnect();
     };
-  }, []);
+  }, [measureContainer]);
 
   // Reset zoom to Fit-Window whenever opening a new PDF or toggling fullscreen expand
   useEffect(() => {
@@ -353,12 +360,13 @@ export function PdfReadOnlyPreview({
   const handleFit = useCallback(() => {
     setScaleMode("fit");
     setManualScale(1);
+    measureContainer();
     const el = scrollContainerRef.current;
     if (el) {
       el.scrollLeft = 0;
       el.scrollTop = 0;
     }
-  }, []);
+  }, [measureContainer]);
 
   const handleActualSize = useCallback(() => {
     applyManualScale(PDF_ACTUAL_SCALE);
@@ -384,7 +392,7 @@ export function PdfReadOnlyPreview({
   const canZoom = !fallbackIframe && !loading && pages.length > 0;
 
   return (
-    <div className="relative flex h-full min-h-0 flex-col bg-[#f3f5f8]">
+    <div className="relative flex min-h-0 flex-1 h-full w-full flex-col bg-[#f3f5f8]">
       <PreviewToolbar
         isEn={isEn}
         onFit={canZoom ? handleFit : undefined}

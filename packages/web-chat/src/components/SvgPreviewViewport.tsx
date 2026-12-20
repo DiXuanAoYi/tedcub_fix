@@ -1,5 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Grid } from "lucide-react";
+import {
+  parseSvgIntrinsicDimensions,
+  resolveSvgNaturalSize,
+} from "../utils/preview-viewport";
 import {
   PreviewToolbar,
   type PreviewMediaNavInfo,
@@ -55,10 +59,15 @@ export function SvgPreviewViewport({
   const [copied, setCopied] = useState(false);
   const [selectedQuote, setSelectedQuote] = useState("");
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
   const [viewport, setViewport] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
-  const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
+  const [natural, setNatural] = useState<{ w: number; h: number } | null>(() => {
+    const parsed = parseSvgIntrinsicDimensions(svgCode);
+    return parsed ? { w: parsed.w, h: parsed.h } : null;
+  });
 
   useEffect(() => {
+    setFetchedSource(null);
     if (svgCode !== undefined || !src) return;
     let cancelled = false;
     fetch(src)
@@ -80,33 +89,70 @@ export function SvgPreviewViewport({
     return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgCode)}`;
   }, [src, svgCode]);
 
-  // 图像源切换后重新测量固有尺寸，并回到「适应窗口」
-  useEffect(() => {
-    setNatural(null);
-    setScaleMode("fit");
-    setManualScale(1);
-    scrollRef.current?.scrollTo({ top: 0, left: 0 });
-  }, [dataUri]);
+  const prevDataUriRef = useRef(dataUri);
 
-  // 真实测量预览视口尺寸，随抽屉宽度/窗口尺寸变化实时更新
-  useEffect(() => {
+  const measureViewport = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const w = Math.floor(el.clientWidth);
+    const h = Math.floor(el.clientHeight);
+    if (w > 0 && h > 0) {
+      setViewport((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    }
+  }, []);
+
+  const syncImageNatural = useCallback(
+    (imgEl?: HTMLImageElement | null, sourceOverride?: string | null) => {
+      const target = imgEl ?? imgRef.current;
+      const source = sourceOverride !== undefined ? sourceOverride : resolvedSource;
+      const imgDims =
+        target && target.complete && target.naturalWidth > 0 && target.naturalHeight > 0
+          ? { w: target.naturalWidth, h: target.naturalHeight }
+          : null;
+      const next = resolveSvgNaturalSize(imgDims, source);
+      if (next) {
+        setNatural((prev) => (prev && prev.w === next.w && prev.h === next.h ? prev : next));
+      } else if (target && target.complete) {
+        setNatural((prev) => prev ?? { w: 1200, h: 800 });
+      }
+    },
+    [resolvedSource],
+  );
+
+  // 仅在图像源实际切换时重置状态（避免初次挂载时 passive useEffect 晚于同步/缓存 img.onLoad 把 natural 抹回 null）
+  useLayoutEffect(() => {
+    if (prevDataUriRef.current !== dataUri) {
+      prevDataUriRef.current = dataUri;
+      const parsed = parseSvgIntrinsicDimensions(svgCode);
+      setNatural(parsed ? { w: parsed.w, h: parsed.h } : null);
+      setScaleMode("fit");
+      setManualScale(1);
+      scrollRef.current?.scrollTo({ top: 0, left: 0 });
+    }
+    syncImageNatural(imgRef.current, resolvedSource);
+  }, [dataUri, svgCode, resolvedSource, syncImageNatural]);
+
+  // 真实测量预览视口尺寸（useLayoutEffect 保证首帧即拿到准确宽高，随抽屉/窗口缩放实时更新）
+  useLayoutEffect(() => {
     if (viewMode !== "preview") return;
     const el = scrollRef.current;
     if (!el) return;
-    const measure = () => {
-      const w = el.clientWidth;
-      const h = el.clientHeight;
-      setViewport((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
-    };
-    measure();
+    measureViewport();
+    const rafId = window.requestAnimationFrame(measureViewport);
     if (typeof ResizeObserver === "undefined") {
-      window.addEventListener("resize", measure);
-      return () => window.removeEventListener("resize", measure);
+      window.addEventListener("resize", measureViewport);
+      return () => {
+        window.cancelAnimationFrame(rafId);
+        window.removeEventListener("resize", measureViewport);
+      };
     }
-    const ro = new ResizeObserver(measure);
+    const ro = new ResizeObserver(measureViewport);
     ro.observe(el);
-    return () => ro.disconnect();
-  }, [viewMode]);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
+  }, [viewMode, measureViewport]);
 
   // 适应窗口 = 把整张图缩到容器内（只缩小不放大，100% 为原始像素）
   const fitScale = useMemo(() => {
@@ -123,8 +169,10 @@ export function SvgPreviewViewport({
 
   const handleFit = useCallback(() => {
     setScaleMode("fit");
+    measureViewport();
+    syncImageNatural(imgRef.current);
     scrollRef.current?.scrollTo({ top: 0, left: 0 });
-  }, []);
+  }, [measureViewport, syncImageNatural]);
 
   const applyManualScale = useCallback((next: number) => {
     setScaleMode("manual");
@@ -163,7 +211,7 @@ export function SvgPreviewViewport({
   };
 
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden bg-slate-100/70">
+    <div className="flex min-h-0 flex-1 h-full w-full flex-col overflow-hidden bg-slate-100/70">
       <PreviewToolbar
         isEn={isEn}
         onFit={viewMode === "preview" ? handleFit : undefined}
@@ -212,7 +260,7 @@ export function SvgPreviewViewport({
         }
       />
 
-      <div ref={scrollRef} className="relative flex-1 overflow-auto p-3">
+      <div ref={scrollRef} className="relative min-h-0 flex-1 overflow-auto p-3">
         {viewMode === "source" ? (
           <div
             className="relative min-h-full rounded-lg border border-slate-200/80 bg-white p-3.5 shadow-xs"
@@ -246,7 +294,9 @@ export function SvgPreviewViewport({
           </div>
         ) : (
           <div
-            className="flex min-h-full w-max min-w-full items-center justify-center rounded-xl border border-slate-200/80 p-4 shadow-xs"
+            className={`flex min-h-full items-center justify-center rounded-xl border border-slate-200/80 p-4 shadow-xs ${
+              natural ? "w-max min-w-full" : "w-full"
+            }`}
             style={
               checkerboard
                 ? {
@@ -261,17 +311,14 @@ export function SvgPreviewViewport({
           >
             {dataUri ? (
               <img
+                ref={imgRef}
                 key={dataUri}
                 src={dataUri}
                 alt={name}
                 draggable={false}
                 onLoad={(e) => {
-                  const el = e.currentTarget;
-                  if (el.naturalWidth > 0 && el.naturalHeight > 0) {
-                    setNatural({ w: el.naturalWidth, h: el.naturalHeight });
-                  } else {
-                    setNatural({ w: 1200, h: 800 });
-                  }
+                  measureViewport();
+                  syncImageNatural(e.currentTarget);
                 }}
                 onError={() => setNatural((prev) => prev ?? { w: 1200, h: 800 })}
                 style={
