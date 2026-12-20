@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  BookmarkPlus,
   Columns,
   List,
   Loader2,
@@ -10,29 +11,32 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import {
+  computeDiffSignature,
+  createRangeAnnotation,
+  formatAnnotationBatchPayload,
+  formatRangeEditInstruction,
+  formatRangeQuote,
+  formatSingleAnnotationQuote,
+  formatSingleLineQuote,
+  getAnnotationRangeLabel,
+  isMultiLineAnnotation,
+  matchAnnotationsForRow,
+  summarizeDiffRange,
+  type DiffLineAnnotation,
+  type DiffLineItem,
+  type DiffRangeBounds,
+} from "../utils/diff-annotations";
 
-interface DiffLineItem {
-  type: "context" | "added" | "removed";
-  oldLine?: number;
-  newLine?: number;
-  text: string;
-}
-
-interface DiffLineAnnotation {
-  id: string;
-  filePath: string;
-  side: "old" | "new";
-  lineNumber: number;
-  lineText: string;
-  contextSnippet: string;
-  comment: string;
-  diffSignature: string;
-  createdAt: number;
-}
-
-interface DiffViewerPaneProps {
+export interface DiffViewerPaneProps {
   filePath: string;
   backupPath?: string;
+  initialDiff?: {
+    added: number;
+    removed: number;
+    lines: DiffLineItem[];
+  };
+  compact?: boolean;
   isEn?: boolean;
 }
 
@@ -63,40 +67,34 @@ function saveFileAnnotations(filePath: string, list: DiffLineAnnotation[]): void
   }
 }
 
-function computeDiffSignature(lines: DiffLineItem[]): string {
-  let h = 2166136261;
-  for (let i = 0; i < lines.length; i += 1) {
-    const s = `${lines[i].type}:${lines[i].oldLine ?? ""}:${lines[i].newLine ?? ""}:${lines[i].text}`;
-    for (let j = 0; j < s.length; j += 1) {
-      h ^= s.charCodeAt(j);
-      h = Math.imul(h, 16777619);
+function findDiffRowIdx(node: Node | null, container: HTMLElement | null): number | null {
+  let cur: Node | null = node;
+  while (cur && cur !== container) {
+    if (cur instanceof HTMLElement && cur.dataset.diffIdx !== undefined) {
+      const parsed = Number(cur.dataset.diffIdx);
+      if (Number.isInteger(parsed) && parsed >= 0) return parsed;
     }
+    cur = cur.parentNode;
   }
-  return `${lines.length}_${(h >>> 0).toString(16)}`;
+  return null;
 }
 
-function buildContextSnippet(lines: DiffLineItem[], idx: number): string {
-  const start = Math.max(0, idx - 2);
-  const end = Math.min(lines.length - 1, idx + 2);
-  const out: string[] = [];
-  for (let i = start; i <= end; i += 1) {
-    const it = lines[i];
-    const sign = it.type === "added" ? "+" : it.type === "removed" ? "-" : " ";
-    const marker = i === idx ? ">>" : "  ";
-    out.push(`${marker}${sign} ${it.text}`);
-  }
-  return out.join("\n");
-}
-
-export function DiffViewerPane({ filePath, backupPath, isEn = false }: DiffViewerPaneProps) {
-  const [loading, setLoading] = useState(true);
+export function DiffViewerPane({
+  filePath,
+  backupPath,
+  initialDiff,
+  compact = false,
+  isEn = false,
+}: DiffViewerPaneProps) {
+  const [loading, setLoading] = useState(!initialDiff);
   const [error, setError] = useState<string | null>(null);
   const [mode, setMode] = useState<"unified" | "split">("unified");
-  const [added, setAdded] = useState(0);
-  const [removed, setRemoved] = useState(0);
-  const [lines, setLines] = useState<DiffLineItem[]>([]);
+  const [added, setAdded] = useState(initialDiff?.added ?? 0);
+  const [removed, setRemoved] = useState(initialDiff?.removed ?? 0);
+  const [lines, setLines] = useState<DiffLineItem[]>(initialDiff?.lines ?? []);
 
   const [annotations, setAnnotations] = useState<DiffLineAnnotation[]>(() => loadAllAnnotations()[filePath] ?? []);
+  const [hoveredAnnId, setHoveredAnnId] = useState<string | null>(null);
   const [draftTarget, setDraftTarget] = useState<{
     idx: number;
     side: "old" | "new";
@@ -105,30 +103,120 @@ export function DiffViewerPane({ filePath, backupPath, isEn = false }: DiffViewe
   } | null>(null);
   const [draftComment, setDraftComment] = useState("");
 
-  /* ---- Range selection: pick several diff lines, write one note, ask the model to change ONLY this range ---- */
+  /* ---- Multi-line range selection: click, Shift+click, drag line numbers, or drag-select code text ---- */
   const [rangeAnchor, setRangeAnchor] = useState<number | null>(null);
   const [rangeEnd, setRangeEnd] = useState<number | null>(null);
   const [rangeComment, setRangeComment] = useState("");
+  const [textSelRange, setTextSelRange] = useState<DiffRangeBounds | null>(null);
 
-  const rangeBounds = useMemo(() => {
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const rangeTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const isDraggingRangeRef = useRef(false);
+  const dragStartIdxRef = useRef<number | null>(null);
+  const dragMovedRef = useRef(false);
+  const toggleClearOnClickRef = useRef(false);
+
+  const rangeBounds = useMemo<DiffRangeBounds | null>(() => {
     if (rangeAnchor === null || rangeEnd === null) return null;
     return { start: Math.min(rangeAnchor, rangeEnd), end: Math.max(rangeAnchor, rangeEnd) };
   }, [rangeAnchor, rangeEnd]);
 
+  const rangeSummary = useMemo(
+    () => (rangeBounds ? summarizeDiffRange(lines, rangeBounds) : null),
+    [lines, rangeBounds],
+  );
+
+  const textSelSummary = useMemo(
+    () => (textSelRange ? summarizeDiffRange(lines, textSelRange) : null),
+    [lines, textSelRange],
+  );
+
+  const hoveredAnnotation = useMemo(
+    () => (hoveredAnnId ? annotations.find((a) => a.id === hoveredAnnId) ?? null : null),
+    [annotations, hoveredAnnId],
+  );
+
   const isLineSelected = (idx: number) =>
     Boolean(rangeBounds && idx >= rangeBounds.start && idx <= rangeBounds.end);
 
-  const pickRangeLine = (idx: number, extend: boolean) => {
-    if (extend && rangeAnchor !== null) {
+  const isLineHighlightedByAnnotation = (idx: number) => {
+    if (!hoveredAnnotation) return false;
+    if (typeof hoveredAnnotation.startIdx === "number" && typeof hoveredAnnotation.endIdx === "number") {
+      return idx >= hoveredAnnotation.startIdx && idx <= hoveredAnnotation.endIdx;
+    }
+    return false;
+  };
+
+  useEffect(() => {
+    const onWindowMouseUp = () => {
+      if (!isDraggingRangeRef.current) return;
+      isDraggingRangeRef.current = false;
+      if (!dragMovedRef.current && toggleClearOnClickRef.current) {
+        setRangeAnchor(null);
+        setRangeEnd(null);
+      }
+      dragStartIdxRef.current = null;
+      dragMovedRef.current = false;
+      toggleClearOnClickRef.current = false;
+    };
+    window.addEventListener("mouseup", onWindowMouseUp);
+    return () => window.removeEventListener("mouseup", onWindowMouseUp);
+  }, []);
+
+  const handleGutterMouseDown = (idx: number, e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    setTextSelRange(null);
+    window.getSelection()?.removeAllRanges();
+
+    if (e.shiftKey && rangeAnchor !== null) {
       setRangeEnd(idx);
-    } else if (rangeAnchor === idx && rangeEnd === idx) {
-      // Clicking the only selected line again clears the selection.
-      setRangeAnchor(null);
-      setRangeEnd(null);
-    } else {
+      return;
+    }
+
+    const isSameSingle = rangeAnchor === idx && rangeEnd === idx;
+    toggleClearOnClickRef.current = isSameSingle;
+    isDraggingRangeRef.current = true;
+    dragStartIdxRef.current = idx;
+    dragMovedRef.current = false;
+    if (!isSameSingle) {
       setRangeAnchor(idx);
       setRangeEnd(idx);
     }
+  };
+
+  const handleRowMouseEnter = (idx: number) => {
+    if (!isDraggingRangeRef.current) return;
+    if (dragStartIdxRef.current !== null && idx !== dragStartIdxRef.current) {
+      dragMovedRef.current = true;
+      toggleClearOnClickRef.current = false;
+    }
+    setRangeEnd(idx);
+  };
+
+  const handleCodeAreaMouseUp = () => {
+    if (isDraggingRangeRef.current) return;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.toString().trim().length < 2) {
+      setTextSelRange(null);
+      return;
+    }
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    if (
+      !container.contains(sel.anchorNode) ||
+      !container.contains(sel.focusNode)
+    ) {
+      setTextSelRange(null);
+      return;
+    }
+    const aIdx = findDiffRowIdx(sel.anchorNode, container);
+    const fIdx = findDiffRowIdx(sel.focusNode, container);
+    if (aIdx === null || fIdx === null) {
+      setTextSelRange(null);
+      return;
+    }
+    setTextSelRange({ start: Math.min(aIdx, fIdx), end: Math.max(aIdx, fIdx) });
   };
 
   const clearRangeSelection = () => {
@@ -137,24 +225,53 @@ export function DiffViewerPane({ filePath, backupPath, isEn = false }: DiffViewe
     setRangeComment("");
   };
 
+  const dispatchComposerQuote = (text: string) => {
+    window.dispatchEvent(new CustomEvent("tedcub:insert-composer-quote", { detail: { text } }));
+  };
+
+  const quoteRangeToComposer = (bounds: DiffRangeBounds | null = rangeBounds) => {
+    if (!bounds) return;
+    const payload = formatRangeQuote(filePath, lines, bounds, isEn);
+    if (!payload) return;
+    dispatchComposerQuote(payload);
+    if (bounds === rangeBounds) {
+      clearRangeSelection();
+    } else {
+      setTextSelRange(null);
+      window.getSelection()?.removeAllRanges();
+    }
+  };
+
+  const promoteTextSelectionToRange = () => {
+    if (!textSelRange) return;
+    setRangeAnchor(textSelRange.start);
+    setRangeEnd(textSelRange.end);
+    setTextSelRange(null);
+    window.getSelection()?.removeAllRanges();
+    window.setTimeout(() => rangeTextareaRef.current?.focus(), 0);
+  };
+
+  const saveRangeAsAnnotation = () => {
+    if (!rangeBounds || !rangeComment.trim()) return;
+    const entry = createRangeAnnotation({
+      filePath,
+      lines,
+      bounds: rangeBounds,
+      comment: rangeComment,
+      diffSignature,
+    });
+    if (!entry) return;
+    const next = [...annotations, entry];
+    setAnnotations(next);
+    saveFileAnnotations(filePath, next);
+    clearRangeSelection();
+  };
+
   const submitRangeToAgent = () => {
     if (!rangeBounds || !rangeComment.trim()) return;
-    const selected = lines.slice(rangeBounds.start, rangeBounds.end + 1);
-    if (selected.length === 0) return;
-    const snippetLines = selected
-      .map((it) => `${it.type === "added" ? "+" : it.type === "removed" ? "-" : " "} ${it.text}`)
-      .join("\n");
-    const newNos = selected.map((i) => i.newLine).filter((n): n is number => typeof n === "number");
-    const oldNos = selected.map((i) => i.oldLine).filter((n): n is number => typeof n === "number");
-    const rangeLabel =
-      newNos.length > 0
-        ? `L${Math.min(...newNos)}–L${Math.max(...newNos)}`
-        : `OLD L${Math.min(...oldNos)}–L${Math.max(...oldNos)}`;
-    const header = isEn
-      ? `Only change \`${filePath}\` ${rangeLabel} (${selected.length} lines selected); leave everything else untouched.`
-      : `请只修改 \`${filePath}\` 的 ${rangeLabel}（选区共 ${selected.length} 行），其余代码保持不动。`;
-    const payload = `${header}\n\n**${isEn ? "Requested change" : "修改意见"}**：${rangeComment.trim()}\n\n\`\`\`diff\n${snippetLines}\n\`\`\`\n`;
-    window.dispatchEvent(new CustomEvent("tedcub:insert-composer-quote", { detail: { text: payload } }));
+    const payload = formatRangeEditInstruction(filePath, lines, rangeBounds, rangeComment, isEn);
+    if (!payload) return;
+    dispatchComposerQuote(payload);
     clearRangeSelection();
   };
 
@@ -165,9 +282,19 @@ export function DiffViewerPane({ filePath, backupPath, isEn = false }: DiffViewe
     setRangeAnchor(null);
     setRangeEnd(null);
     setRangeComment("");
+    setTextSelRange(null);
+    setHoveredAnnId(null);
   }, [filePath]);
 
   useEffect(() => {
+    if (initialDiff) {
+      setAdded(Number(initialDiff.added || 0));
+      setRemoved(Number(initialDiff.removed || 0));
+      setLines(Array.isArray(initialDiff.lines) ? initialDiff.lines : []);
+      setError(null);
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     setError(null);
@@ -194,18 +321,12 @@ export function DiffViewerPane({ filePath, backupPath, isEn = false }: DiffViewe
     return () => {
       cancelled = true;
     };
-  }, [filePath, backupPath]);
+  }, [filePath, backupPath, initialDiff]);
 
   const diffSignature = useMemo(() => computeDiffSignature(lines), [lines]);
-  const baseFileName = useMemo(
-    () => filePath.replace(/\\/g, "/").split("/").pop() || filePath,
-    [filePath],
-  );
 
   const quoteLine = (item: DiffLineItem) => {
-    const ln = item.newLine ?? item.oldLine ?? 1;
-    const snippet = `关于 \`${baseFileName}:L${ln}\`：\n\`\`\`\n${item.text}\n\`\`\`\n`;
-    window.dispatchEvent(new CustomEvent("tedcub:insert-composer-quote", { detail: { text: snippet } }));
+    dispatchComposerQuote(formatSingleLineQuote(filePath, item, isEn));
   };
 
   const openDraftForLine = (item: DiffLineItem, idx: number, forcedSide?: "old" | "new") => {
@@ -217,17 +338,18 @@ export function DiffViewerPane({ filePath, backupPath, isEn = false }: DiffViewe
 
   const commitDraftAnnotation = () => {
     if (!draftTarget || !draftComment.trim()) return;
-    const entry: DiffLineAnnotation = {
-      id: `ann_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    const entry = createRangeAnnotation({
       filePath,
-      side: draftTarget.side,
-      lineNumber: draftTarget.lineNumber,
-      lineText: draftTarget.lineText,
-      contextSnippet: buildContextSnippet(lines, draftTarget.idx),
-      comment: draftComment.trim(),
+      lines,
+      bounds: { start: draftTarget.idx, end: draftTarget.idx },
+      comment: draftComment,
       diffSignature,
-      createdAt: Date.now(),
-    };
+    });
+    if (!entry) return;
+    // Preserve explicit side/lineNumber when user clicked a specific side in split view
+    entry.side = draftTarget.side;
+    entry.lineNumber = draftTarget.lineNumber;
+    entry.rangeLabel = draftTarget.side === "old" ? `OLD L${draftTarget.lineNumber}` : `L${draftTarget.lineNumber}`;
     const next = [...annotations, entry];
     setAnnotations(next);
     saveFileAnnotations(filePath, next);
@@ -239,40 +361,28 @@ export function DiffViewerPane({ filePath, backupPath, isEn = false }: DiffViewe
     const next = annotations.filter((a) => a.id !== id);
     setAnnotations(next);
     saveFileAnnotations(filePath, next);
+    if (hoveredAnnId === id) setHoveredAnnId(null);
   };
 
   const clearAllAnnotations = () => {
     setAnnotations([]);
     saveFileAnnotations(filePath, []);
+    setHoveredAnnId(null);
+  };
+
+  const quoteSingleAnnotation = (ann: DiffLineAnnotation) => {
+    dispatchComposerQuote(formatSingleAnnotationQuote(ann, isEn));
   };
 
   const submitAllAnnotationsToAgent = () => {
     if (annotations.length === 0) return;
-    const header = isEn
-      ? `Please address the following ${annotations.length} line-level Diff review comment(s) on \`${filePath}\`:`
-      : `请按以下 ${annotations.length} 条 Diff 行级审查批注修改 \`${filePath}\`：`;
-    const body = annotations
-      .map((ann, i) => {
-        const sideTag = ann.side === "old" ? (isEn ? "removed line" : "原删除行") : (isEn ? "new line" : "当前行");
-        return [
-          `${i + 1}. \`${baseFileName}:L${ann.lineNumber}\`（${sideTag}）`,
-          `   - **修改意见**：${ann.comment}`,
-          `   - **锚定代码**：`,
-          "```",
-          ann.contextSnippet || ann.lineText,
-          "```",
-        ].join("\n");
-      })
-      .join("\n\n");
-    const payload = `${header}\n\n${body}\n`;
-    window.dispatchEvent(new CustomEvent("tedcub:insert-composer-quote", { detail: { text: payload } }));
+    const payload = formatAnnotationBatchPayload(filePath, annotations, isEn);
+    dispatchComposerQuote(payload);
     clearAllAnnotations();
   };
 
-  const annotationsForLine = (side: "old" | "new", lineNumber?: number) => {
-    if (!lineNumber) return [];
-    return annotations.filter((a) => a.side === side && a.lineNumber === lineNumber);
-  };
+  const annotationsForRow = (idx: number, side: "old" | "new", lineNumber?: number) =>
+    matchAnnotationsForRow(annotations, idx, side, lineNumber, diffSignature);
 
   const renderAnnotationCards = (items: DiffLineAnnotation[]) => {
     if (items.length === 0) return null;
@@ -280,20 +390,29 @@ export function DiffViewerPane({ filePath, backupPath, isEn = false }: DiffViewe
       <div className="space-y-1.5 border-y border-blue-100 bg-blue-50/55 px-3 py-2 font-sans">
         {items.map((ann) => {
           const stale = Boolean(diffSignature && ann.diffSignature && ann.diffSignature !== diffSignature);
+          const multi = isMultiLineAnnotation(ann);
+          const rangeLabel = getAnnotationRangeLabel(ann);
           return (
             <div
               key={ann.id}
-              className={`flex items-start justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11.5px] ${
+              onMouseEnter={() => setHoveredAnnId(ann.id)}
+              onMouseLeave={() => setHoveredAnnId((cur) => (cur === ann.id ? null : cur))}
+              className={`flex items-start justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11.5px] transition ${
                 stale
                   ? "border-amber-200 bg-amber-50/80 text-amber-900"
-                  : "border-blue-200 bg-white text-slate-800 shadow-2xs"
+                  : hoveredAnnId === ann.id
+                    ? "border-blue-400 bg-white text-slate-900 shadow-xs"
+                    : "border-blue-200 bg-white text-slate-800 shadow-2xs"
               }`}
             >
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
-                  <span className="font-mono font-semibold text-blue-700">
-                    {ann.side === "old" ? `OLD L${ann.lineNumber}` : `L${ann.lineNumber}`}
-                  </span>
+                  <span className="font-mono font-semibold text-blue-700">{rangeLabel}</span>
+                  {multi && (
+                    <span className="rounded bg-blue-100 px-1.5 py-0.5 font-medium text-blue-700">
+                      {isEn ? `${ann.lineCount ?? 2} lines` : `多行 · ${ann.lineCount ?? 2} 行`}
+                    </span>
+                  )}
                   {stale && (
                     <span className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 font-medium text-amber-800">
                       <AlertTriangle className="h-2.5 w-2.5" />
@@ -303,14 +422,24 @@ export function DiffViewerPane({ filePath, backupPath, isEn = false }: DiffViewe
                 </div>
                 <div className="mt-0.5 whitespace-pre-wrap break-words leading-snug">{ann.comment}</div>
               </div>
-              <button
-                type="button"
-                onClick={() => removeAnnotation(ann.id)}
-                title={isEn ? "Delete comment" : "删除批注"}
-                className="shrink-0 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-rose-600"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
+              <div className="flex shrink-0 items-center gap-0.5">
+                <button
+                  type="button"
+                  onClick={() => quoteSingleAnnotation(ann)}
+                  title={isEn ? "Quote this comment to chat" : "引用该条批注到对话框"}
+                  className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-blue-700"
+                >
+                  <Quote className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => removeAnnotation(ann.id)}
+                  title={isEn ? "Delete comment" : "删除批注"}
+                  className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-rose-600"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
           );
         })}
@@ -375,7 +504,7 @@ export function DiffViewerPane({ filePath, backupPath, isEn = false }: DiffViewe
 
   if (loading) {
     return (
-      <div className="flex h-full items-center justify-center text-xs text-slate-400">
+      <div className={`flex items-center justify-center text-xs text-slate-400 ${compact ? "py-6" : "h-full"}`}>
         <Loader2 className="mr-2 h-4 w-4 animate-spin" />
         {isEn ? "Computing file diff…" : "正在计算文件变更 Diff…"}
       </div>
@@ -387,9 +516,9 @@ export function DiffViewerPane({ filePath, backupPath, isEn = false }: DiffViewe
   }
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-white">
+    <div className={`flex flex-col overflow-hidden bg-white ${compact ? "max-h-[420px]" : "h-full"}`}>
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-slate-50/80 px-3 py-1.5 text-[11px]">
-        <div className="flex items-center gap-2 font-mono">
+        <div className="flex min-w-0 items-center gap-2 font-mono">
           <span className="rounded bg-emerald-100 px-1.5 py-0.5 font-semibold text-emerald-800">
             +{added}
           </span>
@@ -401,14 +530,14 @@ export function DiffViewerPane({ filePath, backupPath, isEn = false }: DiffViewe
               {isEn ? `${annotations.length} comment(s)` : `${annotations.length} 条待提交批注`}
             </span>
           ) : (
-            <span className="font-sans text-slate-400">
+            <span className="truncate font-sans text-slate-400">
               {isEn
-                ? "Hover any line to comment or quote · click a line number to select a range"
-                : "悬停任意行可批注或引用 · 点行号可选中多行（Shift 连选）让模型只改这段"}
+                ? "Drag line numbers, Shift+click, or select code to quote or annotate multiple lines"
+                : "拖拽行号 / Shift+点击 / 划选代码，可多行引用或保存多行批注"}
             </span>
           )}
         </div>
-        <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 p-0.5">
+        <div className="flex shrink-0 items-center gap-1 rounded-lg bg-slate-200/70 p-0.5">
           <button
             type="button"
             onClick={() => setMode("unified")}
@@ -432,7 +561,46 @@ export function DiffViewerPane({ filePath, backupPath, isEn = false }: DiffViewe
         </div>
       </div>
 
-      <div className="flex-1 overflow-auto font-mono text-[11.5px] leading-5">
+      <div
+        ref={scrollContainerRef}
+        onMouseUp={handleCodeAreaMouseUp}
+        className="relative flex-1 overflow-auto font-mono text-[11.5px] leading-5"
+      >
+        {textSelRange && textSelSummary && (
+          <div className="sticky top-1.5 z-20 mx-2 mb-1 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800/15 bg-slate-900/95 px-2.5 py-1.5 font-sans text-[11px] text-white shadow-md backdrop-blur-xs">
+            <span className="font-medium text-slate-200">
+              {isEn
+                ? `Selected ${textSelSummary.rangeLabel} (${textSelSummary.lineCount} line${textSelSummary.lineCount > 1 ? "s" : ""})`
+                : `已划选 ${textSelSummary.rangeLabel}（共 ${textSelSummary.lineCount} 行）`}
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => quoteRangeToComposer(textSelRange)}
+                className="inline-flex items-center gap-1 rounded-md bg-white/15 px-2 py-0.5 font-medium text-white hover:bg-white/25"
+              >
+                <Quote className="h-3 w-3" />
+                <span>{isEn ? "Quote to Chat" : "引用到对话框"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={promoteTextSelectionToRange}
+                className="inline-flex items-center gap-1 rounded-md bg-blue-500 px-2 py-0.5 font-medium text-white hover:bg-blue-400"
+              >
+                <MessageSquarePlus className="h-3 w-3" />
+                <span>{isEn ? "Annotate Range" : "批注选中行"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTextSelRange(null)}
+                className="rounded p-0.5 text-slate-400 hover:bg-white/10 hover:text-white"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {lines.length === 0 ? (
           <div className="p-6 text-center text-slate-400">
             {isEn ? "No line differences found." : "未检测到文本行差异。"}
@@ -449,26 +617,44 @@ export function DiffViewerPane({ filePath, backupPath, isEn = false }: DiffViewe
               const sign = item.type === "added" ? "+" : item.type === "removed" ? "-" : " ";
               const lineSide: "old" | "new" = item.type === "removed" ? "old" : "new";
               const lineNo = lineSide === "old" ? item.oldLine : item.newLine ?? item.oldLine;
-              const lineAnns = annotationsForLine(lineSide, lineNo);
+              const lineAnns = annotationsForRow(idx, lineSide, lineNo);
               const isDraftHere = draftTarget?.idx === idx;
               const lineSelected = isLineSelected(idx);
+              const annHighlighted = isLineHighlightedByAnnotation(idx);
               return (
                 <React.Fragment key={idx}>
                   <div
+                    data-diff-idx={idx}
+                    onMouseEnter={() => handleRowMouseEnter(idx)}
                     className={`group flex items-start px-2 py-0.5 ${
-                      lineSelected ? "bg-sky-100/80 ring-1 ring-inset ring-sky-300" : rowBg
+                      lineSelected
+                        ? "bg-sky-100/85 ring-1 ring-inset ring-sky-300"
+                        : annHighlighted
+                          ? "bg-blue-100/75 ring-1 ring-inset ring-blue-300"
+                          : rowBg
                     }`}
                   >
-                    <span className="w-9 shrink-0 select-none pr-2 text-right text-[10px] text-slate-400">
-                      {item.oldLine ?? ""}
-                    </span>
                     <button
                       type="button"
-                      onClick={(e) => pickRangeLine(idx, e.shiftKey)}
+                      onMouseDown={(e) => handleGutterMouseDown(idx, e)}
                       title={
                         isEn
-                          ? "Click to select this line (Shift+click to extend a range)"
-                          : "点击选中该行（Shift + 点击可连选多行）"
+                          ? "Click or drag to select lines (Shift+click to extend)"
+                          : "点击或拖拽行号连选多行（支持 Shift+点击）"
+                      }
+                      className={`w-9 shrink-0 cursor-pointer select-none pr-2 text-right text-[10px] transition ${
+                        lineSelected ? "font-semibold text-sky-700" : "text-slate-400 hover:text-sky-600"
+                      }`}
+                    >
+                      {item.oldLine ?? ""}
+                    </button>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => handleGutterMouseDown(idx, e)}
+                      title={
+                        isEn
+                          ? "Click or drag to select lines (Shift+click to extend)"
+                          : "点击或拖拽行号连选多行（支持 Shift+点击）"
                       }
                       className={`w-9 shrink-0 cursor-pointer select-none pr-2 text-right text-[10px] transition ${
                         lineSelected ? "font-semibold text-sky-700" : "text-slate-400 hover:text-sky-600"
@@ -507,176 +693,225 @@ export function DiffViewerPane({ filePath, backupPath, isEn = false }: DiffViewe
           <div className="min-w-full">
             <div className="grid grid-cols-2 divide-x divide-slate-200">
               <div>
-                {lines.map((item, idx) => (
-                  <React.Fragment key={`L-${idx}`}>
-                    <div
-                      className={`group flex px-2 py-0.5 ${
-                        isLineSelected(idx)
-                          ? "bg-sky-100/80 ring-1 ring-inset ring-sky-300"
-                          : item.type === "removed"
-                            ? "bg-rose-50 text-rose-950"
-                            : item.type === "added"
-                              ? "bg-slate-50/50 text-transparent select-none"
-                              : "bg-white text-slate-700"
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={(e) => pickRangeLine(idx, e.shiftKey)}
-                        title={
-                          isEn
-                            ? "Click to select this line (Shift+click to extend a range)"
-                            : "点击选中该行（Shift + 点击可连选多行）"
-                        }
-                        className={`w-8 shrink-0 cursor-pointer select-none pr-1.5 text-right text-[10px] transition ${
-                          isLineSelected(idx) ? "font-semibold text-sky-700" : "text-slate-400 hover:text-sky-600"
+                {lines.map((item, idx) => {
+                  const lineSelected = isLineSelected(idx);
+                  const annHighlighted = isLineHighlightedByAnnotation(idx);
+                  return (
+                    <React.Fragment key={`L-${idx}`}>
+                      <div
+                        data-diff-idx={idx}
+                        onMouseEnter={() => handleRowMouseEnter(idx)}
+                        className={`group flex px-2 py-0.5 ${
+                          lineSelected
+                            ? "bg-sky-100/85 ring-1 ring-inset ring-sky-300"
+                            : annHighlighted
+                              ? "bg-blue-100/75 ring-1 ring-inset ring-blue-300"
+                              : item.type === "removed"
+                                ? "bg-rose-50 text-rose-950"
+                                : item.type === "added"
+                                  ? "bg-slate-50/50 text-transparent select-none"
+                                  : "bg-white text-slate-700"
                         }`}
                       >
-                        {item.type !== "added" ? (item.oldLine ?? "") : ""}
-                      </button>
-                      <span className="min-w-0 flex-1 whitespace-pre-wrap break-all">
-                        {item.type !== "added" ? item.text : " "}
-                      </span>
-                      {item.type === "removed" && (
                         <button
                           type="button"
-                          onClick={() => openDraftForLine(item, idx, "old")}
-                          title={isEn ? "Comment on removed line" : "批注原删除行"}
-                          className="ml-1 shrink-0 rounded p-0.5 text-blue-600 opacity-0 group-hover:opacity-100 hover:bg-blue-100"
+                          onMouseDown={(e) => handleGutterMouseDown(idx, e)}
+                          title={
+                            isEn
+                              ? "Click or drag to select lines (Shift+click to extend)"
+                              : "点击或拖拽行号连选多行（支持 Shift+点击）"
+                          }
+                          className={`w-8 shrink-0 cursor-pointer select-none pr-1.5 text-right text-[10px] transition ${
+                            lineSelected ? "font-semibold text-sky-700" : "text-slate-400 hover:text-sky-600"
+                          }`}
                         >
-                          <MessageSquarePlus className="h-3 w-3" />
+                          {item.type !== "added" ? (item.oldLine ?? "") : ""}
                         </button>
-                      )}
-                    </div>
-                    {item.type === "removed" && renderAnnotationCards(annotationsForLine("old", item.oldLine))}
-                    {draftTarget?.idx === idx && draftTarget.side === "old" && renderDraftBox()}
-                  </React.Fragment>
-                ))}
+                        <span className="min-w-0 flex-1 whitespace-pre-wrap break-all">
+                          {item.type !== "added" ? item.text : " "}
+                        </span>
+                        {item.type === "removed" && (
+                          <div className="ml-1 flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100">
+                            <button
+                              type="button"
+                              onClick={() => openDraftForLine(item, idx, "old")}
+                              title={isEn ? "Comment on removed line" : "批注原删除行"}
+                              className="rounded p-0.5 text-blue-600 hover:bg-blue-100"
+                            >
+                              <MessageSquarePlus className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => quoteLine(item)}
+                              title={isEn ? "Quote removed line to chat" : "引用该删除行到对话框"}
+                              className="rounded p-0.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-900"
+                            >
+                              <Quote className="h-3 w-3" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                      {item.type === "removed" && renderAnnotationCards(annotationsForRow(idx, "old", item.oldLine))}
+                      {draftTarget?.idx === idx && draftTarget.side === "old" && renderDraftBox()}
+                    </React.Fragment>
+                  );
+                })}
               </div>
               <div>
-                {lines.map((item, idx) => (
-                  <React.Fragment key={`R-${idx}`}>
-                    <div
-                      className={`group flex px-2 py-0.5 ${
-                        isLineSelected(idx)
-                          ? "bg-sky-100/80 ring-1 ring-inset ring-sky-300"
-                          : item.type === "added"
-                            ? "bg-emerald-50 text-emerald-950"
-                            : item.type === "removed"
-                              ? "bg-slate-50/50 text-transparent select-none"
-                              : "bg-white text-slate-700"
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={(e) => pickRangeLine(idx, e.shiftKey)}
-                        title={
-                          isEn
-                            ? "Click to select this line (Shift+click to extend a range)"
-                            : "点击选中该行（Shift + 点击可连选多行）"
-                        }
-                        className={`w-8 shrink-0 cursor-pointer select-none pr-1.5 text-right text-[10px] transition ${
-                          isLineSelected(idx) ? "font-semibold text-sky-700" : "text-slate-400 hover:text-sky-600"
+                {lines.map((item, idx) => {
+                  const lineSelected = isLineSelected(idx);
+                  const annHighlighted = isLineHighlightedByAnnotation(idx);
+                  return (
+                    <React.Fragment key={`R-${idx}`}>
+                      <div
+                        data-diff-idx={idx}
+                        onMouseEnter={() => handleRowMouseEnter(idx)}
+                        className={`group flex px-2 py-0.5 ${
+                          lineSelected
+                            ? "bg-sky-100/85 ring-1 ring-inset ring-sky-300"
+                            : annHighlighted
+                              ? "bg-blue-100/75 ring-1 ring-inset ring-blue-300"
+                              : item.type === "added"
+                                ? "bg-emerald-50 text-emerald-950"
+                                : item.type === "removed"
+                                  ? "bg-slate-50/50 text-transparent select-none"
+                                  : "bg-white text-slate-700"
                         }`}
                       >
-                        {item.type !== "removed" ? (item.newLine ?? "") : ""}
-                      </button>
-                      <span className="min-w-0 flex-1 whitespace-pre-wrap break-all">
-                        {item.type !== "removed" ? item.text : " "}
-                      </span>
-                      {item.type !== "removed" && (
-                        <div className="ml-1 flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100">
-                          <button
-                            type="button"
-                            onClick={() => openDraftForLine(item, idx, "new")}
-                            title={isEn ? "Add line review comment" : "添加行级批注"}
-                            className="rounded p-0.5 text-blue-600 hover:bg-blue-100"
-                          >
-                            <MessageSquarePlus className="h-3 w-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => quoteLine(item)}
-                            className="rounded p-0.5 text-slate-400 hover:text-slate-900"
-                          >
-                            <Quote className="h-3 w-3" />
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                    {item.type !== "removed" && renderAnnotationCards(annotationsForLine("new", item.newLine))}
-                    {draftTarget?.idx === idx && draftTarget.side === "new" && renderDraftBox()}
-                  </React.Fragment>
-                ))}
+                        <button
+                          type="button"
+                          onMouseDown={(e) => handleGutterMouseDown(idx, e)}
+                          title={
+                            isEn
+                              ? "Click or drag to select lines (Shift+click to extend)"
+                              : "点击或拖拽行号连选多行（支持 Shift+点击）"
+                          }
+                          className={`w-8 shrink-0 cursor-pointer select-none pr-1.5 text-right text-[10px] transition ${
+                            lineSelected ? "font-semibold text-sky-700" : "text-slate-400 hover:text-sky-600"
+                          }`}
+                        >
+                          {item.type !== "removed" ? (item.newLine ?? "") : ""}
+                        </button>
+                        <span className="min-w-0 flex-1 whitespace-pre-wrap break-all">
+                          {item.type !== "removed" ? item.text : " "}
+                        </span>
+                        {item.type !== "removed" && (
+                          <div className="ml-1 flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100">
+                            <button
+                              type="button"
+                              onClick={() => openDraftForLine(item, idx, "new")}
+                              title={isEn ? "Add line review comment" : "添加行级批注"}
+                              className="rounded p-0.5 text-blue-600 hover:bg-blue-100"
+                            >
+                              <MessageSquarePlus className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => quoteLine(item)}
+                              title={isEn ? "Quote line to chat" : "引用该行到对话框"}
+                              className="rounded p-0.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-900"
+                            >
+                              <Quote className="h-3 w-3" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                      {renderAnnotationCards(annotationsForRow(idx, "new", item.newLine))}
+                      {draftTarget?.idx === idx && draftTarget.side === "new" && renderDraftBox()}
+                    </React.Fragment>
+                  );
+                })}
               </div>
             </div>
           </div>
         )}
       </div>
 
-      {rangeBounds && (
+      {rangeBounds && rangeSummary && (
         <div className="shrink-0 border-t border-sky-200 bg-sky-50 px-3 py-2 font-sans">
           <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-sky-900">
               <MessageSquarePlus className="h-3.5 w-3.5" />
               {isEn
-                ? `Selected ${rangeBounds.end - rangeBounds.start + 1} line(s) · rows ${rangeBounds.start + 1}–${rangeBounds.end + 1}`
-                : `已选 ${rangeBounds.end - rangeBounds.start + 1} 行 · 第 ${rangeBounds.start + 1}–${rangeBounds.end + 1} 行`}
+                ? `Selected ${rangeSummary.rangeLabel} · ${rangeSummary.lineCount} line${rangeSummary.lineCount > 1 ? "s" : ""}`
+                : `已选 ${rangeSummary.rangeLabel} · 共 ${rangeSummary.lineCount} 行`}
             </span>
-            <button
-              type="button"
-              onClick={clearRangeSelection}
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] text-slate-500 hover:bg-white hover:text-slate-800"
-            >
-              <X className="h-3 w-3" />
-              <span>{isEn ? "Clear selection" : "取消选择"}</span>
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => quoteRangeToComposer(rangeBounds)}
+                className="inline-flex items-center gap-1 rounded-md border border-sky-300 bg-white px-2 py-0.5 text-[11px] font-medium text-sky-800 shadow-2xs transition hover:bg-sky-100"
+              >
+                <Quote className="h-3 w-3" />
+                <span>{isEn ? "Quote to Chat" : "引用到对话框"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={clearRangeSelection}
+                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] text-slate-500 hover:bg-white hover:text-slate-800"
+              >
+                <X className="h-3 w-3" />
+                <span>{isEn ? "Clear" : "取消选择"}</span>
+              </button>
+            </div>
           </div>
           <textarea
+            ref={rangeTextareaRef}
             rows={2}
             value={rangeComment}
             onChange={(e) => setRangeComment(e.target.value)}
             onKeyDown={(e) => {
               if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
                 e.preventDefault();
-                submitRangeToAgent();
+                saveRangeAsAnnotation();
               } else if (e.key === "Escape") {
                 clearRangeSelection();
               }
             }}
             placeholder={
               isEn
-                ? "Describe how these lines should change — the model will only touch this range (Ctrl+Enter to send)…"
-                : "写下这几行要怎么改，模型只会改这一段（Ctrl+Enter 发送）…"
+                ? "Write a multi-line review comment (Ctrl+Enter to save as annotation)…"
+                : "写下这段多行代码的批注意见（Ctrl+Enter 保存批注，或直接点右上角引用）…"
             }
             className="w-full resize-none rounded-lg border border-sky-200 bg-white px-2.5 py-1.5 text-[11.5px] text-slate-800 outline-none focus:border-sky-500"
           />
-          <div className="mt-1.5 flex items-center justify-between gap-2">
+          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
             <span className="text-[10px] leading-snug text-slate-400">
               {isEn
-                ? "Shift+click a line number to extend the range; the quoted diff snippet is sent to the composer."
-                : "Shift + 点击行号可连选；插入输入框的是一条带选区 diff 的完整指令。"}
+                ? "Save multiple range comments and submit together, or send this range immediately."
+                : "可保存为多行批注后批量提交，或直接让模型只改这段。"}
             </span>
-            <button
-              type="button"
-              disabled={!rangeComment.trim()}
-              onClick={submitRangeToAgent}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-[11.5px] font-semibold text-white shadow-xs transition hover:bg-sky-700 disabled:opacity-45"
-            >
-              <Send className="h-3.5 w-3.5" />
-              <span>{isEn ? "Ask model to change only this range" : "让模型只改这段"}</span>
-            </button>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                disabled={!rangeComment.trim()}
+                onClick={saveRangeAsAnnotation}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-2.5 py-1.5 text-[11px] font-semibold text-white shadow-xs transition hover:bg-blue-700 disabled:opacity-45"
+              >
+                <BookmarkPlus className="h-3.5 w-3.5" />
+                <span>{isEn ? "Save Annotation" : "保存多行批注"}</span>
+              </button>
+              <button
+                type="button"
+                disabled={!rangeComment.trim()}
+                onClick={submitRangeToAgent}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-sky-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-sky-800 shadow-2xs transition hover:bg-sky-100 disabled:opacity-45"
+              >
+                <Send className="h-3.5 w-3.5" />
+                <span>{isEn ? "Change Only This" : "直接让模型只改这段"}</span>
+              </button>
+            </div>
           </div>
         </div>
       )}
 
       {annotations.length > 0 && (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-blue-200 bg-blue-50/90 px-3 py-2 text-[11.5px]">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-blue-200 bg-blue-50/90 px-3 py-2 text-[11.5px]">
           <div className="flex items-center gap-2 text-blue-950">
             <span className="font-semibold">
               {isEn
                 ? `${annotations.length} review comment(s) ready`
-                : `已记录 ${annotations.length} 条行级审查批注`}
+                : `已记录 ${annotations.length} 条 Diff 审查批注`}
             </span>
             <button
               type="button"

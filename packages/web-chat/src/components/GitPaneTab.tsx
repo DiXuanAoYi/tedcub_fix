@@ -15,7 +15,9 @@ import {
   RotateCcw,
   Sparkles,
   Upload,
+  X,
 } from "lucide-react";
+import { DiffViewerPane } from "./DiffViewerPane";
 
 interface GitFileChange {
   path: string;
@@ -725,40 +727,34 @@ export function GitPaneTab({ dir, roomId, isEn = false }: GitPaneTabProps) {
             {/* Inline File Diff Viewer */}
             {activeDiffFile && (
               <div className="overflow-hidden rounded-xl border border-blue-200 bg-white">
-                <div className="flex items-center justify-between border-b border-slate-100 bg-blue-50/50 px-2.5 py-1.5 text-[10.5px]">
+                <div className="flex items-center justify-between gap-2 border-b border-slate-100 bg-blue-50/50 px-2.5 py-1.5 text-[10.5px]">
                   <span className="truncate font-mono font-semibold text-blue-900">
                     Diff · {activeDiffFile.path}
                   </span>
-                  {diffData && (
-                    <span className="shrink-0 font-mono">
-                      <span className="text-emerald-700">+{diffData.added}</span>{" "}
-                      <span className="text-rose-600">-{diffData.removed}</span>
-                    </span>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveDiffFile(null);
+                      setDiffData(null);
+                    }}
+                    title={isEn ? "Close diff" : "关闭 Diff"}
+                    className="shrink-0 rounded p-0.5 text-slate-400 hover:bg-white hover:text-slate-700"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
                 </div>
-                <div className="max-h-48 overflow-auto p-1.5 font-mono text-[10.5px] leading-5">
-                  {!diffData ? (
-                    <div className="py-4 text-center text-slate-400">Loading diff…</div>
-                  ) : diffData.lines.length === 0 ? (
-                    <div className="py-4 text-center text-slate-400">无差异</div>
-                  ) : (
-                    diffData.lines.slice(0, 200).map((ln, idx) => (
-                      <div
-                        key={idx}
-                        className={`whitespace-pre-wrap break-all px-1.5 ${
-                          ln.type === "added"
-                            ? "bg-emerald-50 text-emerald-900"
-                            : ln.type === "removed"
-                              ? "bg-rose-50 text-rose-900"
-                              : "text-slate-600"
-                        }`}
-                      >
-                        {ln.type === "added" ? "+ " : ln.type === "removed" ? "- " : "  "}
-                        {ln.text}
-                      </div>
-                    ))
-                  )}
-                </div>
+                {!diffData ? (
+                  <div className="py-5 text-center text-[11px] text-slate-400">
+                    {isEn ? "Loading diff…" : "正在加载 Diff…"}
+                  </div>
+                ) : (
+                  <DiffViewerPane
+                    filePath={activeDiffFile.path}
+                    initialDiff={diffData}
+                    compact
+                    isEn={isEn}
+                  />
+                )}
               </div>
             )}
 
