@@ -612,7 +612,12 @@ export function createNativeSopTools(
               : `退出码 ${code}`;
           resolve({
             content: [{ type: "text", text: `$ ${params.command}\n[${status}] (cwd: ${cwd})\n${tail}`.trim() }],
-            details: { ok: !errMsg && !timedOut && code === 0, exitCode: code, timedOut },
+            details: {
+              ok: !errMsg && !timedOut && code === 0,
+              exitCode: code,
+              timedOut,
+              spawnError: Boolean(errMsg),
+            },
           });
         };
         child.on("error", (err) => finish(null, err.message));

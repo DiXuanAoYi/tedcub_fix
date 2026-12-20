@@ -107,6 +107,7 @@ import {
   disposeAgyAcpDaemonForRoom,
   disposeAgyAcpDaemons,
   getAgyCliModels,
+  isBenignToolProbeMiss,
   resolveTurnTimeouts,
   runAgyCliTurn,
   type AcpMcpServerConfig,
@@ -6291,30 +6292,43 @@ export class ChatSopEngine {
           if (!toolLedger.isBlocked(ev.toolCallId)) {
             const detail = piToolDetails.get(ev.toolCallId);
             const rawToolResult = (ev as Record<string, unknown>).result as
-              | { details?: { ok?: boolean } }
+              | { details?: { ok?: boolean; timedOut?: boolean; spawnError?: boolean; aborted?: boolean } }
               | undefined;
-            const toolFailed = Boolean(ev.isError) || rawToolResult?.details?.ok === false;
             const outputPreview = extractPiToolOutput(rawToolResult);
+            const rawToolFailed = Boolean(ev.isError) || rawToolResult?.details?.ok === false;
+            const isShellTool = ev.toolName === "run_command" || ev.toolName === "bash";
+            // Keep UI timeline aligned with upstream 0.1.36: routine non-zero shell exit codes
+            // during debugging/probing stay "done" (exit code & stderr remain in output), while
+            // hard failures (thrown error, spawn error, timeout, abort) still surface as "error".
+            // `rawToolFailed` continues feeding `piProgressMonitor` (`rawError`) for Andon loop halting.
+            const uiToolFailed = isShellTool
+              ? Boolean(ev.isError) ||
+                rawToolResult?.details?.timedOut === true ||
+                rawToolResult?.details?.spawnError === true ||
+                rawToolResult?.details?.aborted === true
+              : Boolean(ev.isError) ||
+                (rawToolResult?.details?.ok === false && !isBenignToolProbeMiss(ev.toolName, outputPreview));
             const tripped = piProgressMonitor.recordToolResult({
               toolName: ev.toolName,
               detail,
               outputPreview,
-              isError: toolFailed,
+              isError: uiToolFailed,
+              rawError: rawToolFailed,
             });
-            const faultAttr = toolFailed
+            const faultAttr = rawToolFailed
               ? classifyToolFaultLayer(ev.toolName, outputPreview || detail || "")
               : null;
             this.kernel.recordRoomExecutionEvidence(roomId, {
               lastToolName: ev.toolName,
-              lastToolOk: !toolFailed,
+              lastToolOk: !rawToolFailed,
               andonActive: Boolean(tripped),
               lastFaultLayer: tripped?.faultLayer ?? faultAttr?.layer,
             });
             toolLedger.trace({
               name: ev.toolName,
-              status: toolFailed ? "error" : "allowed",
+              status: uiToolFailed ? "error" : "allowed",
               durationMs: dur,
-              summary: toolFailed
+              summary: uiToolFailed
                 ? [detail, outputPreview].filter(Boolean).join(" — ").slice(0, 260) || ev.toolName
                 : detail,
             });
@@ -6324,13 +6338,13 @@ export class ChatSopEngine {
               title: `${isZhUi ? "执行工具" : "Tool"} · ${ev.toolName}`,
               detail,
               outputPreview,
-              state: toolFailed ? "error" : "done",
+              state: uiToolFailed ? "error" : "done",
               durationMs: dur,
             });
             onEvent?.({
               type: "tool_end",
               toolName: ev.toolName,
-              status: toolFailed ? "error" : "allowed",
+              status: uiToolFailed ? "error" : "allowed",
               durationMs: dur,
             });
             if (tripped && !piAndonTrippedReason) {
@@ -6359,7 +6373,7 @@ export class ChatSopEngine {
             emitStep({
               id: "pi_next_plan",
               kind: "thinking",
-              title: ev.isError
+              title: uiToolFailed
                 ? isZhUi
                   ? "处理工具报错并调整路径"
                   : "Handling tool error & adjusting plan"
