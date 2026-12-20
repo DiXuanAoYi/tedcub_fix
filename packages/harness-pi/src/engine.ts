@@ -6290,27 +6290,31 @@ export class ChatSopEngine {
           const dur = toolLedger.elapsedMs(ev.toolCallId);
           if (!toolLedger.isBlocked(ev.toolCallId)) {
             const detail = piToolDetails.get(ev.toolCallId);
-            const outputPreview = extractPiToolOutput((ev as Record<string, unknown>).result);
+            const rawToolResult = (ev as Record<string, unknown>).result as
+              | { details?: { ok?: boolean } }
+              | undefined;
+            const toolFailed = Boolean(ev.isError) || rawToolResult?.details?.ok === false;
+            const outputPreview = extractPiToolOutput(rawToolResult);
             const tripped = piProgressMonitor.recordToolResult({
               toolName: ev.toolName,
               detail,
               outputPreview,
-              isError: Boolean(ev.isError),
+              isError: toolFailed,
             });
-            const faultAttr = ev.isError
+            const faultAttr = toolFailed
               ? classifyToolFaultLayer(ev.toolName, outputPreview || detail || "")
               : null;
             this.kernel.recordRoomExecutionEvidence(roomId, {
               lastToolName: ev.toolName,
-              lastToolOk: !ev.isError,
+              lastToolOk: !toolFailed,
               andonActive: Boolean(tripped),
               lastFaultLayer: tripped?.faultLayer ?? faultAttr?.layer,
             });
             toolLedger.trace({
               name: ev.toolName,
-              status: ev.isError ? "error" : "allowed",
+              status: toolFailed ? "error" : "allowed",
               durationMs: dur,
-              summary: ev.isError
+              summary: toolFailed
                 ? [detail, outputPreview].filter(Boolean).join(" — ").slice(0, 260) || ev.toolName
                 : detail,
             });
@@ -6320,13 +6324,13 @@ export class ChatSopEngine {
               title: `${isZhUi ? "执行工具" : "Tool"} · ${ev.toolName}`,
               detail,
               outputPreview,
-              state: ev.isError ? "error" : "done",
+              state: toolFailed ? "error" : "done",
               durationMs: dur,
             });
             onEvent?.({
               type: "tool_end",
               toolName: ev.toolName,
-              status: ev.isError ? "error" : "allowed",
+              status: toolFailed ? "error" : "allowed",
               durationMs: dur,
             });
             if (tripped && !piAndonTrippedReason) {
