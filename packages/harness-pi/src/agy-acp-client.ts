@@ -855,6 +855,9 @@ class WarmAgyAcpDaemon {
           detached: process.platform !== "win32",
         });
         this.cancelKillEscalation = res.cancelEscalation;
+        // Because `this.child` was nulled above, bind cancellation directly to `c` so clean exit cancels SIGKILL escalation.
+        c.once("exit", res.cancelEscalation);
+        c.once("close", res.cancelEscalation);
       } else {
         try {
           c.kill(force ? "SIGKILL" : "SIGTERM");
@@ -1872,13 +1875,15 @@ export async function runAgyAcpTurn(
     });
 
     // 4. Send session/prompt with dual-layer watchdog (inactivity idle reset + max wall-clock cap)
+    // Reserve headroom for up to 2 grace extensions (+10 min each) so armMaxWallTimer remains the authoritative watchdog.
+    const rpcPromptTimeoutMs = maxTimeoutMs + 2 * 600_000 + 30_000;
     const promptPromise = daemon.call<Record<string, any>>(
       "session/prompt",
       {
         sessionId: conversationId,
         prompt: [{ type: "text", text: opts.prompt }],
       },
-      maxTimeoutMs + 15_000,
+      rpcPromptTimeoutMs,
     );
     // Attach silent handler so late rejection after cancel/timeout never becomes UnhandledPromiseRejection
     promptPromise.catch(() => {});
@@ -2105,6 +2110,10 @@ export async function runAgyAcpTurn(
     }
 
     if (cancelResult.kind === "error") {
+      if (!promptSettled) {
+        daemon.notify("session/cancel", { sessionId: conversationId });
+        daemon.markTainted();
+      }
       throw cancelResult.error || new Error("ACP session/prompt 执行失败");
     }
 

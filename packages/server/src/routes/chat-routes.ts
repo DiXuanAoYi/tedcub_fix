@@ -96,6 +96,9 @@ app.post("/api/chats/draft/messages/stream", async (c) => {
         })
         .catch((err) => {
           activeTurnHub.failRun(run, (err as Error).message || "Failed to send message");
+        })
+        .finally(() => {
+          activeTurnHub.markRunSettled(run);
         });
     },
   });

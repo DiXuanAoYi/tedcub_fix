@@ -56,6 +56,8 @@ export function HtmlPreviewViewport({
     width: 1024,
     height: 760,
   });
+  // Opaque sandboxed iframes cannot expose contentDocument; track whether we got a real DOM measurement.
+  const [hasMeasuredDom, setHasMeasuredDom] = useState(false);
 
   // 无论预览还是源码视图都预取源码，保证「复制源码」随时可用
   useEffect(() => {
@@ -81,6 +83,7 @@ export function HtmlPreviewViewport({
 
   // 切换文档后回到「适应窗口」
   useEffect(() => {
+    setHasMeasuredDom(false);
     setContentSize({ width: 1024, height: 760 });
     setScaleMode("fit");
     setManualScale(1);
@@ -122,7 +125,12 @@ export function HtmlPreviewViewport({
     if (!iframe) return;
     try {
       const doc = iframe.contentDocument;
-      if (!doc || !doc.documentElement) return;
+      if (!doc || !doc.documentElement) {
+        // Opaque-origin sandboxed iframe: contentDocument is null by spec.
+        // Fall back to fluid container fill so the iframe scrolls internally instead of clipping at 1024x760.
+        setHasMeasuredDom(false);
+        return;
+      }
       const body = doc.body;
       const measuredW = Math.max(
         320,
@@ -132,13 +140,14 @@ export function HtmlPreviewViewport({
         200,
         Math.round(Math.max(doc.documentElement.scrollHeight || 0, body?.scrollHeight || 0)),
       );
+      setHasMeasuredDom(true);
       setContentSize((prev) =>
         prev.width === measuredW && prev.height === measuredH
           ? prev
           : { width: measuredW, height: measuredH },
       );
     } catch {
-      setContentSize((prev) => (prev.width === 1200 && prev.height === 820 ? prev : { width: 1200, height: 820 }));
+      setHasMeasuredDom(false);
     }
   }, []);
 
@@ -150,15 +159,20 @@ export function HtmlPreviewViewport({
   }, [contentSize.width, viewMode, measureIframeContent]);
 
   const availableWidth = Math.max(80, containerSize.w - HTML_STAGE_CHROME);
-  // 适应窗口：整页宽度铺满视口且绝不放大超过 100%（高度自然滚动）；容器尚未测量时按 100% 兜底
-  const fitScale =
-    contentSize.width > 0 && containerSize.w > 40
+  const availableHeight = Math.max(360, containerSize.h - HTML_STAGE_CHROME);
+  const useFluidOpaqueViewport = !hasMeasuredDom && scaleMode === "fit";
+  // 适应窗口：整页宽度铺满视口且绝不放大超过 100%（高度自然滚动）；opaque 沙箱下铺满视口并由 iframe 内部滚动
+  const fitScale = useFluidOpaqueViewport
+    ? 1
+    : contentSize.width > 0 && containerSize.w > 40
       ? Math.max(MIN_HTML_SCALE, Math.min(1, availableWidth / contentSize.width))
       : 1;
 
   const effectiveScale = scaleMode === "fit" ? fitScale : manualScale;
-  const scaledWidth = Math.round(contentSize.width * effectiveScale);
-  const scaledHeight = Math.round(contentSize.height * effectiveScale);
+  const effectiveContentWidth = hasMeasuredDom ? contentSize.width : Math.max(320, availableWidth);
+  const effectiveContentHeight = hasMeasuredDom ? contentSize.height : Math.max(360, availableHeight);
+  const scaledWidth = Math.round(effectiveContentWidth * effectiveScale);
+  const scaledHeight = Math.round(effectiveContentHeight * effectiveScale);
   const atActual = Math.abs(effectiveScale - 1) < 0.01;
 
   const resolvedSourceText = srcDoc !== undefined ? srcDoc : fetchedSource;
@@ -296,10 +310,14 @@ export function HtmlPreviewViewport({
         ) : (
           <div
             className="mx-auto overflow-hidden rounded-lg border border-slate-200/80 bg-white shadow-xs"
-            style={{
-              width: `${Math.max(160, scaledWidth)}px`,
-              height: `${Math.max(200, scaledHeight)}px`,
-            }}
+            style={
+              useFluidOpaqueViewport
+                ? { width: "100%", height: `${availableHeight}px` }
+                : {
+                    width: `${Math.max(160, scaledWidth)}px`,
+                    height: `${Math.max(200, scaledHeight)}px`,
+                  }
+            }
           >
             <iframe
               ref={iframeRef}
@@ -311,12 +329,16 @@ export function HtmlPreviewViewport({
                 window.setTimeout(measureIframeContent, 350);
               }}
               sandbox="allow-scripts allow-forms"
-              style={{
-                width: `${contentSize.width}px`,
-                height: `${contentSize.height}px`,
-                transform: `scale(${effectiveScale})`,
-                transformOrigin: "top left",
-              }}
+              style={
+                useFluidOpaqueViewport
+                  ? { width: "100%", height: "100%" }
+                  : {
+                      width: `${effectiveContentWidth}px`,
+                      height: `${effectiveContentHeight}px`,
+                      transform: `scale(${effectiveScale})`,
+                      transformOrigin: "top left",
+                    }
+              }
               className="border-0 bg-white"
             />
           </div>

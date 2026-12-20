@@ -1,4 +1,5 @@
 import type { Hono } from "hono";
+import { isUncOrDevicePath } from "../lan-access.js";
 import {
   getGitStatus,
   gitCommit,
@@ -20,17 +21,31 @@ export interface GitRouteDeps {
   resolveDefaultWorkDir: (roomId: string) => string;
   /** 缺省仓库定位（prototypeRoot） */
   defaultDir: string;
+  /** 可选的工作区目录边界校验（拒绝未授权宿主机目录） */
+  isAllowedGitDir?: (dir: string) => boolean;
 }
 
 /**
  * Git 域路由（/api/git/*）。
- * 纯依赖注入：只调用 git-service 纯函数与两个目录解析依赖，不接触 kernel / engine 状态。
+ * 纯依赖注入：只调用 git-service 纯函数与目录解析依赖，不接触 kernel / engine 状态。
  */
 export function registerGitRoutes(app: Hono, deps: GitRouteDeps): void {
+  const checkDirAllowed = (dir: string): { ok: true } | { ok: false; error: string; status: 400 | 403 } => {
+    if (!dir || isUncOrDevicePath(dir)) {
+      return { ok: false, error: "安全策略拒绝空目录、UNC 或设备路径", status: 400 };
+    }
+    if (deps.isAllowedGitDir && !deps.isAllowedGitDir(dir)) {
+      return { ok: false, error: "目标目录不在已授权的工作区范围内", status: 403 };
+    }
+    return { ok: true };
+  };
+
   app.get("/api/git/status", async (c) => {
     const dir = (c.req.query("dir") || "").trim();
     const roomId = (c.req.query("roomId") || "").trim();
     const target = dir || (roomId ? deps.resolveDefaultWorkDir(roomId) : deps.defaultDir);
+    const guard = checkDirAllowed(target);
+    if (!guard.ok) return c.json({ ok: false, error: guard.error }, guard.status);
     const status = await getGitStatus(target);
     return c.json({ ok: !status.error, status });
   });
@@ -43,6 +58,8 @@ export function registerGitRoutes(app: Hono, deps: GitRouteDeps): void {
       createGitignore?: boolean;
     };
     if (!body.dir) return c.json({ ok: false, error: "缺少目录参数 dir" }, 400);
+    const guard = checkDirAllowed(body.dir);
+    if (!guard.ok) return c.json({ ok: false, error: guard.error }, guard.status);
     try {
       const res = await gitInitRepo(body.dir, body);
       return c.json(res);
@@ -54,6 +71,8 @@ export function registerGitRoutes(app: Hono, deps: GitRouteDeps): void {
   app.post("/api/git/remote", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { dir?: string; remoteUrl?: string };
     if (!body.dir || !body.remoteUrl) return c.json({ ok: false, error: "缺少 dir 或 remoteUrl" }, 400);
+    const guard = checkDirAllowed(body.dir);
+    if (!guard.ok) return c.json({ ok: false, error: guard.error }, guard.status);
     try {
       const res = await gitSetRemote(body.dir, body.remoteUrl);
       return c.json(res);
@@ -69,6 +88,8 @@ export function registerGitRoutes(app: Hono, deps: GitRouteDeps): void {
       create?: boolean;
     };
     if (!body.dir || !body.branch) return c.json({ ok: false, error: "缺少 dir 或 branch" }, 400);
+    const guard = checkDirAllowed(body.dir);
+    if (!guard.ok) return c.json({ ok: false, error: guard.error }, guard.status);
     try {
       const res = await gitSwitchBranch(body.dir, { branch: body.branch, create: body.create });
       return c.json(res);
@@ -80,6 +101,8 @@ export function registerGitRoutes(app: Hono, deps: GitRouteDeps): void {
   app.post("/api/git/stage", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { dir?: string; files?: string[] | "all" };
     if (!body.dir) return c.json({ ok: false, error: "缺少 dir" }, 400);
+    const guard = checkDirAllowed(body.dir);
+    if (!guard.ok) return c.json({ ok: false, error: guard.error }, guard.status);
     try {
       const status = await gitStageFiles(body.dir, body.files ?? "all");
       return c.json({ ok: true, status });
@@ -91,6 +114,8 @@ export function registerGitRoutes(app: Hono, deps: GitRouteDeps): void {
   app.post("/api/git/unstage", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { dir?: string; files?: string[] | "all" };
     if (!body.dir) return c.json({ ok: false, error: "缺少 dir" }, 400);
+    const guard = checkDirAllowed(body.dir);
+    if (!guard.ok) return c.json({ ok: false, error: guard.error }, guard.status);
     try {
       const status = await gitUnstageFiles(body.dir, body.files ?? "all");
       return c.json({ ok: true, status });
@@ -102,6 +127,8 @@ export function registerGitRoutes(app: Hono, deps: GitRouteDeps): void {
   app.post("/api/git/discard", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { dir?: string; file?: string; untracked?: boolean };
     if (!body.dir || !body.file) return c.json({ ok: false, error: "缺少 dir 或 file" }, 400);
+    const guard = checkDirAllowed(body.dir);
+    if (!guard.ok) return c.json({ ok: false, error: guard.error }, guard.status);
     try {
       const status = await gitDiscardFile(body.dir, body.file, body.untracked);
       return c.json({ ok: true, status });
@@ -115,6 +142,8 @@ export function registerGitRoutes(app: Hono, deps: GitRouteDeps): void {
     const file = (c.req.query("file") || "").trim();
     const staged = c.req.query("staged") === "1";
     if (!dir || !file) return c.json({ ok: false, error: "缺少 dir 或 file" }, 400);
+    const guard = checkDirAllowed(dir);
+    if (!guard.ok) return c.json({ ok: false, error: guard.error }, guard.status);
     try {
       const diff = await gitGetFileDiff(dir, file, staged);
       return c.json({ ok: true, ...diff });
@@ -127,9 +156,12 @@ export function registerGitRoutes(app: Hono, deps: GitRouteDeps): void {
   app.get("/api/git/diff-all", async (c) => {
     const dir = (c.req.query("dir") || "").trim();
     const roomId = (c.req.query("roomId") || "").trim();
-    const maxRaw = Number(c.req.query("maxChars"));
+    const maxParam = c.req.query("maxChars");
+    const maxRaw = maxParam && maxParam.trim() ? Number(maxParam) : NaN;
     const maxChars = Number.isFinite(maxRaw) ? Math.max(2000, Math.min(120000, Math.floor(maxRaw))) : 30000;
     const target = dir || (roomId ? deps.resolveDefaultWorkDir(roomId) : deps.defaultDir);
+    const guard = checkDirAllowed(target);
+    if (!guard.ok) return c.json({ ok: false, isRepo: false, error: guard.error }, guard.status);
     try {
       const res = await gitGetWorktreeDiff(target, maxChars);
       return c.json(res, res.ok ? 200 : 400);
@@ -144,6 +176,8 @@ export function registerGitRoutes(app: Hono, deps: GitRouteDeps): void {
   app.post("/api/git/suggest-commit", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { dir?: string };
     if (!body.dir) return c.json({ ok: false, error: "缺少 dir" }, 400);
+    const guard = checkDirAllowed(body.dir);
+    if (!guard.ok) return c.json({ ok: false, error: guard.error }, guard.status);
     const message = await gitSuggestCommitMessage(body.dir);
     return c.json({ ok: true, message });
   });
@@ -155,6 +189,8 @@ export function registerGitRoutes(app: Hono, deps: GitRouteDeps): void {
       confirmSecrets?: boolean;
     };
     if (!body.dir || !body.message) return c.json({ ok: false, error: "缺少 dir 或 message" }, 400);
+    const guard = checkDirAllowed(body.dir);
+    if (!guard.ok) return c.json({ ok: false, error: guard.error }, guard.status);
     try {
       const res = await gitCommit(body.dir, {
         message: body.message,
@@ -169,6 +205,8 @@ export function registerGitRoutes(app: Hono, deps: GitRouteDeps): void {
   app.post("/api/git/pull", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { dir?: string };
     if (!body.dir) return c.json({ ok: false, error: "缺少 dir" }, 400);
+    const guard = checkDirAllowed(body.dir);
+    if (!guard.ok) return c.json({ ok: false, error: guard.error }, guard.status);
     try {
       const res = await gitPull(body.dir);
       return c.json(res);
@@ -180,6 +218,8 @@ export function registerGitRoutes(app: Hono, deps: GitRouteDeps): void {
   app.post("/api/git/push", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { dir?: string };
     if (!body.dir) return c.json({ ok: false, error: "缺少 dir" }, 400);
+    const guard = checkDirAllowed(body.dir);
+    if (!guard.ok) return c.json({ ok: false, error: guard.error }, guard.status);
     try {
       const res = await gitPush(body.dir);
       return c.json(res);

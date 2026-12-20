@@ -110,7 +110,7 @@ enum TedcubVersionLogic {
         }
         guard scheme == "https" else { return false }
         if TedcubUpdaterConfig.allowedDownloadHosts.contains(host) { return true }
-        return host.hasSuffix(".hooosberg.com") || host.hasSuffix(".r2.dev")
+        return host.hasSuffix(".hooosberg.com")
     }
 
     static func localizedNote(_ manifest: TedcubReleaseManifest) -> String? {
@@ -339,6 +339,10 @@ private enum TedcubSelfUpdaterEngine {
         var staticCode: SecStaticCode?
         guard SecStaticCodeCreateWithPath(bundleURL as CFURL, [], &staticCode) == errSecSuccess,
               let code = staticCode else {
+            return nil
+        }
+        // Verify full cryptographic code signature validity before trusting signing metadata.
+        guard SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSCheckAllArchitectures), nil) == errSecSuccess else {
             return nil
         }
         var infoCF: CFDictionary?

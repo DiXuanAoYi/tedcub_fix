@@ -4,8 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { ZENGATE_FREE_MODELS_INTEL_ORDER } from "@chat-sop/provider-plugins";
 import { findExecutableInPath } from "./external-cli.js";
-import { resolvePlatformSpawn } from "./process-guard.js";
+import { killProcessTree, resolvePlatformSpawn } from "./process-guard.js";
 import {
+  clearManagedServicePid,
   isManagedServiceRunning,
   recordManagedServicePid,
   stopManagedService,
@@ -113,8 +114,9 @@ async function startZenGateHeadless(bin: string, baseUrl: string, port: number):
       child.on("error", () => {
         spawnFailed = true;
       });
-      if (child.pid) {
-        recordManagedServicePid("zengate", child.pid, port);
+      const spawnedPid = child.pid;
+      if (spawnedPid) {
+        recordManagedServicePid("zengate", spawnedPid, port);
       }
       child.unref();
       fs.closeSync(logFd);
@@ -126,6 +128,10 @@ async function startZenGateHeadless(bin: string, baseUrl: string, port: number):
         if (await isHealthOk(baseUrl)) {
           return true;
         }
+      }
+      if (!spawnFailed && spawnedPid) {
+        killProcessTree(spawnedPid, { graceMs: 500, detached: process.platform !== "win32" });
+        clearManagedServicePid("zengate");
       }
     } catch {
       // ignore spawn error

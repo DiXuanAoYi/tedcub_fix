@@ -1683,6 +1683,7 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
                 return
             }
             if (scheme == "http" || scheme == "https"),
+               navigationAction.targetFrame?.isMainFrame == true,
                url.host != "127.0.0.1" && url.host != "localhost" {
                 NSWorkspace.shared.open(url)
                 decisionHandler(.cancel)
@@ -1695,6 +1696,17 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     // MARK: - Native Shell Bridge (`window.TedcubNativeShell`)
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        // Security: only accept native bridge calls from the main frame of our local Tedcub origin.
+        let originHost = message.frameInfo.securityOrigin.host.lowercased()
+        guard message.frameInfo.isMainFrame,
+              (originHost == "127.0.0.1" || originHost == "localhost"),
+              message.frameInfo.securityOrigin.port == self.port else {
+            NSLog("[Tedcub] Blocked native bridge message from untrusted frame/origin: main=%@ host=%@ port=%ld",
+                  message.frameInfo.isMainFrame ? "true" : "false",
+                  originHost,
+                  message.frameInfo.securityOrigin.port)
+            return
+        }
         guard let body = message.body as? [String: Any],
               let id = body["id"] as? Int,
               let method = body["method"] as? String else {

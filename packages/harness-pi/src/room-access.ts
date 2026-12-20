@@ -99,18 +99,20 @@ export function grantHolderRoomId(kernel: SopKernel, roomId: string): string {
   return room && !room.authState && parent && !room.userInitiatedDirect ? parent.id : roomId;
 }
 
-/** Writes a persistent `room_read:<target>` grant onto `roomId` (idempotent). Returns true when newly added. */
+/** Writes a persistent `room_read:<target>` grant onto the room's grant holder (idempotent). Returns true when newly added. */
 export function grantRoomRead(kernel: SopKernel, roomId: string, targetRoomId: string): boolean {
   if (!roomId || !targetRoomId || roomId === targetRoomId) return false;
-  const room = kernel.getRoom(roomId);
-  if (!room) return false;
+  const holderId = grantHolderRoomId(kernel, roomId);
+  const holder = kernel.getRoom(holderId);
+  if (!holder) return false;
   const key = `${ROOM_READ_GRANT_PREFIX}${targetRoomId}`;
-  const prev = room.authState;
+  const prev = holder.authState;
   if (prev?.sessionGrants?.includes(key)) return false;
   const now = new Date().toISOString();
-  kernel.updateRoom(roomId, {
+  kernel.updateRoom(holderId, {
     authState: {
-      preset: prev?.preset || "workspace",
+      // Preserve inherited/global preset when prev.preset is unset; never silently escalate readonly -> workspace
+      ...(prev?.preset ? { preset: prev.preset } : {}),
       ...(prev?.capabilities ? { capabilities: { ...prev.capabilities } } : {}),
       ...(prev?.allowedDirectories ? { allowedDirectories: [...prev.allowedDirectories] } : {}),
       sessionGrants: [...(prev?.sessionGrants || []), key],

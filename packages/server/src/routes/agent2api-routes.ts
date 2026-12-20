@@ -16,7 +16,7 @@ import {
   toPublicStandaloneProvider,
   type StandaloneProviderManager,
 } from "../standalone-providers.js";
-import { isPrivateOrReservedIp } from "../ssrf-guard.js";
+import { safeFetchPublicUrl } from "../ssrf-guard.js";
 
 export interface Agent2ApiRouteDeps {
   standaloneProviders: StandaloneProviderManager;
@@ -42,16 +42,28 @@ export function registerAgent2ApiRoutes(app: Hono, deps: Agent2ApiRouteDeps): vo
       }
       const host = parsed.hostname.toLowerCase();
       const isLoopback = host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
-      // Block cloud metadata & arbitrary non-loopback private IPs when user passes a custom URL
-      if (!isLoopback && (host === "169.254.169.254" || host === "metadata.google.internal" || isPrivateOrReservedIp(host))) {
-        return c.json({ ok: false, online: false, error: "禁止探测内网保留/元数据地址", latencyMs: 0, url: rawUrl }, 403);
-      }
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 1800);
-      const res = await fetch(`${rawUrl}/health`, { redirect: "error", signal: ctrl.signal });
-      clearTimeout(timer);
-      return c.json({ ok: res.ok, online: res.ok, status: res.status, latencyMs: Date.now() - t0, url: rawUrl });
-    } catch {
+      try {
+        const { response: res } = await safeFetchPublicUrl(`${rawUrl}/health`, {
+          allowLoopback: isLoopback,
+          maxRedirects: 0,
+          signal: ctrl.signal,
+        });
+        try {
+          await res.body?.cancel();
+        } catch {
+          // ignore
+        }
+        return c.json({ ok: res.ok, online: res.ok, status: res.status, latencyMs: Date.now() - t0, url: rawUrl });
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch (err) {
+      const msg = (err as Error)?.message || "";
+      if (/禁止访问|安全策略/.test(msg)) {
+        return c.json({ ok: false, online: false, error: msg, latencyMs: Date.now() - t0, url: rawUrl }, 403);
+      }
       return c.json({ ok: false, online: false, latencyMs: Date.now() - t0, url: rawUrl });
     }
   });

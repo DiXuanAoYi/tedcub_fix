@@ -199,7 +199,7 @@ export function resolveEffectiveFallback(
       ? { ...state.lastWorkingRoute }
       : null;
 
-  if (reportedConfigured) {
+  if (reportedConfigured && !FALLBACK_NEVER_AUTO_MODES.has(reportedConfigured)) {
     const pinned = byId.get(reportedConfigured);
     if (pinned?.enabled && pinned.available) {
       return {
@@ -212,7 +212,7 @@ export function resolveEffectiveFallback(
     }
   }
 
-  if (reportedLastWorking && reportedLastWorking.mode !== "ollama") {
+  if (reportedLastWorking && !FALLBACK_NEVER_AUTO_MODES.has(reportedLastWorking.mode)) {
     const lwMod = byId.get(reportedLastWorking.mode);
     if (lwMod?.enabled && lwMod.available) {
       return {
@@ -238,7 +238,9 @@ export function resolveEffectiveFallback(
     }
   }
 
-  const anyReady = modules.find((m) => m.id !== "ollama" && m.enabled && m.available);
+  const anyReady = modules.find(
+    (m) => !FALLBACK_NEVER_AUTO_MODES.has(m.id) && m.enabled && m.available,
+  );
   if (anyReady) {
     return {
       configuredModuleId: reportedConfigured,

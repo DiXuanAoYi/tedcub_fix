@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { iterateSmartGithubMirrors } from "@chat-sop/harness-pi";
+import { readResponseBytesCapped, safeFetchPublicUrl } from "./ssrf-guard.js";
 import type { StandaloneProviderManager } from "./standalone-providers.js";
 
 export const AGENT2API_REPO = "aimod-cc/Agent2API";
@@ -327,17 +328,46 @@ export async function detectAndAdaptAgent2Api(params: {
     };
   }
 
+  const host = originUrl.hostname.toLowerCase();
+  const isLoopback = host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
   const baseRoot = `${originUrl.protocol}//${originUrl.host}${originUrl.pathname.replace(/\/v1$/i, "").replace(/\/+$/, "")}`;
   const healthEndpoint = `${baseRoot}/health`;
   const modelsEndpoint = `${baseRoot}/v1/models`;
 
   let healthDetail: unknown = undefined;
-  try {
+  {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
-    const hRes = await fetch(healthEndpoint, { signal: controller.signal });
-    clearTimeout(timer);
-    if (!hRes.ok) {
+    try {
+      const { response: hRes } = await safeFetchPublicUrl(healthEndpoint, {
+        signal: controller.signal,
+        allowLoopback: isLoopback,
+        maxRedirects: 0,
+      });
+      if (!hRes.ok) {
+        try {
+          await hRes.body?.cancel();
+        } catch {
+          // ignore
+        }
+        return {
+          ok: false,
+          gatewayUrl: baseRoot,
+          healthOk: false,
+          models: [],
+          providerId: AGENT2API_STANDALONE_ID,
+          activePreserved: true,
+          error: `本地网关 ${healthEndpoint} 返回异常状态 HTTP ${hRes.status}，请确认 Agent2API 已正常启动。`,
+        };
+      }
+      const { buffer } = await readResponseBytesCapped(hRes, 64 * 1024);
+      const text = buffer.toString("utf8");
+      try {
+        healthDetail = JSON.parse(text);
+      } catch {
+        healthDetail = text.slice(0, 200);
+      }
+    } catch (err) {
       return {
         ok: false,
         gatewayUrl: baseRoot,
@@ -345,25 +375,11 @@ export async function detectAndAdaptAgent2Api(params: {
         models: [],
         providerId: AGENT2API_STANDALONE_ID,
         activePreserved: true,
-        error: `本地网关 ${healthEndpoint} 返回异常状态 HTTP ${hRes.status}，请确认 Agent2API 已正常启动。`,
+        error: `无法连接本地 Agent2API（${healthEndpoint}）：${(err as Error)?.message || "连接被拒绝"}。请先启动 Agent2API。`,
       };
+    } finally {
+      clearTimeout(timer);
     }
-    const text = await hRes.text();
-    try {
-      healthDetail = JSON.parse(text);
-    } catch {
-      healthDetail = text.slice(0, 200);
-    }
-  } catch (err) {
-    return {
-      ok: false,
-      gatewayUrl: baseRoot,
-      healthOk: false,
-      models: [],
-      providerId: AGENT2API_STANDALONE_ID,
-      activePreserved: true,
-      error: `无法连接本地 Agent2API（${healthEndpoint}）：${(err as Error)?.message || "连接被拒绝"}。请先启动 Agent2API。`,
-    };
   }
 
   const key = params.gatewayKey.trim();
@@ -392,18 +408,71 @@ export async function detectAndAdaptAgent2Api(params: {
   }
 
   let models: string[] = [];
-  try {
+  {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 8000);
-    const mRes = await fetch(modelsEndpoint, {
-      headers: {
-        Authorization: `Bearer ${effectiveKey}`,
-        Accept: "application/json",
-      },
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    if (mRes.status === 401 || mRes.status === 403) {
+    try {
+      const { response: mRes } = await safeFetchPublicUrl(modelsEndpoint, {
+        headers: {
+          Authorization: `Bearer ${effectiveKey}`,
+          Accept: "application/json",
+        },
+        signal: controller.signal,
+        allowLoopback: isLoopback,
+        maxRedirects: 0,
+      });
+      if (mRes.status === 401 || mRes.status === 403) {
+        try {
+          await mRes.body?.cancel();
+        } catch {
+          // ignore
+        }
+        return {
+          ok: false,
+          gatewayUrl: baseRoot,
+          healthOk: true,
+          healthDetail,
+          models: [],
+          providerId: AGENT2API_STANDALONE_ID,
+          activePreserved: true,
+          error: `Gateway Key 鉴权失败（HTTP ${mRes.status}），请检查在 Agent2API 中创建的 Key 是否有效或具备模型访问范围。`,
+        };
+      }
+      if (!mRes.ok) {
+        try {
+          await mRes.body?.cancel();
+        } catch {
+          // ignore
+        }
+        return {
+          ok: false,
+          gatewayUrl: baseRoot,
+          healthOk: true,
+          healthDetail,
+          models: [],
+          providerId: AGENT2API_STANDALONE_ID,
+          activePreserved: true,
+          error: `拉取模型列表失败（${modelsEndpoint} 返回 HTTP ${mRes.status}）。`,
+        };
+      }
+      const { buffer } = await readResponseBytesCapped(mRes, 512 * 1024);
+      const payload = JSON.parse(buffer.toString("utf8")) as {
+        data?: Array<{ id?: string }>;
+        models?: Array<string | { id?: string }>;
+      };
+      const rawList = Array.isArray(payload.data)
+        ? payload.data
+        : Array.isArray(payload.models)
+          ? payload.models
+          : [];
+      models = Array.from(
+        new Set(
+          rawList
+            .map((item) => (typeof item === "string" ? item.trim() : typeof item?.id === "string" ? item.id.trim() : ""))
+            .filter(Boolean),
+        ),
+      );
+    } catch (err) {
       return {
         ok: false,
         gatewayUrl: baseRoot,
@@ -412,45 +481,11 @@ export async function detectAndAdaptAgent2Api(params: {
         models: [],
         providerId: AGENT2API_STANDALONE_ID,
         activePreserved: true,
-        error: `Gateway Key 鉴权失败（HTTP ${mRes.status}），请检查在 Agent2API 中创建的 Key 是否有效或具备模型访问范围。`,
+        error: `请求 ${modelsEndpoint} 失败：${(err as Error)?.message || "网络异常"}`,
       };
+    } finally {
+      clearTimeout(timer);
     }
-    if (!mRes.ok) {
-      return {
-        ok: false,
-        gatewayUrl: baseRoot,
-        healthOk: true,
-        healthDetail,
-        models: [],
-        providerId: AGENT2API_STANDALONE_ID,
-        activePreserved: true,
-        error: `拉取模型列表失败（${modelsEndpoint} 返回 HTTP ${mRes.status}）。`,
-      };
-    }
-    const payload = (await mRes.json()) as { data?: Array<{ id?: string }>; models?: Array<string | { id?: string }> };
-    const rawList = Array.isArray(payload.data)
-      ? payload.data
-      : Array.isArray(payload.models)
-        ? payload.models
-        : [];
-    models = Array.from(
-      new Set(
-        rawList
-          .map((item) => (typeof item === "string" ? item.trim() : typeof item?.id === "string" ? item.id.trim() : ""))
-          .filter(Boolean),
-      ),
-    );
-  } catch (err) {
-    return {
-      ok: false,
-      gatewayUrl: baseRoot,
-      healthOk: true,
-      healthDetail,
-      models: [],
-      providerId: AGENT2API_STANDALONE_ID,
-      activePreserved: true,
-      error: `请求 ${modelsEndpoint} 失败：${(err as Error)?.message || "网络异常"}`,
-    };
   }
 
   const before = params.standaloneProviders.list();

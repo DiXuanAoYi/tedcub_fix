@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -47,10 +47,31 @@ export function BrowserPaneTab({
     setInputVal(normalized);
   }, [initialUrl]);
 
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+
   // Keep link clicks inside proxied pages navigating in THIS built-in browser tab!
   useEffect(() => {
     const onMessage = (ev: MessageEvent) => {
+      if (!iframeRef.current?.contentWindow || ev.source !== iframeRef.current.contentWindow) {
+        return;
+      }
       if (ev.data && ev.data.type === "tedcub:browser-navigate" && typeof ev.data.url === "string") {
+        try {
+          const parsed = new URL(ev.data.url);
+          if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return;
+          const host = parsed.hostname.toLowerCase();
+          if (
+            host === "localhost" ||
+            host === "127.0.0.1" ||
+            host === "::1" ||
+            host === "[::1]" ||
+            parsed.host.toLowerCase() === window.location.host.toLowerCase()
+          ) {
+            return;
+          }
+        } catch {
+          return;
+        }
         navigateTo(ev.data.url);
       }
     };
@@ -173,10 +194,11 @@ export function BrowserPaneTab({
 
       <div className="relative flex-1 overflow-hidden p-1.5">
         <iframe
+          ref={iframeRef}
           key={`${iframeSrc}:${reloadNonce}`}
           title="Tedcub Built-in Browser"
           src={iframeSrc}
-          sandbox="allow-scripts allow-forms allow-same-origin allow-popups"
+          sandbox="allow-scripts allow-forms allow-popups"
           className="h-full w-full rounded-lg border border-slate-200/80 bg-white shadow-xs"
         />
       </div>

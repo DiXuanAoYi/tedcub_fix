@@ -47,11 +47,16 @@ export function resolveNpmCmdShimScript(binPath: string): string | null {
 
 function escapeWindowsCmdArg(arg: string): string {
   const singleLine = arg.replace(/\r?\n+/g, " ");
-  let quoted = singleLine;
-  if (singleLine === "" || /[\s"]/.test(singleLine)) {
-    quoted = `"${singleLine.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1")}"`;
+  // Inside cmd.exe /d /s /c "...", arguments wrapped in real double quotes preserve spaces & metacharacters
+  // (caret-escaping outer quotes into `^"` breaks cmd.exe quoting). Only escape embedded `"` and `%` env expansion.
+  if (singleLine === "" || /[\s"&|<>()^!%]/.test(singleLine)) {
+    const escaped = singleLine
+      .replace(/(\\*)"/g, '$1$1\\"')
+      .replace(/(\\+)$/, "$1$1")
+      .replace(/%/g, "%%");
+    return `"${escaped}"`;
   }
-  return quoted.replace(/([()!^"<>&|%])/g, "^$1");
+  return singleLine;
 }
 
 /**

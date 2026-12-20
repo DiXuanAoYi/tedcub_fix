@@ -946,6 +946,7 @@ export class LanListenerManager {
       port: number;
       mainBindHost: string;
       logger?: Pick<Console, "log" | "warn">;
+      onServerCreated?: (server: http.Server) => void;
     },
   ) {}
 
@@ -1001,6 +1002,7 @@ export class LanListenerManager {
         if ("timeout" in srv) {
           (srv as { timeout: number }).timeout = 0;
         }
+        this.opts.onServerCreated?.(srv);
         srv.on("error", (err: NodeJS.ErrnoException) => {
           const msg = err?.message || String(err);
           this.errors.set(ip, msg);

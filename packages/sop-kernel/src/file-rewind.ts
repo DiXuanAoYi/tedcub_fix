@@ -108,6 +108,54 @@ export function shouldSkipRewindTracking(absPath: string, dataDir: string): bool
  * Captures a lightweight pre-write snapshot (or marks as `created` if absent) before a file mutation.
  * Never throws: returns `null` only for internal/ignored paths or directories.
  */
+function canonicalizePathPreservingLeaf(rawPath: string): string {
+  const resolved = path.resolve(rawPath);
+  const tail: string[] = [path.basename(resolved)];
+  let cur = path.dirname(resolved);
+  while (cur && cur !== path.dirname(cur)) {
+    try {
+      const realAncestor = fs.realpathSync(cur);
+      return path.join(realAncestor, ...tail.reverse());
+    } catch {
+      tail.push(path.basename(cur));
+      cur = path.dirname(cur);
+    }
+  }
+  return resolved;
+}
+
+/**
+ * Verifies that no existing ancestor directory of `targetPath` has been swapped for a symlink
+ * pointing elsewhere (allowing macOS `/tmp` -> `/private/tmp` and `/var` -> `/private/var` legacy entries).
+ */
+function hasUnsafeSymlinkAncestor(targetPath: string): boolean {
+  const parentDir = path.dirname(path.resolve(targetPath));
+  let cur = parentDir;
+  const missingTail: string[] = [];
+  while (cur && cur !== path.dirname(cur)) {
+    try {
+      const realCur = fs.realpathSync(cur);
+      const expected = normalizePathKey(cur);
+      const actual = normalizePathKey(realCur);
+      if (actual === expected) {
+        return false;
+      }
+      // On macOS, legacy entries recorded before canonicalization may start with /tmp or /var -> /private/...
+      if (process.platform === "darwin" && actual === normalizePathKey(`/private${cur}`)) {
+        return false;
+      }
+      return true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        return true;
+      }
+      missingTail.push(path.basename(cur));
+      cur = path.dirname(cur);
+    }
+  }
+  return false;
+}
+
 export function captureFilePreImage(
   dataDir: string,
   roomId: string,
@@ -115,7 +163,7 @@ export function captureFilePreImage(
   source: FileMutationSource,
   toolName?: string,
 ): FileMutationRecord | null {
-  const absPath = path.resolve(rawPath);
+  const absPath = canonicalizePathPreservingLeaf(rawPath);
   if (shouldSkipRewindTracking(absPath, dataDir)) {
     return null;
   }
@@ -400,6 +448,15 @@ export function applyFileRewind(
     }
 
     try {
+      if (hasUnsafeSymlinkAncestor(targetPath)) {
+        skippedCount += 1;
+        results.push({
+          path: targetPath,
+          status: "skipped",
+          reason: "Refusing rewind: parent directory contains unexpected symlink redirection",
+        });
+        continue;
+      }
       if (entry.action === "created") {
         let targetStat: fs.Stats | null = null;
         try {

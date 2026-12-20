@@ -113,29 +113,53 @@ function registerDetachedJob(record) {
 const category = inferCategory(cmd);
 const commandPreview = cmd.join(" ").slice(0, 140);
 
-// 用 shell 包一层：保证命令结束后一定写入退出哨兵，便于 self_check 0-token 判定。
-// Windows cmd.exe 下必须在 /v:on 延迟展开模式下读取 !ERRORLEVEL!，否则 %ERRORLEVEL% 会在整行解析时被提前展开为 0。
-function quoteWinCmdArg(arg) {
-  const s = String(arg);
-  if (/[\r\n\0]/.test(s)) throw new Error("Command argument contains illegal newline/NUL");
-  return `"${s.replace(/"/g, '""')}"`;
-}
-const quoted = cmd.map((a) => (process.platform === "win32" ? quoteWinCmdArg(a) : `'${a.replace(/'/g, `'\\''`)}'`)).join(" ");
-const script =
-  process.platform === "win32"
-    ? `${quoted} & echo __TEDCUB_EXIT:!ERRORLEVEL!__`
-    : `${quoted}; echo "__TEDCUB_EXIT:$?__"`;
+// 用包装层保证命令结束后一定写入退出哨兵，便于 self_check 0-token 判定。
+// Windows 下直接通过独立的 Node 子进程启动目标命令，避免 cmd.exe 参数转义破坏引号与 %VAR%/!VAR! 环境变量展开。
 const out = fs.openSync(logPath, "a");
-const child = spawn(
-  process.platform === "win32" ? "cmd.exe" : "/bin/sh",
-  process.platform === "win32" ? ["/v:on", "/d", "/s", "/c", script] : ["-c", script],
-  {
+let child;
+if (process.platform === "win32") {
+  const supervisorScript = [
+    'const fs = require("node:fs");',
+    'const { spawn } = require("node:child_process");',
+    'const cmd = JSON.parse(process.env.TEDCUB_DETACH_CMD_JSON || "[]");',
+    'const logPath = process.env.TEDCUB_DETACH_LOG_PATH;',
+    'const cwd = process.env.TEDCUB_DETACH_CWD || process.cwd();',
+    'const writeExit = (code) => { try { fs.appendFileSync(logPath, `\\n__TEDCUB_EXIT:${code}__\\n`); } catch {} };',
+    'if (!Array.isArray(cmd) || cmd.length === 0) { writeExit(1); process.exit(1); }',
+    'const outFd = fs.openSync(logPath, "a");',
+    'const isBatch = /\\.(?:cmd|bat)$/i.test(String(cmd[0]));',
+    'const c = spawn(String(cmd[0]), cmd.slice(1).map(String), { cwd, stdio: ["ignore", outFd, outFd], windowsHide: true, shell: isBatch });',
+    'let done = false;',
+    'const finish = (code) => { if (done) return; done = true; try { fs.closeSync(outFd); } catch {} writeExit(code); process.exit(code); };',
+    'c.on("error", (err) => { try { fs.appendFileSync(logPath, `\\n[detach] spawn error: ${err && err.message || err}\\n`); } catch {} finish(1); });',
+    'c.on("close", (code) => finish(typeof code === "number" ? code : 1));',
+  ].join(" ");
+  child = spawn(process.execPath, ["-e", supervisorScript], {
     cwd,
     detached: true,
     stdio: ["ignore", out, out],
     windowsHide: true,
-  },
-);
+    env: {
+      ...process.env,
+      TEDCUB_DETACH_CMD_JSON: JSON.stringify(cmd),
+      TEDCUB_DETACH_LOG_PATH: logPath,
+      TEDCUB_DETACH_CWD: cwd,
+    },
+  });
+} else {
+  const quoted = cmd.map((a) => `'${String(a).replace(/'/g, `'\\''`)}'`).join(" ");
+  const script = `${quoted}; echo "__TEDCUB_EXIT:$?__"`;
+  child = spawn("/bin/sh", ["-c", script], {
+    cwd,
+    detached: true,
+    stdio: ["ignore", out, out],
+  });
+}
+try {
+  fs.closeSync(out);
+} catch {
+  // ignore
+}
 child.unref();
 
 registerDetachedJob({

@@ -226,9 +226,10 @@ export function AboutSettingsPanel({
     });
 
     let next: AppUpdateState | null = null;
-    if (shellInfo?.isNativeDesktop && shellBridge.checkForUpdates) {
+    if (shellInfo?.isNativeDesktop && shellBridge.hasNativeUpdater?.() && shellBridge.checkForUpdates) {
       next = await shellBridge.checkForUpdates();
-    } else {
+    }
+    if (!next) {
       try {
         next = await api.checkAppUpdate(isEn ? "en" : "zh-CN");
       } catch (err) {
@@ -251,19 +252,28 @@ export function AboutSettingsPanel({
       } else if (next.status === "error") {
         setShowManualError(true);
       }
+    } else {
+      commitUpdateState({
+        status: "error",
+        currentVersion: resolvedVersion,
+        currentBuild: Number(resolvedBuild) || 1,
+        progress: 0,
+        message: isEn ? "Failed to check updates." : "检查更新失败，请稍后重试。",
+      });
+      setShowManualError(true);
     }
   };
 
   const handleInstallUpdate = async () => {
     if (isUpdateBusy) return;
     setShowManualError(false);
-    if (shellInfo?.isNativeDesktop && shellBridge.installUpdate) {
+    if (shellInfo?.isNativeDesktop && shellBridge.hasNativeInstallUpdate?.() && shellBridge.installUpdate) {
       const next = await shellBridge.installUpdate();
       if (next) {
         commitUpdateState(next);
         if (next.status === "error") setShowManualError(true);
+        return;
       }
-      return;
     }
     const targetUrl = updateState?.release?.releasePageUrl || updateState?.release?.downloadUrl;
     if (targetUrl) {

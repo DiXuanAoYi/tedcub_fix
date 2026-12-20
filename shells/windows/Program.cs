@@ -7,6 +7,7 @@ using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -353,6 +354,57 @@ namespace TedcubWindowsShell
             await CheckForUpdatesAsync(false);
         }
 
+        private static bool IsTrustedGitHubUrl(string rawUrl)
+        {
+            if (string.IsNullOrWhiteSpace(rawUrl)) return false;
+            Uri parsed;
+            if (!Uri.TryCreate(rawUrl.Trim(), UriKind.Absolute, out parsed)) return false;
+            if (!string.Equals(parsed.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
+            string host = (parsed.Host ?? "").ToLowerInvariant();
+            return host == "github.com"
+                || host == "api.github.com"
+                || host == "objects.githubusercontent.com"
+                || host == "release-assets.githubusercontent.com"
+                || host == "github-releases.githubusercontent.com";
+        }
+
+        private bool IsLocalAppOrigin(string rawUri)
+        {
+            if (string.IsNullOrWhiteSpace(rawUri)) return false;
+            Uri parsed;
+            if (!Uri.TryCreate(rawUri.Trim(), UriKind.Absolute, out parsed)) return false;
+            if (!string.Equals(parsed.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(parsed.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+            string host = (parsed.Host ?? "").ToLowerInvariant();
+            if ((host == "127.0.0.1" || host == "localhost") && parsed.Port == _port)
+            {
+                return true;
+            }
+            Uri target;
+            if (Uri.TryCreate(TargetAppUrl, UriKind.Absolute, out target))
+            {
+                return string.Equals(parsed.Scheme, target.Scheme, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(parsed.Host, target.Host, StringComparison.OrdinalIgnoreCase)
+                    && parsed.Port == target.Port;
+            }
+            return false;
+        }
+
+        private static string ComputeFileSha256(string path)
+        {
+            using (var sha = SHA256.Create())
+            using (var stream = File.OpenRead(path))
+            {
+                byte[] hash = sha.ComputeHash(stream);
+                StringBuilder sb = new StringBuilder(hash.Length * 2);
+                foreach (byte b in hash) sb.Append(b.ToString("x2"));
+                return sb.ToString();
+            }
+        }
+
         private async Task CheckForUpdatesAsync(bool notifyIfLatest)
         {
             try
@@ -388,6 +440,10 @@ namespace TedcubWindowsShell
                     Dictionary<string, object> data = serializer.Deserialize<Dictionary<string, object>>(json);
                     string tag = data != null && data.ContainsKey("tag_name") ? Convert.ToString(data["tag_name"]) : "";
                     string htmlUrl = data != null && data.ContainsKey("html_url") ? Convert.ToString(data["html_url"]) : "";
+                    if (!IsTrustedGitHubUrl(htmlUrl))
+                    {
+                        htmlUrl = "https://github.com/DiXuanAoYi/tedcub_fix/releases/latest";
+                    }
                     bool hasNewer = IsRemoteTagNewer(tag, _appVersion);
                     if (!hasNewer)
                     {
@@ -404,6 +460,7 @@ namespace TedcubWindowsShell
                     }
                     string winAssetUrl = "";
                     string winAssetName = "";
+                    string winSha256Url = "";
                     ArrayList assetList = data != null && data.ContainsKey("assets") ? data["assets"] as ArrayList : null;
                     if (assetList != null)
                     {
@@ -413,12 +470,16 @@ namespace TedcubWindowsShell
                             if (a == null) continue;
                             string n = a.ContainsKey("name") ? Convert.ToString(a["name"]) : "";
                             string u = a.ContainsKey("browser_download_url") ? Convert.ToString(a["browser_download_url"]) : "";
+                            if (!IsTrustedGitHubUrl(u)) continue;
                             string nl = n.ToLowerInvariant();
-                            if ((nl.EndsWith(".exe") || nl.EndsWith(".msi") || (nl.Contains("win") && nl.EndsWith(".zip"))) && !string.IsNullOrWhiteSpace(u))
+                            if (string.IsNullOrEmpty(winAssetUrl) && (nl.EndsWith(".exe") || nl.EndsWith(".msi") || (nl.Contains("win") && nl.EndsWith(".zip"))))
                             {
                                 winAssetName = Path.GetFileName(n);
                                 winAssetUrl = u;
-                                break;
+                            }
+                            else if (nl.EndsWith(".sha256") || nl.Contains("sha256sums"))
+                            {
+                                winSha256Url = u;
                             }
                         }
                     }
@@ -432,9 +493,9 @@ namespace TedcubWindowsShell
                         {
                             if (!string.IsNullOrWhiteSpace(winAssetUrl))
                             {
-                                await DownloadUpdatePackageViaMirrorsAsync(winAssetUrl, winAssetName, mirrorPrefixes);
+                                await DownloadUpdatePackageViaMirrorsAsync(winAssetUrl, winAssetName, mirrorPrefixes, winSha256Url);
                             }
-                            else if (!string.IsNullOrWhiteSpace(htmlUrl))
+                            else if (IsTrustedGitHubUrl(htmlUrl))
                             {
                                 Process.Start(new ProcessStartInfo(htmlUrl) { UseShellExecute = true });
                             }
@@ -455,8 +516,13 @@ namespace TedcubWindowsShell
             }
         }
 
-        private async Task DownloadUpdatePackageViaMirrorsAsync(string assetUrl, string fileName, string[] mirrorPrefixes)
+        private async Task DownloadUpdatePackageViaMirrorsAsync(string assetUrl, string fileName, string[] mirrorPrefixes, string sha256AssetUrl = "")
         {
+            if (!IsTrustedGitHubUrl(assetUrl))
+            {
+                ShowMessageBoxOnUiThread("更新包下载地址不在受信任的 GitHub 域名白名单内，已拦截下载。", "Tedcub 安全拦截", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
             string updateDir = Path.Combine(Path.GetTempPath(), "TedcubUpdate");
             Directory.CreateDirectory(updateDir);
             string safeName = Path.GetFileName(fileName ?? "");
@@ -465,9 +531,31 @@ namespace TedcubWindowsShell
                 safeName = "Tedcub-Update.zip";
             }
             string destPath = Path.Combine(updateDir, safeName);
+            string expectedSha256 = "";
             using (HttpClient dlClient = new HttpClient { Timeout = TimeSpan.FromMinutes(5) })
             {
                 dlClient.DefaultRequestHeaders.UserAgent.ParseAdd("Tedcub-Windows-Updater/1.0");
+                // Fetch expected SHA-256 checksum from GitHub direct first when published alongside release
+                if (IsTrustedGitHubUrl(sha256AssetUrl))
+                {
+                    try
+                    {
+                        string sumText = await dlClient.GetStringAsync(sha256AssetUrl);
+                        foreach (string line in sumText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                        {
+                            string trimmed = line.Trim();
+                            if (trimmed.IndexOf(safeName, StringComparison.OrdinalIgnoreCase) >= 0 || trimmed.Length == 64)
+                            {
+                                string token = trimmed.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries)[0].ToLowerInvariant();
+                                if (token.Length == 64) { expectedSha256 = token; break; }
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        // Optional checksum asset unavailable directly; will still display computed SHA-256 to user
+                    }
+                }
                 foreach (string prefix in mirrorPrefixes)
                 {
                     try
@@ -481,10 +569,20 @@ namespace TedcubWindowsShell
                             }
                             if (new FileInfo(destPath).Length > 50000)
                             {
+                                string actualSha256 = ComputeFileSha256(destPath);
+                                if (!string.IsNullOrEmpty(expectedSha256) && !string.Equals(actualSha256, expectedSha256, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    try { File.Delete(destPath); } catch { }
+                                    LogShell("Update package SHA-256 mismatch from prefix=" + prefix + "; expected=" + expectedSha256 + " actual=" + actualSha256);
+                                    continue;
+                                }
+                                string integrityNote = !string.IsNullOrEmpty(expectedSha256)
+                                    ? "\nSHA-256 校验已通过：" + actualSha256
+                                    : "\nSHA-256 指纹：" + actualSha256;
                                 // Always reveal the downloaded archive/installer in Explorer rather than
                                 // auto-executing unverified binaries downloaded through third-party mirrors.
                                 DialogResult openDir = ShowMessageBoxOnUiThread(
-                                    "更新包已下载完成：\n" + destPath + "\n\n为确保安全，请核对文件后手动解压或运行。是否立即打开所在文件夹？",
+                                    "更新包已下载完成：\n" + destPath + integrityNote + "\n\n为确保安全，请核对文件后手动解压或运行。是否立即打开所在文件夹？",
                                     "Tedcub 更新下载完成",
                                     MessageBoxButtons.YesNo,
                                     MessageBoxIcon.Information
@@ -584,23 +682,32 @@ namespace TedcubWindowsShell
         private void OnSystemPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
         {
             if (e.Category != UserPreferenceCategory.General) return;
+            if (!IsHandleCreated || IsDisposed || _isClosing) return;
             string current = GetSystemAppearance();
             if (current == _lastSystemAppearance) return;
             _lastSystemAppearance = current;
 
-            BeginInvoke(new Action(delegate
+            try
             {
-                if (_appearanceMode == "system")
+                BeginInvoke(new Action(delegate
                 {
-                    ApplyFormAppearance(current);
-                }
-                if (_webView.CoreWebView2 != null)
-                {
-                    string js = "(() => { if (document.documentElement) { document.documentElement.dataset.tedcubSystemAppearance = '" + current +
-                        "'; } window.dispatchEvent(new CustomEvent('tedcub:system-appearance', { detail: { appearance: '" + current + "' } })); })();";
-                    _webView.CoreWebView2.ExecuteScriptAsync(js);
-                }
-            }));
+                    if (IsDisposed || _isClosing) return;
+                    if (_appearanceMode == "system")
+                    {
+                        ApplyFormAppearance(current);
+                    }
+                    if (_webView.CoreWebView2 != null)
+                    {
+                        string js = "(() => { if (document.documentElement) { document.documentElement.dataset.tedcubSystemAppearance = '" + current +
+                            "'; } window.dispatchEvent(new CustomEvent('tedcub:system-appearance', { detail: { appearance: '" + current + "' } })); })();";
+                        _webView.CoreWebView2.ExecuteScriptAsync(js);
+                    }
+                }));
+            }
+            catch
+            {
+                // Window handle may have been destroyed between check and BeginInvoke
+            }
         }
 
         private void OnFormActivated(object sender, EventArgs e)
@@ -677,7 +784,7 @@ namespace TedcubWindowsShell
             core.NavigationCompleted += OnNavigationCompleted;
             core.PermissionRequested += (_, permArgs) =>
             {
-                if (permArgs.PermissionKind == CoreWebView2PermissionKind.Microphone)
+                if (permArgs.PermissionKind == CoreWebView2PermissionKind.Microphone && IsLocalAppOrigin(permArgs.Uri))
                 {
                     permArgs.State = CoreWebView2PermissionState.Allow;
                 }
@@ -1061,6 +1168,11 @@ namespace TedcubWindowsShell
 
         private void OnWebMessageReceived(object sender, CoreWebView2WebMessageReceivedEventArgs e)
         {
+            if (!IsLocalAppOrigin(e.Source))
+            {
+                LogShell("Blocked native bridge message from untrusted origin: " + (e.Source ?? "<empty>"));
+                return;
+            }
             Dictionary<string, object> msg = null;
             try
             {

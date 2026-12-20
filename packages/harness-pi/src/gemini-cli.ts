@@ -287,6 +287,7 @@ function triggerBackgroundAgyModelsRefresh(): void {
       {
         timeout: 12_000,
         shell: launch.shell,
+        windowsVerbatimArguments: launch.windowsVerbatimArguments,
         windowsHide: true,
         env: { ...process.env, NO_COLOR: "1" },
       },
@@ -550,7 +551,9 @@ export async function runAgyCliTurn(opts: AgyCliRunOptions): Promise<AgyCliRunRe
 
   if (resolvedTransport === "acp") {
     const outcome = await runAgyAcpTurn(bin, opts);
-    if (!outcome.fallbackRecommended) {
+    // Never silently downgrade to unbridged headless stream-json when permission bridging is required
+    // (stream-json cannot invoke onPermissionRequest / onRawToolCall / SOP [x] guardrails).
+    if (!outcome.fallbackRecommended || (Boolean(opts.onPermissionRequest) && !isCustomTestBin)) {
       return outcome.result;
     }
   }

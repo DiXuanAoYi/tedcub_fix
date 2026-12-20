@@ -34,5 +34,10 @@ test("resolvePiToolCapabilityAndPaths maps tool names to capabilities", () => {
   });
   assert.equal(resolvePiToolCapabilityAndPaths("write_file", { path: "C:/x.txt" }).capability, "edit");
   assert.equal(resolvePiToolCapabilityAndPaths("read_file", { path: "C:/x.txt" }).capability, "read");
-  assert.equal(resolvePiToolCapabilityAndPaths("unknown_tool", {}).capability, "read");
+  assert.equal(resolvePiToolCapabilityAndPaths("tedcub_register_asset", {}).capability, "edit");
+  assert.equal(resolvePiToolCapabilityAndPaths("tedcub_schedule", { action: "create" }).capability, "edit");
+  assert.equal(resolvePiToolCapabilityAndPaths("tedcub_schedule", { action: "list" }).capability, "read");
+  assert.equal(resolvePiToolCapabilityAndPaths("tedcub_get_hot_context", {}).capability, "read");
+  // Unknown tools must fail closed to "mcp" rather than auto-allowing as "read"
+  assert.equal(resolvePiToolCapabilityAndPaths("unknown_tool", {}).capability, "mcp");
 });

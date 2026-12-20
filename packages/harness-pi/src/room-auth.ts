@@ -79,10 +79,11 @@ export function resolveEffectiveRoomAuth(
 
   const parentGroup = room.parentGroupId ? kernel.getRoom(room.parentGroupId) : null;
   const inheritedFromGroupId =
-    !room.authState && parentGroup?.authState ? parentGroup.id : undefined;
+    (!room.authState || !room.authState.preset) && parentGroup?.authState ? parentGroup.id : undefined;
   const rawState = room.authState ?? parentGroup?.authState;
 
-  const preset: RoomAuthPreset = rawState?.preset || defaultPolicy.preset;
+  const preset: RoomAuthPreset =
+    room.authState?.preset || parentGroup?.authState?.preset || defaultPolicy.preset;
   const autoBindFocusDir = rawState?.autoBindFocusDir !== false;
   const explicitDirs = Array.isArray(rawState?.allowedDirectories)
     ? rawState.allowedDirectories

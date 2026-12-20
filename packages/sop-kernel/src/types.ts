@@ -377,7 +377,7 @@ export type RoomAuthCapability =
   | "orchestrate";
 
 export interface RoomAuthState {
-  preset: RoomAuthPreset;
+  preset?: RoomAuthPreset;
   capabilities?: Partial<Record<RoomAuthCapability, RoomAuthAction>>;
   allowedDirectories?: string[];
   sessionGrants?: string[];

@@ -25,6 +25,10 @@ import { AsrSettingsSection } from "./AsrSettingsSection";
 import { GithubMirrorsSettingsSection } from "./GithubMirrorsSettingsSection";
 
 export function GeneralSettingsPanel() {
+  const [codeCollapseMode, setCodeCollapseMode] = React.useState<string>(() =>
+    (typeof window !== "undefined" && window.localStorage.getItem("tedcub_code_collapse_mode")) ||
+    "auto",
+  );
   const {
     theme,
     resolvedTheme,
@@ -377,16 +381,13 @@ export function GeneralSettingsPanel() {
             { id: "always", zh: "全部折叠为文件名", en: "Always Fold" },
             { id: "never", zh: "始终在正文展开", en: "Always Inline" },
           ].map((opt) => {
-            const current =
-              (typeof window !== "undefined" &&
-                window.localStorage.getItem("tedcub_code_collapse_mode")) ||
-              "auto";
-            const active = current === opt.id;
+            const active = codeCollapseMode === opt.id;
             return (
               <button
                 key={opt.id}
                 type="button"
                 onClick={() => {
+                  setCodeCollapseMode(opt.id);
                   window.localStorage.setItem("tedcub_code_collapse_mode", opt.id);
                   window.dispatchEvent(new Event("storage"));
                 }}

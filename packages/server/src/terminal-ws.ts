@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, WebSocket } from "ws";
+import { isUncOrDevicePath } from "./lan-access.js";
 
 function resolveDefaultShell(): { bin: string; args: string[] } {
   if (process.platform === "win32") {
@@ -70,7 +71,7 @@ export function getRecentTerminalOutput(): { text: string; updatedAt: number; cw
 
 function buildSafeCdCommand(targetDir: string): string | null {
   const trimmed = targetDir.trim();
-  if (!trimmed || /[\r\n\0]/.test(trimmed)) return null;
+  if (!trimmed || /[\r\n\0]/.test(trimmed) || isUncOrDevicePath(trimmed)) return null;
   let resolved: string;
   try {
     resolved = fs.realpathSync(path.resolve(trimmed));
@@ -118,7 +119,11 @@ export function attachTerminalWebSocket(
     const parsed = new URL(req.url || "/api/terminal/ws", "http://127.0.0.1");
     const reqCwd = (parsed.searchParams.get("cwd") || "").trim();
     const cwd =
-      reqCwd && !/[\r\n\0]/.test(reqCwd) && fs.existsSync(reqCwd) && fs.statSync(reqCwd).isDirectory()
+      reqCwd &&
+      !/[\r\n\0]/.test(reqCwd) &&
+      !isUncOrDevicePath(reqCwd) &&
+      fs.existsSync(reqCwd) &&
+      fs.statSync(reqCwd).isDirectory()
         ? path.resolve(reqCwd)
         : fs.existsSync(defaultCwd)
           ? defaultCwd

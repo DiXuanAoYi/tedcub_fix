@@ -56,11 +56,20 @@ export function registerSettingsBackupRoutes(app: Hono, deps: SettingsBackupRout
       if (typeof cc.rolloverSoftTokenLimit === "number" && Number.isFinite(cc.rolloverSoftTokenLimit)) {
         patch.rolloverSoftTokenLimit = cc.rolloverSoftTokenLimit;
       }
+      if (cc.rolloverSoftTokenMode === "auto" || cc.rolloverSoftTokenMode === "manual") {
+        patch.rolloverSoftTokenMode = cc.rolloverSoftTokenMode;
+      }
       if (typeof cc.rolloverCarryoverTurns === "number" && Number.isFinite(cc.rolloverCarryoverTurns)) {
         patch.rolloverCarryoverTurns = cc.rolloverCarryoverTurns;
       }
-      if (typeof cc.rolloverAuto === "boolean") {
-        patch.rolloverAuto = cc.rolloverAuto;
+      if (typeof cc.rolloverWindowTurns === "number" && Number.isFinite(cc.rolloverWindowTurns)) {
+        patch.rolloverWindowTurns = cc.rolloverWindowTurns;
+      }
+      if (typeof cc.autoRolloverBaton === "boolean") {
+        patch.autoRolloverBaton = cc.autoRolloverBaton;
+      }
+      if (cc.modelTokenOverrides && typeof cc.modelTokenOverrides === "object" && !Array.isArray(cc.modelTokenOverrides)) {
+        patch.modelTokenOverrides = cc.modelTokenOverrides;
       }
       if (Object.keys(patch).length > 0) {
         kernel.updateContextConfig(patch);

@@ -117,6 +117,7 @@ export async function probeExternalCliHealth(
       {
         timeout: 4000,
         shell: launch.shell,
+        windowsVerbatimArguments: launch.windowsVerbatimArguments,
         windowsHide: true,
         env: { ...process.env,
         ...(provider === "codebuddy-cli" ? { CODEBUDDY_CODE_DISABLE_BACKGROUND_TASKS: "1" } : {}), NO_COLOR: "1" },

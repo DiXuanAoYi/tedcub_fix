@@ -72,12 +72,22 @@ export function registerUrlFetchRoutes(app: Hono): void {
         },
       });
       if (!res.ok) {
+        try {
+          await res.body?.cancel();
+        } catch {
+          // ignore
+        }
         return c.json({ ok: false, error: `抓取失败：HTTP ${res.status}` }, 502);
       }
       const ctype = (res.headers.get("content-type") || "").toLowerCase();
       const isHtml = ctype.includes("text/html") || ctype.includes("application/xhtml");
       const isText = ctype.includes("text/plain");
       if (!isHtml && !isText) {
+        try {
+          await res.body?.cancel();
+        } catch {
+          // ignore
+        }
         return c.json({ ok: false, error: `暂不支持该内容类型：${ctype || "未知"}` }, 415);
       }
       const { buffer, truncated: bodyTruncated } = await readResponseBytesCapped(res, MAX_BODY_BYTES);

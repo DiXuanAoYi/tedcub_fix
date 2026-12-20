@@ -63,11 +63,15 @@ export function executeTedcubScheduleTool(
   const action = String(params.action || "list").trim().toLowerCase();
   // The acting room is the MCP/tool identity (never AI-supplied); no silent fallback to "the first room" (F12).
   const actorRoomId = (defaultRoomId && defaultRoomId.trim()) || undefined;
+  const deny = (reason: string) => ({ ok: false as const, text: reason });
+  const actorTier = tierOf(kernel, actorRoomId);
+  if (actorTier === "guest") {
+    return deny("未识别到有效的调用房间身份，无权访问或修改定时任务。");
+  }
   const targetRoomId =
     (typeof params.roomId === "string" && params.roomId.trim()) || actorRoomId || "";
 
   // Cross-room gate (F2/F11): only a manager may point a schedule at another room; everyone may always target self.
-  const deny = (reason: string) => ({ ok: false as const, text: reason });
   if (
     (action === "create" || action === "update") &&
     typeof params.roomId === "string" &&
@@ -94,10 +98,11 @@ export function executeTedcubScheduleTool(
     if (targetRoomId && targetRoomId !== actorRoomId && !canRead(kernel, actorRoomId, targetRoomId)) {
       return deny("无权查看其他房间的定时任务（需老板 @ 授权）。");
     }
-    const wantAll = Boolean(params.allRooms) && tierOf(kernel, actorRoomId) !== "user";
-    const tasks = kernel.listScheduledTasks(
-      wantAll ? undefined : targetRoomId ? { roomId: targetRoomId } : undefined,
-    );
+    const wantAll = Boolean(params.allRooms) && actorTier === "sudo";
+    if (!wantAll && !targetRoomId) {
+      return { ok: true, text: "当前会话暂无定时任务。", data: { tasks: [] } };
+    }
+    const tasks = kernel.listScheduledTasks(wantAll ? undefined : { roomId: targetRoomId });
     if (tasks.length === 0) {
       return {
         ok: true,

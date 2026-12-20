@@ -168,6 +168,13 @@ export function resolvePiToolCapabilityAndPaths(
   ) {
     return { capability: "bash" };
   }
+  if (toolName === "tedcub_schedule") {
+    const action = typeof args.action === "string" ? args.action.trim().toLowerCase() : "";
+    if (action === "list") {
+      return { capability: "read" };
+    }
+    return { capability: "edit" };
+  }
   if (
     toolName === "write_file" ||
     toolName === "edit_file" ||
@@ -177,6 +184,7 @@ export function resolvePiToolCapabilityAndPaths(
     toolName === "tedcub_sop_backprop" ||
     toolName === "tedcub_update_sop_state" ||
     toolName === "tedcub_sop_update_run" ||
+    toolName === "tedcub_register_asset" ||
     toolName === "tedcub_register_logical_asset"
   ) {
     return { capability: "edit", targetPaths: rawPath ? [rawPath] : undefined };
@@ -184,7 +192,20 @@ export function resolvePiToolCapabilityAndPaths(
   if (toolName === "read_file" || toolName === "list_dir") {
     return { capability: "read", targetPaths: rawPath ? [rawPath] : undefined };
   }
-  return { capability: "read" };
+  if (
+    toolName === "sop_hub_search" ||
+    toolName === "sop_hub_read_node" ||
+    toolName === "sop_validate_graph" ||
+    toolName === "ask_user_question" ||
+    toolName === "update_plan" ||
+    toolName === "tedcub_get_hot_context" ||
+    toolName === "tedcub_search_chat_history" ||
+    toolName === "tedcub_query_chat_dataset" ||
+    toolName === "tedcub_workspace"
+  ) {
+    return { capability: "read" };
+  }
+  return { capability: "mcp" };
 }
 
 export const COMPACT_DISCLAIMER_LINE_RE =

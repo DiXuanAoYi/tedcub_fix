@@ -52,6 +52,23 @@ async function runGit(cwd: string, args: string[], timeoutMs = 25_000): Promise<
 }
 
 export async function getGitStatus(targetDir: string): Promise<GitStatusSnapshot> {
+  if (!targetDir || isUncOrDevicePath(targetDir)) {
+    return {
+      gitAvailable: true,
+      dir: targetDir || "",
+      isRepo: false,
+      repoRoot: null,
+      branch: "",
+      branches: [],
+      remoteUrl: "",
+      ahead: 0,
+      behind: 0,
+      files: [],
+      stagedSensitiveFiles: [],
+      recentCommits: [],
+      error: "安全策略拒绝 UNC 或设备路径",
+    };
+  }
   const dir = path.resolve(targetDir);
   if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
     return {
@@ -262,13 +279,17 @@ function validateGitBranchName(raw: string): string {
 }
 
 function resolveContainedRepoFile(repoDir: string, filePath: string): string {
-  if (!filePath || isUncOrDevicePath(filePath)) {
+  if (!filePath || isUncOrDevicePath(filePath) || isUncOrDevicePath(repoDir)) {
     throw new Error("文件路径不合法");
   }
   const realRepo = fs.realpathSync(path.resolve(repoDir));
   const candidate = path.resolve(realRepo, filePath);
   if (!candidate.startsWith(realRepo + path.sep)) {
     throw new Error("文件路径超出当前 Git 仓库范围");
+  }
+  const relSegments = path.relative(realRepo, candidate).split(/[\\/]+/);
+  if (relSegments.some((seg) => seg.toLowerCase() === ".git")) {
+    throw new Error("安全策略禁止读取或删除 .git 内部目录");
   }
   if (isSensitiveSecretPath(candidate)) {
     throw new Error("安全策略禁止读取或删除密钥/凭证类敏感文件");
@@ -277,6 +298,10 @@ function resolveContainedRepoFile(repoDir: string, filePath: string): string {
     const realTarget = fs.realpathSync(candidate);
     if (!realTarget.startsWith(realRepo + path.sep) || isSensitiveSecretPath(realTarget)) {
       throw new Error("目标文件（或符号链接指向）超出当前 Git 仓库安全范围");
+    }
+    const realRelSegments = path.relative(realRepo, realTarget).split(/[\\/]+/);
+    if (realRelSegments.some((seg) => seg.toLowerCase() === ".git")) {
+      throw new Error("安全策略禁止读取或删除 .git 内部目录");
     }
     return realTarget;
   }
@@ -316,9 +341,9 @@ export async function gitInitRepo(
   if (remoteUrlRaw) {
     const remoteUrl = validateGitRemoteUrl(remoteUrlRaw);
     try {
-      await runGit(dir, ["remote", "set-url", "origin", "--", remoteUrl], 5000);
+      await runGit(dir, ["remote", "set-url", "--", "origin", remoteUrl], 5000);
     } catch {
-      await runGit(dir, ["remote", "add", "origin", "--", remoteUrl], 5000);
+      await runGit(dir, ["remote", "add", "--", "origin", remoteUrl], 5000);
     }
   }
 
@@ -336,12 +361,13 @@ export async function gitSetRemote(
   targetDir: string,
   remoteUrl: string,
 ): Promise<{ ok: boolean; message: string; status: GitStatusSnapshot }> {
+  if (isUncOrDevicePath(targetDir)) throw new Error("安全策略拒绝 UNC 或设备路径");
   const dir = path.resolve(targetDir);
   const clean = validateGitRemoteUrl(remoteUrl);
   try {
-    await runGit(dir, ["remote", "set-url", "origin", "--", clean], 5000);
+    await runGit(dir, ["remote", "set-url", "--", "origin", clean], 5000);
   } catch {
-    await runGit(dir, ["remote", "add", "origin", "--", clean], 5000);
+    await runGit(dir, ["remote", "add", "--", "origin", clean], 5000);
   }
   return { ok: true, message: `已更新远程仓库 origin：${clean}`, status: await getGitStatus(dir) };
 }
@@ -415,7 +441,14 @@ export async function gitGetFileDiff(
   filePath: string,
   staged = false,
 ): Promise<{ path: string; added: number; removed: number; lines: DiffLineItem[] }> {
+  if (isUncOrDevicePath(targetDir)) {
+    throw new Error("安全策略拒绝 UNC 或设备路径");
+  }
   const dir = path.resolve(targetDir);
+  const status = await getGitStatus(dir);
+  if (!status.isRepo) {
+    throw new Error("目标目录不是有效的 Git 仓库，已拒绝读取 Diff");
+  }
   const safeAbs = resolveContainedRepoFile(dir, filePath);
   let beforeText = "";
   let afterText = "";

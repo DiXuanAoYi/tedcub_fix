@@ -545,6 +545,9 @@ app.post("/api/groups/:id/review/stream", async (c) => {
         })
         .catch((err) => {
           activeTurnHub.failRun(run, (err as Error).message || "群交叉审核失败");
+        })
+        .finally(() => {
+          activeTurnHub.markRunSettled(run);
         });
     },
   });

@@ -88,24 +88,53 @@ export function expandHomePath(p: string): string {
 export function normalizeDirPath(p: string): string {
   const expanded = expandHomePath(p);
   if (!expanded) return "";
-  const resolved = path.resolve(expanded);
-  try {
-    return fs.realpathSync(resolved);
-  } catch {
-    // Target file may not exist yet (e.g. write_file); canonicalize nearest existing ancestor
-    let cur = path.dirname(resolved);
-    const tailParts: string[] = [path.basename(resolved)];
-    while (cur && cur !== path.dirname(cur)) {
+  let current = path.resolve(expanded);
+
+  // Resolve existing or dangling symlinks (up to 40 hops) before canonicalizing nearest ancestor,
+  // preventing a dangling symlink inside an allowed directory from bypassing deniedPaths / sandbox.
+  for (let hop = 0; hop < 40; hop += 1) {
+    try {
+      return fs.realpathSync(current);
+    } catch {
       try {
-        const realAncestor = fs.realpathSync(cur);
-        return path.join(realAncestor, ...tailParts.reverse());
+        const lst = fs.lstatSync(current);
+        if (lst.isSymbolicLink()) {
+          const linkTarget = fs.readlinkSync(current);
+          current = path.resolve(path.dirname(current), linkTarget);
+          continue;
+        }
       } catch {
-        tailParts.push(path.basename(cur));
-        cur = path.dirname(cur);
+        // current itself does not exist (ENOENT); walk up to nearest existing ancestor or dangling symlink
+      }
+      let cur = path.dirname(current);
+      const tailParts: string[] = [path.basename(current)];
+      let resolvedViaSymlink = false;
+      while (cur && cur !== path.dirname(cur)) {
+        try {
+          const realAncestor = fs.realpathSync(cur);
+          return path.join(realAncestor, ...tailParts.reverse());
+        } catch {
+          try {
+            const ancStat = fs.lstatSync(cur);
+            if (ancStat.isSymbolicLink()) {
+              const linkTarget = fs.readlinkSync(cur);
+              current = path.resolve(path.dirname(cur), linkTarget, ...tailParts.reverse());
+              resolvedViaSymlink = true;
+              break;
+            }
+          } catch {
+            // ancestor doesn't exist yet
+          }
+          tailParts.push(path.basename(cur));
+          cur = path.dirname(cur);
+        }
+      }
+      if (!resolvedViaSymlink) {
+        return current;
       }
     }
-    return resolved;
   }
+  return current;
 }
 
 export function createPresetPolicy(
@@ -252,26 +281,39 @@ function tokenizeSimpleShellArgs(segment: string): string[] {
   return tokens;
 }
 
-function parseRecursiveRmTargets(segment: string): string[] {
-  const tokens = tokenizeSimpleShellArgs(segment);
+function stripLeadingSubshellAndWrappers(segment: string): { tokens: string[]; cmdIdx: number; sawSudo: boolean } {
+  // Strip leading subshell/grouping delimiters like `(rm -rf /)` or `{ rm -rf /; }`
+  const cleaned = segment.trim().replace(/^[\s({!]+/, "").replace(/[\s)}]+$/, "");
+  const tokens = tokenizeSimpleShellArgs(cleaned);
   let idx = 0;
-  // Skip leading env assignments or sudo/command/env wrappers
+  let sawSudo = false;
   while (idx < tokens.length) {
-    const t = tokens[idx];
-    if (t === "sudo" || t === "command" || t === "env") {
+    const rawTok = tokens[idx];
+    const base = path.basename(rawTok).toLowerCase();
+    if (base === "sudo") {
+      sawSudo = true;
       idx += 1;
       continue;
     }
-    if (t.startsWith("-") && idx > 0) {
+    if (base === "command" || base === "env" || base === "exec" || base === "nohup" || base === "time") {
       idx += 1;
       continue;
     }
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t)) {
+    if (rawTok.startsWith("-") && idx > 0) {
+      idx += 1;
+      continue;
+    }
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(rawTok)) {
       idx += 1;
       continue;
     }
     break;
   }
+  return { tokens, cmdIdx: idx, sawSudo };
+}
+
+function parseRecursiveRmTargets(segment: string): string[] {
+  const { tokens, cmdIdx: idx } = stripLeadingSubshellAndWrappers(segment);
   const cmdName = tokens[idx] ? path.basename(tokens[idx]) : "";
   if (cmdName !== "rm") return [];
 
@@ -324,13 +366,51 @@ function isCatastrophicHomeTarget(rawTarget: string): boolean {
   const trimmed = rawTarget.trim().replace(/\/+$/, "");
   return (
     trimmed === "~" ||
+    trimmed === "~/." ||
     trimmed === "~/*" ||
     trimmed === "~.*" ||
+    trimmed === "~/.*" ||
     trimmed === "$HOME" ||
+    trimmed === "$HOME/." ||
     trimmed === "$HOME/*" ||
     trimmed === "${HOME}" ||
+    trimmed === "${HOME}/." ||
     trimmed === "${HOME}/*"
   );
+}
+
+function isForceGitPushSegment(segment: string): boolean {
+  const { tokens, cmdIdx } = stripLeadingSubshellAndWrappers(segment);
+  const cmdName = tokens[cmdIdx] ? path.basename(tokens[cmdIdx]).toLowerCase() : "";
+  if (cmdName !== "git" && cmdName !== "git.exe") return false;
+  const rest = tokens.slice(cmdIdx + 1);
+  // Find git subcommand (skipping global options like -C <dir>, -c k=v, --git-dir=...)
+  let subIdx = -1;
+  for (let i = 0; i < rest.length; i += 1) {
+    const t = rest[i];
+    if (t === "-C" || t === "-c" || t === "--git-dir" || t === "--work-tree") {
+      i += 1;
+      continue;
+    }
+    if (t.startsWith("-")) continue;
+    subIdx = i;
+    break;
+  }
+  if (subIdx < 0 || rest[subIdx].toLowerCase() !== "push") return false;
+  for (let i = subIdx + 1; i < rest.length; i += 1) {
+    const arg = rest[i];
+    if (arg === "--") break;
+    if (
+      arg === "-f" ||
+      arg === "--force" ||
+      arg.startsWith("--force-with-lease") ||
+      arg.startsWith("--force-if-includes") ||
+      /^-[a-zA-Z]*f[a-zA-Z]*$/.test(arg)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function wildcardToRegex(pattern: string): RegExp {
@@ -354,10 +434,24 @@ function matchesCommandRule(command: string, rulePattern: string, checkSegments 
       parseRecursiveRmTargets(seg).some(isCatastrophicHomeTarget),
     );
   }
+  if (trimmedPattern === "sudo *" || trimmedPattern === "sudo") {
+    return splitShellSegments(command).some((seg) => stripLeadingSubshellAndWrappers(seg).sawSudo);
+  }
+  if (trimmedPattern === "git push --force*" || trimmedPattern === "git push -f*") {
+    return splitShellSegments(command).some(isForceGitPushSegment);
+  }
   const rx = wildcardToRegex(rulePattern);
   if (rx.test(command)) return true;
   if (checkSegments) {
-    return splitShellSegments(command).some((seg) => rx.test(seg));
+    return splitShellSegments(command).some((seg) => {
+      if (rx.test(seg)) return true;
+      const { tokens, cmdIdx } = stripLeadingSubshellAndWrappers(seg);
+      if (cmdIdx < tokens.length) {
+        const normalizedTail = [path.basename(tokens[cmdIdx]), ...tokens.slice(cmdIdx + 1)].join(" ");
+        if (rx.test(normalizedTail)) return true;
+      }
+      return false;
+    });
   }
   return false;
 }
@@ -403,11 +497,11 @@ function matchesGlobOrPrefix(targetPath: string, pattern: string): boolean {
 export function extractPathsFromText(text?: string): string[] {
   if (!text) return [];
   const results = new Set<string>();
-  const quoted = text.matchAll(/["']((?:\/|~\/|~\\|[A-Za-z]:\\)[^"']+)["']/g);
+  const quoted = text.matchAll(/["']((?:\/|~\/|~\\|[A-Za-z]:[\\/])[^"']+)["']/g);
   for (const m of quoted) {
     if (m[1]) results.add(m[1]);
   }
-  const bare = text.matchAll(/(?:^|\s)((?:\/|~\/|~\\|[A-Za-z]:\\)[^\s"'`|;&><]+)/g);
+  const bare = text.matchAll(/(?:^|\s)((?:\/|~\/|~\\|[A-Za-z]:[\\/])[^\s"'`|;&><]+)/g);
   for (const m of bare) {
     if (m[1]) results.add(m[1]);
   }

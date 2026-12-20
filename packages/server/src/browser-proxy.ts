@@ -39,7 +39,6 @@ export async function handleBuiltInBrowserProxy(c: Context) {
       },
       signal: ctrl.signal,
     });
-    clearTimeout(timer);
 
     const contentType = upstream.headers.get("content-type") || "text/html; charset=utf-8";
     const { buffer } = await readResponseBytesCapped(upstream, MAX_PROXY_BODY_BYTES);
@@ -99,7 +98,6 @@ export async function handleBuiltInBrowserProxy(c: Context) {
       },
     });
   } catch (err) {
-    clearTimeout(timer);
     const msg = (err as Error)?.message || "网络连接超时";
     return c.html(
       `<!doctype html><meta charset="utf-8"><body style="font-family:system-ui;padding:28px;color:#334155;background:#f8fafc">
@@ -112,5 +110,7 @@ export async function handleBuiltInBrowserProxy(c: Context) {
       </body>`,
       502,
     );
+  } finally {
+    clearTimeout(timer);
   }
 }

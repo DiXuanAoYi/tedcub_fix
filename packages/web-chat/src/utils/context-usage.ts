@@ -286,16 +286,29 @@ export function buildContextUsageFromReport(
   };
 }
 
+function notifyIfLanAuthRequired(res: Response, body: unknown): void {
+  if (
+    res.status === 401 &&
+    body &&
+    typeof body === "object" &&
+    (body as { lanAuthRequired?: boolean }).lanAuthRequired &&
+    typeof window !== "undefined"
+  ) {
+    window.dispatchEvent(new CustomEvent("tedcub:lan-auth-required", { detail: body }));
+  }
+}
+
 /** Fetch the live Context Usage report for one room. Returns null on any failure (caller keeps fallback). */
 export async function fetchContextUsageReport(roomId: string): Promise<ContextUsageReport | null> {
   if (!roomId) return null;
   try {
     const res = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/context-usage`, {
+      cache: "no-store",
       headers: { Accept: "application/json" },
     });
-    if (!res.ok) return null;
-    const data = (await res.json()) as ContextUsageReport & { ok?: boolean };
-    if (!data || data.ok === false) return null;
+    const data = (await res.json().catch(() => null)) as (ContextUsageReport & { ok?: boolean }) | null;
+    notifyIfLanAuthRequired(res, data);
+    if (!res.ok || !data || data.ok === false) return null;
     return data;
   } catch {
     return null;
@@ -323,10 +336,12 @@ export async function updateContextSoftLimit(
     }
     const res = await fetch("/api/config/context", {
       method: "POST",
+      cache: "no-store",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
     const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    notifyIfLanAuthRequired(res, data);
     if (!res.ok || data?.ok === false) {
       return { ok: false, error: data?.error || `HTTP ${res.status}` };
     }
@@ -351,10 +366,12 @@ export async function resetContextSoftLimitToAuto(
     };
     const res = await fetch("/api/config/context", {
       method: "POST",
+      cache: "no-store",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
     const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    notifyIfLanAuthRequired(res, data);
     if (!res.ok || data?.ok === false) {
       return { ok: false, error: data?.error || `HTTP ${res.status}` };
     }

@@ -135,7 +135,13 @@ export function registerArtifactRoutes(app: Hono, deps: ArtifactRouteDeps): void
     const uploadMatch = trimmed.match(/\/api\/uploads\/([^/?#]+)$/);
     let candidate = "";
     if (uploadMatch) {
-      const resolvedUpload = kernel.resolveUploadPath(decodeURIComponent(uploadMatch[1]));
+      let decodedName: string;
+      try {
+        decodedName = decodeURIComponent(uploadMatch[1]);
+      } catch {
+        return { ok: false, error: "上传附件路径编码无效", status: 400 };
+      }
+      const resolvedUpload = kernel.resolveUploadPath(decodedName);
       if (!resolvedUpload) {
         return { ok: false, error: "上传附件不存在", status: 404 };
       }
@@ -229,13 +235,19 @@ export function registerArtifactRoutes(app: Hono, deps: ArtifactRouteDeps): void
       !isPackage &&
       ["markdown", "html", "json", "code", "text"].includes(previewKind)
     ) {
-      const buf = fs.readFileSync(absPath);
-      if (buf.length > MAX_TEXT_PREVIEW_BYTES) {
-        textContent = buf.subarray(0, MAX_TEXT_PREVIEW_BYTES).toString("utf8");
-        truncated = true;
-      } else {
-        textContent = buf.toString("utf8");
+      const readBytes = Math.min(stat.size, MAX_TEXT_PREVIEW_BYTES);
+      const buf = Buffer.alloc(readBytes);
+      let bytesRead = 0;
+      if (readBytes > 0) {
+        const fd = fs.openSync(absPath, "r");
+        try {
+          bytesRead = fs.readSync(fd, buf, 0, readBytes, 0);
+        } finally {
+          fs.closeSync(fd);
+        }
       }
+      textContent = buf.subarray(0, bytesRead).toString("utf8");
+      truncated = stat.size > MAX_TEXT_PREVIEW_BYTES;
     }
 
     return c.json({
@@ -277,37 +289,50 @@ export function registerArtifactRoutes(app: Hono, deps: ArtifactRouteDeps): void
     const mime = ARTIFACT_MIME_MAP[ext] || "application/octet-stream";
 
     // Support HTTP Byte-Range requests so WKWebView / Safari <video> & <audio> players stream and scrub smoothly
+    const MAX_RANGE_CHUNK_BYTES = 4 * 1024 * 1024;
     const rangeHeader = c.req.header("range");
     if (rangeHeader && stat.size > 0) {
       const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
-      if (match) {
-        const start = match[1] ? Number.parseInt(match[1], 10) : 0;
-        const requestedEnd = match[2]
-          ? Number.parseInt(match[2], 10)
-          : Math.min(stat.size - 1, start + 4 * 1024 * 1024 - 1);
-        const end = Math.min(stat.size - 1, requestedEnd);
-        if (!Number.isNaN(start) && !Number.isNaN(end) && start <= end && start < stat.size) {
+      if (match && (match[1] || match[2])) {
+        let start: number;
+        let requestedEnd: number;
+        if (!match[1] && match[2]) {
+          // Suffix-byte-range-spec: bytes=-N means last N bytes
+          const suffixLen = Number.parseInt(match[2], 10);
+          start = Math.max(0, stat.size - suffixLen);
+          requestedEnd = stat.size - 1;
+        } else {
+          start = Number.parseInt(match[1], 10);
+          requestedEnd = match[2]
+            ? Number.parseInt(match[2], 10)
+            : stat.size - 1;
+        }
+        const end = Math.min(stat.size - 1, requestedEnd, start + MAX_RANGE_CHUNK_BYTES - 1);
+        if (!Number.isNaN(start) && !Number.isNaN(end) && start >= 0 && start <= end && start < stat.size) {
           const chunkLen = end - start + 1;
-          const chunk = Buffer.allocUnsafe(chunkLen);
+          const chunk = Buffer.alloc(chunkLen);
+          let bytesRead = 0;
           const fd = fs.openSync(absPath, "r");
           try {
-            fs.readSync(fd, chunk, 0, chunkLen, start);
+            bytesRead = fs.readSync(fd, chunk, 0, chunkLen, start);
           } finally {
             fs.closeSync(fd);
           }
+          const actual = chunk.subarray(0, bytesRead);
+          const actualEnd = bytesRead > 0 ? start + bytesRead - 1 : start;
           const sandboxCsp =
             ext === ".html" || ext === ".htm"
               ? "sandbox allow-scripts allow-forms"
               : ext === ".svg"
                 ? "sandbox"
                 : undefined;
-          return new Response(chunk, {
+          return new Response(actual, {
             status: 206,
             headers: {
               "Content-Type": mime,
-              "Content-Range": `bytes ${start}-${end}/${stat.size}`,
+              "Content-Range": `bytes ${start}-${actualEnd}/${stat.size}`,
               "Accept-Ranges": "bytes",
-              "Content-Length": String(chunkLen),
+              "Content-Length": String(actual.length),
               "X-Content-Type-Options": "nosniff",
               "Cache-Control": "no-store",
               ...(sandboxCsp ? { "Content-Security-Policy": sandboxCsp } : {}),
@@ -352,7 +377,13 @@ export function registerArtifactRoutes(app: Hono, deps: ArtifactRouteDeps): void
     let target = rawPath;
     const uploadMatch = target.match(/\/api\/uploads\/([^/?#]+)$/);
     if (uploadMatch) {
-      const resolvedUpload = kernel.resolveUploadPath(decodeURIComponent(uploadMatch[1]));
+      let decodedName: string;
+      try {
+        decodedName = decodeURIComponent(uploadMatch[1]);
+      } catch {
+        return c.json({ error: "上传附件路径编码无效" }, 400);
+      }
+      const resolvedUpload = kernel.resolveUploadPath(decodedName);
       if (!resolvedUpload) {
         return c.json({ error: `上传附件不存在：${rawPath}` }, 404);
       }

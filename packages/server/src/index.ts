@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
@@ -46,6 +47,7 @@ import { SquadPipelineRunner } from "./squad-runner.js";
 import {
   isAllowedLocalOrLanOrigin,
   isDirectLoopbackRequest,
+  isSensitiveSecretPath,
   LAN_HTTP_HEADERS_TIMEOUT_MS,
   LAN_HTTP_REQUEST_TIMEOUT_MS,
   LanAccessManager,
@@ -1586,9 +1588,56 @@ registerTerminalRoutes(app);
 registerUrlFetchRoutes(app);
 
 // Git Panel Routes
+const isDirInsideRoot = (targetDir: string, rootDir: string): boolean => {
+  try {
+    const realRoot = fs.existsSync(rootDir) ? fs.realpathSync(rootDir) : path.resolve(rootDir);
+    const realTarget = fs.existsSync(targetDir) ? fs.realpathSync(targetDir) : path.resolve(targetDir);
+    const normRoot = process.platform === "win32" ? realRoot.toLowerCase() : realRoot;
+    const normTarget = process.platform === "win32" ? realTarget.toLowerCase() : realTarget;
+    return normTarget === normRoot || normTarget.startsWith(normRoot + path.sep);
+  } catch {
+    return false;
+  }
+};
+
 registerGitRoutes(app, {
   resolveDefaultWorkDir: (roomId) => kernel.resolveDefaultWorkDir(roomId),
   defaultDir: prototypeRoot,
+  isAllowedGitDir: (rawDir) => {
+    const resolved = path.resolve(rawDir);
+    if (isSensitiveSecretPath(resolved)) return false;
+    try {
+      if (fs.existsSync(resolved) && isSensitiveSecretPath(fs.realpathSync(resolved))) return false;
+    } catch {
+      return false;
+    }
+    const policy = engine.authManager.getPolicy();
+    if (policy.preset === "full-auto") return true;
+    const cfg = kernel.getConfig();
+    const allowedRoots: string[] = [
+      prototypeRoot,
+      defaultDataDir,
+      kernel.getFallbackWorkspaceDir({ ensure: false }),
+      os.tmpdir(),
+      "/tmp",
+      "/private/tmp",
+      ...(cfg.sopHubDir ? [cfg.sopHubDir] : []),
+      ...(cfg.workspaceRootDir ? [cfg.workspaceRootDir] : []),
+      ...policy.allowedDirectories,
+    ];
+    for (const room of kernel.listRooms()) {
+      if (room.authState?.allowedDirectories) {
+        allowedRoots.push(...room.authState.allowedDirectories);
+      }
+      try {
+        const snap = roomWorkspaceStore.getSnapshot(room.id, kernel.resolveDefaultWorkDir(room.id));
+        if (snap.effectiveDir) allowedRoots.push(snap.effectiveDir);
+      } catch {
+        // ignore
+      }
+    }
+    return allowedRoots.some((root) => Boolean(root) && isDirInsideRoot(resolved, root));
+  },
 });
 
 app.get("/api/browser/proxy", (c) => handleBuiltInBrowserProxy(c));
@@ -1687,12 +1736,62 @@ registerContextUsageRoutes(app, { kernel, engine });
 // ==================== Standardized Harness Authorization (Layer 2B) ====================
 registerAuthPolicyRoutes(app, { kernel, engine, emitRoomUpdated });
 
+const authorizeWebSocketUpgrade = (
+  req: { socket?: { remoteAddress?: string }; headers?: Record<string, string | string[] | undefined> },
+): boolean => {
+  const headerOf = (name: string): string | undefined => {
+    const val = req.headers?.[name.toLowerCase()];
+    return Array.isArray(val) ? val[0] : val;
+  };
+  const cfg = lanAccess.getConfig();
+  const origin = headerOf("origin");
+  // Prevent Cross-Site WebSocket Hijacking (CSWSH): if a browser sends Origin, it MUST be allowed.
+  if (origin && !isAllowedLocalOrLanOrigin(origin, cfg.enabled, cfg.customRemoteUrl, port)) {
+    return false;
+  }
+  const isLoopback = isDirectLoopbackRequest({
+    remoteAddress: req.socket?.remoteAddress || "",
+    hostHeader: headerOf("host"),
+    originHeader: origin,
+    expectedPort: port,
+    getHeader: headerOf,
+  });
+  if (isLoopback) return true;
+  if (!cfg.enabled) return false;
+  return lanAccess.isRequestAuthenticated({ cookieHeader: headerOf("cookie") });
+};
+
+/** Interactive local shell WebSocket is restricted to direct loopback desktop requests only. */
+const authorizeLocalDesktopWebSocketUpgrade = (
+  req: { socket?: { remoteAddress?: string }; headers?: Record<string, string | string[] | undefined> },
+): boolean => {
+  const headerOf = (name: string): string | undefined => {
+    const val = req.headers?.[name.toLowerCase()];
+    return Array.isArray(val) ? val[0] : val;
+  };
+  const cfg = lanAccess.getConfig();
+  const origin = headerOf("origin");
+  if (origin && !isAllowedLocalOrLanOrigin(origin, cfg.enabled, cfg.customRemoteUrl, port)) {
+    return false;
+  }
+  return isDirectLoopbackRequest({
+    remoteAddress: req.socket?.remoteAddress || "",
+    hostHeader: headerOf("host"),
+    originHeader: origin,
+    expectedPort: port,
+    getHeader: headerOf,
+  });
+};
+
 const bindHost = (process.env.TEDCUB_HOST || "127.0.0.1").trim() || "127.0.0.1";
 const lanListenerManager = new LanListenerManager({
   fetch: app.fetch,
   port,
   mainBindHost: bindHost,
   logger: console,
+  onServerCreated: (lanSrv) => {
+    attachAsrWebSocketProxy(lanSrv, asrConfigStore, authorizeWebSocketUpgrade);
+  },
 });
 
 // LAN access & remote login routes moved to ./routes/lan-routes.ts (P6-B).
@@ -1873,34 +1972,9 @@ app.get("*", (c) => {
 engine.setStandaloneBackupResolver(() => standaloneProviders.getBackup());
 engine.setProjectRulesDisabledResolver((roomId) => roomWorkspaceStore.isRulesDisabled(roomId));
 
-const authorizeWebSocketUpgrade = (
-  req: { socket?: { remoteAddress?: string }; headers?: Record<string, string | string[] | undefined> },
-): boolean => {
-  const headerOf = (name: string): string | undefined => {
-    const val = req.headers?.[name.toLowerCase()];
-    return Array.isArray(val) ? val[0] : val;
-  };
-  const cfg = lanAccess.getConfig();
-  const origin = headerOf("origin");
-  // Prevent Cross-Site WebSocket Hijacking (CSWSH): if a browser sends Origin, it MUST be allowed.
-  if (origin && !isAllowedLocalOrLanOrigin(origin, cfg.enabled, cfg.customRemoteUrl, port)) {
-    return false;
-  }
-  const isLoopback = isDirectLoopbackRequest({
-    remoteAddress: req.socket?.remoteAddress || "",
-    hostHeader: headerOf("host"),
-    originHeader: origin,
-    expectedPort: port,
-    getHeader: headerOf,
-  });
-  if (isLoopback) return true;
-  if (!cfg.enabled) return false;
-  return lanAccess.isRequestAuthenticated({ cookieHeader: headerOf("cookie") });
-};
-
 const httpServer = serve({ fetch: app.fetch, port, hostname: bindHost }, (info) => {
   attachAsrWebSocketProxy(httpServer, asrConfigStore, authorizeWebSocketUpgrade);
-  attachTerminalWebSocket(httpServer, prototypeRoot, authorizeWebSocketUpgrade);
+  attachTerminalWebSocket(httpServer, prototypeRoot, authorizeLocalDesktopWebSocketUpgrade);
   engine.setLocalMcpEndpoint({
     url: `http://127.0.0.1:${info.port}/api/mcp`,
     authToken: mcpAuthToken,

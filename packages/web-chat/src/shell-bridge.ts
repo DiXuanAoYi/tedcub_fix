@@ -105,6 +105,8 @@ export interface DesktopShellBridge {
   toggleWindowZoom?(): Promise<boolean>;
   getSystemAppearance?(): Promise<OsResolvedAppearance>;
   setAppearance?(mode: OsAppearanceMode): Promise<OsResolvedAppearance>;
+  hasNativeUpdater?(): boolean;
+  hasNativeInstallUpdate?(): boolean;
   getUpdateState?(): Promise<AppUpdateState | null>;
   checkForUpdates?(): Promise<AppUpdateState | null>;
   installUpdate?(): Promise<AppUpdateState | null>;
@@ -291,6 +293,14 @@ export const shellBridge: DesktopShellBridge = {
       return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
     }
     return "light";
+  },
+
+  hasNativeUpdater(): boolean {
+    return typeof window !== "undefined" && typeof window.TedcubNativeShell?.checkForUpdates === "function";
+  },
+
+  hasNativeInstallUpdate(): boolean {
+    return typeof window !== "undefined" && typeof window.TedcubNativeShell?.installUpdate === "function";
   },
 
   async getUpdateState(): Promise<AppUpdateState | null> {

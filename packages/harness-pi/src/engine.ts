@@ -8327,10 +8327,10 @@ export class ChatSopEngine {
                 if (!decision.allowed) {
                   return { block: true, reason: decision.reason };
                 }
-                const { capability, targetPaths } = resolvePiToolCapabilityAndPaths(
+                const { capability, targetPaths, command } = resolvePiToolCapabilityAndPaths(
                   toolCall.name,
                   safeArgs,
-                  this.kernel.resolveDefaultWorkDir(),
+                  this.kernel.resolveDefaultWorkDir(ctx.room.id),
                 );
                 const authDecision = await this.authManager.authorize(
                   {
@@ -8340,6 +8340,7 @@ export class ChatSopEngine {
                     capability,
                     title: toolCall.name,
                     targetPaths,
+                    command,
                     detail: JSON.stringify(safeArgs).slice(0, 140),
                   },
                   { signal: turnSignal },

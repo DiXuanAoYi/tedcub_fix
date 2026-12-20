@@ -112,6 +112,15 @@ export class StandaloneProviderManager {
       }
     }
 
+    const originChanged = (() => {
+      if (!existing?.baseUrl || !baseUrl) return false;
+      try {
+        return new URL(existing.baseUrl).origin !== new URL(baseUrl).origin;
+      } catch {
+        return existing.baseUrl.trim() !== baseUrl.trim();
+      }
+    })();
+
     let headers = existing?.headers;
     if (input.headers !== undefined) {
       const sanitized = sanitizeCustomHeaders(input.headers);
@@ -129,9 +138,17 @@ export class StandaloneProviderManager {
         };
       }
       headers = Object.keys(sanitized.headers).length > 0 ? sanitized.headers : undefined;
+    } else if (originChanged && headers) {
+      // Changing baseUrl origin must not leak stored auth headers to the new host
+      const filtered: Record<string, string> = {};
+      for (const [k, v] of Object.entries(headers)) {
+        if (/^(?:authorization|x-api-key|api-key|x-auth-token)$/i.test(k.trim())) continue;
+        filtered[k] = v;
+      }
+      headers = Object.keys(filtered).length > 0 ? filtered : undefined;
     }
 
-    let nextApiKey = existing?.apiKey;
+    let nextApiKey = originChanged ? "" : existing?.apiKey;
     if (input.clearApiKey) {
       nextApiKey = "";
     } else if (typeof input.apiKey === "string") {
