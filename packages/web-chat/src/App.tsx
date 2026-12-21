@@ -124,6 +124,7 @@ import {
   BUILTIN_FILETREE_PLUGIN_ID,
   BUILTIN_GIT_PLUGIN_ID,
   BUILTIN_GIT_TAB_ID,
+  BUILTIN_MEMORY_PLUGIN_ID,
   BUILTIN_TERMINAL_PLUGIN_ID,
   BUILTIN_TERMINAL_TAB_ID,
   CHAT_INFO_PLUGIN_ID,
@@ -525,6 +526,7 @@ export default function App() {
     handleOpenBuiltinTerminal,
     handleOpenBuiltinGit,
     handleOpenBuiltinFileTree,
+    handleOpenBuiltinMemory,
   } = useRightPaneTabs({
     initialWorkspace,
     legacyInfoOpen,
@@ -3159,6 +3161,7 @@ export default function App() {
     handleOpenBuiltinTerminal,
     handleOpenBuiltinGit,
     handleOpenBuiltinFileTree,
+    handleOpenBuiltinMemory,
     handleToggleSchedulerFromRail,
     openSettingsWindow,
     applyExternalRoomUpdated,
@@ -3182,6 +3185,7 @@ export default function App() {
     handleOpenBuiltinTerminal,
     handleOpenBuiltinGit,
     handleOpenBuiltinFileTree,
+    handleOpenBuiltinMemory,
     handleToggleSchedulerFromRail,
     openSettingsWindow,
     applyExternalRoomUpdated,
@@ -3308,6 +3312,8 @@ export default function App() {
       cur.handleOpenBuiltinGit();
     } else if (pluginId === BUILTIN_FILETREE_PLUGIN_ID) {
       cur.handleOpenBuiltinFileTree();
+    } else if (pluginId === BUILTIN_MEMORY_PLUGIN_ID) {
+      cur.handleOpenBuiltinMemory();
     }
   }, []);
 
@@ -3428,6 +3434,14 @@ export default function App() {
       title: uiZh ? "打开 Git 变更" : "Open Git panel",
       icon: "🌿",
       run: () => latestUiActionsRef.current.handleOpenBuiltinGit(),
+    },
+    {
+      id: "nav-memory",
+      group: uiZh ? "导航" : "Navigate",
+      title: uiZh ? "打开记忆与规则" : "Open Memory & Rules",
+      subtitle: uiZh ? "避坑痕量 · 跨房焦点 · 长期偏好" : "trails.log · hot-context · MEMORY.md",
+      icon: "🧠",
+      run: () => latestUiActionsRef.current.handleOpenBuiltinMemory(),
     },
     {
       id: "nav-terminal",

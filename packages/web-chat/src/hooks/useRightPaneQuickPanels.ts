@@ -4,7 +4,7 @@ import { type RightPaneQuickPanelItem } from "../components/RightPaneHost";
 import { type AppLanguage } from "../i18n";
 import { type UiPluginStateMap } from "../plugins";
 import { IOS_SIMULATOR_PLUGIN_ID } from "../plugins/ios-simulator";
-import { BUILTIN_BROWSER_PLUGIN_ID, BUILTIN_FILETREE_PLUGIN_ID, BUILTIN_GIT_PLUGIN_ID, BUILTIN_TERMINAL_PLUGIN_ID, CHAT_INFO_PLUGIN_ID } from "../plugins/right-pane-tabs";
+import { BUILTIN_BROWSER_PLUGIN_ID, BUILTIN_FILETREE_PLUGIN_ID, BUILTIN_GIT_PLUGIN_ID, BUILTIN_MEMORY_PLUGIN_ID, BUILTIN_TERMINAL_PLUGIN_ID, CHAT_INFO_PLUGIN_ID } from "../plugins/right-pane-tabs";
 import { SCHEDULER_PLUGIN_ID } from "../plugins/scheduler";
 import { type ScheduleIndicatorState } from "../plugins/scheduler/scheduleDisplay";
 import { SQUAD_BOARD_PLUGIN_ID, type SquadLiveFlowSnapshot } from "../plugins/squad-board";
@@ -78,6 +78,11 @@ export function useRightPaneQuickPanels(options: UseRightPaneQuickPanelsOptions)
       pluginId: BUILTIN_GIT_PLUGIN_ID,
       title: isEn ? "Git & GitHub" : "Git 面板",
       subtitle: isEn ? "Init repo, switch branch, commit & push" : "初始化仓库 · 切分支 · Diff 提交推送",
+    });
+    items.push({
+      pluginId: BUILTIN_MEMORY_PLUGIN_ID,
+      title: isEn ? "Memory & Rules" : "记忆与规则",
+      subtitle: isEn ? "trails.log · hot-context · MEMORY.md" : "避坑痕量 · 跨房焦点 · 长期偏好",
     });
     if (uiPlugins.scheduler) {
       const unreadExp = scheduleIndicator?.unreadExpiredCount ?? 0;

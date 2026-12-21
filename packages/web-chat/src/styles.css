@@ -903,6 +903,7 @@ html[data-theme="dark"] .focus-within\:border-slate-300\/95:focus-within {
   border-color: rgba(148, 163, 184, 0.34);
 }
 html[data-theme="dark"] .divide-slate-100 > :not(:last-child),
+html[data-theme="dark"] .divide-slate-100\/60 > :not(:last-child),
 html[data-theme="dark"] .divide-slate-200 > :not(:last-child) {
   border-color: rgba(148, 163, 184, 0.12);
 }
@@ -1034,6 +1035,7 @@ html[data-theme="dark"] .bg-blue-50\/90,
 html[data-theme="dark"] .bg-blue-50\/80,
 html[data-theme="dark"] .bg-blue-50\/70,
 html[data-theme="dark"] .bg-blue-50\/60,
+html[data-theme="dark"] .bg-blue-50\/55,
 html[data-theme="dark"] .bg-blue-50\/50,
 html[data-theme="dark"] .bg-blue-50\/45,
 html[data-theme="dark"] .bg-blue-50\/40,
@@ -1045,7 +1047,9 @@ html[data-theme="dark"] .hover\:bg-blue-50\/40:hover,
 html[data-theme="dark"] .hover\:bg-blue-50\/35:hover {
   background-color: rgba(59, 130, 246, 0.16);
 }
+html[data-theme="dark"] .bg-blue-100,
 html[data-theme="dark"] .bg-blue-100\/90,
+html[data-theme="dark"] .bg-blue-100\/75,
 html[data-theme="dark"] .hover\:bg-blue-100:hover,
 html[data-theme="dark"] .hover\:bg-blue-100\/80:hover,
 html[data-theme="dark"] .hover\:bg-blue-100\/50:hover {
@@ -1087,19 +1091,25 @@ html[data-theme="dark"] .border-blue-200\/80,
 html[data-theme="dark"] .border-blue-200\/75,
 html[data-theme="dark"] .border-blue-300,
 html[data-theme="dark"] .border-blue-300\/90,
+html[data-theme="dark"] .border-blue-400,
 html[data-theme="dark"] .hover\:border-blue-300:hover,
 html[data-theme="dark"] .hover\:border-blue-300\/90:hover {
   border-color: rgba(59, 130, 246, 0.32);
+}
+html[data-theme="dark"] .border-blue-400 {
+  border-color: rgba(96, 165, 250, 0.62);
 }
 html[data-theme="dark"] .ring-blue-100,
 html[data-theme="dark"] .ring-blue-200,
 html[data-theme="dark"] .ring-blue-200\/80,
 html[data-theme="dark"] .ring-blue-200\/70,
+html[data-theme="dark"] .ring-blue-300,
 html[data-theme="dark"] .ring-blue-300\/80 {
   --tw-ring-color: rgba(59, 130, 246, 0.34);
 }
 
 html[data-theme="dark"] .bg-emerald-50,
+html[data-theme="dark"] .bg-emerald-50\/90,
 html[data-theme="dark"] .bg-emerald-50\/80,
 html[data-theme="dark"] .bg-emerald-50\/70,
 html[data-theme="dark"] .bg-emerald-50\/55,
@@ -1154,19 +1164,24 @@ html[data-theme="dark"] .bg-sky-50\/70 {
   background-color: rgba(14, 165, 233, 0.16);
 }
 html[data-theme="dark"] .bg-sky-100,
+html[data-theme="dark"] .bg-sky-100\/85,
 html[data-theme="dark"] .hover\:bg-sky-100:hover {
   background-color: rgba(14, 165, 233, 0.24);
 }
-html[data-theme="dark"] .border-sky-200 {
-  border-color: rgba(56, 189, 248, 0.32);
+html[data-theme="dark"] .border-sky-200,
+html[data-theme="dark"] .border-sky-300 {
+  border-color: rgba(56, 189, 248, 0.36);
 }
-html[data-theme="dark"] .ring-sky-200\/70 {
-  --tw-ring-color: rgba(56, 189, 248, 0.32);
+html[data-theme="dark"] .ring-sky-200\/70,
+html[data-theme="dark"] .ring-sky-300 {
+  --tw-ring-color: rgba(56, 189, 248, 0.48);
 }
 html[data-theme="dark"] .text-sky-900,
+html[data-theme="dark"] .text-sky-800,
 html[data-theme="dark"] .text-sky-700,
 html[data-theme="dark"] .text-sky-700\/90,
-html[data-theme="dark"] .text-sky-600 {
+html[data-theme="dark"] .text-sky-600,
+html[data-theme="dark"] .hover\:text-sky-600:hover {
   color: #7dd3fc;
 }
 
@@ -2019,6 +2034,134 @@ html[data-theme="dark"] .tedcub-prompt-primary:disabled {
   box-shadow: 0 2px 6px rgba(15, 23, 42, 0.14);
 }
 
+/* Diff Viewer theme-aware surfaces (Light & Dark parity) */
+.tedcub-diff-root {
+  background-color: #ffffff;
+  color: #334155;
+}
+.tedcub-diff-toolbar {
+  background-color: rgba(248, 250, 252, 0.9);
+  border-color: rgba(226, 232, 240, 0.85);
+}
+.tedcub-diff-toggle {
+  background-color: rgba(226, 232, 240, 0.72);
+}
+.tedcub-diff-toggle-btn {
+  color: #64748b;
+}
+.tedcub-diff-toggle-btn--active {
+  background-color: #ffffff;
+  color: #0f172a;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+.tedcub-diff-row-added {
+  background-color: rgba(236, 253, 245, 0.92);
+  color: #064e3b;
+}
+.tedcub-diff-row-added .tedcub-diff-sign {
+  color: #059669;
+}
+.tedcub-diff-row-removed {
+  background-color: rgba(255, 241, 242, 0.92);
+  color: #881337;
+}
+.tedcub-diff-row-removed .tedcub-diff-sign {
+  color: #e11d48;
+}
+.tedcub-diff-row-context {
+  background-color: #ffffff;
+  color: #334155;
+}
+.tedcub-diff-row-spacer {
+  background-color: rgba(248, 250, 252, 0.75);
+  color: transparent;
+  user-select: none;
+}
+.tedcub-diff-row-selected {
+  background-color: rgba(224, 242, 254, 0.88);
+  color: #0c4a6e;
+  box-shadow: inset 0 0 0 1px #7dd3fc;
+}
+.tedcub-diff-row-ann-hover {
+  background-color: rgba(219, 234, 254, 0.78);
+  color: #1e3a8a;
+  box-shadow: inset 0 0 0 1px #93c5fd;
+}
+.tedcub-diff-sel-bar {
+  background-color: rgba(15, 23, 42, 0.95);
+  border-color: rgba(30, 41, 59, 0.2);
+  color: #ffffff;
+}
+.tedcub-diff-input {
+  background-color: #ffffff;
+  color: #1e293b;
+}
+
+html[data-theme="dark"] .tedcub-diff-root {
+  background-color: #141821;
+  color: #d2dce8;
+}
+html[data-theme="dark"] .tedcub-diff-toolbar {
+  background-color: #1a202c;
+  border-color: rgba(148, 163, 184, 0.14);
+}
+html[data-theme="dark"] .tedcub-diff-toggle {
+  background-color: rgba(15, 23, 42, 0.65);
+  box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.12);
+}
+html[data-theme="dark"] .tedcub-diff-toggle-btn {
+  color: #8d9cb5;
+}
+html[data-theme="dark"] .tedcub-diff-toggle-btn:hover {
+  color: #e2e8f0;
+}
+html[data-theme="dark"] .tedcub-diff-toggle-btn--active {
+  background-color: #2b3447;
+  color: #f8fafc;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.36), inset 0 0 0 1px rgba(148, 163, 184, 0.16);
+}
+html[data-theme="dark"] .tedcub-diff-row-added {
+  background-color: rgba(16, 185, 129, 0.15);
+  color: #d1fae5;
+}
+html[data-theme="dark"] .tedcub-diff-row-added .tedcub-diff-sign {
+  color: #34d399;
+}
+html[data-theme="dark"] .tedcub-diff-row-removed {
+  background-color: rgba(244, 63, 94, 0.15);
+  color: #ffe4e6;
+}
+html[data-theme="dark"] .tedcub-diff-row-removed .tedcub-diff-sign {
+  color: #fb7185;
+}
+html[data-theme="dark"] .tedcub-diff-row-context {
+  background-color: #141821;
+  color: #cbd5e1;
+}
+html[data-theme="dark"] .tedcub-diff-row-spacer {
+  background-color: #10131b;
+  color: transparent;
+}
+html[data-theme="dark"] .tedcub-diff-row-selected {
+  background-color: rgba(14, 165, 233, 0.22);
+  color: #e0f2fe;
+  box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.55);
+}
+html[data-theme="dark"] .tedcub-diff-row-ann-hover {
+  background-color: rgba(59, 130, 246, 0.22);
+  color: #dbeafe;
+  box-shadow: inset 0 0 0 1px rgba(96, 165, 250, 0.55);
+}
+html[data-theme="dark"] .tedcub-diff-sel-bar {
+  background-color: rgba(30, 41, 59, 0.96);
+  border-color: rgba(148, 163, 184, 0.28);
+  color: #f8fafc;
+}
+html[data-theme="dark"] .tedcub-diff-input {
+  background-color: #11151d;
+  color: #e6edf6;
+}
+
 /* Sound notification settings UI (light & dark native parity) */
 .tedcub-sound-icon-box {
   background: linear-gradient(145deg, rgba(248, 250, 252, 0.96), rgba(241, 245, 249, 0.92));
@@ -2291,4 +2434,85 @@ html[data-theme="dark"] .fileref-chip.is-active .fileref-name {
   border-left: 3px solid #94a3b8;
   background: rgba(248, 250, 252, 0.85);
   border-radius: 0 8px 8px 0;
+}
+
+/* Memory & Rules Pane Tab (light + dark theme) */
+.tedcub-memory-root {
+  background: #ffffff;
+  color: #0f172a;
+}
+.tedcub-memory-header {
+  background: #f8fafc;
+  border-color: #e2e8f0;
+}
+.tedcub-memory-seg {
+  background: #f1f5f9;
+}
+.tedcub-memory-seg-btn {
+  color: #475569;
+}
+.tedcub-memory-seg-btn:hover {
+  color: #0f172a;
+}
+.tedcub-memory-seg-btn.is-active {
+  background: #ffffff;
+  color: #0f172a;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+.tedcub-memory-card {
+  background: #ffffff;
+  border-color: #e2e8f0;
+}
+.tedcub-memory-input,
+.tedcub-memory-textarea {
+  background: #ffffff;
+  border-color: #e2e8f0;
+  color: #0f172a;
+}
+.tedcub-memory-input:focus,
+.tedcub-memory-textarea:focus {
+  border-color: #3b82f6;
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.14);
+}
+
+html[data-theme="dark"] .tedcub-memory-root {
+  background: #141821;
+  color: #e2e8f0;
+}
+html[data-theme="dark"] .tedcub-memory-header {
+  background: #1a202c;
+  border-color: #2d3748;
+}
+html[data-theme="dark"] .tedcub-memory-seg {
+  background: #0f131a;
+}
+html[data-theme="dark"] .tedcub-memory-seg-btn {
+  color: #94a3b8;
+}
+html[data-theme="dark"] .tedcub-memory-seg-btn:hover {
+  color: #f1f5f9;
+}
+html[data-theme="dark"] .tedcub-memory-seg-btn.is-active {
+  background: #252f41;
+  color: #f8fafc;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+html[data-theme="dark"] .tedcub-memory-card {
+  background: #1a202c;
+  border-color: #2d3748;
+}
+html[data-theme="dark"] .tedcub-memory-input,
+html[data-theme="dark"] .tedcub-memory-textarea {
+  background: #0f131a;
+  border-color: #2d3748;
+  color: #e2e8f0;
+}
+html[data-theme="dark"] .tedcub-memory-input::placeholder,
+html[data-theme="dark"] .tedcub-memory-textarea::placeholder {
+  color: #64748b;
+}
+html[data-theme="dark"] .tedcub-memory-input:focus,
+html[data-theme="dark"] .tedcub-memory-textarea:focus {
+  border-color: #60a5fa;
+  box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.2);
 }

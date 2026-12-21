@@ -4,6 +4,7 @@ import {
   BUILTIN_BROWSER_TAB_ID,
   BUILTIN_FILETREE_TAB_ID,
   BUILTIN_GIT_TAB_ID,
+  BUILTIN_MEMORY_TAB_ID,
   BUILTIN_TERMINAL_TAB_ID,
   CHAT_INFO_TAB_ID,
   createArtifactTab,
@@ -11,6 +12,7 @@ import {
   createChatInfoTab,
   createFileTreeTab,
   createGitTab,
+  createMemoryTab,
   createTerminalTab,
   loadRightPaneRecent,
   recordRightPaneRecent,
@@ -313,6 +315,19 @@ export function useRightPaneTabs({
     [activeRail, setActiveRail, language, setRightPaneOpen],
   );
 
+  const handleOpenBuiltinMemory = useCallback(() => {
+    if (activeRail !== "chats") setActiveRail("chats");
+    const nextTab = createMemoryTab(language);
+    setRightPaneTabs((prev) => {
+      const idx = prev.findIndex((t) => t.id === BUILTIN_MEMORY_TAB_ID);
+      if (idx >= 0) return prev;
+      return [...prev, nextTab];
+    });
+    setActiveRightTabId(BUILTIN_MEMORY_TAB_ID);
+    setRightPaneRevealSeq((n) => n + 1);
+    setRightPaneOpen(true);
+  }, [activeRail, setActiveRail, language, setRightPaneOpen]);
+
   return {
     rightPaneTabs,
     setRightPaneTabs,
@@ -340,5 +355,6 @@ export function useRightPaneTabs({
     handleOpenBuiltinTerminal,
     handleOpenBuiltinGit,
     handleOpenBuiltinFileTree,
+    handleOpenBuiltinMemory,
   };
 }

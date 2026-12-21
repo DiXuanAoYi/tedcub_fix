@@ -1879,29 +1879,28 @@ export class LocalSopStorage {
     const lines = fs.readFileSync(this.trailsPath, "utf8").split("\n");
     const entries: TrailEntry[] = [];
     for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith("#")) continue;
-      const parts = trimmed.split("|").map((p) => p.trim());
-      if (parts.length < 4) continue;
-      let sign: TrailSign | "" = "";
-      let target = "";
-      let timestamp = "";
-      let note = "";
-      if (["+", "-", "x", "~", "!"].includes(parts[1])) {
-        timestamp = parts[0];
-        sign = parts[1] as TrailSign;
-        target = parts[2];
-        note = parts.slice(3).join(" | ");
-      } else if (["+", "-", "x", "~", "!"].includes(parts[0])) {
-        sign = parts[0] as TrailSign;
-        target = parts[1];
-        timestamp = parts[2];
-        note = parts.slice(3).join(" | ");
-      }
-      if (!sign) continue;
-      entries.push({ sign, target, timestamp, note, source: "local" });
+      const parsed = parseTrailLine(line, "local");
+      if (parsed) entries.push(parsed);
     }
     return entries;
+  }
+
+  getTrailsPath(): string {
+    return this.trailsPath;
+  }
+
+  removeTrail(
+    target: string,
+    options?: { sign?: TrailSign; timestamp?: string },
+  ): boolean {
+    return removeTrailFromFile(this.trailsPath, target, options);
+  }
+
+  updateTrail(
+    match: { target: string; sign?: TrailSign; timestamp?: string },
+    patch: { sign?: TrailSign; note?: string; until?: string; req?: string[] },
+  ): TrailEntry | null {
+    return updateTrailInFile(this.trailsPath, match, patch, "local");
   }
 
   appendTrail(entry: TrailEntry): void {
@@ -2191,4 +2190,130 @@ export class LocalSopStorage {
     }
     return removed;
   }
+}
+
+export function parseTrailLine(
+  line: string,
+  source: "hub" | "local" = "local",
+): TrailEntry | null {
+  const trimmed = line.trim();
+  if (!trimmed || trimmed.startsWith("#")) return null;
+  let sign = "";
+  let target = "";
+  let timestamp = "";
+  let note = "";
+  if (trimmed.includes("|")) {
+    const parts = trimmed.split("|").map((p) => p.trim());
+    if (parts.length < 4) return null;
+    if (["+", "-", "x", "~", "!"].includes(parts[1])) {
+      [timestamp, sign, target] = parts;
+      note = parts.slice(3).join(" | ");
+    } else if (["+", "-", "x", "~", "!"].includes(parts[0])) {
+      [sign, target, timestamp] = parts;
+      note = parts.slice(3).join(" | ");
+    }
+  } else {
+    const m = trimmed.match(/^([+\-x~!])\s+(\S+)\s+(\S+)\s+(.+)$/);
+    if (m) {
+      [, sign, target, timestamp, note] = m;
+    }
+  }
+  if (!["+", "-", "x", "~", "!"].includes(sign) || !target) return null;
+  return { sign: sign as TrailSign, target, timestamp, note, source };
+}
+
+function writeFileAtomic(filePath: string, content: string): void {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = path.join(
+    dir,
+    `.${path.basename(filePath)}.${process.pid}.${Date.now()}.tmp`,
+  );
+  fs.writeFileSync(tmpPath, content, "utf8");
+  fs.renameSync(tmpPath, filePath);
+}
+
+export function removeTrailFromFile(
+  filePath: string,
+  target: string,
+  options?: { sign?: TrailSign; timestamp?: string },
+): boolean {
+  const cleanTarget = target.trim().toLowerCase();
+  if (!cleanTarget || !fs.existsSync(filePath)) return false;
+  const raw = fs.readFileSync(filePath, "utf8");
+  const lines = raw.split(/\r?\n/);
+  let removed = false;
+  const kept: string[] = [];
+  for (const line of lines) {
+    if (!removed) {
+      const parsed = parseTrailLine(line);
+      if (
+        parsed &&
+        parsed.target.toLowerCase() === cleanTarget &&
+        (!options?.sign || parsed.sign === options.sign) &&
+        (!options?.timestamp || parsed.timestamp === options.timestamp)
+      ) {
+        removed = true;
+        continue;
+      }
+    }
+    kept.push(line);
+  }
+  if (!removed) return false;
+  const joined = kept.join("\n");
+  writeFileAtomic(filePath, raw.endsWith("\n") && !joined.endsWith("\n") ? `${joined}\n` : joined);
+  return true;
+}
+
+export function updateTrailInFile(
+  filePath: string,
+  match: { target: string; sign?: TrailSign; timestamp?: string },
+  patch: { sign?: TrailSign; note?: string; until?: string; req?: string[] },
+  source: "hub" | "local" = "local",
+): TrailEntry | null {
+  const cleanTarget = match.target.trim().toLowerCase();
+  if (!cleanTarget || !fs.existsSync(filePath)) return null;
+  const raw = fs.readFileSync(filePath, "utf8");
+  const lines = raw.split(/\r?\n/);
+  let updated: TrailEntry | null = null;
+  const nextLines = lines.map((line) => {
+    if (updated) return line;
+    const parsed = parseTrailLine(line, source);
+    if (
+      !parsed ||
+      parsed.target.toLowerCase() !== cleanTarget ||
+      (match.sign && parsed.sign !== match.sign) ||
+      (match.timestamp && parsed.timestamp !== match.timestamp)
+    ) {
+      return line;
+    }
+    const nextSign = patch.sign ?? parsed.sign;
+    let nextNote = patch.note !== undefined ? patch.note.replace(/\r?\n/g, " ").trim() : parsed.note;
+    if (patch.until !== undefined) {
+      nextNote = nextNote.replace(/\s*until:\S+/g, "").trim();
+      if (patch.until.trim()) nextNote = `${nextNote} until:${patch.until.trim()}`.trim();
+    }
+    if (patch.req !== undefined) {
+      nextNote = nextNote.replace(/\s*req:\S+/g, "").trim();
+      for (const r of patch.req) {
+        const rr = r.trim();
+        if (rr) nextNote = `${nextNote} req:${rr}`.trim();
+      }
+    }
+    const nextTs = new Date().toISOString().slice(0, 10);
+    updated = {
+      sign: nextSign,
+      target: parsed.target,
+      timestamp: nextTs,
+      note: nextNote,
+      until: patch.until?.trim() || undefined,
+      req: patch.req?.map((r) => r.trim()).filter(Boolean) || undefined,
+      source,
+    };
+    return `${nextTs} | ${nextSign} | ${parsed.target} | ${nextNote}`;
+  });
+  if (!updated) return null;
+  const joined = nextLines.join("\n");
+  writeFileAtomic(filePath, raw.endsWith("\n") && !joined.endsWith("\n") ? `${joined}\n` : joined);
+  return updated;
 }

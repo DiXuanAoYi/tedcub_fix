@@ -479,7 +479,7 @@ export function DiffViewerPane({
             }
           }}
           placeholder={isEn ? "Write review feedback (Ctrl+Enter to save)…" : "写下该行的修改建议（Ctrl+Enter 保存批注）…"}
-          className="w-full resize-none rounded-lg border border-blue-200 bg-white px-2.5 py-1.5 text-[11.5px] text-slate-800 outline-none focus:border-blue-500"
+          className="tedcub-diff-input w-full resize-none rounded-lg border border-blue-200 px-2.5 py-1.5 text-[11.5px] outline-none focus:border-blue-500"
         />
         <div className="mt-1.5 flex items-center justify-end gap-1.5">
           <button
@@ -516,8 +516,8 @@ export function DiffViewerPane({
   }
 
   return (
-    <div className={`flex flex-col overflow-hidden bg-white ${compact ? "max-h-[420px]" : "h-full"}`}>
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-slate-50/80 px-3 py-1.5 text-[11px]">
+    <div className={`tedcub-diff-root flex flex-col overflow-hidden ${compact ? "max-h-[420px]" : "h-full"}`}>
+      <div className="tedcub-diff-toolbar flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5 text-[11px]">
         <div className="flex min-w-0 items-center gap-2 font-mono">
           <span className="rounded bg-emerald-100 px-1.5 py-0.5 font-semibold text-emerald-800">
             +{added}
@@ -537,12 +537,12 @@ export function DiffViewerPane({
             </span>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-1 rounded-lg bg-slate-200/70 p-0.5">
+        <div className="tedcub-diff-toggle flex shrink-0 items-center gap-1 rounded-lg p-0.5">
           <button
             type="button"
             onClick={() => setMode("unified")}
-            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium ${
-              mode === "unified" ? "bg-white text-slate-900 shadow-xs" : "text-slate-500"
+            className={`tedcub-diff-toggle-btn inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition ${
+              mode === "unified" ? "tedcub-diff-toggle-btn--active" : ""
             }`}
           >
             <List className="h-3 w-3" />
@@ -551,8 +551,8 @@ export function DiffViewerPane({
           <button
             type="button"
             onClick={() => setMode("split")}
-            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium ${
-              mode === "split" ? "bg-white text-slate-900 shadow-xs" : "text-slate-500"
+            className={`tedcub-diff-toggle-btn inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition ${
+              mode === "split" ? "tedcub-diff-toggle-btn--active" : ""
             }`}
           >
             <Columns className="h-3 w-3" />
@@ -567,7 +567,7 @@ export function DiffViewerPane({
         className="relative flex-1 overflow-auto font-mono text-[11.5px] leading-5"
       >
         {textSelRange && textSelSummary && (
-          <div className="sticky top-1.5 z-20 mx-2 mb-1 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800/15 bg-slate-900/95 px-2.5 py-1.5 font-sans text-[11px] text-white shadow-md backdrop-blur-xs">
+          <div className="tedcub-diff-sel-bar sticky top-1.5 z-20 mx-2 mb-1 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 font-sans text-[11px] shadow-md backdrop-blur-xs">
             <span className="font-medium text-slate-200">
               {isEn
                 ? `Selected ${textSelSummary.rangeLabel} (${textSelSummary.lineCount} line${textSelSummary.lineCount > 1 ? "s" : ""})`
@@ -610,10 +610,10 @@ export function DiffViewerPane({
             {lines.map((item, idx) => {
               const rowBg =
                 item.type === "added"
-                  ? "bg-emerald-50/90 text-emerald-950"
+                  ? "tedcub-diff-row-added"
                   : item.type === "removed"
-                    ? "bg-rose-50/90 text-rose-950"
-                    : "bg-white text-slate-700";
+                    ? "tedcub-diff-row-removed"
+                    : "tedcub-diff-row-context";
               const sign = item.type === "added" ? "+" : item.type === "removed" ? "-" : " ";
               const lineSide: "old" | "new" = item.type === "removed" ? "old" : "new";
               const lineNo = lineSide === "old" ? item.oldLine : item.newLine ?? item.oldLine;
@@ -628,9 +628,9 @@ export function DiffViewerPane({
                     onMouseEnter={() => handleRowMouseEnter(idx)}
                     className={`group flex items-start px-2 py-0.5 ${
                       lineSelected
-                        ? "bg-sky-100/85 ring-1 ring-inset ring-sky-300"
+                        ? "tedcub-diff-row-selected"
                         : annHighlighted
-                          ? "bg-blue-100/75 ring-1 ring-inset ring-blue-300"
+                          ? "tedcub-diff-row-ann-hover"
                           : rowBg
                     }`}
                   >
@@ -662,7 +662,7 @@ export function DiffViewerPane({
                     >
                       {item.newLine ?? ""}
                     </button>
-                    <span className="w-4 shrink-0 select-none font-bold">{sign}</span>
+                    <span className="tedcub-diff-sign w-4 shrink-0 select-none font-bold">{sign}</span>
                     <span className="min-w-0 flex-1 whitespace-pre-wrap break-all">{item.text}</span>
                     <div className="ml-1 flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
                       <button
@@ -703,14 +703,14 @@ export function DiffViewerPane({
                         onMouseEnter={() => handleRowMouseEnter(idx)}
                         className={`group flex px-2 py-0.5 ${
                           lineSelected
-                            ? "bg-sky-100/85 ring-1 ring-inset ring-sky-300"
+                            ? "tedcub-diff-row-selected"
                             : annHighlighted
-                              ? "bg-blue-100/75 ring-1 ring-inset ring-blue-300"
+                              ? "tedcub-diff-row-ann-hover"
                               : item.type === "removed"
-                                ? "bg-rose-50 text-rose-950"
+                                ? "tedcub-diff-row-removed"
                                 : item.type === "added"
-                                  ? "bg-slate-50/50 text-transparent select-none"
-                                  : "bg-white text-slate-700"
+                                  ? "tedcub-diff-row-spacer"
+                                  : "tedcub-diff-row-context"
                         }`}
                       >
                         <button
@@ -768,14 +768,14 @@ export function DiffViewerPane({
                         onMouseEnter={() => handleRowMouseEnter(idx)}
                         className={`group flex px-2 py-0.5 ${
                           lineSelected
-                            ? "bg-sky-100/85 ring-1 ring-inset ring-sky-300"
+                            ? "tedcub-diff-row-selected"
                             : annHighlighted
-                              ? "bg-blue-100/75 ring-1 ring-inset ring-blue-300"
+                              ? "tedcub-diff-row-ann-hover"
                               : item.type === "added"
-                                ? "bg-emerald-50 text-emerald-950"
+                                ? "tedcub-diff-row-added"
                                 : item.type === "removed"
-                                  ? "bg-slate-50/50 text-transparent select-none"
-                                  : "bg-white text-slate-700"
+                                  ? "tedcub-diff-row-spacer"
+                                  : "tedcub-diff-row-context"
                         }`}
                       >
                         <button
@@ -873,7 +873,7 @@ export function DiffViewerPane({
                 ? "Write a multi-line review comment (Ctrl+Enter to save as annotation)…"
                 : "写下这段多行代码的批注意见（Ctrl+Enter 保存批注，或直接点右上角引用）…"
             }
-            className="w-full resize-none rounded-lg border border-sky-200 bg-white px-2.5 py-1.5 text-[11.5px] text-slate-800 outline-none focus:border-sky-500"
+            className="tedcub-diff-input w-full resize-none rounded-lg border border-sky-200 px-2.5 py-1.5 text-[11.5px] outline-none focus:border-sky-500"
           />
           <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
             <span className="text-[10px] leading-snug text-slate-400">

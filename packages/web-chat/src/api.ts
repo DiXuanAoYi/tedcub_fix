@@ -2176,9 +2176,120 @@ export const api = {
     until?: string;
     req?: string[];
     targetHub?: boolean;
+    force?: boolean;
   }) =>
     jsonFetch<{ entry: TrailEntry; trails: TrailEntry[] }>("/api/trails", {
       method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateTrail: (payload: {
+    target: string;
+    matchSign?: TrailSign;
+    timestamp?: string;
+    source?: "hub" | "local";
+    sign?: TrailSign;
+    note?: string;
+    until?: string;
+  }) =>
+    jsonFetch<{ entry: TrailEntry; trails: TrailEntry[] }>("/api/trails", {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteTrail: (payload: {
+    target: string;
+    sign?: TrailSign;
+    timestamp?: string;
+    source?: "hub" | "local";
+  }) =>
+    jsonFetch<{ removed: boolean; trails: TrailEntry[] }>("/api/trails", {
+      method: "DELETE",
+      body: JSON.stringify(payload),
+    }),
+
+  getHotContext: () =>
+    jsonFetch<{
+      path: string;
+      defaultWorkDir: string;
+      hotContext: {
+        version: string;
+        updatedAt: string;
+        projects: Array<{
+          id: string;
+          label: string;
+          root: string;
+          topic?: string;
+          partners: string[];
+          keyFiles: string[];
+          hits: number;
+          lastActive: string;
+          pinned?: boolean;
+        }>;
+        scripts: Array<{
+          label: string;
+          path: string;
+          purpose?: string;
+          lastUsed: string;
+          hits: number;
+          inScratch?: boolean;
+        }>;
+        decisions: Array<{
+          decision: string;
+          room: string;
+          partner?: string;
+          timestamp: string;
+        }>;
+      };
+    }>("/api/hot-context"),
+  pinHotProject: (payload: { root: string; label?: string; topic?: string }) =>
+    jsonFetch<{ project: unknown; hotContext: unknown }>("/api/hot-context/pin", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  unpinHotProject: (payload: { root: string }) =>
+    jsonFetch<{ project: unknown; hotContext: unknown }>("/api/hot-context/unpin", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  removeHotProject: (payload: { root: string }) =>
+    jsonFetch<{ removed: boolean; hotContext: unknown }>("/api/hot-context/project", {
+      method: "DELETE",
+      body: JSON.stringify(payload),
+    }),
+  removeHotDecision: (payload: { decision: string; timestamp?: string }) =>
+    jsonFetch<{ removed: boolean; hotContext: unknown }>("/api/hot-context/decision", {
+      method: "DELETE",
+      body: JSON.stringify(payload),
+    }),
+  removeHotScript: (payload: { path: string }) =>
+    jsonFetch<{ removed: boolean; hotContext: unknown }>("/api/hot-context/script", {
+      method: "DELETE",
+      body: JSON.stringify(payload),
+    }),
+
+  getUserMemory: () =>
+    jsonFetch<{
+      path: string;
+      content: string;
+      chars: number;
+      estimatedTokens: number;
+      maxChars: number;
+      updatedAt: string | null;
+    }>("/api/memory"),
+  saveUserMemory: (payload: { content: string; applyNow?: boolean; roomId?: string }) =>
+    jsonFetch<{
+      ok: boolean;
+      error?: string;
+      appliedToRoom?: boolean;
+      memory: {
+        path: string;
+        content: string;
+        chars: number;
+        estimatedTokens: number;
+        maxChars: number;
+        updatedAt: string | null;
+      };
+    }>("/api/memory", {
+      method: "PUT",
       body: JSON.stringify(payload),
     }),
 

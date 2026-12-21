@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlarmClock,
+  BookMarked,
   Clock,
   FileCode2,
   FileImage,
@@ -63,6 +64,9 @@ function inferIcon(targetPath?: string, pluginId?: string) {
   }
   if (pluginId === "builtin-filetree") {
     return <Folder className="h-3.5 w-3.5 shrink-0 text-amber-500" />;
+  }
+  if (pluginId === "builtin-memory") {
+    return <BookMarked className="h-3.5 w-3.5 shrink-0 text-violet-600" />;
   }
   if (pluginId && pluginId !== "artifact-preview") {
     return <Puzzle className="h-3.5 w-3.5 shrink-0 text-indigo-500" />;

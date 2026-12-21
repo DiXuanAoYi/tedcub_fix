@@ -18,6 +18,7 @@ import {
   HotContextStore,
   inferProjectRoot,
   sanitizeHotTopic,
+  USER_MEMORY_MAX_CHARS,
   type HotContextData,
   type HotDecisionEntry,
   type HotProjectEntry,
@@ -58,6 +59,8 @@ import {
 import {
   formatMessagePreview,
   LocalSopStorage,
+  removeTrailFromFile,
+  updateTrailInFile,
   type DatasetQueryOptions,
   type RoomMessagesWindowOptions,
 } from "./storage.js";
@@ -1026,11 +1029,90 @@ export class SopKernel {
     return this.hotContext.getFilePath();
   }
 
+  getUserMemoryPath(): string {
+    return path.join(path.dirname(this.resolveHotContextPath()), "MEMORY.md");
+  }
+
+  getUserMemory(): {
+    path: string;
+    content: string;
+    chars: number;
+    estimatedTokens: number;
+    maxChars: number;
+    updatedAt: string | null;
+  } {
+    const filePath = this.getUserMemoryPath();
+    let content = "";
+    let updatedAt: string | null = null;
+    try {
+      if (fs.existsSync(filePath)) {
+        content = fs.readFileSync(filePath, "utf8");
+        updatedAt = fs.statSync(filePath).mtime.toISOString();
+      }
+    } catch {
+      content = "";
+    }
+    const trimmed = content.trim();
+    return {
+      path: filePath,
+      content,
+      chars: content.length,
+      estimatedTokens: trimmed ? estimateTokens(trimmed) : 0,
+      maxChars: USER_MEMORY_MAX_CHARS,
+      updatedAt,
+    };
+  }
+
+  saveUserMemory(
+    content: string,
+    options?: { applyNow?: boolean; roomId?: string; locale?: AppLocale },
+  ): {
+    ok: boolean;
+    error?: string;
+    appliedToRoom?: boolean;
+    memory: ReturnType<SopKernel["getUserMemory"]>;
+  } {
+    const normalized = content.replace(/\r\n/g, "\n");
+    if (normalized.length > USER_MEMORY_MAX_CHARS) {
+      return {
+        ok: false,
+        error: `MEMORY.md exceeds ${USER_MEMORY_MAX_CHARS} characters limit (${normalized.length})`,
+        memory: this.getUserMemory(),
+      };
+    }
+    const filePath = this.getUserMemoryPath();
+    const dir = path.dirname(filePath);
+    fs.mkdirSync(dir, { recursive: true });
+    const tmpPath = path.join(dir, `.MEMORY.md.${process.pid}.${Date.now()}.tmp`);
+    fs.writeFileSync(tmpPath, normalized, "utf8");
+    fs.renameSync(tmpPath, filePath);
+
+    let appliedToRoom = false;
+    if (options?.applyNow && options.roomId) {
+      const room = this.storage.loadRoom(options.roomId);
+      const activeSeg = room?.segments.find((s) => s.segmentId === room.activeSegmentId);
+      if (room && activeSeg) {
+        const snap = this.getHotContextPrompt(options.locale ?? "zh-CN");
+        activeSeg.hotContextSnapshot = snap.prompt;
+        activeSeg.hotContextDigest = snap.digest;
+        this.storage.saveRoom(room);
+        appliedToRoom = true;
+      }
+    }
+
+    return {
+      ok: true,
+      appliedToRoom,
+      memory: this.getUserMemory(),
+    };
+  }
+
   getHotContextPrompt(locale: AppLocale = "zh-CN"): { prompt: string; digest: string } {
     const data = this.hotContext.load();
+    const userMemory = this.getUserMemory().content;
     return {
-      prompt: formatHotContextPrompt(data, locale),
-      digest: computeHotContextDigest(data),
+      prompt: formatHotContextPrompt(data, locale, { userMemory }),
+      digest: computeHotContextDigest(data, userMemory),
     };
   }
 
@@ -1064,6 +1146,24 @@ export class SopKernel {
   pinHotProject(rootPath: string, label?: string, topic?: string): HotProjectEntry {
     this.subWorkspacesCache = null;
     return this.hotContext.pinProject(rootPath, label, topic);
+  }
+
+  unpinHotProject(rootPath: string): HotProjectEntry | null {
+    this.subWorkspacesCache = null;
+    return this.hotContext.unpinProject(rootPath);
+  }
+
+  removeHotProject(rootPath: string): boolean {
+    this.subWorkspacesCache = null;
+    return this.hotContext.removeProject(rootPath);
+  }
+
+  removeHotDecision(decision: string, timestamp?: string): boolean {
+    return this.hotContext.removeDecision(decision, timestamp);
+  }
+
+  removeHotScript(scriptPath: string): boolean {
+    return this.hotContext.removeScript(scriptPath);
   }
 
   private ensurePersonaRegistrySynced(): void {
@@ -3194,6 +3294,71 @@ export class SopKernel {
       this.storage.appendTrail(entry);
     }
     return { ok: true, entry, governance: gov };
+  }
+
+  private resolveCandidateTrailFiles(source?: "hub" | "local"): Array<{
+    filePath: string;
+    source: "hub" | "local";
+  }> {
+    const files: Array<{ filePath: string; source: "hub" | "local" }> = [];
+    const hubFile =
+      this.hub.isConnected() && this.config.sopHubDir
+        ? path.join(this.config.sopHubDir, "trails.log")
+        : null;
+    if (source === "hub") {
+      if (hubFile) files.push({ filePath: hubFile, source: "hub" });
+      return files;
+    }
+    if (source === "local") {
+      files.push({ filePath: this.storage.getTrailsPath(), source: "local" });
+      return files;
+    }
+    files.push({ filePath: this.storage.getTrailsPath(), source: "local" });
+    if (hubFile) files.push({ filePath: hubFile, source: "hub" });
+    return files;
+  }
+
+  deleteTrail(
+    target: string,
+    options?: { sign?: TrailSign; timestamp?: string; source?: "hub" | "local" },
+  ): { removed: boolean; trails: TrailEntry[] } {
+    let removed = false;
+    for (const candidate of this.resolveCandidateTrailFiles(options?.source)) {
+      if (
+        removeTrailFromFile(candidate.filePath, target, {
+          sign: options?.sign,
+          timestamp: options?.timestamp,
+        })
+      ) {
+        removed = true;
+        break;
+      }
+    }
+    return { removed, trails: this.smellTrails() };
+  }
+
+  updateTrail(
+    match: { target: string; sign?: TrailSign; timestamp?: string; source?: "hub" | "local" },
+    patch: { sign?: TrailSign; note?: string; until?: string; req?: string[] },
+  ): { entry: TrailEntry | null; trails: TrailEntry[] } {
+    let entry: TrailEntry | null = null;
+    for (const candidate of this.resolveCandidateTrailFiles(match.source)) {
+      const updated = updateTrailInFile(
+        candidate.filePath,
+        {
+          target: match.target,
+          sign: match.sign,
+          timestamp: match.timestamp,
+        },
+        patch,
+        candidate.source,
+      );
+      if (updated) {
+        entry = updated;
+        break;
+      }
+    }
+    return { entry, trails: this.smellTrails() };
   }
 
   /**

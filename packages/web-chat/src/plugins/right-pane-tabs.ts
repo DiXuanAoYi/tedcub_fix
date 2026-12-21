@@ -21,6 +21,8 @@ export const BUILTIN_GIT_PLUGIN_ID = "builtin-git";
 export const BUILTIN_GIT_TAB_ID = "plugin:builtin-git";
 export const BUILTIN_FILETREE_PLUGIN_ID = "builtin-filetree";
 export const BUILTIN_FILETREE_TAB_ID = "plugin:builtin-filetree";
+export const BUILTIN_MEMORY_PLUGIN_ID = "builtin-memory";
+export const BUILTIN_MEMORY_TAB_ID = "plugin:builtin-memory";
 
 export interface RightPaneTab {
   /** Stable unique tab id, e.g. `artifact:/abs/path`, `system:chat-info`, or `plugin:<pluginId>` */
@@ -128,6 +130,22 @@ export function createFileTreeTab(
     title: isEn ? "File Tree" : "文件树",
     subtitle: base || (isEn ? "Workspace files & changes" : "工作区文件与改动"),
     targetPath: dir,
+    openedAt: Date.now(),
+  };
+}
+
+export function createMemoryTab(
+  language: "en" | "zh-CN" = "zh-CN",
+): RightPaneTab {
+  const isEn = language === "en";
+  return {
+    id: BUILTIN_MEMORY_TAB_ID,
+    kind: "plugin",
+    pluginId: BUILTIN_MEMORY_PLUGIN_ID,
+    title: isEn ? "Memory & Rules" : "记忆与规则",
+    subtitle: isEn
+      ? "trails.log · hot-context · MEMORY.md"
+      : "避坑痕量 · 跨房焦点 · 长期偏好",
     openedAt: Date.now(),
   };
 }

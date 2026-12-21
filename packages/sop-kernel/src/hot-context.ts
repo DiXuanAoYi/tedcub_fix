@@ -1129,6 +1129,74 @@ export class HotContextStore {
     });
   }
 
+  unpinProject(rootPath: string): HotProjectEntry | null {
+    const resolved = path.resolve(rootPath);
+    return this.withFileLock(() => {
+      const data = this.load();
+      const proj = data.projects.find(
+        (p) => p.root === resolved || p.root.toLowerCase() === rootPath.trim().toLowerCase(),
+      );
+      if (!proj) return null;
+      proj.pinned = false;
+      this.save(data);
+      return proj;
+    });
+  }
+
+  removeProject(rootPath: string): boolean {
+    const raw = rootPath.trim();
+    const resolved = path.resolve(raw);
+    return this.withFileLock(() => {
+      const data = this.load();
+      const before = data.projects.length;
+      data.projects = data.projects.filter(
+        (p) => p.root !== resolved && p.root.toLowerCase() !== raw.toLowerCase(),
+      );
+      if (data.projects.length === before) return false;
+      this.save(data);
+      return true;
+    });
+  }
+
+  removeDecision(decision: string, timestamp?: string): boolean {
+    const target = decision.trim().toLowerCase();
+    if (!target) return false;
+    return this.withFileLock(() => {
+      const data = this.load();
+      const before = data.decisions.length;
+      let removed = false;
+      data.decisions = data.decisions.filter((d) => {
+        if (removed) return true;
+        const matchText = d.decision.trim().toLowerCase() === target;
+        const matchTs = !timestamp || d.timestamp === timestamp;
+        if (matchText && matchTs) {
+          removed = true;
+          return false;
+        }
+        return true;
+      });
+      if (data.decisions.length === before) return false;
+      this.save(data);
+      return true;
+    });
+  }
+
+  removeScript(scriptPath: string): boolean {
+    const raw = scriptPath.trim();
+    if (!raw) return false;
+    const resolved = path.resolve(raw);
+    return this.withFileLock(() => {
+      const data = this.load();
+      const before = data.scripts.length;
+      data.scripts = data.scripts.filter(
+        (s) => s.path !== resolved && s.path.toLowerCase() !== raw.toLowerCase(),
+      );
+      if (data.scripts.length === before) return false;
+      this.save(data);
+      return true;
+    });
+  }
+
   /**
    * One-time bootstrap from existing rooms in chat.db so previously discovered assets
    * and decisions immediately populate `hot-context.yaml`.
@@ -1176,7 +1244,26 @@ export class HotContextStore {
   }
 }
 
-export function computeHotContextDigest(data: HotContextData): string {
+export const USER_MEMORY_MAX_CHARS = 4000;
+
+export function formatUserMemoryPrompt(
+  rawContent?: string,
+  locale: AppLocale = "zh-CN",
+): string {
+  const cleaned = (rawContent || "").replace(/\r\n/g, "\n").trim();
+  if (!cleaned) return "";
+  const clipped =
+    cleaned.length > USER_MEMORY_MAX_CHARS
+      ? cleaned.slice(0, USER_MEMORY_MAX_CHARS).trimEnd()
+      : cleaned;
+  const header =
+    locale === "zh-CN"
+      ? "=== 用户长期偏好与记忆（MEMORY.md · 跨会话生效） ==="
+      : "=== User Long-Term Memory & Preferences (MEMORY.md · Cross-Session) ===";
+  return `${header}\n${clipped}`;
+}
+
+export function computeHotContextDigest(data: HotContextData, userMemory?: string): string {
   const projSig = data.projects
     .slice(0, 6)
     .map((p) => `${p.root}:${p.hits}:${p.keyFiles[0] || ""}`)
@@ -1189,16 +1276,27 @@ export function computeHotContextDigest(data: HotContextData): string {
     .slice(0, 3)
     .map((s) => `${s.path}:${s.hits}`)
     .join("|");
-  return `${projSig}#${decSig}#${scrSig}`;
+  const memTrimmed = (userMemory || "").trim();
+  const memSig = memTrimmed
+    ? crypto.createHash("sha1").update(memTrimmed).digest("hex").slice(0, 12)
+    : "";
+  return memSig ? `${projSig}#${decSig}#${scrSig}#m:${memSig}` : `${projSig}#${decSig}#${scrSig}`;
 }
 
 /**
  * Formats a compact (<300 tokens) working-focus snapshot for segment-start system prompt injection.
+ * Optionally appends the user-editable `MEMORY.md` long-term preferences block so it shares
+ * the exact same per-segment KV-Cache pinning and telemetry accounting.
  */
 export function formatHotContextPrompt(
   data: HotContextData,
   locale: AppLocale = "zh-CN",
-  options?: { maxProjects?: number; maxDecisions?: number; maxScripts?: number },
+  options?: {
+    maxProjects?: number;
+    maxDecisions?: number;
+    maxScripts?: number;
+    userMemory?: string;
+  },
 ): string {
   const maxProjects = options?.maxProjects ?? 6;
   const maxDecisions = options?.maxDecisions ?? 4;
@@ -1216,8 +1314,10 @@ export function formatHotContextPrompt(
   const topDecisions = data.decisions.slice(0, maxDecisions);
   const topScripts = data.scripts.slice(0, maxScripts);
 
+  const memBlock = formatUserMemoryPrompt(options?.userMemory, locale);
+
   if (topProjects.length === 0 && topDecisions.length === 0 && topScripts.length === 0) {
-    return "";
+    return memBlock;
   }
 
   const lines: string[] = [
@@ -1262,6 +1362,10 @@ export function formatHotContextPrompt(
       const who = d.partner || d.room;
       lines.push(`  - [${who}] ${d.decision.slice(0, 100)}`);
     }
+  }
+
+  if (memBlock) {
+    lines.push("", memBlock);
   }
 
   return lines.join("\n");
