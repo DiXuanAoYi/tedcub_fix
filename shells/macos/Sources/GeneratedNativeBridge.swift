@@ -36,6 +36,10 @@ private let generatedNativeBridgeScriptTemplate = """
     pending.set(id, { resolve, reject });
     window.webkit.messageHandlers.tedcubBridge.postMessage({ id, method, args });
   });
+  const post = (method, args = {}) => {
+    window.webkit.messageHandlers.tedcubBridge.postMessage({ id: 0, method, args });
+    return Promise.resolve(true);
+  };
   window.TedcubNativeShell = {
     getShellInfo: () => invoke('getShellInfo'),
     pickDirectory: (prompt) => invoke('pickDirectory', { prompt: prompt || '' }),
@@ -55,7 +59,7 @@ private let generatedNativeBridgeScriptTemplate = """
     browserEnsureTab: (payload) => invoke('browserEnsureTab', payload || {}),
     browserNavigate: (payload) => invoke('browserNavigate', payload || {}),
     browserAction: (payload) => invoke('browserAction', payload || {}),
-    browserSyncState: (payload) => invoke('browserSyncState', payload || {}),
+    browserSyncState: (payload) => post('browserSyncState', payload || {}),
     browserSetVisible: (visible) => invoke('browserSetVisible', { visible: Boolean(visible) }),
     browserCloseTab: (tabId) => invoke('browserCloseTab', { tabId: String(tabId || '') }),
     browserCloseAllTabs: () => invoke('browserCloseAllTabs'),

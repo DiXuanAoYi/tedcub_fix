@@ -39,6 +39,14 @@ namespace TedcubWindowsShell
         [DllImport("shcore.dll")]
         internal static extern int SetProcessDpiAwareness(int awareness);
 
+        [DllImport("user32.dll", SetLastError = true)]
+        internal static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+        internal const uint SWP_NOZORDER = 0x0004;
+        internal const uint SWP_NOACTIVATE = 0x0010;
+        internal const uint SWP_NOCOPYBITS = 0x0100;
+        internal const uint SWP_DEFERERASE = 0x2000;
+
         [DllImport("user32.dll")]
         internal static extern uint GetDpiForWindow(IntPtr hwnd);
 
@@ -198,8 +206,24 @@ namespace TedcubWindowsShell
         private readonly string _appBuild;
         private readonly JavaScriptSerializer _json = new JavaScriptSerializer();
         private readonly HttpClient _http = new HttpClient();
+        private sealed class NativeBrowserHostPanel : Panel
+        {
+            public NativeBrowserHostPanel()
+            {
+                SetStyle(ControlStyles.Opaque | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
+                DoubleBuffered = false;
+                TabStop = false;
+            }
+
+            protected override void OnPaintBackground(PaintEventArgs e)
+            {
+                // Intentionally skipped when visible: child WebView2 covers 100% of this host HWND.
+                // Prevents background erase flicker and GDI contention during window resize drags.
+            }
+        }
+
         private readonly WebView2 _webView = new WebView2();
-        private readonly Panel _browserHostPanel = new Panel();
+        private readonly NativeBrowserHostPanel _browserHostPanel = new NativeBrowserHostPanel();
 
         private sealed class BrowserTabHost
         {
@@ -208,6 +232,8 @@ namespace TedcubWindowsShell
             public CoreWebView2Controller Controller;
             public CoreWebView2 Core;
             public bool IsLoading;
+            public bool LastVisible;
+            public Rectangle LastBoundsPx = Rectangle.Empty;
             public string LastUrl = "";
             public string LastTitle = "";
         }
@@ -218,13 +244,26 @@ namespace TedcubWindowsShell
         private CoreWebView2Profile _persistentBrowserProfile;
         private CoreWebView2Profile _incognitoBrowserProfile;
         private string _activeBrowserTabId;
+        private string _lastShownBrowserTabId;
         private bool _browserVisible;
         private Rectangle _lastBrowserBoundsPx = Rectangle.Empty;
+        private Rectangle _lastHostBoundsPx = Rectangle.Empty;
+        private Point _lastWindowScreenOrigin = new Point(int.MinValue, int.MinValue);
+        private IntPtr _cachedMonitorHandle = IntPtr.Zero;
+        private double _cachedDpiScale = 0;
+        private double _cachedHostZoom = 1.0;
         private bool _hasLastBrowserCssBounds;
         private double _lastBrowserCssX;
         private double _lastBrowserCssY;
         private double _lastBrowserCssW;
         private double _lastBrowserCssH;
+        private string _anchorMode = "none";
+        private int _anchorClientW;
+        private int _anchorClientH;
+        private double _anchorCssX;
+        private double _anchorCssY;
+        private double _anchorCssW;
+        private double _anchorCssH;
         private double _lastLoggedBrowserDpiScale = -1;
 
         private Process _spawnedServer;
@@ -268,28 +307,29 @@ namespace TedcubWindowsShell
 
             _browserHostPanel.Visible = false;
             _browserHostPanel.BackColor = _lastSystemAppearance == "dark" ? Color.FromArgb(20, 22, 27) : Color.White;
-            _browserHostPanel.TabStop = false;
-            _browserHostPanel.Resize += delegate { UpdateActiveBrowserControllerBounds(); };
             Controls.Add(_browserHostPanel);
             _browserHostPanel.BringToFront();
 
             Move += delegate
             {
-                if (_hasLastBrowserCssBounds && _browserVisible)
+                if (_browserVisible)
                 {
-                    RecomputeBrowserBoundsPx();
-                    ApplyBrowserVisibilityAndBounds();
+                    Point curOrigin = Location;
+                    if (curOrigin != _lastWindowScreenOrigin)
+                    {
+                        _lastWindowScreenOrigin = curOrigin;
+                        NotifyActiveBrowserControllerMoved();
+                    }
+                    RefreshMonitorDpiIfChanged();
                 }
-                NotifyBrowserControllersMoved();
             };
             Resize += delegate
             {
                 if (_hasLastBrowserCssBounds && _browserVisible)
                 {
-                    RecomputeBrowserBoundsPx();
+                    RecomputeBrowserBoundsFromAnchor();
                     ApplyBrowserVisibilityAndBounds();
                 }
-                NotifyBrowserControllersMoved();
             };
             SystemEvents.UserPreferenceChanged += OnSystemPreferenceChanged;
             Load += OnFormLoad;
@@ -311,6 +351,7 @@ namespace TedcubWindowsShell
         private bool _forceExitFromTray = false;
         private const int HOTKEY_SUMMON_ID = 0x5443; // 'TC'
         private const int WM_HOTKEY = 0x0312;
+        private const int WM_DPICHANGED = 0x02E0;
 
         protected override void WndProc(ref Message m)
         {
@@ -327,6 +368,16 @@ namespace TedcubWindowsShell
                 return;
             }
             base.WndProc(ref m);
+            if (m.Msg == WM_DPICHANGED)
+            {
+                _cachedDpiScale = 0;
+                _cachedMonitorHandle = IntPtr.Zero;
+                if (_hasLastBrowserCssBounds && _browserVisible)
+                {
+                    RecomputeBrowserBoundsFromAnchor();
+                    ApplyBrowserVisibilityAndBounds();
+                }
+            }
         }
 
         private void InitializeSystemTray()
@@ -871,6 +922,26 @@ namespace TedcubWindowsShell
             core.NewWindowRequested += OnNewWindowRequested;
             core.WebMessageReceived += OnWebMessageReceived;
             core.NavigationCompleted += OnNavigationCompleted;
+            _webView.ZoomFactorChanged += delegate
+            {
+                try
+                {
+                    double z = _webView.ZoomFactor;
+                    _cachedHostZoom = z > 0.1 ? z : 1.0;
+                }
+                catch { }
+                if (_hasLastBrowserCssBounds && _browserVisible)
+                {
+                    RecomputeBrowserBoundsFromAnchor();
+                    ApplyBrowserVisibilityAndBounds();
+                }
+            };
+            try
+            {
+                double initZoom = _webView.ZoomFactor;
+                if (initZoom > 0.1) _cachedHostZoom = initZoom;
+            }
+            catch { }
             core.PermissionRequested += (_, permArgs) =>
             {
                 if (permArgs.PermissionKind == CoreWebView2PermissionKind.Microphone && IsLocalAppOrigin(permArgs.Uri))
@@ -1465,10 +1536,13 @@ namespace TedcubWindowsShell
                     {
                         bool visible = GetBoolArg(args, "visible", false);
                         string activeTabId = GetStringArg(args, "activeTabId");
+                        string anchorMode = GetStringArg(args, "anchorMode");
+                        int clientW = (int)Math.Round(GetDoubleArg(args, "clientWidth", 0));
+                        int clientH = (int)Math.Round(GetDoubleArg(args, "clientHeight", 0));
                         Dictionary<string, object> bounds = args.ContainsKey("bounds") && args["bounds"] is Dictionary<string, object>
                             ? (Dictionary<string, object>)args["bounds"]
                             : null;
-                        bool ok = SyncBrowserState(visible, activeTabId, bounds);
+                        bool ok = SyncBrowserState(visible, activeTabId, bounds, anchorMode, clientW, clientH);
                         ResolveBridge(id, true, ok);
                         return;
                     }
@@ -1527,6 +1601,7 @@ namespace TedcubWindowsShell
 
         private void ResolveBridge(int id, bool ok, object payload)
         {
+            if (id <= 0) return;
             if (_webView.CoreWebView2 == null) return;
             string payloadJson = _json.Serialize(payload);
             string js = "window.__tedcubBridgeResolve(" + id + "," + (ok ? "true" : "false") + "," + payloadJson + ");";
@@ -1812,10 +1887,18 @@ namespace TedcubWindowsShell
 
         private double GetWindowDpiScale()
         {
+            if (_cachedDpiScale > 0.1) return _cachedDpiScale;
+            try
+            {
+                _cachedMonitorHandle = NativeMethods.MonitorFromWindow(Handle, 2);
+            }
+            catch { _cachedMonitorHandle = IntPtr.Zero; }
+
             uint winDpi = NativeMethods.GetWindowDpi(Handle);
             if (winDpi >= 48 && winDpi <= 960)
             {
-                return winDpi / 96.0;
+                _cachedDpiScale = winDpi / 96.0;
+                return _cachedDpiScale;
             }
             try
             {
@@ -1823,25 +1906,82 @@ namespace TedcubWindowsShell
                 {
                     if (g.DpiX >= 48 && g.DpiX <= 960)
                     {
-                        return g.DpiX / 96.0;
+                        _cachedDpiScale = g.DpiX / 96.0;
+                        return _cachedDpiScale;
                     }
                 }
             }
             catch { }
             double fallback = DeviceDpi / 96.0;
-            return fallback > 0.1 ? fallback : 1.0;
+            _cachedDpiScale = fallback > 0.1 ? fallback : 1.0;
+            return _cachedDpiScale;
         }
 
-        private void RecomputeBrowserBoundsPx()
+        private void RefreshMonitorDpiIfChanged()
+        {
+            try
+            {
+                IntPtr hMon = NativeMethods.MonitorFromWindow(Handle, 2);
+                if (hMon != IntPtr.Zero && hMon != _cachedMonitorHandle)
+                {
+                    _cachedMonitorHandle = hMon;
+                    _cachedDpiScale = 0;
+                    if (_hasLastBrowserCssBounds && _browserVisible)
+                    {
+                        RecomputeBrowserBoundsFromAnchor();
+                        ApplyBrowserVisibilityAndBounds();
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private double GetCompositeScale()
+        {
+            double dpiScale = GetWindowDpiScale();
+            double zoom = _cachedHostZoom > 0.1 ? _cachedHostZoom : 1.0;
+            return dpiScale * zoom;
+        }
+
+        private void RecomputeBrowserBoundsFromAnchor()
         {
             if (!_hasLastBrowserCssBounds) return;
-            double zoom = 1.0;
-            try { zoom = _webView.ZoomFactor; } catch { }
-            if (zoom <= 0.1) zoom = 1.0;
-            double dpiScale = GetWindowDpiScale();
-            if (dpiScale <= 0.1) dpiScale = 1.0;
-            double scale = dpiScale * zoom;
+            double scale = GetCompositeScale();
+            double cssX = _lastBrowserCssX;
+            double cssY = _lastBrowserCssY;
+            double cssW = _lastBrowserCssW;
+            double cssH = _lastBrowserCssH;
 
+            if (_anchorClientW > 0 && _anchorClientH > 0)
+            {
+                double dwCss = (ClientSize.Width - _anchorClientW) / scale;
+                double dhCss = (ClientSize.Height - _anchorClientH) / scale;
+                if (string.Equals(_anchorMode, "expanded", StringComparison.Ordinal))
+                {
+                    cssX = _anchorCssX;
+                    cssY = _anchorCssY;
+                    cssW = Math.Max(0, _anchorCssW + dwCss);
+                    cssH = Math.Max(0, _anchorCssH + dhCss);
+                }
+                else if (string.Equals(_anchorMode, "docked-right", StringComparison.Ordinal))
+                {
+                    cssX = Math.Max(0, _anchorCssX + dwCss);
+                    cssY = _anchorCssY;
+                    cssW = _anchorCssW;
+                    cssH = Math.Max(0, _anchorCssH + dhCss);
+                }
+            }
+
+            _lastBrowserCssX = cssX;
+            _lastBrowserCssY = cssY;
+            _lastBrowserCssW = cssW;
+            _lastBrowserCssH = cssH;
+            RecomputeBrowserBoundsPx(scale);
+        }
+
+        private void RecomputeBrowserBoundsPx(double scale)
+        {
+            if (!_hasLastBrowserCssBounds) return;
             int px = (int)Math.Round(_lastBrowserCssX * scale);
             int py = (int)Math.Round(_lastBrowserCssY * scale);
             int pw = Math.Max(0, (int)Math.Round(_lastBrowserCssW * scale));
@@ -1861,8 +2001,8 @@ namespace TedcubWindowsShell
                 _lastLoggedBrowserDpiScale = scale;
                 LogShell(
                     "Browser overlay DPI scale=" + scale.ToString("0.###") +
-                    " (winDpi=" + dpiScale.ToString("0.###") +
-                    " zoom=" + zoom.ToString("0.###") +
+                    " (winDpi=" + GetWindowDpiScale().ToString("0.###") +
+                    " zoom=" + _cachedHostZoom.ToString("0.###") +
                     " deviceDpi=" + DeviceDpi +
                     ") bounds=" + _lastBrowserBoundsPx.ToString() +
                     " client=" + ClientSize.ToString()
@@ -1870,19 +2010,33 @@ namespace TedcubWindowsShell
             }
         }
 
-        private bool SyncBrowserState(bool visible, string activeTabId, Dictionary<string, object> bounds)
+        private bool SyncBrowserState(bool visible, string activeTabId, Dictionary<string, object> bounds, string anchorMode, int clientW, int clientH)
         {
             _browserVisible = visible;
             _activeBrowserTabId = string.IsNullOrWhiteSpace(activeTabId) ? null : activeTabId;
 
             if (bounds != null)
             {
-                _lastBrowserCssX = GetDoubleArg(bounds, "x", 0);
-                _lastBrowserCssY = GetDoubleArg(bounds, "y", 0);
-                _lastBrowserCssW = GetDoubleArg(bounds, "width", 0);
-                _lastBrowserCssH = GetDoubleArg(bounds, "height", 0);
+                double x = GetDoubleArg(bounds, "x", 0);
+                double y = GetDoubleArg(bounds, "y", 0);
+                double w = GetDoubleArg(bounds, "width", 0);
+                double h = GetDoubleArg(bounds, "height", 0);
+                _lastBrowserCssX = x;
+                _lastBrowserCssY = y;
+                _lastBrowserCssW = w;
+                _lastBrowserCssH = h;
                 _hasLastBrowserCssBounds = true;
-                RecomputeBrowserBoundsPx();
+
+                // Record synchronous anchor baseline for zero-roundtrip WM_SIZE tracking.
+                _anchorMode = string.IsNullOrWhiteSpace(anchorMode) ? "none" : anchorMode;
+                _anchorCssX = x;
+                _anchorCssY = y;
+                _anchorCssW = w;
+                _anchorCssH = h;
+                _anchorClientW = ClientSize.Width > 0 ? ClientSize.Width : clientW;
+                _anchorClientH = ClientSize.Height > 0 ? ClientSize.Height : clientH;
+
+                RecomputeBrowserBoundsPx(GetCompositeScale());
             }
 
             ApplyBrowserVisibilityAndBounds();
@@ -1891,9 +2045,11 @@ namespace TedcubWindowsShell
 
         private void ApplyBrowserVisibilityAndBounds()
         {
+            BrowserTabHost activeHost = null;
+            bool hasActive = !string.IsNullOrEmpty(_activeBrowserTabId) &&
+                             _browserTabs.TryGetValue(_activeBrowserTabId, out activeHost);
             bool shouldShow = _browserVisible &&
-                              !string.IsNullOrEmpty(_activeBrowserTabId) &&
-                              _browserTabs.ContainsKey(_activeBrowserTabId) &&
+                              hasActive &&
                               _lastBrowserBoundsPx.Width > 8 &&
                               _lastBrowserBoundsPx.Height > 8 &&
                               Visible &&
@@ -1901,9 +2057,15 @@ namespace TedcubWindowsShell
 
             if (!shouldShow)
             {
-                foreach (BrowserTabHost th in _browserTabs.Values)
+                if (!string.IsNullOrEmpty(_lastShownBrowserTabId))
                 {
-                    try { th.Controller.IsVisible = false; } catch { }
+                    BrowserTabHost prevHost;
+                    if (_browserTabs.TryGetValue(_lastShownBrowserTabId, out prevHost) && prevHost.LastVisible)
+                    {
+                        try { prevHost.Controller.IsVisible = false; } catch { }
+                        prevHost.LastVisible = false;
+                    }
+                    _lastShownBrowserTabId = null;
                 }
                 if (_browserHostPanel.Visible)
                 {
@@ -1912,60 +2074,78 @@ namespace TedcubWindowsShell
                 return;
             }
 
-            if (_browserHostPanel.Bounds != _lastBrowserBoundsPx)
+            // O(1) tab switch: hide only the previously shown tab, never iterate all open tabs.
+            if (!string.IsNullOrEmpty(_lastShownBrowserTabId) &&
+                !string.Equals(_lastShownBrowserTabId, _activeBrowserTabId, StringComparison.Ordinal))
             {
-                _browserHostPanel.SetBounds(
-                    _lastBrowserBoundsPx.X,
-                    _lastBrowserBoundsPx.Y,
-                    _lastBrowserBoundsPx.Width,
-                    _lastBrowserBoundsPx.Height
-                );
+                BrowserTabHost prevHost;
+                if (_browserTabs.TryGetValue(_lastShownBrowserTabId, out prevHost) && prevHost.LastVisible)
+                {
+                    try { prevHost.Controller.IsVisible = false; } catch { }
+                    prevHost.LastVisible = false;
+                }
             }
+
+            // Single atomic host HWND reposition without triggering WinForms Resize/PaintBackground bounce.
+            if (_lastHostBoundsPx != _lastBrowserBoundsPx)
+            {
+                _lastHostBoundsPx = _lastBrowserBoundsPx;
+                if (_browserHostPanel.IsHandleCreated)
+                {
+                    NativeMethods.SetWindowPos(
+                        _browserHostPanel.Handle,
+                        IntPtr.Zero,
+                        _lastBrowserBoundsPx.X,
+                        _lastBrowserBoundsPx.Y,
+                        _lastBrowserBoundsPx.Width,
+                        _lastBrowserBoundsPx.Height,
+                        NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOCOPYBITS | NativeMethods.SWP_DEFERERASE
+                    );
+                }
+                else
+                {
+                    _browserHostPanel.SetBounds(
+                        _lastBrowserBoundsPx.X,
+                        _lastBrowserBoundsPx.Y,
+                        _lastBrowserBoundsPx.Width,
+                        _lastBrowserBoundsPx.Height
+                    );
+                }
+            }
+
             if (!_browserHostPanel.Visible)
             {
                 _browserHostPanel.Visible = true;
                 _browserHostPanel.BringToFront();
             }
 
-            foreach (KeyValuePair<string, BrowserTabHost> kv in _browserTabs)
+            Rectangle childBounds = new Rectangle(0, 0, _lastBrowserBoundsPx.Width, _lastBrowserBoundsPx.Height);
+            try
             {
-                bool isActive = string.Equals(kv.Key, _activeBrowserTabId, StringComparison.Ordinal);
-                try
+                if (activeHost.LastBoundsPx != childBounds)
                 {
-                    if (isActive)
-                    {
-                        kv.Value.Controller.Bounds = new Rectangle(0, 0, _browserHostPanel.ClientSize.Width, _browserHostPanel.ClientSize.Height);
-                        kv.Value.Controller.IsVisible = true;
-                        kv.Value.Controller.NotifyParentWindowPositionChanged();
-                    }
-                    else
-                    {
-                        kv.Value.Controller.IsVisible = false;
-                    }
+                    activeHost.LastBoundsPx = childBounds;
+                    activeHost.Controller.Bounds = childBounds;
                 }
-                catch { }
+                if (!activeHost.LastVisible)
+                {
+                    activeHost.LastVisible = true;
+                    activeHost.Controller.IsVisible = true;
+                    _lastWindowScreenOrigin = Location;
+                    activeHost.Controller.NotifyParentWindowPositionChanged();
+                }
+                _lastShownBrowserTabId = _activeBrowserTabId;
             }
+            catch { }
         }
 
-        private void UpdateActiveBrowserControllerBounds()
+        private void NotifyActiveBrowserControllerMoved()
         {
-            if (!_browserVisible || string.IsNullOrEmpty(_activeBrowserTabId)) return;
+            if (string.IsNullOrEmpty(_lastShownBrowserTabId)) return;
             BrowserTabHost active;
-            if (_browserTabs.TryGetValue(_activeBrowserTabId, out active))
+            if (_browserTabs.TryGetValue(_lastShownBrowserTabId, out active) && active.LastVisible)
             {
-                try
-                {
-                    active.Controller.Bounds = new Rectangle(0, 0, _browserHostPanel.ClientSize.Width, _browserHostPanel.ClientSize.Height);
-                }
-                catch { }
-            }
-        }
-
-        private void NotifyBrowserControllersMoved()
-        {
-            foreach (BrowserTabHost th in _browserTabs.Values)
-            {
-                try { th.Controller.NotifyParentWindowPositionChanged(); } catch { }
+                try { active.Controller.NotifyParentWindowPositionChanged(); } catch { }
             }
         }
 
@@ -1983,6 +2163,10 @@ namespace TedcubWindowsShell
                     if (string.Equals(_activeBrowserTabId, tabId, StringComparison.Ordinal))
                     {
                         _activeBrowserTabId = null;
+                    }
+                    if (string.Equals(_lastShownBrowserTabId, tabId, StringComparison.Ordinal))
+                    {
+                        _lastShownBrowserTabId = null;
                     }
                     // When the last incognito tab closes, wipe all ephemeral incognito data cleanly.
                     if (wasIncognito && !HasAnyIncognitoTab() && _incognitoBrowserProfile != null)
@@ -2023,6 +2207,12 @@ namespace TedcubWindowsShell
         {
             _browserVisible = false;
             _activeBrowserTabId = null;
+            _lastShownBrowserTabId = null;
+            _lastHostBoundsPx = Rectangle.Empty;
+            _hasLastBrowserCssBounds = false;
+            _anchorMode = "none";
+            _anchorClientW = 0;
+            _anchorClientH = 0;
             List<BrowserTabHost> all = new List<BrowserTabHost>(_browserTabs.Values);
             _browserTabs.Clear();
             foreach (BrowserTabHost th in all)

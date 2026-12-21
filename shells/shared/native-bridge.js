@@ -51,7 +51,7 @@ const NATIVE_BROWSER_METHODS = [
   "browserEnsureTab: (payload) => invoke('browserEnsureTab', payload || {}),",
   "browserNavigate: (payload) => invoke('browserNavigate', payload || {}),",
   "browserAction: (payload) => invoke('browserAction', payload || {}),",
-  "browserSyncState: (payload) => invoke('browserSyncState', payload || {}),",
+  "browserSyncState: (payload) => post('browserSyncState', payload || {}),",
   "browserSetVisible: (visible) => invoke('browserSetVisible', { visible: Boolean(visible) }),",
   "browserCloseTab: (tabId) => invoke('browserCloseTab', { tabId: String(tabId || '') }),",
   "browserCloseAllTabs: () => invoke('browserCloseAllTabs'),",
@@ -153,6 +153,15 @@ export function buildNativeBridgeScript(host) {
       : "window.webkit.messageHandlers.tedcubBridge.postMessage({ id, method, args });",
   );
   push(base, "});");
+  push(base, "const post = (method, args = {}) => {");
+  push(
+    base + 1,
+    isWindows
+      ? "window.chrome.webview.postMessage({ id: 0, method, args });"
+      : "window.webkit.messageHandlers.tedcubBridge.postMessage({ id: 0, method, args });",
+  );
+  push(base + 1, "return Promise.resolve(true);");
+  push(base, "};");
   push(base, "window.TedcubNativeShell = {");
   for (const method of bridgeMethodsFor(host)) push(base + 1, method);
   push(base, "};");

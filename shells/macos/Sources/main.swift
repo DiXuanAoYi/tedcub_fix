@@ -2682,6 +2682,7 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     }
 
     private func resolveBridge(id: Int, ok: Bool, payload: Any) {
+        if id <= 0 { return }
         let jsonStr: String
         if payload is NSNull {
             jsonStr = "null"

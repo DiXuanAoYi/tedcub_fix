@@ -114,10 +114,15 @@ export interface NativeBrowserActionPayload {
   action: NativeBrowserActionType;
 }
 
+export type NativeBrowserAnchorMode = "docked-right" | "expanded" | "none";
+
 export interface NativeBrowserSyncStatePayload {
   visible: boolean;
   activeTabId: string | null;
   bounds: NativeBrowserBounds;
+  anchorMode?: NativeBrowserAnchorMode;
+  clientWidth?: number;
+  clientHeight?: number;
 }
 
 export interface NativeBrowserCookieDomainItem {
