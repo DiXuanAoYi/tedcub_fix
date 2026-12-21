@@ -22,8 +22,8 @@ if (-not (Test-Path -LiteralPath $AppDir)) {
 
 $PkgJson = Get-Content (Join-Path $RootDir "package.json") -Raw | ConvertFrom-Json
 $ServerPkg = Get-Content (Join-Path $RootDir "packages\server\package.json") -Raw | ConvertFrom-Json
-$AppVersion = if ($PkgJson.version) { [string]$PkgJson.version } else { "1.0.0" }
-$AppBuild = if ($PkgJson.tedcubBuild) { [string]$PkgJson.tedcubBuild } else { "051" }
+$AppVersion = if ($PkgJson.version) { [string]$PkgJson.version } else { "1.1.0" }
+$AppBuild = if ($PkgJson.tedcubBuild) { [string]$PkgJson.tedcubBuild } else { "052" }
 
 Write-Host "[tedcub-hot-deploy] Deploying Tedcub v$AppVersion ($AppBuild) -> $ResolvedTarget"
 
