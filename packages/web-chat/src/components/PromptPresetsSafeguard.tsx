@@ -28,13 +28,20 @@ import {
   buildOptimizedPrompt,
   createPromptGroup,
   createPromptPreset,
+  getPresetBadge,
+  getPresetHint,
+  getPresetName,
+  getPresetText,
   inferPromptModelFamily,
   loadPromptGroups,
+  loadPromptLanguage,
   PROMPT_MODIFIER_CHIPS,
   resetPromptGroups,
   resetPromptPresets,
   savePromptGroups,
+  savePromptLanguage,
   savePromptPresets,
+  type PromptLanguage,
   type PromptPresetGroup,
   type PromptPresetItem,
 } from "../utils/prompt-presets";
@@ -98,6 +105,7 @@ export function PromptOptimizerPopover({
 }: PromptOptimizerPopoverProps) {
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<"optimize" | "presets">("optimize");
+  const [promptLang, setPromptLang] = useState<PromptLanguage>(() => loadPromptLanguage());
   const detectedFamily = inferPromptModelFamily(mode, model);
   const [groups, setGroups] = useState<PromptPresetGroup[]>(() => loadPromptGroups());
   const [selectedFamily, setSelectedFamily] = useState<string>(detectedFamily);
@@ -105,6 +113,11 @@ export function PromptOptimizerPopover({
   const [selectedPresetId, setSelectedPresetId] = useState<string>("");
   const [editingPresetId, setEditingPresetId] = useState<string | null>(null);
   const initializedRef = useRef(false);
+
+  const switchPromptLang = (next: PromptLanguage) => {
+    setPromptLang(next);
+    savePromptLanguage(next);
+  };
 
   // 管理态：分组新增/重命名/删除、预设新增/删除（删除统一走两步确认）
   const [addingGroup, setAddingGroup] = useState(false);
@@ -115,7 +128,11 @@ export function PromptOptimizerPopover({
   const [confirmDeleteGroupId, setConfirmDeleteGroupId] = useState<string | null>(null);
   const [addingToFamily, setAddingToFamily] = useState<string | null>(null);
   const [newPresetName, setNewPresetName] = useState("");
+  const [newPresetNameEn, setNewPresetNameEn] = useState("");
+  const [newPresetHint, setNewPresetHint] = useState("");
+  const [newPresetHintEn, setNewPresetHintEn] = useState("");
   const [newPresetTemplate, setNewPresetTemplate] = useState("");
+  const [newPresetTemplateEn, setNewPresetTemplateEn] = useState("");
   const [newPresetError, setNewPresetError] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmResetAll, setConfirmResetAll] = useState(false);
@@ -154,7 +171,12 @@ export function PromptOptimizerPopover({
   const [optSig, setOptSig] = useState("");
   const abortRef = useRef<AbortController | null>(null);
 
-  const currentSig = `${rawInput.trim()}||${activeFamilyId}||${activePreset?.id || ""}||${activePreset?.template || ""}||${[...selectedModifiers].sort().join(",")}`;
+  const activePresetHint = activePreset ? getPresetHint(activePreset, promptLang) : undefined;
+  const activePresetText = activePreset ? getPresetText(activePreset, promptLang).trim() : "";
+  const activePresetName = activePreset ? getPresetName(activePreset, promptLang) : "";
+  const activePresetBadge = activePreset ? getPresetBadge(activePreset, promptLang) : undefined;
+
+  const currentSig = `${promptLang}||${rawInput.trim()}||${activeFamilyId}||${activePreset?.id || ""}||${activePresetText}||${[...selectedModifiers].sort().join(",")}`;
   const isStale = optStatus === "done" && optSig !== currentSig;
   const isResetDirty = Boolean(activePreset) || isModifiersDirty || optStatus !== "idle";
 
@@ -164,8 +186,9 @@ export function PromptOptimizerPopover({
         rawInput,
         preset: activePreset,
         modifierIds: selectedModifiers,
+        lang: promptLang,
       }),
-    [rawInput, activePreset, selectedModifiers],
+    [rawInput, activePreset, selectedModifiers, promptLang],
   );
 
   /** 已勾选附加条件（用于预览区逐条展示 +结论先行 / +严禁省略代码 …）。 */
@@ -202,9 +225,11 @@ export function PromptOptimizerPopover({
         signal: controller.signal,
         body: JSON.stringify({
           rawInput: raw,
-          instruction: activePreset?.template || "",
-          instructionName: activePreset?.name || "",
-          modifiers: PROMPT_MODIFIER_CHIPS.filter((m) => selectedModifiers.includes(m.id)).map((m) => m.snippet),
+          instruction: activePreset ? getPresetText(activePreset, promptLang) : "",
+          instructionName: activePreset ? getPresetName(activePreset, promptLang) : "",
+          modifiers: PROMPT_MODIFIER_CHIPS.filter((m) => selectedModifiers.includes(m.id)).map((m) =>
+            promptLang === "en" ? m.snippetEn : m.snippet,
+          ),
           roomId: roomId || undefined,
         }),
       });
@@ -299,11 +324,20 @@ export function PromptOptimizerPopover({
       setNewPresetError(isZh ? "该分组下已有同名预设" : "A preset with this name already exists");
       return;
     }
-    const item = createPromptPreset(family, name, template);
+    const item = createPromptPreset(family, name, template, {
+      nameEn: newPresetNameEn,
+      hint: newPresetHint,
+      hintEn: newPresetHintEn,
+      templateEn: newPresetTemplateEn,
+    });
     patchPresets([...presets, item]);
     setAddingToFamily(null);
     setNewPresetName("");
+    setNewPresetNameEn("");
+    setNewPresetHint("");
+    setNewPresetHintEn("");
     setNewPresetTemplate("");
+    setNewPresetTemplateEn("");
     setNewPresetError("");
   };
 
@@ -416,6 +450,27 @@ export function PromptOptimizerPopover({
               <span>{isZh ? "提示词优化" : "Prompt Optimizer"}</span>
             </div>
             <div className="flex items-center gap-1">
+              <div
+                className="flex items-center gap-0.5 rounded-lg bg-slate-100 p-0.5"
+                title={isZh ? "切换预设与附加要求语言（默认中文，不影响界面语言）" : "Switch preset language (defaults to Chinese)"}
+              >
+                <button
+                  type="button"
+                  onClick={() => switchPromptLang("zh")}
+                  className={tabCls(promptLang === "zh")}
+                  aria-pressed={promptLang === "zh"}
+                >
+                  中
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchPromptLang("en")}
+                  className={tabCls(promptLang === "en")}
+                  aria-pressed={promptLang === "en"}
+                >
+                  EN
+                </button>
+              </div>
               <div className="flex items-center gap-0.5 rounded-lg bg-slate-100 p-0.5">
                 <button type="button" onClick={() => setView("optimize")} className={tabCls(view === "optimize")}>
                   {isZh ? "✨ 优化" : "✨ Optimize"}
@@ -466,12 +521,18 @@ export function PromptOptimizerPopover({
                 <div className="mb-2 flex flex-wrap gap-1">
                   {familyPresets.map((p) => {
                     const active = activePreset?.id === p.id;
+                    const pName = getPresetName(p, promptLang);
+                    const pBadge = getPresetBadge(p, promptLang);
+                    const pHint = getPresetHint(p, promptLang);
+                    const tooltip = [pHint, active ? (isZh ? "再点一次取消该预设" : "Click again to deselect") : undefined]
+                      .filter(Boolean)
+                      .join(" · ");
                     return (
                       <button
                         key={p.id}
                         type="button"
                         aria-pressed={active}
-                        title={active ? (isZh ? "再点一次取消该预设" : "Click again to deselect") : undefined}
+                        title={tooltip || undefined}
                         onClick={() => setSelectedPresetId((prev) => (prev === p.id ? "" : p.id))}
                         className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
                           active
@@ -479,9 +540,9 @@ export function PromptOptimizerPopover({
                             : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
                         }`}
                       >
-                        <span>{p.name}</span>
-                        {p.badge && (
-                          <span className="rounded bg-blue-100 px-1 text-[9.5px] text-blue-700">{p.badge}</span>
+                        <span>{pName}</span>
+                        {pBadge && (
+                          <span className="rounded bg-blue-100 px-1 text-[9.5px] text-blue-700">{pBadge}</span>
                         )}
                         {p.builtin === false && (
                           <span className="rounded bg-slate-100 px-1 text-[9.5px] text-slate-500">
@@ -497,6 +558,21 @@ export function PromptOptimizerPopover({
                     </span>
                   )}
                 </div>
+
+                {activePresetHint && (
+                  <div
+                    data-testid="preset-usage-hint"
+                    className="mb-2 rounded-lg border border-amber-200/80 bg-amber-50/70 px-2.5 py-1.5 text-[10.5px] leading-relaxed text-amber-800"
+                  >
+                    <span className="font-semibold">
+                      {promptLang === "en" ? "Note: " : "作用提示："}
+                    </span>
+                    <span>{activePresetHint}</span>
+                    <span className="ml-1.5 text-[9.5px] text-amber-600">
+                      {promptLang === "en" ? "(UI only, not sent)" : "（仅界面提示，不发送给模型）"}
+                    </span>
+                  </div>
+                )}
 
                 <div className="mb-2 flex flex-wrap gap-1">
                   {PROMPT_MODIFIER_CHIPS.map((mod) => {
@@ -516,7 +592,7 @@ export function PromptOptimizerPopover({
                             : "border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
                         }`}
                       >
-                        {mod.label}
+                        {promptLang === "en" ? mod.labelEn : mod.label}
                       </button>
                     );
                   })}
@@ -537,18 +613,20 @@ export function PromptOptimizerPopover({
                     </span>
                   </div>
 
-                  {activePreset?.template.trim() ? (
+                  {activePresetText ? (
                     <div className="mb-1.5 rounded-lg border border-blue-200/80 bg-blue-50/55 px-2 py-1.5">
                       <div className="mb-0.5 text-[10px] font-semibold text-blue-800">
-                        {isZh ? `【协作指引 · ${activePreset.name}】` : `[Preset · ${activePreset.name}]`}
-                        {activePreset.badge && (
+                        {promptLang === "en"
+                          ? `[Guidance · ${activePresetName}]`
+                          : `【协作指引 · ${activePresetName}】`}
+                        {activePresetBadge && (
                           <span className="ml-1 rounded bg-blue-100 px-1 text-[9.5px] font-medium text-blue-700">
-                            {activePreset.badge}
+                            {activePresetBadge}
                           </span>
                         )}
                       </div>
                       <div className="whitespace-pre-wrap break-words text-[10.5px] leading-relaxed text-slate-700">
-                        {activePreset.template.trim()}
+                        {activePresetText}
                       </div>
                     </div>
                   ) : (
@@ -560,13 +638,17 @@ export function PromptOptimizerPopover({
                   {selectedModChips.length > 0 && (
                     <div className="mb-1.5 rounded-lg border border-emerald-200/80 bg-emerald-50/45 px-2 py-1.5">
                       <div className="mb-0.5 text-[10px] font-semibold text-emerald-800">
-                        {isZh ? "【附加要求】" : "[Modifiers]"}
+                        {promptLang === "en" ? "[Additional Requirements]" : "【附加要求】"}
                       </div>
                       <ul className="space-y-0.5">
                         {selectedModChips.map((mod) => (
                           <li key={mod.id} className="flex gap-1 text-[10.5px] leading-relaxed text-slate-700">
-                            <span className="shrink-0 font-semibold text-emerald-700">{mod.label}</span>
-                            <span>：{mod.snippet}</span>
+                            <span className="shrink-0 font-semibold text-emerald-700">
+                              {promptLang === "en" ? mod.labelEn : mod.label}
+                            </span>
+                            <span>
+                              {promptLang === "en" ? `: ${mod.snippetEn}` : `：${mod.snippet}`}
+                            </span>
                           </li>
                         ))}
                       </ul>
@@ -575,7 +657,7 @@ export function PromptOptimizerPopover({
 
                   <div className="rounded-lg border border-slate-200/80 bg-white/70 px-2 py-1.5">
                     <div className="mb-0.5 text-[10px] font-semibold text-slate-600">
-                      {isZh ? "【具体任务】" : "[Task]"}
+                      {promptLang === "en" ? "[Task]" : "【具体任务】"}
                     </div>
                     <div className="whitespace-pre-wrap break-words text-[11px] leading-relaxed text-slate-700">
                       {rawInput.trim() || (isZh ? "（输入框为空，请先写下你的需求）" : "(Composer is empty)")}
@@ -892,7 +974,11 @@ export function PromptOptimizerPopover({
                                 onClick={() => {
                                   setAddingToFamily(group.id);
                                   setNewPresetName("");
+                                  setNewPresetNameEn("");
+                                  setNewPresetHint("");
+                                  setNewPresetHintEn("");
                                   setNewPresetTemplate("");
+                                  setNewPresetTemplateEn("");
                                   setNewPresetError("");
                                   setConfirmDeleteGroupId(null);
                                 }}
@@ -967,11 +1053,29 @@ export function PromptOptimizerPopover({
                                   setNewPresetError("");
                                 }
                               }}
-                              placeholder={isZh ? "预设名称，如：极简交付" : "Preset name"}
+                              placeholder={isZh ? "中文名称（必填），如：极简交付" : "Chinese name (required)"}
                               className="mb-1.5 w-full rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] outline-none focus:border-blue-400"
                             />
+                            <input
+                              value={newPresetNameEn}
+                              onChange={(e) => setNewPresetNameEn(e.target.value)}
+                              placeholder={isZh ? "英文名称（选填），如：Minimal Delivery" : "English name (optional)"}
+                              className="mb-1.5 w-full rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] outline-none focus:border-blue-400"
+                            />
+                            <input
+                              value={newPresetHint}
+                              onChange={(e) => setNewPresetHint(e.target.value)}
+                              placeholder={isZh ? "作用提示（选填，仅界面显示，不发给模型）" : "Usage note (optional, UI only)"}
+                              className="mb-1.5 w-full rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] outline-none focus:border-amber-400"
+                            />
+                            <input
+                              value={newPresetHintEn}
+                              onChange={(e) => setNewPresetHintEn(e.target.value)}
+                              placeholder={isZh ? "英文作用提示（选填）" : "English usage note (optional)"}
+                              className="mb-1.5 w-full rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] outline-none focus:border-amber-400"
+                            />
                             <textarea
-                              rows={4}
+                              rows={3}
                               value={newPresetTemplate}
                               onChange={(e) => {
                                 setNewPresetTemplate(e.target.value);
@@ -979,10 +1083,21 @@ export function PromptOptimizerPopover({
                               }}
                               placeholder={
                                 isZh
-                                  ? "提示词模板内容（优化时作为风格指令传给模型）"
-                                  : "Template text used as style instruction"
+                                  ? "中文提示词模板（必填，默认使用）"
+                                  : "Chinese template text (required)"
                               }
                               className="w-full rounded-md border border-slate-200 bg-white p-2 text-[11px] leading-relaxed outline-none focus:border-blue-400"
+                            />
+                            <textarea
+                              rows={3}
+                              value={newPresetTemplateEn}
+                              onChange={(e) => setNewPresetTemplateEn(e.target.value)}
+                              placeholder={
+                                isZh
+                                  ? "英文提示词模板（选填，切到 EN 时使用）"
+                                  : "English template text (optional, used in EN mode)"
+                              }
+                              className="mt-1.5 w-full rounded-md border border-slate-200 bg-white p-2 text-[11px] leading-relaxed outline-none focus:border-blue-400"
                             />
                             {newPresetError && <div className="mt-1 text-[10.5px] text-rose-600">{newPresetError}</div>}
                             <div className="mt-1.5 flex items-center justify-end gap-1.5">
@@ -1017,6 +1132,7 @@ export function PromptOptimizerPopover({
                         {groupPresets.map((item) => {
                           const isEditing = editingPresetId === item.id;
                           const isConfirmingDelete = confirmDeleteId === item.id;
+                          const displayHint = getPresetHint(item, promptLang);
                           return (
                             <div key={item.id} className="rounded-lg border border-slate-100 bg-slate-50/70 p-2">
                               <div className="flex items-center justify-between gap-2">
@@ -1026,20 +1142,25 @@ export function PromptOptimizerPopover({
                                       autoFocus
                                       value={item.name}
                                       onChange={(e) => updatePreset(item.id, { name: e.target.value })}
-                                      placeholder={isZh ? "预设名称" : "Preset name"}
+                                      placeholder={isZh ? "中文名称" : "Chinese name"}
                                       className="min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] font-semibold outline-none focus:border-blue-400"
                                     />
                                   ) : (
-                                    <span className="truncate text-[11.5px]">{item.name}</span>
+                                    <span className="truncate text-[11.5px]">{getPresetName(item, promptLang)}</span>
                                   )}
                                   {item.isDefault && (
                                     <span className="shrink-0 rounded bg-blue-100 px-1.5 py-0.5 text-[9.5px] text-blue-700">
-                                      默认
+                                      {promptLang === "en" ? "Default" : "默认"}
                                     </span>
                                   )}
                                   {item.builtin === false && (
                                     <span className="shrink-0 rounded bg-slate-100 px-1 text-[9.5px] text-slate-500">
-                                      自定义
+                                      {promptLang === "en" ? "Custom" : "自定义"}
+                                    </span>
+                                  )}
+                                  {!isEditing && item.templateEn?.trim() && (
+                                    <span className="shrink-0 rounded bg-emerald-50 px-1 text-[9px] font-medium text-emerald-700">
+                                      中/EN
                                     </span>
                                   )}
                                 </div>
@@ -1050,7 +1171,7 @@ export function PromptOptimizerPopover({
                                       onClick={() => setDefaultPreset(item)}
                                       className="text-blue-600 hover:underline"
                                     >
-                                      设为默认
+                                      {isZh ? "设为默认" : "Set default"}
                                     </button>
                                   )}
                                   <button
@@ -1061,7 +1182,7 @@ export function PromptOptimizerPopover({
                                     }}
                                     className="text-slate-600 hover:text-slate-900"
                                   >
-                                    {isEditing ? "完成" : "编辑"}
+                                    {isEditing ? (isZh ? "完成" : "Done") : isZh ? "编辑" : "Edit"}
                                   </button>
                                   {isConfirmingDelete ? (
                                     <>
@@ -1070,14 +1191,14 @@ export function PromptOptimizerPopover({
                                         onClick={() => deletePreset(item)}
                                         className="font-semibold text-rose-600 hover:underline"
                                       >
-                                        确认删除
+                                        {isZh ? "确认删除" : "Confirm"}
                                       </button>
                                       <button
                                         type="button"
                                         onClick={() => setConfirmDeleteId(null)}
                                         className="text-slate-500 hover:underline"
                                       >
-                                        取消
+                                        {isZh ? "取消" : "Cancel"}
                                       </button>
                                     </>
                                   ) : (
@@ -1087,19 +1208,51 @@ export function PromptOptimizerPopover({
                                       className="inline-flex items-center gap-0.5 text-slate-500 hover:text-rose-600"
                                     >
                                       <Trash2 className="h-3 w-3" />
-                                      删除
+                                      {isZh ? "删除" : "Delete"}
                                     </button>
                                   )}
                                 </div>
                               </div>
+                              {!isEditing && displayHint && (
+                                <div className="mt-1 text-[10px] leading-relaxed text-amber-700/90">
+                                  {promptLang === "en" ? `Note: ${displayHint}` : `作用提示：${displayHint}`}
+                                </div>
+                              )}
                               {isEditing && (
-                                <textarea
-                                  rows={5}
-                                  value={item.template}
-                                  onChange={(e) => updatePreset(item.id, { template: e.target.value })}
-                                  placeholder={isZh ? "提示词模板内容" : "Template"}
-                                  className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white p-2 text-[11px] leading-relaxed outline-none focus:border-blue-400"
-                                />
+                                <div className="mt-1.5 space-y-1.5">
+                                  <input
+                                    value={item.nameEn || ""}
+                                    onChange={(e) => updatePreset(item.id, { nameEn: e.target.value })}
+                                    placeholder={isZh ? "英文名称（选填）" : "English name (optional)"}
+                                    className="w-full rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] outline-none focus:border-blue-400"
+                                  />
+                                  <input
+                                    value={item.hint || ""}
+                                    onChange={(e) => updatePreset(item.id, { hint: e.target.value })}
+                                    placeholder={isZh ? "中文作用提示（仅界面显示，不发给模型）" : "Chinese usage note (UI only)"}
+                                    className="w-full rounded-md border border-slate-200 bg-white px-2 py-1 text-[10.5px] outline-none focus:border-amber-400"
+                                  />
+                                  <input
+                                    value={item.hintEn || ""}
+                                    onChange={(e) => updatePreset(item.id, { hintEn: e.target.value })}
+                                    placeholder={isZh ? "英文作用提示（选填，仅界面显示）" : "English usage note (UI only)"}
+                                    className="w-full rounded-md border border-slate-200 bg-white px-2 py-1 text-[10.5px] outline-none focus:border-amber-400"
+                                  />
+                                  <textarea
+                                    rows={4}
+                                    value={item.template}
+                                    onChange={(e) => updatePreset(item.id, { template: e.target.value })}
+                                    placeholder={isZh ? "中文提示词模板（默认）" : "Chinese template (default)"}
+                                    className="w-full rounded-lg border border-slate-200 bg-white p-2 text-[11px] leading-relaxed outline-none focus:border-blue-400"
+                                  />
+                                  <textarea
+                                    rows={4}
+                                    value={item.templateEn || ""}
+                                    onChange={(e) => updatePreset(item.id, { templateEn: e.target.value })}
+                                    placeholder={isZh ? "英文提示词模板（EN 模式）" : "English template (EN mode)"}
+                                    className="w-full rounded-lg border border-slate-200 bg-white p-2 text-[11px] leading-relaxed outline-none focus:border-blue-400"
+                                  />
+                                </div>
                               )}
                             </div>
                           );

@@ -6,6 +6,9 @@ import {
   buildOptimizedPrompt,
   createPromptGroup,
   createPromptPreset,
+  getPresetHint,
+  getPresetName,
+  getPresetText,
   inferPromptModelFamily,
 } from "./prompt-presets.js";
 import {
@@ -25,12 +28,12 @@ import {
   scanClaudeSafeguard,
 } from "./safeguard-engine.js";
 
-test("BUILTIN_PROMPT_PRESETS contains all 23 presets across general + 4 model families", () => {
-  assert.equal(BUILTIN_PROMPT_PRESETS.length, 23);
-  assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "general").length, 8);
+test("BUILTIN_PROMPT_PRESETS contains all 28 bilingual presets across general + 4 model families", () => {
+  assert.equal(BUILTIN_PROMPT_PRESETS.length, 28);
+  assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "general").length, 12);
   assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "deepseek").length, 4);
   assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "codex").length, 3);
-  assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "claude").length, 4);
+  assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "claude").length, 5);
   assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "gemini").length, 4);
   assert.equal(inferPromptModelFamily("claude-cli", ""), "claude");
   assert.equal(inferPromptModelFamily("openai-compatible", "deepseek-chat"), "deepseek");
@@ -38,38 +41,86 @@ test("BUILTIN_PROMPT_PRESETS contains all 23 presets across general + 4 model fa
   // 模式名带 openai-compatible 时仍归到 codex 族（不误判成通用）。
   assert.equal(inferPromptModelFamily("openai-compatible", "some-unknown-model"), "codex");
 
-  // DeepSeek 的「极限高效直出」已拆成两张不矛盾的预设：求快 / 求质各一张。
+  // 每一套内置预设都必须同时有中文与英文版本，默认语言输出中文。
+  for (const preset of BUILTIN_PROMPT_PRESETS) {
+    assert.ok(preset.name.trim().length > 0, `missing zh name on ${preset.id}`);
+    assert.ok(preset.nameEn && preset.nameEn.trim().length > 0, `missing en name on ${preset.id}`);
+    assert.ok(preset.template.trim().length > 0, `missing zh template on ${preset.id}`);
+    assert.ok(preset.templateEn && preset.templateEn.trim().length > 0, `missing en template on ${preset.id}`);
+    // 作用提示不能混入正文。
+    if (preset.hint) {
+      assert.ok(!preset.template.includes(preset.hint), `zh hint leaked into template for ${preset.id}`);
+    }
+  }
+
+  // 每个分组恰好有一个默认预设。
+  for (const group of BUILTIN_PROMPT_GROUPS) {
+    const defaults = BUILTIN_PROMPT_PRESETS.filter((p) => p.family === group.id && p.isDefault);
+    assert.equal(defaults.length, 1, `group ${group.id} should have exactly 1 default preset`);
+  }
+
+  // DeepSeek 的「极限高效直出」与「不限 Token·全力交付」分别标注适用版本作用提示。
   const dsDefault = BUILTIN_PROMPT_PRESETS.find((p) => p.family === "deepseek" && p.isDefault)!;
   assert.equal(dsDefault.id, "ds_fast_direct");
   assert.ok(!dsDefault.template.includes("unlimited"));
+  assert.ok(dsDefault.hint?.includes("deepseek flash 1214"));
   const dsQuality = BUILTIN_PROMPT_PRESETS.find((p) => p.id === "ds_quality_unlimited")!;
-  assert.ok(dsQuality.template.includes("unlimited"));
+  assert.ok(dsQuality.templateEn?.includes("unlimited"));
+  assert.ok(dsQuality.hint?.includes("deepseek flash 1017"));
 
-  // Gemini 新增「直球纠偏·默认唱反调」三条核心指令。
+  // Gemini「直球纠偏·默认唱反调」：原因提示放在 hint，正文只保留 3 条核心指令。
   const gemBlunt = BUILTIN_PROMPT_PRESETS.find((p) => p.family === "gemini" && p.id === "gemini_blunt_challenge")!;
+  assert.ok(gemBlunt.hint?.includes("给 Neon 写太多规则"));
+  assert.ok(!gemBlunt.template.includes("给 Neon 写太多规则"));
   assert.ok(gemBlunt.template.includes("默认唱反调"));
   assert.ok(gemBlunt.template.includes("原始数据"));
   assert.ok(gemBlunt.template.includes("最差的 3 件事"));
 
-  // 通用分组已内置精炼直给 / 土豆姐·100倍突破 / 土豆姐·去小作文 / Karpathy·外科手术 / 结构化开发 / 视觉创作。
+  // 通用分组已包含精炼直给 / 工程合规 / 先方案后编码 / 审慎 Diff 审查 / TDD 等。
   const generalNames = BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "general").map((p) => p.name);
   assert.ok(generalNames.includes("精炼直给"));
   assert.ok(generalNames.includes("土豆姐·100倍突破"));
   assert.ok(generalNames.includes("土豆姐·去小作文"));
   assert.ok(generalNames.includes("Karpathy·外科手术"));
+  assert.ok(generalNames.includes("工程合规"));
+  assert.ok(generalNames.includes("先方案后编码"));
+  assert.ok(generalNames.includes("审慎 Diff 审查"));
+  assert.ok(generalNames.includes("TDD 测试驱动"));
   assert.ok(generalNames.includes("结构化开发"));
   assert.ok(generalNames.includes("视觉/创作"));
 
-  const out = buildOptimizedPrompt({
+  // Claude Code 分组保留专属特色预设。
+  const claudeIds = BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "claude").map((p) => p.id);
+  assert.ok(claudeIds.includes("claude_xml_boundaries"));
+  assert.ok(claudeIds.includes("claude_verify_loop"));
+  assert.ok(claudeIds.includes("claude_anti_sycophancy"));
+  assert.ok(claudeIds.includes("claude_subagent_damping"));
+  assert.ok(claudeIds.includes("claude_doc_refactor"));
+
+  // 默认中文输出，显式 lang: "en" 时输出英文且不泄漏 hint。
+  const outZh = buildOptimizedPrompt({
     rawInput: "修一下端口冲突",
     preset: dsDefault,
     modifierIds: ["conclusion-first"],
   });
-  assert.ok(out.includes("【协作指引 · 极限高效直出】"));
-  assert.ok(out.includes("首句直接给结论"));
-  assert.ok(out.includes("修一下端口冲突"));
-  // 预览即最终效果：四个叠加条件（含 +结论先行）都必须显式出现。
-  assert.ok(out.includes("【附加要求】"));
+  assert.ok(outZh.includes("【协作指引 · 极限高效直出】"));
+  assert.ok(outZh.includes("首句直接给结论"));
+  assert.ok(outZh.includes("修一下端口冲突"));
+  assert.ok(outZh.includes("【附加要求】"));
+  assert.ok(!outZh.includes("deepseek flash 1214"));
+
+  const outEn = buildOptimizedPrompt({
+    rawInput: "Fix port conflict",
+    preset: gemBlunt,
+    modifierIds: ["minimal-diff"],
+    lang: "en",
+  });
+  assert.ok(outEn.includes(`[Guidance · ${getPresetName(gemBlunt, "en")}]`));
+  assert.ok(outEn.includes(getPresetText(gemBlunt, "en")));
+  assert.ok(outEn.includes("[Additional Requirements]"));
+  assert.ok(outEn.includes("Keep the diff minimal"));
+  assert.ok(outEn.includes("[Task]\nFix port conflict"));
+  assert.ok(!outEn.includes(getPresetHint(gemBlunt, "en")!));
 });
 
 test("preset groups & custom preset helpers support add/remove management", () => {

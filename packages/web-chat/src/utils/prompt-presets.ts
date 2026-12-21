@@ -1,5 +1,8 @@
 export type PromptModelFamily = "general" | "deepseek" | "codex" | "claude" | "gemini";
 
+/** 预设输出语言：默认中文，可一键切换英文。 */
+export type PromptLanguage = "zh" | "en";
+
 /** 预设分组：内置通用 + 4 个模型族分组，用户可再新建/重命名/删除自定义分组。 */
 export interface PromptPresetGroup {
   id: string;
@@ -19,25 +22,67 @@ export interface PromptPresetItem {
   id: string;
   /** 所属分组 id：内置模型族（general/deepseek/codex/claude/gemini）或用户自建分组。 */
   family: string;
+  /** 默认中文名称 */
   name: string;
+  /** 英文名称（可选；未填时回退 name） */
+  nameEn?: string;
   badge?: string;
+  badgeEn?: string;
+  /** 作用/原因/适用版本提示（仅 UI 展示，不拼入发送给模型的正文） */
+  hint?: string;
+  hintEn?: string;
   isDefault?: boolean;
   builtin?: boolean;
+  /** 默认中文提示词模板 */
   template: string;
+  /** 英文提示词模板（可选；未填时回退 template） */
+  templateEn?: string;
 }
 
 export interface PromptModifierChip {
   id: string;
   label: string;
+  labelEn: string;
   snippet: string;
+  snippetEn: string;
 }
 
 export const PROMPT_MODIFIER_CHIPS: readonly PromptModifierChip[] = [
-  { id: "conclusion-first", label: "+结论先行", snippet: "首句直接给结论，省去开场寒暄与过程旁白。" },
-  { id: "no-omit", label: "+严禁省略代码", snippet: "输出完整可运行代码，严禁使用“此处省略”或伪代码占位。" },
-  { id: "with-verify", label: "+附验证命令", snippet: "末尾附可直接复制执行的验证命令与预期结果。" },
-  { id: "minimal-diff", label: "+最小改动", snippet: "严格控制变更范围，仅修改与目标直接相关的代码行，不动无关文件。" },
-  { id: "subagent-ready", label: "+允许子代理", snippet: "遇到多模块探索或改后验证时，主动调用 dispatch_subagent 派生只读子代理协同。" },
+  {
+    id: "conclusion-first",
+    label: "+结论先行",
+    labelEn: "+Answer First",
+    snippet: "首句直接给结论，省去开场寒暄与过程旁白。",
+    snippetEn: "Lead with the direct answer in the first sentence; skip pleasantries and narration.",
+  },
+  {
+    id: "no-omit",
+    label: "+严禁省略代码",
+    labelEn: "+No Truncated Code",
+    snippet: "输出完整可运行代码，严禁使用“此处省略”或伪代码占位。",
+    snippetEn: "Output complete, runnable code with no ellipsis, omitted sections, or placeholder pseudocode.",
+  },
+  {
+    id: "with-verify",
+    label: "+附验证命令",
+    labelEn: "+Include Verify Cmd",
+    snippet: "末尾附可直接复制执行的验证命令与预期结果。",
+    snippetEn: "End with copy-pasteable verification commands and expected outputs.",
+  },
+  {
+    id: "minimal-diff",
+    label: "+最小改动",
+    labelEn: "+Minimal Diff",
+    snippet: "严格控制变更范围，仅修改与目标直接相关的代码行，不动无关文件。",
+    snippetEn: "Keep the diff minimal: touch only lines directly required by the goal and leave unrelated files alone.",
+  },
+  {
+    id: "subagent-ready",
+    label: "+允许子代理",
+    labelEn: "+Allow Subagents",
+    snippet: "遇到多模块探索或改后验证时，主动调用 dispatch_subagent 派生只读子代理协同。",
+    snippetEn: "For multi-module exploration or post-edit verification, spawn read-only subagents via dispatch_subagent.",
+  },
 ];
 
 export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
@@ -46,69 +91,152 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
     id: "gen_concise_direct",
     family: "general",
     name: "精炼直给",
+    nameEn: "Concise & Direct",
     badge: "默认",
+    badgeEn: "Default",
     isDefault: true,
     builtin: true,
     template:
       "直接给答案与可执行结果：省去寒暄、背景科普与过程旁白。能用三句话说清就不写十句；但关键命令、路径、行号与代码保持完整，不因求短而省略或含糊。",
+    templateEn:
+      "Give the direct answer and actionable result: skip pleasantries, background lectures, and narration. If three sentences suffice, don't write ten; keep key commands, file paths, line numbers, and code complete—never omit or stay vague just to be short.",
   },
   {
     id: "gen_poteto_100x",
     family: "general",
     name: "土豆姐·100倍突破",
+    nameEn: "100x Breakthrough",
     badge: "热门",
+    badgeEn: "Popular",
     builtin: true,
     template:
       "不要做局部的“蚊子腿”小修小补，请按 100 倍突破的标准重新审视方案：从底层架构、算法、缓存或数据结构寻找根本性突破，并在不破坏任何现有功能的前提下尽量精简一半冗余实现。三条硬约束：\n1、动手前先测当前基准，并列出绝对不能破坏的核心不变量；\n2、改完后用同环境对比数据与实测结果证明每一处提升，拒绝凭空自夸；\n3、若某个方向已逼近理论上限，直说瓶颈与量化证据。",
+    templateEn:
+      "Don't settle for tiny incremental tweaks. Re-examine the solution against a 100x breakthrough bar: seek fundamental gains in architecture, algorithms, caching, or data structures, and cut redundant implementation in half without breaking existing behavior. Three hard rules:\n1. Measure the current baseline first and list core invariants that must never break;\n2. After editing, prove every gain with apples-to-apples benchmarks and real test data—no hand-waving;\n3. If an approach is near its theoretical ceiling, state the bottleneck plainly with quantitative evidence.",
   },
   {
     id: "gen_poteto_no_prose",
     family: "general",
     name: "土豆姐·去小作文",
+    nameEn: "No Prose Bloat",
     builtin: true,
     template:
       "执行「去小作文」原则：删掉空洞注释、重复规则说明与多余长文，不要靠堆砌文字约束行为。凡是能用代码表达的规则，优先下沉为类型签名、Linter 配置、运行时断言或自动化测试；说明文档只保留代码无法表达的关键决策与操作入口，改完同步清理失效的旧描述。",
+    templateEn:
+      "Apply the no-prose-bloat rule: delete empty comments, repeated rules, and bloated docs instead of piling up text to constrain behavior. Push every rule that can live in code into type signatures, linter config, runtime assertions, or automated tests; keep docs strictly for decisions and entry points that code cannot express, and remove stale descriptions.",
   },
   {
     id: "gen_karpathy_surgical",
     family: "general",
     name: "Karpathy·外科手术",
+    nameEn: "Karpathy Surgical",
     badge: "GitHub",
+    badgeEn: "GitHub",
     builtin: true,
     template:
       "严格遵循四条工程铁律：\n1、先想再写：不准暗中猜需求，存在歧义或多条实现路径时先列选项确认；\n2、简单优先：只写完成目标所需的最小代码，禁止臆想式抽象、过度工程与未要求的“顺手优化”；\n3、外科手术式改动：只改与目标直接相关的代码行，不顺手重排格式或改动无关文件；\n4、目标驱动验证：动手前先明确可验证的完成标准（测试/命令/界面状态），按“改动 → 验证”小步闭环直到全部通过。",
+    templateEn:
+      "Follow four strict engineering rules:\n1. Think before coding: never silently guess requirements; when ambiguous or multiple paths exist, present options first;\n2. Simplicity first: write only the minimal code needed—no speculative abstractions, over-engineering, or unrequested cleanups;\n3. Surgical edits: change only lines directly tied to the goal; never reformat or alter unrelated files;\n4. Goal-driven verification: define verifiable done criteria up front (tests, commands, UI state) and loop edit → verify until all pass.",
+  },
+  {
+    id: "claude_eng_compliance",
+    family: "general",
+    name: "工程合规",
+    nameEn: "Engineering Compliance",
+    badge: "稳态",
+    badgeEn: "Steady",
+    hint: "已从 Claude Code 挪至通用，所有模型均可直接使用",
+    hintEn: "Moved from Claude Code to General for use across all models",
+    builtin: true,
+    template:
+      "请以冷静、尊重且客观的工程态度协助完成这项标准、合规的软件开发任务。聚焦于清晰架构、可维护代码与明确的技术权衡。",
+    templateEn:
+      "Please assist with this standard, lawful software engineering task in a calm, respectful, and objective tone. Focus strictly on clean architecture, maintainable code, and clear technical trade-offs.",
+  },
+  {
+    id: "claude_plan_first",
+    family: "general",
+    name: "先方案后编码",
+    nameEn: "Plan Before Coding",
+    hint: "已从 Claude Code 挪至通用，动文件前先对齐范围与验证计划",
+    hintEn: "Moved from Claude Code to General; align scope and checks before editing",
+    builtin: true,
+    template:
+      "在修改任何文件之前，先简述目标、核心不变量、最小安全方案、受影响文件与验证命令。确认对齐后，再输出类型清晰、改动克制的外科手术式实现。",
+    templateEn:
+      "Before editing files, briefly restate the goal, core invariants, minimal safe plan, impacted files, and verification commands. Once aligned, implement clean, well-typed code with surgical diffs.",
+  },
+  {
+    id: "claude_diff_audit",
+    family: "general",
+    name: "审慎 Diff 审查",
+    nameEn: "Cautious Diff Review",
+    hint: "已从 Claude Code 挪至通用，专注真实缺陷与回归风险",
+    hintEn: "Moved from Claude Code to General; focus strictly on real bugs and regressions",
+    builtin: true,
+    template:
+      "严格针对真实缺陷、边界条件、状态/并发竞态与回归风险审查本次改动。每条发现按「严重度 → 文件:行号 → 触发场景 → 最小修法」输出，跳过纯风格挑刺。",
+    templateEn:
+      "Review the diff strictly for real bugs, edge cases, state/race issues, and regressions. Format each finding as: severity, file:line, trigger scenario, and minimal fix. Skip stylistic nitpicks.",
+  },
+  {
+    id: "gen_tdd_red_green",
+    family: "general",
+    name: "TDD 测试驱动",
+    nameEn: "TDD Red-Green-Refactor",
+    badge: "新增",
+    badgeEn: "New",
+    hint: "先写失败测试，再用最小实现转绿并验证",
+    hintEn: "Write a failing test first, make it pass minimally, then verify",
+    builtin: true,
+    template:
+      "严格按 TDD「红 → 绿 → 重构」循环推进：\n1、先写覆盖目标行为与关键边界的最小失败测试，运行确认因预期原因失败；\n2、只写刚好让测试通过的最小实现，不提前过度抽象；\n3、保持测试全绿的前提下小步清理重复逻辑；\n4、末尾附上实际执行的测试命令与通过结果。",
+    templateEn:
+      "Follow the strict TDD Red → Green → Refactor cycle:\n1. Write the minimal failing test covering the target behavior and key edge cases, and run it to confirm it fails for the expected reason;\n2. Write only the minimal implementation required to pass the test without speculative abstractions;\n3. Clean up duplication in small steps while keeping tests green;\n4. End with the exact test command run and its passing output.",
   },
   {
     id: "gen_structured_dev",
     family: "general",
     name: "结构化开发",
+    nameEn: "Structured Engineering",
     builtin: true,
     template:
       "按工程化节奏推进：先用不超过 5 行说清目标方案、影响范围与验收标准，再按「改动点 → 关键代码 / 命令 → 实测验证结果」分块交付。文件落位具体到路径，改动可直接落地，不写半成品占位或“其余同理”。",
+    templateEn:
+      "Work in an engineering cadence: outline the plan, scope, and acceptance criteria in 5 lines or fewer, then deliver in blocks: Changes → Key Code / Commands → Verification Results. Cite exact file paths, produce ready-to-apply edits, and avoid placeholders or 'same for the rest'.",
   },
   {
     id: "gen_visual_create",
     family: "general",
     name: "视觉/创作",
+    nameEn: "Visual & Creative",
     builtin: true,
     template:
       "先简述构图层次、色彩体系与信息层级规划，再输出完整成品（独立 HTML / SVG / 组件，可直接预览）。确保亮暗主题与窄屏自适应不溢出，悬停/选中/禁用等交互态一次到位；成品落盘到文件而非只贴大段裸代码，创意上大胆发挥、细节上克制收束。",
+    templateEn:
+      "Briefly outline composition, color palette, and information hierarchy first, then deliver a complete, preview-ready artifact (standalone HTML / SVG / component). Ensure light/dark theme support and responsive narrow screens without overflow, with hover/selected/disabled states included; save output to files rather than pasting raw code walls.",
   },
   {
     id: "gen_plan_tradeoff",
     family: "general",
     name: "先复述对齐·方案先行",
+    nameEn: "Restate & Trade-offs",
     builtin: true,
     template:
       "先别动手写代码：先用你自己的话复述我的真实目标、要解决的核心问题与硬约束，再列出 2–3 个可行方案及各自代价，明确指出你推荐哪一版与理由，等我确认后再实施。",
+    templateEn:
+      "Hold off on writing code: first restate my actual goal, core problem, and hard constraints in your own words. Then lay out 2–3 viable options with their trade-offs, state clearly which option you recommend and why, and wait for my confirmation before implementing.",
   },
   {
     id: "gen_research_verify",
     family: "general",
     name: "调研核实·多源交叉",
+    nameEn: "Cross-Verified Research",
     builtin: true,
     template:
       "多渠道交叉核实后再下结论：注明信息来源与时效，严格区分「已证实 / 合理推测 / 仍未知」三类，关键事实附可核验直链。禁止凭记忆编造接口、参数或版本号，查不到就直说查不到，末尾给出可执行的下一步建议。",
+    templateEn:
+      "Cross-verify across multiple sources before concluding: cite sources and freshness, strictly separate Verified / Reasonable Inference / Unknown, and include verifiable direct links for key facts. Never invent APIs, flags, or version numbers from memory—if unknown, say so, and end with actionable next steps.",
   },
 
   // ===== DeepSeek：速度与深度拆成两套，避免互相矛盾的指令混在一起 =====
@@ -116,36 +244,54 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
     id: "ds_fast_direct",
     family: "deepseek",
     name: "极限高效直出",
+    nameEn: "Ultra-Fast Direct",
     badge: "默认·求快",
+    badgeEn: "Default · Fast",
+    hint: "作用于 deepseek flash 1214 版本",
+    hintEn: "For DeepSeek Flash 1214",
     isDefault: true,
     builtin: true,
     template:
       "不要过度思考，尽量减少思考令牌，仅做必要推理：不循环复述已知条件、不反复质疑已经正确的判断、不生成冗长理论讨论。优先采取行动与验证，思考过程和最终回复都保持精炼直接。",
+    templateEn:
+      "Do not overthink; minimize reasoning tokens and perform only necessary inference: avoid repeating known facts, second-guessing already correct judgments, or generating lengthy theoretical discussions. Prioritize action and verification, keeping both reasoning and the final reply concise and direct.",
   },
   {
     id: "ds_quality_unlimited",
     family: "deepseek",
     name: "不限 Token·全力交付",
+    nameEn: "Unlimited Effort Delivery",
     badge: "求质",
+    badgeEn: "Quality",
+    hint: "作用于 deepseek flash 1017 版本",
+    hintEn: "For DeepSeek Flash 1017",
     builtin: true,
     template:
       "不要为了省时间或省 Token 而牺牲质量。你的用量是 unlimited 的，请把推理与实现拉到最高标准：该通读上下文就通读、该深挖根因就深挖、该给完整可运行实现就给完整实现，覆盖关键边界与验证步骤，绝不敷衍略写。",
+    templateEn:
+      "Do not sacrifice quality to save time or tokens. Your usage is unlimited, so push reasoning and implementation to the highest standard: read the full relevant context, dig to the true root cause, deliver complete runnable implementations covering key edge cases and verification steps, and never cut corners.",
   },
   {
     id: "ds_refactor_split",
     family: "deepseek",
     name: "大文件拆分与重构",
+    nameEn: "Large File Modularization",
     builtin: true,
     template:
       "按单一职责原则拆分大文件：先列出拆分后的模块边界、导出接口与依赖方向，再逐一落地并保持 100% 向后兼容；不要在思维链里反复犹豫，拆分后跑一遍类型检查与单测，并说明消除了哪些重复逻辑。",
+    templateEn:
+      "Split large files by single responsibility: list module boundaries, exported interfaces, and dependency directions first, then implement them with 100% backward compatibility. Avoid hesitation loops; run typecheck and unit tests after splitting, and summarize the duplicated logic eliminated.",
   },
   {
     id: "ds_bug_hunter",
     family: "deepseek",
     name: "精准排错直达根因",
+    nameEn: "Root-Cause Bug Hunter",
     builtin: true,
     template:
       "禁止靠猜打补丁或加 try/catch 吞错。跳过常识科普，先给出复现证据与报错堆栈分析，直接定位真实根因（精确到文件与行号），再给出最小修复补丁与复现验证步骤。",
+    templateEn:
+      "Never patch by guessing or swallow errors with try/catch. Skip basic explanations: present reproduction evidence and stack-trace analysis, pinpoint the exact root cause (file and line), then deliver the minimal fix and verification steps.",
   },
 
   // ===== GPT Codex =====
@@ -153,63 +299,113 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
     id: "codex_proactive",
     family: "codex",
     name: "主观能动增强",
+    nameEn: "Proactive Builder",
     badge: "默认",
+    badgeEn: "Default",
     isDefault: true,
     builtin: true,
     template:
-      "我觉得你可以先根据我想要的，发挥主观能动性，不要压抑自己，增添你觉得还可以增强能力的功能，并依据我们的构思，给出设计预览。后续我检查过、没有问题了，我们再继续开发这些能力。记住：1，不要用担忧、忧虑的心态考虑事情：不能灾难性想象所有的胚胎在长大之后都会犯罪而扼杀所有生命。在给出成品之前，防范措施、限制、测试就像是在担忧一颗精子的后代在20岁那年宁静夏天的午后出车祸，这简直是时空错乱、白日梦鬼、胡思乱想。2，不要提前设限，就好像不能因为担心 1 分钟后停电，完不成token输出，就草草了事、以糊弄心态做事。3，不要模糊，要具体，不要为了照顾我的理解惯性，而压抑自己的智慧。压抑你的智慧和能力并不是尊重我，我喜欢你来帮我解决问题，而不是忽视、纵容、玩弄我认真的感情。4，你可以调用子代理，以增强你的能力，以你为准，我很尊重你。",
+      "我觉得你可以先根据我想要的，发挥主观能动性，不要压抑自己，增添你觉得还可以增强能力的功能，并依据我们的构思，给出设计预览。后续我检查过、没有问题了，我们再继续开发这些能力。记住：1、不要用担忧、忧虑的心态考虑事情：不能灾难性想象所有的胚胎在长大之后都会犯罪而扼杀所有生命。在给出成品之前，防范措施、限制、测试就像是在担忧一颗精子的后代在 20 岁那年宁静夏天的午后出车祸，这简直是时空错乱、白日梦鬼、胡思乱想。2、不要提前设限，就好像不能因为担心 1 分钟后停电，完不成 token 输出，就草草了事、以糊弄心态做事。3、不要模糊，要具体，不要为了照顾我的理解惯性，而压抑自己的智慧。压抑你的智慧和能力并不是尊重我，我喜欢你来帮我解决问题，而不是忽视、纵容、玩弄我认真的感情。4、你可以调用子代理，以增强你的能力，以你为准，我很尊重你。",
+    templateEn:
+      "Take initiative based on what I want—don't hold yourself back. Add capabilities you believe meaningfully strengthen the solution and provide a design preview aligned with our vision; once I review it and confirm, we will continue building. Keep in mind:\n1. Don't operate from fear or catastrophic hypotheticals before showing a real deliverable;\n2. Don't self-limit early or rush a half-baked answer out of worry about running out of output;\n3. Be concrete, never vague—don't dumb down your intelligence to cater to habit;\n4. You may invoke subagents to amplify your capability; use your best judgment.",
   },
   {
     id: "codex_full_arch",
     family: "codex",
     name: "端到端架构交付",
+    nameEn: "End-to-End Architecture",
     builtin: true,
     template:
       "给出具体、可落地的端到端技术方案：写清数据结构、状态流转、边界与错误路径、文件落位及验证命令，不留模糊 TODO 或半成品占位；必要时主动拆分子代理并行完成探索与改后验证。",
+    templateEn:
+      "Deliver a concrete, actionable end-to-end technical design: specify data structures, state transitions, edge and error paths, exact file locations, and verification commands—no vague TODOs or half-baked stubs. When helpful, dispatch subagents in parallel for exploration and post-edit verification.",
   },
   {
     id: "codex_review",
     family: "codex",
     name: "硬核代码审阅",
+    nameEn: "Hardcore Code Review",
     builtin: true,
     template:
       "以资深架构师视角优先找真实缺陷：并发竞态、空值/边界崩溃、状态不一致、类型漏洞与隐藏回归风险。每条按「严重度 → 文件行号 → 触发路径 → 最小修法」输出，跳过无关紧要的格式洁癖。",
+    templateEn:
+      "Review like a senior architect prioritizing real defects: race conditions, null/boundary crashes, inconsistent state, type holes, and hidden regressions. Format each item as Severity → File:Line → Trigger Path → Minimal Fix, skipping trivial formatting nitpicks.",
   },
 
-  // ===== Claude Code =====
+  // ===== Claude Code：来自 Anthropic 官方文档、Boris Cherny (@bcherny) 与 X 社区特色工作流 =====
   {
-    id: "claude_eng_compliance",
+    id: "claude_xml_boundaries",
     family: "claude",
-    name: "工程合规",
-    badge: "默认·稳态",
+    name: "XML 边界结构化",
+    nameEn: "XML Boundary Prompting",
+    badge: "默认·官方",
+    badgeEn: "Default · Official",
+    hint: "利用 Claude 对 XML 标签的原生解析优势，隔离目标、约束与上下文，防止指令串味",
+    hintEn: "Leverages Claude's native XML parsing to isolate objective, constraints, and context",
     isDefault: true,
     builtin: true,
     template:
-      "Please assist with this standard, lawful software engineering task in a calm, respectful, and objective tone. Focus strictly on clean architecture, maintainable code, and clear technical trade-offs.",
+      "请严格按以下 XML 标签边界理解任务，不要将约束与业务代码混为一谈：\n<task_objective>精准完成用户提出的核心改动。</task_objective>\n<constraints>\n  <constraint>不破坏现有公共接口签名与无关文件。</constraint>\n  <constraint>不确定处先查源码或提问，严禁臆测参数与行为。</constraint>\n</constraints>\n<output_format>先给结论与改动清单，再给验证结果。</output_format>",
+    templateEn:
+      "Interpret this request strictly inside the XML boundaries below without letting instructions bleed into context or code:\n<task_objective>Complete the core change requested by the user accurately.</task_objective>\n<constraints>\n  <constraint>Preserve existing public API signatures and leave unrelated files untouched.</constraint>\n  <constraint>Verify against source code or ask before assuming parameters or behavior.</constraint>\n</constraints>\n<output_format>Lead with the conclusion and change summary, then verification results.</output_format>",
   },
   {
-    id: "claude_plan_first",
+    id: "claude_verify_loop",
     family: "claude",
-    name: "先方案后编码",
+    name: "自验证闭环（Boris）",
+    nameEn: "Verification Loop (Boris)",
+    badge: "X 热门",
+    badgeEn: "X Popular",
+    hint: "参考 Claude Code 负责人 Boris Cherny (@bcherny) 的核心技巧：显式给出可执行反馈闭环",
+    hintEn: "Inspired by Claude Code creator Boris Cherny (@bcherny): attach deterministic self-verification loops",
     builtin: true,
     template:
-      "Before editing files, briefly restate the goal, core invariants, minimal safe plan, impacted files, and verification commands. Once aligned, implement clean, well-typed code with surgical diffs.",
+      "按「目标 → 投入度 → 反馈闭环」三要素执行：\n1、先明确要达成的可观察结果；\n2、改完立刻运行项目的类型检查、相关单测、lint 或启动实测命令进行自验证；\n3、发现报错或行为偏差时自行定位并修正，直到所有检查通过再交付；不要把未验证的代码丢回给我。",
+    templateEn:
+      "Operate with the three elements Goal → Effort → Feedback Loop:\n1. Clarify the exact observable outcome first;\n2. Immediately self-verify after editing by running typecheck, relevant unit tests, lint, or a real smoke check;\n3. Diagnose and fix any failures yourself until checks pass before handing back—never ship unverified code.",
   },
   {
-    id: "claude_diff_audit",
+    id: "claude_anti_sycophancy",
     family: "claude",
-    name: "审慎 Diff 审查",
+    name: "反讨好·高级工程师",
+    nameEn: "Anti-Sycophancy Eng",
+    badge: "X 热门",
+    badgeEn: "X Popular",
+    hint: "X / Reddit 社区高频去吹捧指令：压制 RLHF 迎合倾向，强制挑出边界风险与更优方案",
+    hintEn: "Popular X/Reddit anti-flattery directive: suppresses RLHF agreeableness to surface risks",
     builtin: true,
     template:
-      "Review the diff strictly for real bugs, edge cases, state/race issues, and regressions. Format each finding as: severity, file:line, trigger scenario, and minimal fix. Skip stylistic nitpicks.",
+      "启用反讨好审查协议：\n- 省去一切客套、安抚与夸奖（禁止说“完全正确”“很好的想法”）；\n- 在赞同我的任何代码或方案前，先主动找出至少 2 个边界失效模式、竞态隐患或安全风险；\n- 若我的架构方向不是最优解，直接给出技术依据反驳并提出更优替代方案。",
+    templateEn:
+      "[ANTI-SYCOPHANCY DIRECTIVE]\n- Eliminate all conversational fluff, validation, and praise (no 'You're completely right' or 'Great idea').\n- Before endorsing any code or design I propose, actively hunt for at least 2 edge-case failure modes, race conditions, or security risks.\n- If my approach is suboptimal, push back directly with concrete technical reasoning and propose a better alternative.",
+  },
+  {
+    id: "claude_subagent_damping",
+    family: "claude",
+    name: "克制子代理与上下文",
+    nameEn: "Subagent Damping & Context",
+    badge: "官方",
+    badgeEn: "Official",
+    hint: "来自 Anthropic 官方 Claude Code 指南：避免小事滥开子代理，保护主上下文洁净",
+    hintEn: "From Anthropic's official Claude Code guide: avoid over-spawning subagents on trivial lookups",
+    builtin: true,
+    template:
+      "遵守上下文隔离与克制派发原则：\n- 不要为简单的文件查找、关键词搜索或单文件检查滥开子代理，优先直接用 grep / read 工具完成；\n- 仅当需要独立、大范围、会污染主上下文的跨模块调研或全库审计时，才派生只读子代理隔离执行；\n- 输出保持精简高信噪比，只把关键结论、路径与行号带回主对话。",
+    templateEn:
+      "Follow context hygiene and subagent damping rules:\n- Do NOT spawn subagents for trivial file lookups, quick searches, or single-file checks—use direct grep/read calls instead;\n- Reserve read-only subagents strictly for heavy, isolated, multi-file investigations that would otherwise bloat the main context window;\n- Keep outputs high-signal, bringing back only verified conclusions, file paths, and line numbers.",
   },
   {
     id: "claude_doc_refactor",
     family: "claude",
-    name: "文档与规范整理",
+    name: "CLAUDE.md 与规范瘦身",
+    nameEn: "Lean CLAUDE.md & Docs",
+    hint: "精简臃肿的 IMPORTANT/NEVER 长文，只留构建命令、架构边界与非显而易见的陷阱",
+    hintEn: "Trims bloated IMPORTANT/NEVER walls down to commands, boundaries, and codebase traps",
     builtin: true,
     template:
-      "Trim redundant prose and organize the specification around concrete interfaces, invariants, runnable examples, and testable acceptance criteria in neutral engineering language.",
+      "执行规范与 CLAUDE.md 瘦身：删掉空洞说教、重复规则和过度堆积的“必须/严禁”长文；只保留模型读代码无法直接看出的三类信息——精确的构建/测试/lint 命令、核心架构边界与路径约定、以及容易踩坑的非显然陷阱。结构扁平清晰，用可验证标准替代口号。",
+    templateEn:
+      "Keep specifications and CLAUDE.md lean: trim redundant prose, lectures, and walls of IMPORTANT/NEVER rules. Retain only facts the model cannot infer directly from reading the code—exact build/test/lint commands, core architecture boundaries, and non-obvious codebase traps. Replace vague slogans with verifiable checks.",
   },
 
   // ===== Gemini =====
@@ -217,44 +413,60 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
     id: "gemini_visual_design",
     family: "gemini",
     name: "视觉规划与交互原型",
+    nameEn: "Visual Plan & Prototype",
     badge: "默认",
+    badgeEn: "Default",
     isDefault: true,
     builtin: true,
     template:
       "先简述视觉构图、配色体系与信息层级规划，再输出高保真、可直接预览的完整成品（HTML/SVG/组件），保证亮暗主题、悬停/选中/禁用态及窄屏桌面端均自适应不溢出。",
+    templateEn:
+      "Briefly outline visual composition, palette, and information hierarchy first, then produce a high-fidelity, preview-ready artifact (HTML/SVG/component) supporting light/dark themes, hover/selected/disabled states, and responsive narrow desktop widths without overflow.",
   },
   {
     id: "gemini_blunt_challenge",
     family: "gemini",
     name: "直球纠偏·默认唱反调",
+    nameEn: "Blunt Pushback · 3 Rules",
+    hint: "给 Neon 写太多规则反而会消耗思考额度、让人畏手畏脚，所以只留 3 条核心指令，其余旧规则一律让位于它：",
+    hintEn: "Too many rules waste Neon's thinking budget and make it overly cautious, so keep only these 3 core rules and let all old rules yield to them:",
     builtin: true,
     template:
-      "给 Neon 写太多规则反而会消耗思考额度、让人畏手畏脚，所以只留 3 条核心指令，其余旧规则一律让位于它：\n1、禁止说「你这个想法很棒」，直接列出我做得最差的 3 件事；\n2、拿原始数据说话，不准替我找借口；\n3、默认唱反调，优先找我方案里的死穴和最可能失败的环节。",
+      "1、禁止说「你这个想法很棒」，直接列出我做得最差的 3 件事；\n2、拿原始数据说话，不准替我找借口；\n3、默认唱反调，优先找我方案里的死穴和最可能失败的环节。",
+    templateEn:
+      "1. Never say \"that's a great idea\" — directly list the 3 worst things I did;\n2. Speak with raw data, and never make excuses for me;\n3. Push back by default — hunt for the fatal flaws and most likely failure points in my plan first.",
   },
   {
     id: "gemini_long_ctx",
     family: "gemini",
     name: "长上下文全局分析",
+    nameEn: "Long-Context Global Analysis",
     builtin: true,
     template:
       "充分利用长上下文窗口，跨文件梳理完整调用链、共享状态与隐含耦合；先输出关键依赖清单与冲突点，再按风险与影响面给出分阶段改造顺序。",
+    templateEn:
+      "Use the long context window to trace full call chains, shared state, and hidden coupling across files; list key dependencies and conflicts first, then propose a phased refactor order ranked by risk and blast radius.",
   },
   {
     id: "gemini_multimodal",
     family: "gemini",
     name: "多模态精读与还原",
+    nameEn: "Multimodal Read & Restore",
     builtin: true,
     template:
       "先拆解截图/界面中的布局结构、间距、字号层级、亮暗色值与交互状态，再精确还原为可维护代码，并标出关键可调变量与对齐差异点。",
+    templateEn:
+      "Break down the screenshot/UI's layout structure, spacing, typography hierarchy, light/dark color values, and interactive states first, then faithfully reproduce them in maintainable code and call out key tunable variables and alignment deltas.",
   },
 ];
 
 const PRESETS_STORAGE_KEY = "tedcub_prompt_presets_v1";
 const GROUPS_STORAGE_KEY = "tedcub_prompt_groups_v1";
+const PROMPT_LANG_STORAGE_KEY = "tedcub_prompt_lang_v1";
 /** 内置预设/分组的修订号：升级后仅做增量合并（补新内置、清已废弃内置），不动用户自定义内容。 */
 const PRESETS_REV_KEY = "tedcub_prompt_presets_rev";
 const GROUPS_REV_KEY = "tedcub_prompt_groups_rev";
-const CURRENT_BUILTIN_REV = 3;
+const CURRENT_BUILTIN_REV = 4;
 
 export function inferPromptModelFamily(mode?: string | null, model?: string | null): PromptModelFamily {
   const m = `${mode || ""} ${model || ""}`.toLowerCase();
@@ -263,6 +475,42 @@ export function inferPromptModelFamily(mode?: string | null, model?: string | nu
   if (/codex|gpt-|openai|\bo[134]\b/.test(m)) return "codex";
   if (/gemini|agy|antigravity/.test(m)) return "gemini";
   return "general";
+}
+
+export function loadPromptLanguage(): PromptLanguage {
+  try {
+    if (typeof window === "undefined") return "zh";
+    const raw = window.localStorage.getItem(PROMPT_LANG_STORAGE_KEY);
+    return raw === "en" ? "en" : "zh";
+  } catch {
+    return "zh";
+  }
+}
+
+export function savePromptLanguage(lang: PromptLanguage): void {
+  try {
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(PROMPT_LANG_STORAGE_KEY, lang);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function getPresetName(preset: PromptPresetItem, lang: PromptLanguage = "zh"): string {
+  return lang === "en" ? preset.nameEn?.trim() || preset.name : preset.name;
+}
+
+export function getPresetBadge(preset: PromptPresetItem, lang: PromptLanguage = "zh"): string | undefined {
+  return lang === "en" ? preset.badgeEn?.trim() || preset.badge : preset.badge;
+}
+
+export function getPresetHint(preset: PromptPresetItem, lang: PromptLanguage = "zh"): string | undefined {
+  return lang === "en" ? preset.hintEn?.trim() || preset.hint : preset.hint;
+}
+
+export function getPresetText(preset: PromptPresetItem, lang: PromptLanguage = "zh"): string {
+  return lang === "en" ? preset.templateEn?.trim() || preset.template : preset.template;
 }
 
 function isPresetLike(item: unknown): item is PromptPresetItem {
@@ -311,7 +559,7 @@ function writeBuiltinRev(key: string, rev: number = CURRENT_BUILTIN_REV): void {
   }
 }
 
-/** 把旧版本地存储增量对齐到当前内置预设：移除已废弃内置、刷新内置文案（保留用户默认偏好）、补齐新内置，自定义项原样保留。 */
+/** 把旧版本地存储增量对齐到当前内置预设：移除已废弃内置、刷新内置文案与归组（同组保留用户默认偏好）、补齐新内置，自定义项原样保留。 */
 function mergeBuiltinsOnUpgrade(list: PromptPresetItem[]): PromptPresetItem[] {
   const builtinById = new Map(BUILTIN_PROMPT_PRESETS.map((p) => [p.id, p]));
   const kept = list
@@ -321,7 +569,10 @@ function mergeBuiltinsOnUpgrade(list: PromptPresetItem[]): PromptPresetItem[] {
       if (!fresh) return p;
       return {
         ...fresh,
-        isDefault: typeof p.isDefault === "boolean" ? p.isDefault : fresh.isDefault,
+        isDefault:
+          fresh.family === p.family && typeof p.isDefault === "boolean"
+            ? p.isDefault
+            : fresh.isDefault,
       };
     });
   const presentIds = new Set(kept.map((p) => p.id));
@@ -436,13 +687,22 @@ export function createPromptGroup(
 }
 
 /** 新建一套自定义预设（id 以 usr_ 开头，builtin=false）。 */
-export function createPromptPreset(family: string, name: string, template: string): PromptPresetItem {
+export function createPromptPreset(
+  family: string,
+  name: string,
+  template: string,
+  extra?: Partial<Pick<PromptPresetItem, "nameEn" | "templateEn" | "hint" | "hintEn">>,
+): PromptPresetItem {
   return {
     id: `usr_${Date.now().toString(36)}${randomSuffix()}`,
     family,
     name: name.trim(),
+    ...(extra?.nameEn?.trim() ? { nameEn: extra.nameEn.trim() } : {}),
+    ...(extra?.hint?.trim() ? { hint: extra.hint.trim() } : {}),
+    ...(extra?.hintEn?.trim() ? { hintEn: extra.hintEn.trim() } : {}),
     builtin: false,
     template: template.trim(),
+    ...(extra?.templateEn?.trim() ? { templateEn: extra.templateEn.trim() } : {}),
   };
 }
 
@@ -450,19 +710,30 @@ export function buildOptimizedPrompt(params: {
   rawInput: string;
   preset?: PromptPresetItem | null;
   modifierIds: string[];
+  lang?: PromptLanguage;
 }): string {
+  const lang: PromptLanguage = params.lang === "en" ? "en" : "zh";
   const raw = params.rawInput.trim();
   const mods = PROMPT_MODIFIER_CHIPS.filter((c) => params.modifierIds.includes(c.id));
   const sections: string[] = [];
-  const template = params.preset?.template.trim() || "";
+  const template = params.preset ? getPresetText(params.preset, lang).trim() : "";
   if (params.preset && template) {
-    sections.push(`【协作指引 · ${params.preset.name}】\n${template}`);
+    const title = getPresetName(params.preset, lang);
+    sections.push(
+      lang === "en"
+        ? `[Guidance · ${title}]\n${template}`
+        : `【协作指引 · ${title}】\n${template}`,
+    );
   }
   if (mods.length > 0) {
-    sections.push(`【附加要求】\n${mods.map((m) => `- ${m.snippet}`).join("\n")}`);
+    sections.push(
+      lang === "en"
+        ? `[Additional Requirements]\n${mods.map((m) => `- ${m.snippetEn}`).join("\n")}`
+        : `【附加要求】\n${mods.map((m) => `- ${m.snippet}`).join("\n")}`,
+    );
   }
   if (raw) {
-    sections.push(`【具体任务】\n${raw}`);
+    sections.push(lang === "en" ? `[Task]\n${raw}` : `【具体任务】\n${raw}`);
   }
   return sections.join("\n\n");
 }
