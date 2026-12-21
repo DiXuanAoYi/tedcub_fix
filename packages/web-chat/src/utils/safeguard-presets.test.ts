@@ -14,9 +14,9 @@ import {
   scanClaudeSafeguard,
 } from "./safeguard-engine.js";
 
-test("BUILTIN_PROMPT_PRESETS contains all 20 presets across general + 4 model families", () => {
-  assert.equal(BUILTIN_PROMPT_PRESETS.length, 20);
-  assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "general").length, 5);
+test("BUILTIN_PROMPT_PRESETS contains all 23 presets across general + 4 model families", () => {
+  assert.equal(BUILTIN_PROMPT_PRESETS.length, 23);
+  assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "general").length, 8);
   assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "deepseek").length, 4);
   assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "codex").length, 3);
   assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "claude").length, 4);
@@ -40,9 +40,12 @@ test("BUILTIN_PROMPT_PRESETS contains all 20 presets across general + 4 model fa
   assert.ok(gemBlunt.template.includes("原始数据"));
   assert.ok(gemBlunt.template.includes("最差的 3 件事"));
 
-  // 通用分组已内置精炼直给 / 结构化开发 / 视觉创作。
+  // 通用分组已内置精炼直给 / 土豆姐·100倍突破 / 土豆姐·去小作文 / Karpathy·外科手术 / 结构化开发 / 视觉创作。
   const generalNames = BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "general").map((p) => p.name);
   assert.ok(generalNames.includes("精炼直给"));
+  assert.ok(generalNames.includes("土豆姐·100倍突破"));
+  assert.ok(generalNames.includes("土豆姐·去小作文"));
+  assert.ok(generalNames.includes("Karpathy·外科手术"));
   assert.ok(generalNames.includes("结构化开发"));
   assert.ok(generalNames.includes("视觉/创作"));
 

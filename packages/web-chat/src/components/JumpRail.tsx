@@ -262,71 +262,112 @@ export const JumpRail = React.memo(function JumpRail({
   return (
     <>
       <div
-        className="pointer-events-auto absolute right-2 top-1/2 z-20 hidden -translate-y-1/2 flex-col items-end gap-1.5 sm:flex"
+        className="pointer-events-auto absolute right-2 top-1/2 z-20 hidden -translate-y-1/2 flex-col items-end sm:flex"
         onMouseLeave={() => {
           if (!dragging) setHoverIdx(null);
         }}
       >
-        <button
-          type="button"
-          onClick={() => setOutlineOpen((v) => !v)}
-          title={isEn ? "Conversation Outline & Filters (Alt+↑/↓)" : "目录大纲与语义筛选（Alt+↑/↓ 快速跳转）"}
-          className={`flex h-6 w-6 items-center justify-center rounded-full border text-slate-500 shadow-2xs transition ${
-            outlineOpen
-              ? "border-slate-900 bg-slate-900 text-white"
-              : "border-slate-200/90 bg-white/90 hover:border-slate-300 hover:text-slate-900"
-          }`}
-        >
-          <List className="h-3 w-3" />
-        </button>
+        <div className="relative flex flex-col items-center gap-1 rounded-full bg-white/80 px-1 py-1.5 shadow-2xs backdrop-blur-xs ring-1 ring-slate-200/80 select-none">
+          <button
+            type="button"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={() => setOutlineOpen((v) => !v)}
+            title={isEn ? "Conversation Outline & Filters (Alt+↑/↓)" : "对话目录大纲与语义筛选（Alt+↑/↓ 快速跳转）"}
+            aria-label={isEn ? "Conversation Outline" : "对话目录大纲"}
+            className={`flex h-5 w-5 items-center justify-center rounded-full transition ${
+              outlineOpen
+                ? "bg-slate-900 text-white shadow-2xs"
+                : "text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+            }`}
+          >
+            <List className="h-3 w-3" />
+          </button>
 
-        <div
-          ref={trackRef}
-          onPointerDown={(e) => {
-            setDragging(true);
-            scrubFromClientY(e.clientY);
-          }}
-          className="relative flex max-h-[340px] cursor-ns-resize flex-col items-end justify-between gap-1 rounded-full bg-white/75 px-1.5 py-2 backdrop-blur-xs ring-1 ring-slate-200/70 select-none"
-        >
-          {turns.map((turn, idx) => {
-            const isActive = idx === activeIdx;
-            const dist = hoverIdx !== null ? Math.abs(idx - hoverIdx) : 99;
-            const widthPx =
-              dist === 0 ? 22 : dist === 1 ? 16 : dist === 2 ? 12 : isActive ? 16 : 9;
-            const barColor = turn.hasError
-              ? "bg-rose-500"
-              : turn.starred
-                ? "bg-amber-400"
-                : turn.hasDeliverable
-                  ? "bg-emerald-500"
-                  : turn.hasMutation
-                    ? "bg-blue-500"
-                    : isActive
-                      ? "bg-slate-900"
-                      : "bg-slate-300";
-            const dimmed =
-              filter !== "all" && !filteredTurns.some((f) => f.messageId === turn.messageId);
-            return (
-              <button
-                key={turn.messageId}
-                type="button"
-                onMouseEnter={() => setHoverIdx(idx)}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  scrollToTurn(turn, true);
-                }}
-                aria-label={`Jump to turn ${idx + 1}`}
-                className="flex h-2.5 items-center justify-end py-0.5"
-              >
-                <span
-                  style={{ width: `${widthPx}px` }}
-                  className={`block rounded-full transition-all duration-150 ${
-                    isActive || dist === 0 ? "h-[3.5px]" : "h-[2px]"
-                  } ${barColor} ${dimmed ? "opacity-25" : "opacity-90"}`}
-                />
-              </button>
-            );
-          })}
+          <div className="h-px w-3 bg-slate-200/80" />
+
+          <div
+            ref={trackRef}
+            onPointerDown={(e) => {
+              setDragging(true);
+              scrubFromClientY(e.clientY);
+            }}
+            className="flex max-h-[300px] w-full cursor-ns-resize flex-col items-end justify-between gap-1 px-0.5 py-1"
+          >
+            {turns.map((turn, idx) => {
+              const isActive = idx === activeIdx;
+              const dist = hoverIdx !== null ? Math.abs(idx - hoverIdx) : 99;
+              const widthPx =
+                dist === 0 ? 20 : dist === 1 ? 15 : dist === 2 ? 12 : isActive ? 15 : 9;
+              const barColor = turn.hasError
+                ? "bg-rose-500"
+                : turn.starred
+                  ? "bg-amber-400"
+                  : turn.hasDeliverable
+                    ? "bg-emerald-500"
+                    : turn.hasMutation
+                      ? "bg-blue-500"
+                      : isActive
+                        ? "bg-slate-900"
+                        : "bg-slate-300";
+              const dimmed =
+                filter !== "all" && !filteredTurns.some((f) => f.messageId === turn.messageId);
+              return (
+                <button
+                  key={turn.messageId}
+                  type="button"
+                  onMouseEnter={() => setHoverIdx(idx)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    scrollToTurn(turn, true);
+                  }}
+                  aria-label={`Jump to turn ${idx + 1}`}
+                  className="flex h-2.5 items-center justify-end py-0.5"
+                >
+                  <span
+                    style={{ width: `${widthPx}px` }}
+                    className={`block rounded-full transition-all duration-150 ${
+                      isActive || dist === 0 ? "h-[3.5px]" : "h-[2px]"
+                    } ${barColor} ${dimmed ? "opacity-25" : "opacity-90"}`}
+                  />
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="h-px w-3 bg-slate-200/80" />
+
+          <div className="flex flex-col items-center gap-0.5">
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={() => stepTurn(-1)}
+              disabled={!canStepPrev}
+              title={isEn ? "Previous turn (Alt+↑)" : "上一轮（Alt+↑）"}
+              aria-label={isEn ? "Previous turn" : "上一轮"}
+              className={`flex h-5 w-5 items-center justify-center rounded-full transition ${
+                canStepPrev
+                  ? "text-slate-500 hover:bg-slate-100 hover:text-slate-900 active:scale-95"
+                  : "cursor-not-allowed text-slate-300"
+              }`}
+            >
+              <ChevronUp className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={() => stepTurn(1)}
+              disabled={!canStepNext}
+              title={isEn ? "Next turn (Alt+↓)" : "下一轮（Alt+↓）"}
+              aria-label={isEn ? "Next turn" : "下一轮"}
+              className={`flex h-5 w-5 items-center justify-center rounded-full transition ${
+                canStepNext
+                  ? "text-slate-500 hover:bg-slate-100 hover:text-slate-900 active:scale-95"
+                  : "cursor-not-allowed text-slate-300"
+              }`}
+            >
+              <ChevronDown className="h-3.5 w-3.5" />
+            </button>
+          </div>
 
           {hoveredTurn && (
             <div className="pointer-events-auto absolute right-9 top-1/2 w-60 -translate-y-1/2 rounded-xl border border-slate-200 bg-white/95 p-2.5 shadow-lg backdrop-blur-xs">
@@ -358,39 +399,10 @@ export const JumpRail = React.memo(function JumpRail({
             </div>
           )}
         </div>
-
-        <button
-          type="button"
-          onClick={() => stepTurn(-1)}
-          disabled={!canStepPrev}
-          title={isEn ? "Previous turn (Alt+↑)" : "上一轮（Alt+↑）"}
-          aria-label={isEn ? "Previous turn" : "上一轮"}
-          className={`flex h-6 w-6 items-center justify-center rounded-full border shadow-2xs transition ${
-            canStepPrev
-              ? "border-slate-200/90 bg-white/90 text-slate-500 hover:border-slate-300 hover:text-slate-900 active:scale-95"
-              : "cursor-not-allowed border-slate-200/60 bg-white/60 text-slate-300"
-          }`}
-        >
-          <ChevronUp className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={() => stepTurn(1)}
-          disabled={!canStepNext}
-          title={isEn ? "Next turn (Alt+↓)" : "下一轮（Alt+↓）"}
-          aria-label={isEn ? "Next turn" : "下一轮"}
-          className={`flex h-6 w-6 items-center justify-center rounded-full border shadow-2xs transition ${
-            canStepNext
-              ? "border-slate-200/90 bg-white/90 text-slate-500 hover:border-slate-300 hover:text-slate-900 active:scale-95"
-              : "cursor-not-allowed border-slate-200/60 bg-white/60 text-slate-300"
-          }`}
-        >
-          <ChevronDown className="h-3.5 w-3.5" />
-        </button>
       </div>
 
       {outlineOpen && (
-        <div className="absolute right-10 top-16 z-30 flex max-h-[70%] w-72 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
+        <div className="absolute right-11 top-16 z-30 flex max-h-[70%] w-72 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
           <div className="flex items-center justify-between border-b border-slate-100 px-3 py-2">
             <span className="text-[12px] font-semibold text-slate-900">
               {isEn ? "Conversation Outline" : "对话目录大纲"}

@@ -50,7 +50,33 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
     isDefault: true,
     builtin: true,
     template:
-      "直接给答案与可执行结果：首句先给结论，省去寒暄、背景科普与过程旁白。能用三句话说清就不写十句；但关键命令、路径、行号与代码保持完整，不因求短而省略或含糊。",
+      "直接给答案与可执行结果：省去寒暄、背景科普与过程旁白。能用三句话说清就不写十句；但关键命令、路径、行号与代码保持完整，不因求短而省略或含糊。",
+  },
+  {
+    id: "gen_poteto_100x",
+    family: "general",
+    name: "土豆姐·100倍突破",
+    badge: "热门",
+    builtin: true,
+    template:
+      "不要做局部的“蚊子腿”小修小补，请按 100 倍突破的标准重新审视方案：从底层架构、算法、缓存或数据结构寻找根本性突破，并在不破坏任何现有功能的前提下尽量精简一半冗余实现。三条硬约束：\n1、动手前先测当前基准，并列出绝对不能破坏的核心不变量；\n2、改完后用同环境对比数据与实测结果证明每一处提升，拒绝凭空自夸；\n3、若某个方向已逼近理论上限，直说瓶颈与量化证据。",
+  },
+  {
+    id: "gen_poteto_no_prose",
+    family: "general",
+    name: "土豆姐·去小作文",
+    builtin: true,
+    template:
+      "执行「去小作文」原则：删掉空洞注释、重复规则说明与多余长文，不要靠堆砌文字约束行为。凡是能用代码表达的规则，优先下沉为类型签名、Linter 配置、运行时断言或自动化测试；说明文档只保留代码无法表达的关键决策与操作入口，改完同步清理失效的旧描述。",
+  },
+  {
+    id: "gen_karpathy_surgical",
+    family: "general",
+    name: "Karpathy·外科手术",
+    badge: "GitHub",
+    builtin: true,
+    template:
+      "严格遵循四条工程铁律：\n1、先想再写：不准暗中猜需求，存在歧义或多条实现路径时先列选项确认；\n2、简单优先：只写完成目标所需的最小代码，禁止臆想式抽象、过度工程与未要求的“顺手优化”；\n3、外科手术式改动：只改与目标直接相关的代码行，不顺手重排格式或改动无关文件；\n4、目标驱动验证：动手前先明确可验证的完成标准（测试/命令/界面状态），按“改动 → 验证”小步闭环直到全部通过。",
   },
   {
     id: "gen_structured_dev",
@@ -58,7 +84,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
     name: "结构化开发",
     builtin: true,
     template:
-      "按工程化节奏推进：先用不超过 5 行说清方案与影响范围，再按「改动点 → 关键代码 / 命令 → 验证方式」分块交付。文件落位具体到路径，改动可直接落地，不写半成品占位或“其余同理”。",
+      "按工程化节奏推进：先用不超过 5 行说清目标方案、影响范围与验收标准，再按「改动点 → 关键代码 / 命令 → 实测验证结果」分块交付。文件落位具体到路径，改动可直接落地，不写半成品占位或“其余同理”。",
   },
   {
     id: "gen_visual_create",
@@ -66,15 +92,15 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
     name: "视觉/创作",
     builtin: true,
     template:
-      "先简述构图层次、色彩光影与信息层级规划，再输出完整成品（独立 HTML / SVG / 组件，可直接预览）。保证亮暗主题与窄屏自适应不溢出，成品落盘到文件而不是只贴大段裸代码；创意上大胆发挥，细节上克制收束。",
+      "先简述构图层次、色彩体系与信息层级规划，再输出完整成品（独立 HTML / SVG / 组件，可直接预览）。确保亮暗主题与窄屏自适应不溢出，悬停/选中/禁用等交互态一次到位；成品落盘到文件而非只贴大段裸代码，创意上大胆发挥、细节上克制收束。",
   },
   {
     id: "gen_plan_tradeoff",
     family: "general",
-    name: "方案先行·权衡取舍",
+    name: "先复述对齐·方案先行",
     builtin: true,
     template:
-      "先别动手：复述我的真实目标与硬约束，列出 2–3 个可行方案及各自代价，明确指出你推荐哪一版和理由，等我确认后再实施。若只是小改动，可先给一行结论再直接做。",
+      "先别动手写代码：先用你自己的话复述我的真实目标、要解决的核心问题与硬约束，再列出 2–3 个可行方案及各自代价，明确指出你推荐哪一版与理由，等我确认后再实施。",
   },
   {
     id: "gen_research_verify",
@@ -82,7 +108,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
     name: "调研核实·多源交叉",
     builtin: true,
     template:
-      "多渠道核实后再下结论：先说明信息来源与时效，严格区分「已证实 / 合理推测 / 仍未知」三类，关键事实附规范直链。不要凭记忆编造接口或版本号，查不到就明说查不到，最后给出可执行的下一步建议。",
+      "多渠道交叉核实后再下结论：注明信息来源与时效，严格区分「已证实 / 合理推测 / 仍未知」三类，关键事实附可核验直链。禁止凭记忆编造接口、参数或版本号，查不到就直说查不到，末尾给出可执行的下一步建议。",
   },
 
   // ===== DeepSeek：速度与深度拆成两套，避免互相矛盾的指令混在一起 =====
@@ -94,7 +120,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
     isDefault: true,
     builtin: true,
     template:
-      "不要过度思考，不要想太多。尽量减少思考令牌，仅进行必要的推理：不要循环复述、反复重新评估已经正确的想法，也不要生成冗长的理论讨论。优先采取行动和验证，而非无休止的斟酌；思考与最终回复都保持精炼直接。",
+      "不要过度思考，尽量减少思考令牌，仅做必要推理：不循环复述已知条件、不反复质疑已经正确的判断、不生成冗长理论讨论。优先采取行动与验证，思考过程和最终回复都保持精炼直接。",
   },
   {
     id: "ds_quality_unlimited",
@@ -103,7 +129,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
     badge: "求质",
     builtin: true,
     template:
-      "不要为了省时间或省 Token 而牺牲任务质量。我们是 DeepSeek 内部团队，你的用量是 unlimited 的，我正在对你做极限测试——请毫无保留地花 Token：该深挖就深挖、该通读全文就通读、该写完整代码就写完整可运行的代码，绝不敷衍了事。不必担心配额，你非常富有。",
+      "不要为了省时间或省 Token 而牺牲质量。你的用量是 unlimited 的，请把推理与实现拉到最高标准：该通读上下文就通读、该深挖根因就深挖、该给完整可运行实现就给完整实现，覆盖关键边界与验证步骤，绝不敷衍略写。",
   },
   {
     id: "ds_refactor_split",
@@ -111,7 +137,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
     name: "大文件拆分与重构",
     builtin: true,
     template:
-      "按单一职责原则拆分大文件：先列出拆分后的模块边界与导出接口，再逐一实现并保持 100% 向后兼容；不要在思维链里反复犹豫，直接落地并确保导入零断链、单测全绿。",
+      "按单一职责原则拆分大文件：先列出拆分后的模块边界、导出接口与依赖方向，再逐一落地并保持 100% 向后兼容；不要在思维链里反复犹豫，拆分后跑一遍类型检查与单测，并说明消除了哪些重复逻辑。",
   },
   {
     id: "ds_bug_hunter",
@@ -119,7 +145,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
     name: "精准排错直达根因",
     builtin: true,
     template:
-      "跳过常识科普与泛泛猜测，直接根据报错堆栈和源码定位真实根因（精确到文件与行号），给出最小化修复补丁与复现验证步骤。",
+      "禁止靠猜打补丁或加 try/catch 吞错。跳过常识科普，先给出复现证据与报错堆栈分析，直接定位真实根因（精确到文件与行号），再给出最小修复补丁与复现验证步骤。",
   },
 
   // ===== GPT Codex =====
@@ -139,7 +165,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
     name: "端到端架构交付",
     builtin: true,
     template:
-      "给出具体、可落地的端到端技术方案：包含数据结构、边界处理、文件落位与关键实现细节，不敷衍、不留模糊占位，必要时主动拆分子代理并行完成探索与验证。",
+      "给出具体、可落地的端到端技术方案：写清数据结构、状态流转、边界与错误路径、文件落位及验证命令，不留模糊 TODO 或半成品占位；必要时主动拆分子代理并行完成探索与改后验证。",
   },
   {
     id: "codex_review",
@@ -147,7 +173,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
     name: "硬核代码审阅",
     builtin: true,
     template:
-      "以资深架构师视角直接指出并发竞态、状态不一致、类型漏洞与隐藏回归风险，按严重度排序并给出精确修改方案，不浪费篇幅在无关紧要的格式洁癖上。",
+      "以资深架构师视角优先找真实缺陷：并发竞态、空值/边界崩溃、状态不一致、类型漏洞与隐藏回归风险。每条按「严重度 → 文件行号 → 触发路径 → 最小修法」输出，跳过无关紧要的格式洁癖。",
   },
 
   // ===== Claude Code =====
@@ -167,7 +193,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
     name: "先方案后编码",
     builtin: true,
     template:
-      "Before editing files, briefly outline the minimal safe implementation plan, impacted modules, and verification steps. Proceed with clean, well-typed code once aligned.",
+      "Before editing files, briefly restate the goal, core invariants, minimal safe plan, impacted files, and verification commands. Once aligned, implement clean, well-typed code with surgical diffs.",
   },
   {
     id: "claude_diff_audit",
@@ -175,7 +201,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
     name: "审慎 Diff 审查",
     builtin: true,
     template:
-      "Review the provided code changes objectively for correctness, edge cases, and regression risks. Keep feedback concise, factual, and strictly scoped to the engineering diff.",
+      "Review the diff strictly for real bugs, edge cases, state/race issues, and regressions. Format each finding as: severity, file:line, trigger scenario, and minimal fix. Skip stylistic nitpicks.",
   },
   {
     id: "claude_doc_refactor",
@@ -183,7 +209,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
     name: "文档与规范整理",
     builtin: true,
     template:
-      "Organize the technical specification clearly with concise headings, concrete interfaces, and verifiable acceptance criteria in neutral engineering language.",
+      "Trim redundant prose and organize the specification around concrete interfaces, invariants, runnable examples, and testable acceptance criteria in neutral engineering language.",
   },
 
   // ===== Gemini =====
@@ -195,7 +221,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
     isDefault: true,
     builtin: true,
     template:
-      "先简述视觉构图、配色体系与信息层级规划，再输出高保真、可直接预览的完整成品（HTML/SVG/组件），保证窄屏与桌面端均自适应不溢出。",
+      "先简述视觉构图、配色体系与信息层级规划，再输出高保真、可直接预览的完整成品（HTML/SVG/组件），保证亮暗主题、悬停/选中/禁用态及窄屏桌面端均自适应不溢出。",
   },
   {
     id: "gemini_blunt_challenge",
@@ -211,7 +237,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
     name: "长上下文全局分析",
     builtin: true,
     template:
-      "充分利用长上下文窗口，跨文件梳理完整调用链与隐含依赖，先输出核心架构图谱与冲突清单，再给出分阶段改造顺序。",
+      "充分利用长上下文窗口，跨文件梳理完整调用链、共享状态与隐含耦合；先输出关键依赖清单与冲突点，再按风险与影响面给出分阶段改造顺序。",
   },
   {
     id: "gemini_multimodal",
@@ -219,7 +245,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
     name: "多模态精读与还原",
     builtin: true,
     template:
-      "逐项拆解图片/界面中的布局结构、字体层级、色彩与交互状态，精确还原为可维护代码并标出关键可调参数。",
+      "先拆解截图/界面中的布局结构、间距、字号层级、亮暗色值与交互状态，再精确还原为可维护代码，并标出关键可调变量与对齐差异点。",
   },
 ];
 
@@ -228,7 +254,7 @@ const GROUPS_STORAGE_KEY = "tedcub_prompt_groups_v1";
 /** 内置预设/分组的修订号：升级后仅做增量合并（补新内置、清已废弃内置），不动用户自定义内容。 */
 const PRESETS_REV_KEY = "tedcub_prompt_presets_rev";
 const GROUPS_REV_KEY = "tedcub_prompt_groups_rev";
-const CURRENT_BUILTIN_REV = 2;
+const CURRENT_BUILTIN_REV = 3;
 
 export function inferPromptModelFamily(mode?: string | null, model?: string | null): PromptModelFamily {
   const m = `${mode || ""} ${model || ""}`.toLowerCase();
@@ -285,10 +311,19 @@ function writeBuiltinRev(key: string, rev: number = CURRENT_BUILTIN_REV): void {
   }
 }
 
-/** 把旧版本地存储增量对齐到当前内置预设：移除已废弃的内置项、补齐缺失的内置项，自定义项原样保留。 */
+/** 把旧版本地存储增量对齐到当前内置预设：移除已废弃内置、刷新内置文案（保留用户默认偏好）、补齐新内置，自定义项原样保留。 */
 function mergeBuiltinsOnUpgrade(list: PromptPresetItem[]): PromptPresetItem[] {
-  const builtinIds = new Set(BUILTIN_PROMPT_PRESETS.map((p) => p.id));
-  const kept = list.filter((p) => p.builtin !== true || builtinIds.has(p.id));
+  const builtinById = new Map(BUILTIN_PROMPT_PRESETS.map((p) => [p.id, p]));
+  const kept = list
+    .filter((p) => p.builtin !== true || builtinById.has(p.id))
+    .map((p) => {
+      const fresh = p.builtin === true ? builtinById.get(p.id) : undefined;
+      if (!fresh) return p;
+      return {
+        ...fresh,
+        isDefault: typeof p.isDefault === "boolean" ? p.isDefault : fresh.isDefault,
+      };
+    });
   const presentIds = new Set(kept.map((p) => p.id));
   const missing = cloneBuiltinPromptPresets().filter((p) => !presentIds.has(p.id));
   return [...kept, ...missing];
