@@ -23,6 +23,7 @@ import { SoundSettingsSection } from "./SoundSettingsSection";
 import { NextStepSettingsSection } from "./NextStepSettingsSection";
 import { AsrSettingsSection } from "./AsrSettingsSection";
 import { GithubMirrorsSettingsSection } from "./GithubMirrorsSettingsSection";
+import { WebSearchSettingsSection } from "./WebSearchSettingsSection";
 
 export function GeneralSettingsPanel() {
   const [codeCollapseMode, setCodeCollapseMode] = React.useState<string>(() =>
@@ -418,6 +419,11 @@ export function GeneralSettingsPanel() {
 
       {/* Real-time Voice Input (Tencent / iFLYTEK / Doubao) */}
       <AsrSettingsSection />
+
+      <div className="border-t border-slate-100" />
+
+      {/* External Enhanced Web Search Fallback */}
+      <WebSearchSettingsSection />
 
       <div className="border-t border-slate-100" />
 

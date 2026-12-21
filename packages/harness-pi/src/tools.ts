@@ -33,6 +33,8 @@ const SURFACE_LABELS: Record<string, string> = {
   tedcub_schedule: "定时提醒与后台复查",
   tedcub_workspace: "主管工作区管理",
   tedcub_restart_core: "安全重启内核",
+  tedcub_builtin_browser: "内置浏览器操控",
+  tedcub_web_search: "增强联网检索",
   tedcub_ios_sim_device: "iOS 模拟器设备管理",
   tedcub_ios_sim_control: "iOS 模拟器交互控制",
   tedcub_ios_sim_screenshot: "iOS 模拟器截屏",

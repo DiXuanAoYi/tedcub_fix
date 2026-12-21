@@ -1,0 +1,116 @@
+import type { Context, Hono } from "hono";
+import type { BuiltinBrowserHub } from "../builtin-browser-hub.js";
+import type { WebSearchService } from "../web-search-service.js";
+
+export interface BuiltinBrowserRouteDeps {
+  builtinBrowserHub: BuiltinBrowserHub;
+  webSearchService: WebSearchService;
+  isLocalDesktopRequest: (c: Context) => boolean;
+}
+
+/**
+ * Local desktop routes for:
+ * - Built-in native browser Agent bridge (`/api/builtin-browser/*`)
+ * - External enhanced web search configuration (`/api/settings/web-search*`)
+ */
+export function registerBuiltinBrowserRoutes(app: Hono, deps: BuiltinBrowserRouteDeps): void {
+  const { builtinBrowserHub, webSearchService, isLocalDesktopRequest } = deps;
+
+  app.get("/api/builtin-browser/status", (c) => {
+    if (!isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "Only desktop localhost can inspect built-in browser bridge" }, 403);
+    }
+    return c.json({ ok: true, status: builtinBrowserHub.getStatus() });
+  });
+
+  app.get("/api/builtin-browser/poll", async (c) => {
+    if (!isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "Only desktop localhost can poll built-in browser bridge" }, 403);
+    }
+    const nativeEngine = c.req.query("native") === "1";
+    const activeTabId = c.req.query("activeTabId") || null;
+    const tabCountRaw = Number(c.req.query("tabCount"));
+    builtinBrowserHub.recordClientHeartbeat({
+      nativeEngine,
+      activeTabId,
+      tabCount: Number.isFinite(tabCountRaw) ? tabCountRaw : undefined,
+    });
+    const timeoutRaw = Number(c.req.query("timeoutMs"));
+    const timeoutMs = Number.isFinite(timeoutRaw) ? timeoutRaw : 18_000;
+    const command = await builtinBrowserHub.waitForCommand(timeoutMs);
+    return c.json({ ok: true, command });
+  });
+
+  app.post("/api/builtin-browser/result", async (c) => {
+    if (!isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "Only desktop localhost can post built-in browser results" }, 403);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as {
+      id?: string;
+      ok?: boolean;
+      data?: unknown;
+      error?: string;
+    };
+    if (!body.id || typeof body.id !== "string") {
+      return c.json({ ok: false, error: "Missing command id" }, 400);
+    }
+    const matched = builtinBrowserHub.submitResult({
+      id: body.id,
+      ok: Boolean(body.ok),
+      data: body.data,
+      error: typeof body.error === "string" ? body.error : undefined,
+    });
+    return c.json({ ok: matched });
+  });
+
+  app.post("/api/builtin-browser/save-screenshot", async (c) => {
+    if (!isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "Only desktop localhost can save browser screenshots" }, 403);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as {
+      dataUrl?: string;
+      prefix?: string;
+    };
+    if (!body.dataUrl || typeof body.dataUrl !== "string") {
+      return c.json({ ok: false, error: "Missing screenshot dataUrl" }, 400);
+    }
+    try {
+      const saved = builtinBrowserHub.saveScreenshotDataUrl(body.dataUrl, body.prefix || "browser-shot");
+      return c.json({ ok: true, ...saved });
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error).message || "Failed to save screenshot" }, 400);
+    }
+  });
+
+  // External enhanced web search settings (xAI Grok Search / Tavily / Exa / SearXNG)
+  app.get("/api/settings/web-search", (c) => {
+    if (!isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "Only desktop localhost can view web search settings" }, 403);
+    }
+    return c.json({ ok: true, config: webSearchService.getPublicConfig() });
+  });
+
+  app.put("/api/settings/web-search", async (c) => {
+    if (!isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "Only desktop localhost can update web search settings" }, 403);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as {
+      provider?: "none" | "xai" | "tavily" | "exa" | "searxng";
+      apiKey?: string;
+      clearApiKey?: boolean;
+      baseUrl?: string;
+      model?: string;
+      maxResults?: number;
+    };
+    const config = webSearchService.updateConfig(body);
+    return c.json({ ok: true, config });
+  });
+
+  app.post("/api/settings/web-search/test", async (c) => {
+    if (!isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "Only desktop localhost can test web search settings" }, 403);
+    }
+    const result = await webSearchService.testConnection();
+    return c.json(result);
+  });
+}

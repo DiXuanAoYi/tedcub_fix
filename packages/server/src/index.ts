@@ -89,6 +89,9 @@ import { registerAndroidEmulatorRoutes } from "./routes/android-emulator-routes.
 import { registerDiagnosticsRoutes } from "./routes/diagnostics-routes.js";
 import { registerLanRoutes } from "./routes/lan-routes.js";
 import { registerCapabilitiesRoutes } from "./routes/capabilities-routes.js";
+import { registerBuiltinBrowserRoutes } from "./routes/builtin-browser-routes.js";
+import { BuiltinBrowserHub } from "./builtin-browser-hub.js";
+import { WebSearchService } from "./web-search-service.js";
 import { registerSetupRoutes } from "./routes/setup-routes.js";
 import { registerRoomsRoutes } from "./routes/rooms-routes.js";
 import { registerChatRoutes } from "./routes/chat-routes.js";
@@ -1436,36 +1439,49 @@ function runServerPrebuild(): Promise<{ ok: boolean; output: string }> {
   });
 }
 
-const runtimeHost = coreShellSupervised
-  ? {
-      async requestRestartWhenIdle(requestedByRoomId?: string) {
-        if (coreRestartTimer) {
-          return { ok: true, text: "核心重启已在排队：本轮结束、全部房间空闲后自动生效。请直接给出本轮总结并结束，不要等待或轮询。" };
-        }
-        const build = await runServerPrebuild();
-        if (!build.ok) {
-          return {
-            ok: false,
-            text: `预构建失败，已取消重启（当前核心照常运行，未受影响）。请先修复以下错误再调用：\n${build.output.slice(-1500)}`,
-          };
-        }
-        let idleStreak = 0;
-        coreRestartTimer = setInterval(() => {
-          const busy = activeTurnHub.listRunningRoomIds().length + engine.getActiveTurnCount();
-          idleStreak = busy === 0 ? idleStreak + 1 : 0;
-          if (idleStreak >= 3) {
-            if (coreRestartTimer) clearInterval(coreRestartTimer);
-            console.log(`[SelfRestart] all rooms idle; restarting core (requested by ${requestedByRoomId || "unknown"})`);
-            handleGracefulShutdown("self_restart", CORE_RESTART_EXIT_CODE);
+const builtinBrowserHub = new BuiltinBrowserHub({ dataDir: defaultDataDir });
+const webSearchService = new WebSearchService({ dataDir: defaultDataDir });
+
+const runtimeHost = {
+  ...(coreShellSupervised
+    ? {
+        async requestRestartWhenIdle(requestedByRoomId?: string) {
+          if (coreRestartTimer) {
+            return { ok: true, text: "核心重启已在排队：本轮结束、全部房间空闲后自动生效。请直接给出本轮总结并结束，不要等待或轮询。" };
           }
-        }, 1_000);
-        return {
-          ok: true,
-          text: "预构建通过，已排队重启：本轮结束且全部房间空闲 3 秒后，核心自动重启（约 5 秒，界面会自动刷新），新代码随即生效。请现在直接给出本轮总结并结束，不要等待、轮询或自行重启。",
-        };
-      },
-    }
-  : null;
+          const build = await runServerPrebuild();
+          if (!build.ok) {
+            return {
+              ok: false,
+              text: `预构建失败，已取消重启（当前核心照常运行，未受影响）。请先修复以下错误再调用：\n${build.output.slice(-1500)}`,
+            };
+          }
+          let idleStreak = 0;
+          coreRestartTimer = setInterval(() => {
+            const busy = activeTurnHub.listRunningRoomIds().length + engine.getActiveTurnCount();
+            idleStreak = busy === 0 ? idleStreak + 1 : 0;
+            if (idleStreak >= 3) {
+              if (coreRestartTimer) clearInterval(coreRestartTimer);
+              console.log(`[SelfRestart] all rooms idle; restarting core (requested by ${requestedByRoomId || "unknown"})`);
+              handleGracefulShutdown("self_restart", CORE_RESTART_EXIT_CODE);
+            }
+          }, 1_000);
+          return {
+            ok: true,
+            text: "预构建通过，已排队重启：本轮结束且全部房间空闲 3 秒后，核心自动重启（约 5 秒，界面会自动刷新），新代码随即生效。请现在直接给出本轮总结并结束，不要等待、轮询或自行重启。",
+          };
+        },
+      }
+    : {}),
+  builtinBrowser: {
+    isAvailable: () => builtinBrowserHub.isAvailable(),
+    execute: (args: Record<string, unknown>) => builtinBrowserHub.executeTool(args),
+  },
+  webSearch: {
+    isAvailable: () => webSearchService.isAvailable(),
+    search: (args: Record<string, unknown>) => webSearchService.search(args),
+  },
+};
 engine.setRuntimeHost(runtimeHost);
 
 // Dev-mode loopback endpoint: lets the web UI trigger a safe, prebuilt core hot-restart when idle.
@@ -1521,6 +1537,12 @@ registerCapabilitiesRoutes(app, {
   coreCapabilities,
   workspaceHost,
   runtimeHost,
+  isLocalDesktopRequest,
+});
+
+registerBuiltinBrowserRoutes(app, {
+  builtinBrowserHub,
+  webSearchService,
   isLocalDesktopRequest,
 });
 
@@ -2104,6 +2126,7 @@ function handleGracefulShutdown(signal: string, exitCode = 0): void {
   lanListenerManager.dispose();
   sleepGuard.dispose();
   iosSimulatorPlugin.disposeSync();
+  builtinBrowserHub.dispose();
   coreCapabilities.dispose();
   const stoppedServices = stopAllManagedServicesSync();
   if (stoppedServices.length > 0) {

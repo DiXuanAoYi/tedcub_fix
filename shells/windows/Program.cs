@@ -236,7 +236,42 @@ namespace TedcubWindowsShell
             public Rectangle LastBoundsPx = Rectangle.Empty;
             public string LastUrl = "";
             public string LastTitle = "";
+            public readonly object LogLock = new object();
+            public readonly List<Dictionary<string, object>> NetworkLogs = new List<Dictionary<string, object>>();
         }
+
+        private const int MaxBrowserNetworkLogs = 120;
+        private const string BrowserConsoleHookScript = @"(function(){
+if (window.__tedcubLogHookInstalled) return;
+window.__tedcubLogHookInstalled = true;
+var buf = [];
+function push(level, args) {
+  try {
+    var msg = Array.prototype.map.call(args, function(a){
+      if (typeof a === 'string') return a;
+      try { return JSON.stringify(a); } catch(_) { return String(a); }
+    }).join(' ');
+    buf.push({ level: level, message: msg.slice(0, 1200), ts: Date.now() });
+    if (buf.length > 100) buf.shift();
+  } catch(_) {}
+}
+['error','warn'].forEach(function(lv){
+  var orig = console[lv];
+  if (typeof orig === 'function') {
+    console[lv] = function(){ push(lv, arguments); return orig.apply(this, arguments); };
+  }
+});
+window.addEventListener('error', function(e){
+  push('error', [e.message || 'Uncaught error', e.filename ? (e.filename + ':' + e.lineno) : '']);
+});
+window.addEventListener('unhandledrejection', function(e){
+  push('error', ['UnhandledPromiseRejection', e.reason && e.reason.message ? e.reason.message : String(e.reason || '')]);
+});
+Object.defineProperty(window, '__tedcubGetLogs', {
+  value: function(clear){ var out = buf.slice(); if (clear) buf.length = 0; return out; },
+  configurable: true, enumerable: false, writable: false
+});
+})();";
 
         private CoreWebView2Environment _browserEnv;
         private readonly Dictionary<string, BrowserTabHost> _browserTabs = new Dictionary<string, BrowserTabHost>(StringComparer.Ordinal);
@@ -1609,6 +1644,31 @@ namespace TedcubWindowsShell
                         HandleBrowserExportCookiesAsync(id, domain, incognito);
                         return;
                     }
+                    case "browserExecScript":
+                    {
+                        string tabId = GetStringArg(args, "tabId");
+                        string script = GetStringArg(args, "script");
+                        HandleBrowserExecScriptAsync(id, tabId, script);
+                        return;
+                    }
+                    case "browserCaptureScreenshot":
+                    {
+                        string tabId = GetStringArg(args, "tabId");
+                        HandleBrowserCaptureScreenshotAsync(id, tabId);
+                        return;
+                    }
+                    case "browserGetLogs":
+                    {
+                        string tabId = GetStringArg(args, "tabId");
+                        bool clear = GetBoolArg(args, "clear", false);
+                        HandleBrowserGetLogsAsync(id, tabId, clear);
+                        return;
+                    }
+                    case "browserListTabs":
+                    {
+                        HandleBrowserListTabs(id);
+                        return;
+                    }
                     default:
                     {
                         ResolveBridge(id, false, "Unsupported bridge method: " + method);
@@ -1773,6 +1833,7 @@ namespace TedcubWindowsShell
                 core.Settings.IsZoomControlEnabled = true;
                 // Security isolation: third-party pages in the built-in browser never get native bridge access.
                 core.Settings.IsWebMessageEnabled = false;
+                try { await core.AddScriptToExecuteOnDocumentCreatedAsync(BrowserConsoleHookScript); } catch { }
 
                 try
                 {
@@ -1822,6 +1883,33 @@ namespace TedcubWindowsShell
                 core.HistoryChanged += delegate
                 {
                     EmitBrowserStateEvent(tabHost);
+                };
+                core.WebResourceResponseReceived += delegate(object s, CoreWebView2WebResourceResponseReceivedEventArgs ev)
+                {
+                    try
+                    {
+                        int status = ev.Response != null ? ev.Response.StatusCode : 0;
+                        string reqUrl = ev.Request != null ? (ev.Request.Uri ?? "") : "";
+                        string method = ev.Request != null ? (ev.Request.Method ?? "GET") : "GET";
+                        if (status >= 400 && !string.IsNullOrEmpty(reqUrl))
+                        {
+                            Dictionary<string, object> entry = new Dictionary<string, object>();
+                            entry["method"] = method;
+                            entry["status"] = status;
+                            entry["url"] = reqUrl.Length > 300 ? reqUrl.Substring(0, 300) : reqUrl;
+                            entry["reason"] = ev.Response != null ? (ev.Response.ReasonPhrase ?? "") : "";
+                            entry["ts"] = (long)Math.Floor((DateTime.UtcNow - UnixEpochUtc).TotalMilliseconds);
+                            lock (tabHost.LogLock)
+                            {
+                                tabHost.NetworkLogs.Add(entry);
+                                if (tabHost.NetworkLogs.Count > MaxBrowserNetworkLogs)
+                                {
+                                    tabHost.NetworkLogs.RemoveAt(0);
+                                }
+                            }
+                        }
+                    }
+                    catch { }
                 };
                 core.NewWindowRequested += delegate(object s, CoreWebView2NewWindowRequestedEventArgs ev)
                 {
@@ -2564,6 +2652,170 @@ namespace TedcubWindowsShell
             catch (Exception ex)
             {
                 LogShell("browserExportCookies failed: " + ex.Message);
+                ResolveBridge(id, false, ex.Message);
+            }
+        }
+
+        private BrowserTabHost ResolveBrowserTabForAgent(string tabId)
+        {
+            BrowserTabHost host = null;
+            if (!string.IsNullOrWhiteSpace(tabId) && _browserTabs.TryGetValue(tabId, out host))
+            {
+                return host;
+            }
+            if (!string.IsNullOrWhiteSpace(_activeBrowserTabId) && _browserTabs.TryGetValue(_activeBrowserTabId, out host))
+            {
+                return host;
+            }
+            foreach (KeyValuePair<string, BrowserTabHost> kv in _browserTabs)
+            {
+                return kv.Value;
+            }
+            return null;
+        }
+
+        private void HandleBrowserListTabs(int id)
+        {
+            List<Dictionary<string, object>> list = new List<Dictionary<string, object>>();
+            foreach (KeyValuePair<string, BrowserTabHost> kv in _browserTabs)
+            {
+                BrowserTabHost h = kv.Value;
+                if (h == null || h.Core == null) continue;
+                Dictionary<string, object> row = new Dictionary<string, object>();
+                row["tabId"] = h.TabId;
+                row["incognito"] = h.Incognito;
+                row["isActive"] = string.Equals(h.TabId, _activeBrowserTabId, StringComparison.Ordinal);
+                try { row["url"] = h.Core.Source ?? h.LastUrl ?? ""; } catch { row["url"] = h.LastUrl ?? ""; }
+                try { row["title"] = h.Core.DocumentTitle ?? h.LastTitle ?? ""; } catch { row["title"] = h.LastTitle ?? ""; }
+                try { row["canGoBack"] = h.Core.CanGoBack; } catch { row["canGoBack"] = false; }
+                try { row["canGoForward"] = h.Core.CanGoForward; } catch { row["canGoForward"] = false; }
+                row["isLoading"] = h.IsLoading;
+                list.Add(row);
+            }
+            ResolveBridge(id, true, list);
+        }
+
+        private async void HandleBrowserExecScriptAsync(int id, string tabId, string script)
+        {
+            BrowserTabHost host = ResolveBrowserTabForAgent(tabId);
+            if (host == null || host.Core == null)
+            {
+                ResolveBridge(id, false, "No built-in browser tab is available");
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(script))
+            {
+                ResolveBridge(id, false, "Script is empty");
+                return;
+            }
+            try
+            {
+                string rawJson = await host.Core.ExecuteScriptAsync(script);
+                object parsed = rawJson;
+                try
+                {
+                    if (!string.IsNullOrEmpty(rawJson) && rawJson != "null")
+                    {
+                        parsed = _json.DeserializeObject(rawJson);
+                    }
+                    else if (rawJson == "null")
+                    {
+                        parsed = null;
+                    }
+                }
+                catch
+                {
+                    parsed = rawJson;
+                }
+                Dictionary<string, object> res = new Dictionary<string, object>();
+                res["ok"] = true;
+                res["tabId"] = host.TabId;
+                try { res["url"] = host.Core.Source ?? host.LastUrl ?? ""; } catch { res["url"] = host.LastUrl ?? ""; }
+                try { res["title"] = host.Core.DocumentTitle ?? host.LastTitle ?? ""; } catch { res["title"] = host.LastTitle ?? ""; }
+                res["result"] = parsed;
+                ResolveBridge(id, true, res);
+            }
+            catch (Exception ex)
+            {
+                LogShell("browserExecScript failed: " + ex.Message);
+                ResolveBridge(id, false, ex.Message);
+            }
+        }
+
+        private async void HandleBrowserCaptureScreenshotAsync(int id, string tabId)
+        {
+            BrowserTabHost host = ResolveBrowserTabForAgent(tabId);
+            if (host == null || host.Core == null)
+            {
+                ResolveBridge(id, false, "No built-in browser tab is available");
+                return;
+            }
+            try
+            {
+                using (MemoryStream ms = new MemoryStream())
+                {
+                    await host.Core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, ms);
+                    byte[] bytes = ms.ToArray();
+                    string base64 = Convert.ToBase64String(bytes);
+                    Dictionary<string, object> res = new Dictionary<string, object>();
+                    res["ok"] = true;
+                    res["tabId"] = host.TabId;
+                    try { res["url"] = host.Core.Source ?? host.LastUrl ?? ""; } catch { res["url"] = host.LastUrl ?? ""; }
+                    try { res["title"] = host.Core.DocumentTitle ?? host.LastTitle ?? ""; } catch { res["title"] = host.LastTitle ?? ""; }
+                    res["mimeType"] = "image/png";
+                    res["dataUrl"] = "data:image/png;base64," + base64;
+                    res["byteLength"] = bytes.Length;
+                    ResolveBridge(id, true, res);
+                }
+            }
+            catch (Exception ex)
+            {
+                LogShell("browserCaptureScreenshot failed: " + ex.Message);
+                ResolveBridge(id, false, ex.Message);
+            }
+        }
+
+        private async void HandleBrowserGetLogsAsync(int id, string tabId, bool clear)
+        {
+            BrowserTabHost host = ResolveBrowserTabForAgent(tabId);
+            if (host == null || host.Core == null)
+            {
+                ResolveBridge(id, false, "No built-in browser tab is available");
+                return;
+            }
+            try
+            {
+                object consoleLogs = new object[0];
+                try
+                {
+                    string js = "typeof window.__tedcubGetLogs === 'function' ? window.__tedcubGetLogs(" + (clear ? "true" : "false") + ") : []";
+                    string raw = await host.Core.ExecuteScriptAsync(js);
+                    if (!string.IsNullOrEmpty(raw) && raw != "null")
+                    {
+                        consoleLogs = _json.DeserializeObject(raw);
+                    }
+                }
+                catch { }
+
+                List<Dictionary<string, object>> netCopy;
+                lock (host.LogLock)
+                {
+                    netCopy = new List<Dictionary<string, object>>(host.NetworkLogs);
+                    if (clear) host.NetworkLogs.Clear();
+                }
+
+                Dictionary<string, object> res = new Dictionary<string, object>();
+                res["ok"] = true;
+                res["tabId"] = host.TabId;
+                try { res["url"] = host.Core.Source ?? host.LastUrl ?? ""; } catch { res["url"] = host.LastUrl ?? ""; }
+                try { res["title"] = host.Core.DocumentTitle ?? host.LastTitle ?? ""; } catch { res["title"] = host.LastTitle ?? ""; }
+                res["console"] = consoleLogs;
+                res["network"] = netCopy;
+                ResolveBridge(id, true, res);
+            }
+            catch (Exception ex)
+            {
+                LogShell("browserGetLogs failed: " + ex.Message);
                 ResolveBridge(id, false, ex.Message);
             }
         }

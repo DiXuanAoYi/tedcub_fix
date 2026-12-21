@@ -72,6 +72,10 @@ namespace TedcubWindowsShell
       browserClearAllData: (payload) => invoke('browserClearAllData', payload || {}),
       browserImportCookies: (payload) => invoke('browserImportCookies', payload || {}),
       browserExportCookies: (payload) => invoke('browserExportCookies', payload || {}),
+      browserExecScript: (payload) => invoke('browserExecScript', payload || {}),
+      browserCaptureScreenshot: (payload) => invoke('browserCaptureScreenshot', payload || {}),
+      browserGetLogs: (payload) => invoke('browserGetLogs', payload || {}),
+      browserListTabs: () => invoke('browserListTabs'),
     };
     window.__tedcubNativeBridgeInstalled = true;
     const isLocalFileDropTarget = (ev) => {

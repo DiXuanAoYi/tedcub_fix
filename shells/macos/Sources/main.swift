@@ -2128,6 +2128,129 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
                 }
             }
 
+        case "browserExecScript":
+            let tabId = args["tabId"] as? String ?? ""
+            let script = args["script"] as? String ?? ""
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                guard let entry = self.resolveBrowserTabForAgent(tabId: tabId) else {
+                    self.resolveBridge(id: id, ok: false, payload: "No built-in browser tab is available")
+                    return
+                }
+                let trimmed = script.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else {
+                    self.resolveBridge(id: id, ok: false, payload: "Script is empty")
+                    return
+                }
+                let wrapped = "return await (async () => { return (\(trimmed)); })();"
+                if #available(macOS 11.0, *) {
+                    entry.webView.callAsyncJavaScript(wrapped, arguments: [:], in: nil, in: .page) { calcResult in
+                        switch calcResult {
+                        case .failure(let error):
+                            self.resolveBridge(id: id, ok: false, payload: error.localizedDescription)
+                        case .success(let value):
+                            let res: [String: Any] = [
+                                "ok": true,
+                                "tabId": entry.tabId,
+                                "url": entry.webView.url?.absoluteString ?? "",
+                                "title": entry.webView.title ?? "",
+                                "result": value,
+                            ]
+                            self.resolveBridge(id: id, ok: true, payload: res)
+                        }
+                    }
+                } else {
+                    entry.webView.evaluateJavaScript(trimmed) { result, error in
+                        if let error = error {
+                            self.resolveBridge(id: id, ok: false, payload: error.localizedDescription)
+                            return
+                        }
+                        let res: [String: Any] = [
+                            "ok": true,
+                            "tabId": entry.tabId,
+                            "url": entry.webView.url?.absoluteString ?? "",
+                            "title": entry.webView.title ?? "",
+                            "result": result ?? NSNull(),
+                        ]
+                        self.resolveBridge(id: id, ok: true, payload: res)
+                    }
+                }
+            }
+
+        case "browserCaptureScreenshot":
+            let tabId = args["tabId"] as? String ?? ""
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                guard let entry = self.resolveBrowserTabForAgent(tabId: tabId) else {
+                    self.resolveBridge(id: id, ok: false, payload: "No built-in browser tab is available")
+                    return
+                }
+                entry.webView.takeSnapshot(with: nil) { image, error in
+                    if let error = error {
+                        self.resolveBridge(id: id, ok: false, payload: error.localizedDescription)
+                        return
+                    }
+                    guard let image = image,
+                          let tiff = image.tiffRepresentation,
+                          let rep = NSBitmapImageRep(data: tiff),
+                          let pngData = rep.representation(using: .png, properties: [:]) else {
+                        self.resolveBridge(id: id, ok: false, payload: "Failed to encode screenshot PNG")
+                        return
+                    }
+                    let res: [String: Any] = [
+                        "ok": true,
+                        "tabId": entry.tabId,
+                        "url": entry.webView.url?.absoluteString ?? "",
+                        "title": entry.webView.title ?? "",
+                        "mimeType": "image/png",
+                        "dataUrl": "data:image/png;base64," + pngData.base64EncodedString(),
+                        "byteLength": pngData.count,
+                    ]
+                    self.resolveBridge(id: id, ok: true, payload: res)
+                }
+            }
+
+        case "browserGetLogs":
+            let tabId = args["tabId"] as? String ?? ""
+            let clear = args["clear"] as? Bool ?? false
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                guard let entry = self.resolveBrowserTabForAgent(tabId: tabId) else {
+                    self.resolveBridge(id: id, ok: false, payload: "No built-in browser tab is available")
+                    return
+                }
+                let js = "typeof window.__tedcubGetLogs === 'function' ? window.__tedcubGetLogs(\(clear ? "true" : "false")) : []"
+                entry.webView.evaluateJavaScript(js) { result, _ in
+                    let res: [String: Any] = [
+                        "ok": true,
+                        "tabId": entry.tabId,
+                        "url": entry.webView.url?.absoluteString ?? "",
+                        "title": entry.webView.title ?? "",
+                        "console": result ?? [],
+                        "network": [],
+                    ]
+                    self.resolveBridge(id: id, ok: true, payload: res)
+                }
+            }
+
+        case "browserListTabs":
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                let rows: [[String: Any]] = self.browserTabs.values.map { entry in
+                    [
+                        "tabId": entry.tabId,
+                        "incognito": entry.incognito,
+                        "isActive": entry.tabId == self.activeBrowserTabId,
+                        "url": entry.webView.url?.absoluteString ?? "",
+                        "title": entry.webView.title ?? "",
+                        "canGoBack": entry.webView.canGoBack,
+                        "canGoForward": entry.webView.canGoForward,
+                        "isLoading": entry.webView.isLoading,
+                    ]
+                }
+                self.resolveBridge(id: id, ok: true, payload: rows)
+            }
+
         default:
             resolveBridge(id: id, ok: false, payload: "Unknown bridge method: \(method)")
         }
@@ -2163,6 +2286,40 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         }
         // Security isolation: never attach `tedcubBridge` or privileged user scripts.
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        let consoleHook = """
+        (function(){
+          if (window.__tedcubLogHookInstalled) return;
+          window.__tedcubLogHookInstalled = true;
+          var buf = [];
+          function push(level, args) {
+            try {
+              var msg = Array.prototype.map.call(args, function(a){
+                if (typeof a === 'string') return a;
+                try { return JSON.stringify(a); } catch(_) { return String(a); }
+              }).join(' ');
+              buf.push({ level: level, message: msg.slice(0, 1200), ts: Date.now() });
+              if (buf.length > 100) buf.shift();
+            } catch(_) {}
+          }
+          ['error','warn'].forEach(function(lv){
+            var orig = console[lv];
+            if (typeof orig === 'function') {
+              console[lv] = function(){ push(lv, arguments); return orig.apply(this, arguments); };
+            }
+          });
+          window.addEventListener('error', function(e){
+            push('error', [e.message || 'Uncaught error', e.filename ? (e.filename + ':' + e.lineno) : '']);
+          });
+          window.addEventListener('unhandledrejection', function(e){
+            push('error', ['UnhandledPromiseRejection', e.reason && e.reason.message ? e.reason.message : String(e.reason || '')]);
+          });
+          Object.defineProperty(window, '__tedcubGetLogs', {
+            value: function(clear){ var out = buf.slice(); if (clear) buf.length = 0; return out; },
+            configurable: true, enumerable: false, writable: false
+          });
+        })();
+        """
+        config.userContentController.addUserScript(WKUserScript(source: consoleHook, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let bv = WKWebView(frame: .zero, configuration: config)
         let delegate = BrowserTabDelegate(owner: self, tabId: tabId)
         bv.navigationDelegate = delegate
@@ -2174,6 +2331,16 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             bv.load(URLRequest(url: url))
         }
         applyBrowserLayout()
+    }
+
+    private func resolveBrowserTabForAgent(tabId: String) -> BrowserTabEntry? {
+        if !tabId.isEmpty, let entry = browserTabs[tabId] {
+            return entry
+        }
+        if let activeId = activeBrowserTabId, let entry = browserTabs[activeId] {
+            return entry
+        }
+        return browserTabs.values.first
     }
 
     private func navigateBrowserTab(tabId: String, urlString: String) -> Bool {

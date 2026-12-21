@@ -204,6 +204,22 @@ export interface DesktopShellBridge {
   browserClearAllData?(payload?: { incognito?: boolean }): Promise<boolean>;
   browserImportCookies?(payload: NativeBrowserImportCookiesPayload): Promise<NativeBrowserImportCookiesResult>;
   browserExportCookies?(payload?: { domain?: string; incognito?: boolean }): Promise<NativeBrowserCookieRecord[]>;
+  browserExecScript?(payload: { tabId?: string; script: string }): Promise<{ url?: string; title?: string; result?: unknown } | null>;
+  browserCaptureScreenshot?(payload?: { tabId?: string }): Promise<{ dataUrl?: string; url?: string; title?: string; byteLength?: number } | null>;
+  browserGetLogs?(payload?: { tabId?: string; clear?: boolean }): Promise<{
+    url?: string;
+    title?: string;
+    console?: Array<{ level?: string; message?: string; ts?: number }>;
+    network?: Array<{ method?: string; status?: number; url?: string; reason?: string }>;
+  } | null>;
+  browserListTabs?(): Promise<Array<{
+    tabId: string;
+    url?: string;
+    title?: string;
+    incognito?: boolean;
+    isActive?: boolean;
+    isLoading?: boolean;
+  }>>;
 }
 
 declare global {
@@ -549,6 +565,46 @@ export const shellBridge: DesktopShellBridge = {
       }
     }
     return [];
+  },
+
+  async browserExecScript(payload: { tabId?: string; script: string }): Promise<{ url?: string; title?: string; result?: unknown } | null> {
+    if (!window.TedcubNativeShell?.browserExecScript) return null;
+    const res = await window.TedcubNativeShell.browserExecScript(payload);
+    return res && typeof res === "object" ? res : null;
+  },
+
+  async browserCaptureScreenshot(payload?: { tabId?: string }): Promise<{ dataUrl?: string; url?: string; title?: string; byteLength?: number } | null> {
+    if (!window.TedcubNativeShell?.browserCaptureScreenshot) return null;
+    const res = await window.TedcubNativeShell.browserCaptureScreenshot(payload);
+    return res && typeof res === "object" ? res : null;
+  },
+
+  async browserGetLogs(payload?: { tabId?: string; clear?: boolean }): Promise<{
+    url?: string;
+    title?: string;
+    console?: Array<{ level?: string; message?: string; ts?: number }>;
+    network?: Array<{ method?: string; status?: number; url?: string; reason?: string }>;
+  } | null> {
+    if (!window.TedcubNativeShell?.browserGetLogs) return null;
+    const res = await window.TedcubNativeShell.browserGetLogs(payload);
+    return res && typeof res === "object" ? res : null;
+  },
+
+  async browserListTabs(): Promise<Array<{
+    tabId: string;
+    url?: string;
+    title?: string;
+    incognito?: boolean;
+    isActive?: boolean;
+    isLoading?: boolean;
+  }>> {
+    if (!window.TedcubNativeShell?.browserListTabs) return [];
+    try {
+      const res = await window.TedcubNativeShell.browserListTabs();
+      return Array.isArray(res) ? res : [];
+    } catch {
+      return [];
+    }
   },
 
   async browserClearDomainData(payload: { domain: string; incognito?: boolean }): Promise<number> {

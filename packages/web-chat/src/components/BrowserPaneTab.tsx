@@ -49,6 +49,9 @@ import {
   BrowserSiteDataPopover,
   type BrowserCookieImportActionOptions,
 } from "./browser/BrowserSiteDataPopover";
+import { BrowserPartnerBar } from "./browser/BrowserPartnerBar";
+import { useBuiltinBrowserBridge } from "../hooks/useBuiltinBrowserBridge";
+import type { ChatAttachment } from "../api";
 import {
   formatCookiesAsJson,
   formatCookiesAsNetscape,
@@ -73,6 +76,7 @@ export interface BrowserPaneTabProps {
   paneAnimating?: boolean;
   anchorMode?: NativeBrowserAnchorMode;
   onUrlChange?: (url: string, title?: string) => void;
+  onCiteToPartner?: (opts: { text: string; attachment?: ChatAttachment }) => void;
 }
 
 function loadInitialState(initialUrl?: string, isEn = false): BrowserTabsState {
@@ -115,6 +119,7 @@ export function BrowserPaneTab({
   paneAnimating = false,
   anchorMode = "docked-right",
   onUrlChange,
+  onCiteToPartner,
 }: BrowserPaneTabProps) {
   const isNativeEngine = useMemo(() => shellBridge.hasNativeBrowser?.() ?? false, []);
 
@@ -134,6 +139,7 @@ export function BrowserPaneTab({
   const [useProxy, setUseProxy] = useState(true);
   const [reloadNonces, setReloadNonces] = useState<Record<string, number>>({});
   const [sitePopoverOpen, setSitePopoverOpen] = useState(false);
+  const [quickSearchOpen, setQuickSearchOpen] = useState(false);
   const [cookieDomains, setCookieDomains] = useState<NativeBrowserCookieDomainItem[]>([]);
   const [cookieFilter, setCookieFilter] = useState("");
   const [cookieBusy, setCookieBusy] = useState(false);
@@ -281,6 +287,7 @@ export function BrowserPaneTab({
     !modalOpen &&
     !docHidden &&
     !sitePopoverOpen &&
+    !quickSearchOpen &&
     !contextMenu &&
     !isNewTabUrl(activeTab.url);
 
@@ -524,6 +531,62 @@ export function BrowserPaneTab({
       void loadCookieDomains(Boolean(activeTab.incognito));
     }
   };
+
+  // Auto-refresh cookie domain stats when navigating to X/GitHub so login hints stay accurate
+  useEffect(() => {
+    if (!isNativeEngine) return;
+    const dom = extractDomainFromUrl(activeTab.url);
+    if (!dom) return;
+    if (
+      dom === "x.com" ||
+      dom.endsWith(".x.com") ||
+      dom === "twitter.com" ||
+      dom === "github.com" ||
+      dom.endsWith(".github.com")
+    ) {
+      void loadCookieDomains(Boolean(activeTab.incognito));
+    }
+  }, [isNativeEngine, activeTab.url, activeTab.incognito, loadCookieDomains]);
+
+  const handleBridgeOpenOrNavigate = useCallback(
+    (opts: {
+      tabId?: string;
+      url: string;
+      incognito?: boolean;
+      createNew?: boolean;
+      background?: boolean;
+    }): string => {
+      const normalized = normalizeBrowserInput(opts.url);
+      if (opts.createNew || !opts.tabId) {
+        const prevActive = stateRef.current.activeTabId;
+        const { state: next, tabId } = openOrFocusBrowserTab(
+          stateRef.current,
+          normalized,
+          { incognito: opts.incognito, forceNew: opts.createNew },
+          isEn,
+        );
+        const finalState =
+          opts.background && prevActive && prevActive !== tabId
+            ? { ...next, activeTabId: prevActive }
+            : next;
+        setState(finalState);
+        return tabId;
+      }
+      const targetId = opts.tabId;
+      setState((prev) => navigateBrowserTab(prev, targetId, normalized, isEn));
+      return targetId;
+    },
+    [isEn],
+  );
+
+  useBuiltinBrowserBridge({
+    enabled: true,
+    isNativeEngine,
+    tabs: state.tabs,
+    activeTabId: activeTab.id,
+    ensuredNativeTabsRef,
+    onOpenOrNavigateTab: handleBridgeOpenOrNavigate,
+  });
 
   const handleClearDomain = async (domain: string) => {
     if (!isNativeEngine || !domain) return;
@@ -775,6 +838,9 @@ export function BrowserPaneTab({
     if (sitePopoverOpen) {
       return isEn ? "Paused while Site Data panel is open" : "站点数据面板打开期间已暂停显示原生视图";
     }
+    if (quickSearchOpen) {
+      return isEn ? "Paused while Quick Search is open" : "快捷搜索面板打开期间已暂停显示原生视图";
+    }
     if (contextMenu) {
       return isEn ? "Paused while tab menu is open" : "标签菜单打开期间已暂停显示原生视图";
     }
@@ -788,7 +854,7 @@ export function BrowserPaneTab({
       return isEn ? "Right pane hidden" : "右侧栏已收起";
     }
     return isEn ? "Native view paused" : "原生视图已暂停";
-  }, [nativeShouldShow, sitePopoverOpen, contextMenu, modalOpen, paneAnimating, occluded, isEn]);
+  }, [nativeShouldShow, sitePopoverOpen, quickSearchOpen, contextMenu, modalOpen, paneAnimating, occluded, isEn]);
 
   const handleSelectTab = useCallback(
     (tabId: string) => setState((prev) => selectBrowserTab(prev, tabId)),
@@ -969,6 +1035,26 @@ export function BrowserPaneTab({
           </a>
         )}
       </div>
+
+      <BrowserPartnerBar
+        isEn={isEn}
+        isNativeEngine={isNativeEngine}
+        incognito={Boolean(activeTab.incognito)}
+        tabId={activeTab.id}
+        url={activeTab.url}
+        title={activeTab.title || ""}
+        isBlankTab={isBlankTab}
+        currentDomain={currentDomain}
+        currentDomainCookieCount={currentDomainCookieCount}
+        onNavigate={navigateActiveTab}
+        onOpenCookiePanel={() => {
+          setSitePopoverOpen(true);
+          setCookieFeedback(null);
+          if (isNativeEngine) void loadCookieDomains(Boolean(activeTab.incognito));
+        }}
+        onCiteToPartner={onCiteToPartner}
+        onQuickSearchOpenChange={setQuickSearchOpen}
+      />
 
       {layoutMode === "horizontal" && (
         <BrowserHorizontalTabStrip

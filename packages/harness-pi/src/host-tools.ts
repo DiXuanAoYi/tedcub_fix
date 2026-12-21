@@ -13,9 +13,27 @@ import type { SopKernel } from "@chat-sop/sop-kernel";
  * Contract: a spec only describes + executes. Channel adapters own transport (JSON-RPC vs AgentTool).
  */
 
+export interface BuiltinBrowserHost {
+  /** Whether a desktop WebView renderer bridge is currently connected (or ready). */
+  isAvailable(): boolean;
+  /** Execute a controlled built-in browser action and return formatted result text. */
+  execute(args: Record<string, unknown>, roomId?: string): Promise<{ ok: boolean; text: string }>;
+}
+
+export interface WebSearchHost {
+  /** Whether an external web search provider is configured & enabled. */
+  isAvailable(): boolean;
+  /** Execute a structured web search via the configured provider. */
+  search(args: Record<string, unknown>): Promise<{ ok: boolean; text: string }>;
+}
+
 export interface RuntimeHost {
   /** Pre-build the core bundle (refuse on errors) and restart once every room is idle. */
-  requestRestartWhenIdle(requestedByRoomId?: string): Promise<{ ok: boolean; text: string }>;
+  requestRestartWhenIdle?(requestedByRoomId?: string): Promise<{ ok: boolean; text: string }>;
+  /** Built-in native browser (WebView2 / WKWebView) bidirectional Agent bridge. */
+  builtinBrowser?: BuiltinBrowserHost | null;
+  /** Unified external web search fallback (xAI Grok Search / Tavily / Exa / SearXNG). */
+  webSearch?: WebSearchHost | null;
 }
 
 export interface HostToolContext {
@@ -58,13 +76,112 @@ const restartCoreTool: HostToolSpec = {
     },
   },
   minProfile: "work",
-  isAvailable: (ctx) => Boolean(ctx.runtimeHost),
+  isAvailable: (ctx) => Boolean(ctx.runtimeHost?.requestRestartWhenIdle),
   unavailableText:
     "当前核心不是由 Tedcub 桌面壳托管启动（例如 npm run dev），无法自动重启；请告知老板手动重启服务。",
-  execute: async (ctx) => ctx.runtimeHost!.requestRestartWhenIdle(ctx.roomId),
+  execute: async (ctx) => ctx.runtimeHost!.requestRestartWhenIdle!(ctx.roomId),
 };
 
-export const HOST_TOOLS: readonly HostToolSpec[] = [restartCoreTool];
+const builtinBrowserTool: HostToolSpec = {
+  name: "tedcub_builtin_browser",
+  label: "内置浏览器操控",
+  description:
+    "Control Tedcub's built-in native browser (isolated WebView2/WKWebView profile with persistent cookies for X/Twitter, GitHub, etc. — zero external Chrome extension required). Actions: status, tabs, open, navigate, search_x, extract_content (returns Markdown + [ref=N] interactive elements), eval_js, click (ref/selector/x,y), type (ref/selector, text, submit), scroll (direction/amount/expandMore), wait (ms/selector/text), screenshot (saves PNG and returns path for read_file), get_logs (console errors/warnings + failed HTTP >=400 network requests), cookies_status (cookie counts per domain, never exposes raw values).",
+  inputSchema: {
+    type: "object",
+    properties: {
+      action: {
+        type: "string",
+        enum: [
+          "status",
+          "tabs",
+          "open",
+          "navigate",
+          "search_x",
+          "extract_content",
+          "eval_js",
+          "click",
+          "type",
+          "scroll",
+          "wait",
+          "screenshot",
+          "get_logs",
+          "cookies_status",
+        ],
+        description: "Built-in browser action to perform",
+      },
+      tabId: { type: "string", description: "Optional target tab ID (defaults to active tab)" },
+      url: { type: "string", description: "Target URL for open/navigate" },
+      incognito: { type: "boolean", description: "Use incognito isolated profile when opening a tab" },
+      background: { type: "boolean", description: "Open tab without stealing focus" },
+      query: { type: "string", description: "Search query for search_x" },
+      mode: {
+        type: "string",
+        enum: ["live", "top"],
+        description: "X search sort mode for search_x (default live)",
+      },
+      maxItems: { type: "number", description: "Max tweets/items to return for search_x (default 15, max 40)" },
+      maxChars: { type: "number", description: "Max Markdown characters for extract_content (default 12000, max 40000)" },
+      script: { type: "string", description: "JavaScript expression/IIFE to execute for eval_js" },
+      ref: { type: "number", description: "Interactive element ref number from extract_content for click/type" },
+      selector: { type: "string", description: "CSS selector for click/type/wait" },
+      text: { type: "string", description: "Text to type (for type) or wait for (for wait)" },
+      x: { type: "number", description: "Viewport X coordinate for click" },
+      y: { type: "number", description: "Viewport Y coordinate for click" },
+      submit: { type: "boolean", description: "Press Enter / submit form after typing" },
+      direction: { type: "string", enum: ["down", "up", "top", "bottom"], description: "Scroll direction" },
+      amount: { type: "number", description: "Scroll pixel delta (default 800)" },
+      scrollRounds: { type: "number", description: "How many scroll+load rounds to run for search_x (default 2, max 6)" },
+      expandMore: { type: "boolean", description: "Auto-click 'Show more' / '显示更多' buttons" },
+      ms: { type: "number", description: "Wait duration in milliseconds (default 1000, max 15000)" },
+      clear: { type: "boolean", description: "Clear buffered console/network logs after get_logs" },
+      domain: { type: "string", description: "Optional domain filter for cookies_status (e.g. x.com)" },
+    },
+    required: ["action"],
+  },
+  minProfile: "chat",
+  isAvailable: (ctx) => Boolean(ctx.runtimeHost?.builtinBrowser?.isAvailable()),
+  unavailableText:
+    "内置原生浏览器当前未连接（请确认在 Tedcub 桌面端运行且界面已打开）。如需操控外部 Chrome，请改用 tedcub_browser_control。",
+  execute: async (ctx, args) => ctx.runtimeHost!.builtinBrowser!.execute(args, ctx.roomId),
+};
+
+const webSearchTool: HostToolSpec = {
+  name: "tedcub_web_search",
+  label: "增强联网检索",
+  description:
+    "Unified external web search fallback powered by the user's configured provider (xAI Grok Search, Tavily, Exa, or SearXNG). Reliable for complex OR/site: queries and X/Twitter posts without empty-summary failures. Returns structured Markdown results with titles, URLs, and snippets.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      query: { type: "string", description: "Search query (supports keywords, site:, quotes, OR)" },
+      maxResults: { type: "number", description: "Max results to return (1-10, default 6)" },
+      topic: {
+        type: "string",
+        enum: ["general", "news", "x"],
+        description: "Search focus (use 'x' to prioritize X/Twitter posts & articles when supported)",
+      },
+      includeDomains: {
+        type: "array",
+        items: { type: "string" },
+        description: "Optional whitelist of domains (e.g. ['x.com', 'github.com'])",
+      },
+      excludeDomains: {
+        type: "array",
+        items: { type: "string" },
+        description: "Optional blacklist of domains",
+      },
+    },
+    required: ["query"],
+  },
+  minProfile: "chat",
+  isAvailable: (ctx) => Boolean(ctx.runtimeHost?.webSearch?.isAvailable()),
+  unavailableText:
+    "尚未配置增强联网检索源。请在「设置 → 通用 → 增强联网检索」填写 xAI / Tavily / Exa / SearXNG 配置后启用。",
+  execute: async (ctx, args) => ctx.runtimeHost!.webSearch!.search(args),
+};
+
+export const HOST_TOOLS: readonly HostToolSpec[] = [restartCoreTool, builtinBrowserTool, webSearchTool];
 
 const PROFILE_RANK = { chat: 0, work: 1, full: 2 } as const;
 

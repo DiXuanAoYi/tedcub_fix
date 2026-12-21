@@ -257,6 +257,7 @@ export function AppRightColumn({
                   occluded={!isVisualRightOpen || isRightIdleHidden}
                   paneAnimating={shouldAnimatePanes}
                   anchorMode={isRightExpanded ? "expanded" : "docked-right"}
+                  onCiteToPartner={handleCiteMedia}
                   onUrlChange={(nextUrl, nextTitle) => {
                     setRightPaneTabs((prev) =>
                       prev.map((t) =>
