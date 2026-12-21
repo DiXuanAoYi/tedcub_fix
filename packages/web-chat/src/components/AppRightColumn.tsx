@@ -251,6 +251,7 @@ export function AppRightColumn({
                   openRequestKey={`${tab.openedAt || 0}:${tab.targetPath || ""}`}
                   isEn={language === "en"}
                   occluded={!isVisualRightOpen || isRightIdleHidden}
+                  paneAnimating={shouldAnimatePanes}
                   anchorMode={isRightExpanded ? "expanded" : "docked-right"}
                   onUrlChange={(nextUrl, nextTitle) => {
                     setRightPaneTabs((prev) =>

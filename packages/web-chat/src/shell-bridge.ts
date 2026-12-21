@@ -131,6 +131,32 @@ export interface NativeBrowserCookieDomainItem {
   hasSessionCookie: boolean;
 }
 
+export type NativeBrowserCookieSameSite = "unspecified" | "none" | "lax" | "strict";
+
+export interface NativeBrowserCookieRecord {
+  name: string;
+  value: string;
+  domain: string;
+  path?: string;
+  expires?: number | null;
+  isSession?: boolean;
+  secure?: boolean;
+  httpOnly?: boolean;
+  sameSite?: NativeBrowserCookieSameSite;
+  hostOnly?: boolean;
+}
+
+export interface NativeBrowserImportCookiesPayload {
+  cookies: NativeBrowserCookieRecord[];
+  incognito?: boolean;
+}
+
+export interface NativeBrowserImportCookiesResult {
+  imported: number;
+  failed: number;
+  errors?: string[];
+}
+
 export interface NativeBrowserEventDetail {
   type: "state" | "new-tab" | "error";
   tabId: string;
@@ -176,6 +202,8 @@ export interface DesktopShellBridge {
   browserListCookieDomains?(payload?: { incognito?: boolean }): Promise<NativeBrowserCookieDomainItem[]>;
   browserClearDomainData?(payload: { domain: string; incognito?: boolean }): Promise<number>;
   browserClearAllData?(payload?: { incognito?: boolean }): Promise<boolean>;
+  browserImportCookies?(payload: NativeBrowserImportCookiesPayload): Promise<NativeBrowserImportCookiesResult>;
+  browserExportCookies?(payload?: { domain?: string; incognito?: boolean }): Promise<NativeBrowserCookieRecord[]>;
 }
 
 declare global {
@@ -544,6 +572,44 @@ export const shellBridge: DesktopShellBridge = {
       }
     }
     return false;
+  },
+
+  async browserImportCookies(payload: NativeBrowserImportCookiesPayload): Promise<NativeBrowserImportCookiesResult> {
+    if (window.TedcubNativeShell?.browserImportCookies) {
+      try {
+        const res = await window.TedcubNativeShell.browserImportCookies(payload);
+        if (res && typeof res === "object") {
+          return {
+            imported: typeof res.imported === "number" ? res.imported : 0,
+            failed: typeof res.failed === "number" ? res.failed : 0,
+            errors: Array.isArray(res.errors) ? res.errors.map(String) : undefined,
+          };
+        }
+      } catch (err) {
+        return {
+          imported: 0,
+          failed: payload.cookies.length,
+          errors: [err instanceof Error ? err.message : String(err)],
+        };
+      }
+    }
+    return {
+      imported: 0,
+      failed: payload.cookies.length,
+      errors: ["Native cookie import API is unavailable in this shell build."],
+    };
+  },
+
+  async browserExportCookies(payload?: { domain?: string; incognito?: boolean }): Promise<NativeBrowserCookieRecord[]> {
+    if (window.TedcubNativeShell?.browserExportCookies) {
+      try {
+        const res = await window.TedcubNativeShell.browserExportCookies(payload);
+        return Array.isArray(res) ? res : [];
+      } catch {
+        return [];
+      }
+    }
+    return [];
   },
 };
 

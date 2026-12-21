@@ -45,7 +45,15 @@ import {
   type BrowserTabsState,
 } from "../utils/browser-tabs";
 import { BrowserNewTabView } from "./browser/BrowserNewTabView";
-import { BrowserSiteDataPopover } from "./browser/BrowserSiteDataPopover";
+import {
+  BrowserSiteDataPopover,
+  type BrowserCookieImportActionOptions,
+} from "./browser/BrowserSiteDataPopover";
+import {
+  formatCookiesAsJson,
+  formatCookiesAsNetscape,
+  inferPrimaryCookieUrl,
+} from "../utils/browser-cookies";
 import {
   BrowserHorizontalTabStrip,
   BrowserVerticalTabSidebar,
@@ -62,6 +70,7 @@ export interface BrowserPaneTabProps {
   openRequestKey?: string;
   isEn?: boolean;
   occluded?: boolean;
+  paneAnimating?: boolean;
   anchorMode?: NativeBrowserAnchorMode;
   onUrlChange?: (url: string, title?: string) => void;
 }
@@ -103,6 +112,7 @@ export function BrowserPaneTab({
   openRequestKey,
   isEn = false,
   occluded = false,
+  paneAnimating = false,
   anchorMode = "docked-right",
   onUrlChange,
 }: BrowserPaneTabProps) {
@@ -128,6 +138,7 @@ export function BrowserPaneTab({
   const [cookieFilter, setCookieFilter] = useState("");
   const [cookieBusy, setCookieBusy] = useState(false);
   const [cookieFeedback, setCookieFeedback] = useState<string | null>(null);
+  const [cookieFeedbackTone, setCookieFeedbackTone] = useState<"ok" | "error">("ok");
   const [contextMenu, setContextMenu] = useState<BrowserTabBarContextMenuEvent | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [docHidden, setDocHidden] = useState(
@@ -266,11 +277,15 @@ export function BrowserPaneTab({
   const nativeShouldShow =
     isNativeEngine &&
     !occluded &&
+    !paneAnimating &&
     !modalOpen &&
     !docHidden &&
     !sitePopoverOpen &&
     !contextMenu &&
     !isNewTabUrl(activeTab.url);
+
+  const prevNativeShouldShowRef = useRef(false);
+  const prevPaneAnimatingRef = useRef(paneAnimating);
 
   // Fire-and-forget sync with exact integer deduplication + native resize anchor baseline.
   const syncNativeViewport = useCallback(() => {
@@ -315,22 +330,44 @@ export function BrowserPaneTab({
 
   useEffect(() => {
     if (!isNativeEngine) return;
+    // Clear dedup cache whenever pane slide finishes or visibility flips false -> true,
+    // so settled post-transform coordinates always cross the bridge (fixes stuck placeholder).
+    const animJustSettled = prevPaneAnimatingRef.current && !paneAnimating;
+    const justBecameVisible = !prevNativeShouldShowRef.current && nativeShouldShow;
+    prevPaneAnimatingRef.current = paneAnimating;
+    prevNativeShouldShowRef.current = nativeShouldShow;
+    if (animJustSettled || justBecameVisible) {
+      lastSyncPayloadRef.current = null;
+    }
+
     let rafId = 0;
+    let settleTimer = 0;
     const scheduleSync = () => {
       if (rafId) cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(syncNativeViewport);
     };
     syncNativeViewport();
+    if (animJustSettled || justBecameVisible) {
+      rafId = requestAnimationFrame(() => {
+        lastSyncPayloadRef.current = null;
+        syncNativeViewport();
+      });
+      settleTimer = window.setTimeout(() => {
+        lastSyncPayloadRef.current = null;
+        syncNativeViewport();
+      }, 60);
+    }
     const el = viewportRef.current;
     const ro = el && typeof ResizeObserver !== "undefined" ? new ResizeObserver(scheduleSync) : null;
     if (el && ro) ro.observe(el);
     window.addEventListener("resize", scheduleSync);
     return () => {
       if (rafId) cancelAnimationFrame(rafId);
+      if (settleTimer) window.clearTimeout(settleTimer);
       ro?.disconnect();
       window.removeEventListener("resize", scheduleSync);
     };
-  }, [isNativeEngine, syncNativeViewport, activeTab.id, activeTab.url, layoutMode, verticalCollapsed]);
+  }, [isNativeEngine, syncNativeViewport, paneAnimating, nativeShouldShow, activeTab.id, activeTab.url, layoutMode, verticalCollapsed]);
 
   useEffect(() => {
     if (!isNativeEngine) return;
@@ -497,6 +534,7 @@ export function BrowserPaneTab({
           domain,
           incognito: Boolean(activeTab.incognito),
         })) ?? 0;
+      setCookieFeedbackTone("ok");
       setCookieFeedback(
         isEn
           ? `Cleared ${removed} cookie(s) for ${domain}`
@@ -517,12 +555,184 @@ export function BrowserPaneTab({
     try {
       await shellBridge.browserClearAllData?.({ incognito: Boolean(activeTab.incognito) });
       setCookieDomains([]);
+      setCookieFeedbackTone("ok");
       setCookieFeedback(
         isEn ? "All site data and cookies cleared." : "已清空当前内核的全部站点数据与 Cookie。",
       );
       if (!isNewTabUrl(activeTab.url)) {
         void shellBridge.browserAction?.({ tabId: activeTab.id, action: "reload" });
       }
+    } finally {
+      setCookieBusy(false);
+    }
+  };
+
+  const handleImportCookies = async ({
+    cookies,
+    autoReloadOrOpen,
+  }: BrowserCookieImportActionOptions): Promise<boolean> => {
+    if (!isNativeEngine || cookies.length === 0) return false;
+    const incognito = Boolean(activeTab.incognito);
+    const primaryUrl = inferPrimaryCookieUrl(cookies);
+    setCookieBusy(true);
+    try {
+      // Ensure the target profile exists before importing when user starts from a blank New Tab.
+      const hasEnsuredTabForProfile = stateRef.current.tabs.some(
+        (t) => Boolean(t.incognito) === incognito && ensuredNativeTabsRef.current.has(t.id),
+      );
+      let preflightTabNavigated = false;
+      if (!hasEnsuredTabForProfile && primaryUrl) {
+        ensuredNativeTabsRef.current.add(activeTab.id);
+        await shellBridge.browserEnsureTab?.({
+          tabId: activeTab.id,
+          url: primaryUrl,
+          incognito,
+        });
+        preflightTabNavigated = true;
+      }
+
+      const res = await shellBridge.browserImportCookies?.({
+        cookies: cookies.map((c) => ({
+          name: c.name,
+          value: c.value,
+          domain: c.domain,
+          path: c.path,
+          expires: c.expires,
+          isSession: c.expires === null,
+          secure: c.secure,
+          httpOnly: c.httpOnly,
+          sameSite: c.sameSite,
+          hostOnly: c.hostOnly,
+        })),
+        incognito,
+      });
+
+      const imported = res?.imported ?? 0;
+      const failed = res?.failed ?? 0;
+      const errs = res?.errors || [];
+
+      if (imported === 0 && errs.length > 0) {
+        setCookieFeedbackTone("error");
+        setCookieFeedback(
+          isEn
+            ? `Import failed: ${errs[0]}`
+            : `导入失败：${errs[0]}`,
+        );
+        return false;
+      }
+
+      setCookieFeedbackTone(failed > 0 && imported === 0 ? "error" : "ok");
+      setCookieFeedback(
+        isEn
+          ? `Imported ${imported} cookie(s)${failed > 0 ? `, ${failed} failed` : ""}.`
+          : `已导入 ${imported} 条 Cookie${failed > 0 ? `，失败 ${failed} 条` : ""}。`,
+      );
+      await loadCookieDomains(incognito);
+
+      if (autoReloadOrOpen && imported > 0) {
+        const curHost = extractDomainFromUrl(activeTab.url);
+        const matchesCurrent =
+          curHost !== null &&
+          cookies.some((c) => {
+            const ch = c.domain.replace(/^\./, "").toLowerCase();
+            return curHost === ch || curHost.endsWith(`.${ch}`);
+          });
+        if (preflightTabNavigated && primaryUrl) {
+          setState((prev) => navigateBrowserTab(prev, activeTab.id, primaryUrl, isEn));
+          void shellBridge.browserAction?.({ tabId: activeTab.id, action: "reload" });
+          setSitePopoverOpen(false);
+        } else if (matchesCurrent) {
+          void shellBridge.browserAction?.({ tabId: activeTab.id, action: "reload" });
+          setSitePopoverOpen(false);
+        } else if (primaryUrl && isNewTabUrl(activeTab.url)) {
+          navigateActiveTab(primaryUrl);
+          setSitePopoverOpen(false);
+        } else if (primaryUrl) {
+          handleOpenNewTab(primaryUrl, { incognito, forceNew: false });
+          setSitePopoverOpen(false);
+        }
+      } else if (preflightTabNavigated && primaryUrl) {
+        setState((prev) => navigateBrowserTab(prev, activeTab.id, primaryUrl, isEn));
+      }
+      return imported > 0;
+    } catch (err) {
+      setCookieFeedbackTone("error");
+      setCookieFeedback(
+        isEn
+          ? `Import error: ${err instanceof Error ? err.message : String(err)}`
+          : `导入异常：${err instanceof Error ? err.message : String(err)}`,
+      );
+      return false;
+    } finally {
+      setCookieBusy(false);
+    }
+  };
+
+  const handleExportCookies = async ({
+    domain,
+    format,
+    mode,
+  }: {
+    domain?: string;
+    format: "json" | "netscape";
+    mode: "download" | "copy";
+  }): Promise<boolean> => {
+    if (!isNativeEngine) return false;
+    setCookieBusy(true);
+    try {
+      const records =
+        (await shellBridge.browserExportCookies?.({
+          domain,
+          incognito: Boolean(activeTab.incognito),
+        })) || [];
+      if (records.length === 0) {
+        setCookieFeedbackTone("error");
+        setCookieFeedback(
+          isEn ? "No cookies available to export." : "当前范围内没有可导出的 Cookie。",
+        );
+        return false;
+      }
+      const text =
+        format === "json"
+          ? formatCookiesAsJson(records)
+          : formatCookiesAsNetscape(records);
+      if (mode === "copy") {
+        await navigator.clipboard.writeText(text);
+        setCookieFeedbackTone("ok");
+        setCookieFeedback(
+          isEn
+            ? `Copied ${records.length} cookie(s) as JSON.`
+            : `已复制 ${records.length} 条 Cookie（JSON）。`,
+        );
+        return true;
+      }
+      const blob = new Blob([text], {
+        type: format === "json" ? "application/json;charset=utf-8" : "text/plain;charset=utf-8",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      const label = domain ? domain.replace(/[^a-z0-9.-]/gi, "_") : "all";
+      a.href = url;
+      a.download = format === "json" ? `cookies-${label}.json` : `cookies-${label}.txt`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setCookieFeedbackTone("ok");
+      setCookieFeedback(
+        isEn
+          ? `Exported ${records.length} cookie(s) to ${a.download}.`
+          : `已导出 ${records.length} 条 Cookie 至 ${a.download}。`,
+      );
+      return true;
+    } catch (err) {
+      setCookieFeedbackTone("error");
+      setCookieFeedback(
+        isEn
+          ? `Export failed: ${err instanceof Error ? err.message : String(err)}`
+          : `导出失败：${err instanceof Error ? err.message : String(err)}`,
+      );
+      return false;
     } finally {
       setCookieBusy(false);
     }
@@ -571,11 +781,14 @@ export function BrowserPaneTab({
     if (modalOpen) {
       return isEn ? "Paused while modal dialog is open" : "弹窗打开期间已自动隐藏原生视图";
     }
+    if (paneAnimating) {
+      return isEn ? "Adjusting pane layout…" : "正在调整窗口布局…";
+    }
     if (occluded) {
       return isEn ? "Right pane hidden" : "右侧栏已收起";
     }
     return isEn ? "Native view paused" : "原生视图已暂停";
-  }, [nativeShouldShow, sitePopoverOpen, contextMenu, modalOpen, occluded, isEn]);
+  }, [nativeShouldShow, sitePopoverOpen, contextMenu, modalOpen, paneAnimating, occluded, isEn]);
 
   const handleSelectTab = useCallback(
     (tabId: string) => setState((prev) => selectBrowserTab(prev, tabId)),
@@ -657,6 +870,7 @@ export function BrowserPaneTab({
           cookieFilter={cookieFilter}
           cookieBusy={cookieBusy}
           cookieFeedback={cookieFeedback}
+          cookieFeedbackTone={cookieFeedbackTone}
           popoverRef={popoverRef}
           onToggle={toggleSitePopover}
           onClose={() => setSitePopoverOpen(false)}
@@ -667,6 +881,8 @@ export function BrowserPaneTab({
           onOpenIncognitoTab={() =>
             handleOpenNewTab(BROWSER_NEW_TAB_URL, { incognito: true, forceNew: true })
           }
+          onImportCookies={handleImportCookies}
+          onExportCookies={handleExportCookies}
         />
 
         <form

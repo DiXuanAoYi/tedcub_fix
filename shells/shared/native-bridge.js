@@ -58,6 +58,8 @@ const NATIVE_BROWSER_METHODS = [
   "browserListCookieDomains: (payload) => invoke('browserListCookieDomains', payload || {}),",
   "browserClearDomainData: (payload) => invoke('browserClearDomainData', payload || {}),",
   "browserClearAllData: (payload) => invoke('browserClearAllData', payload || {}),",
+  "browserImportCookies: (payload) => invoke('browserImportCookies', payload || {}),",
+  "browserExportCookies: (payload) => invoke('browserExportCookies', payload || {}),",
 ];
 
 // macOS-only updater / reload / notification helpers (after the appearance methods).
@@ -72,18 +74,25 @@ const MACOS_UPDATE_METHODS = [
 // WebView2-only native file drag/drop bridge. Indentation here is relative to the surrounding
 // try-block body (the builder adds the outer indentation).
 const WINDOWS_DROP_BRIDGE_LINES = [
+  "const isLocalFileDropTarget = (ev) => {",
+  "  const t = ev && ev.target;",
+  "  return Boolean(t && typeof t.closest === 'function' && t.closest('[data-local-file-drop=\"true\"]'));",
+  "};",
   "window.addEventListener('dragover', (ev) => {",
+  "  if (isLocalFileDropTarget(ev)) return;",
   "  if (ev.dataTransfer && ev.dataTransfer.types && Array.from(ev.dataTransfer.types).includes('Files')) {",
   "    window.dispatchEvent(new CustomEvent('tedcub:native-drag-state', { detail: { active: true } }));",
   "  }",
   "}, true);",
   "window.addEventListener('dragleave', (ev) => {",
+  "  if (isLocalFileDropTarget(ev)) return;",
   "  if (ev.clientX <= 0 || ev.clientY <= 0 || ev.clientX >= window.innerWidth || ev.clientY >= window.innerHeight) {",
   "    window.dispatchEvent(new CustomEvent('tedcub:native-drag-state', { detail: { active: false } }));",
   "  }",
   "}, true);",
   "window.addEventListener('drop', (ev) => {",
   "  window.dispatchEvent(new CustomEvent('tedcub:native-drag-state', { detail: { active: false } }));",
+  "  if (isLocalFileDropTarget(ev)) return;",
   "  const files = ev.dataTransfer && ev.dataTransfer.files ? Array.from(ev.dataTransfer.files) : [];",
   "  if (files.length > 0 && window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessageWithAdditionalObjects === 'function') {",
   "    ev.preventDefault();",

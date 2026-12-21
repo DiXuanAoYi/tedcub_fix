@@ -416,6 +416,12 @@ namespace TedcubWindowsShell
             NativeMethods.ShowWindow(Handle, 5);
             NativeMethods.SetForegroundWindow(Handle);
             Activate();
+            if (_hasLastBrowserCssBounds && _browserVisible)
+            {
+                _lastHostBoundsPx = Rectangle.Empty;
+                RecomputeBrowserBoundsFromAnchor();
+                ApplyBrowserVisibilityAndBounds();
+            }
         }
 
         private static bool IsRemoteTagNewer(string remoteTag, string localVersion)
@@ -1585,6 +1591,24 @@ namespace TedcubWindowsShell
                         HandleBrowserClearAllDataAsync(id, incognito);
                         return;
                     }
+                    case "browserImportCookies":
+                    {
+                        bool incognito = GetBoolArg(args, "incognito", false);
+                        System.Collections.IEnumerable rawCookies = null;
+                        if (args.ContainsKey("cookies") && args["cookies"] is System.Collections.IEnumerable && !(args["cookies"] is string))
+                        {
+                            rawCookies = (System.Collections.IEnumerable)args["cookies"];
+                        }
+                        HandleBrowserImportCookiesAsync(id, rawCookies, incognito);
+                        return;
+                    }
+                    case "browserExportCookies":
+                    {
+                        string domain = GetStringArg(args, "domain");
+                        bool incognito = GetBoolArg(args, "incognito", false);
+                        HandleBrowserExportCookiesAsync(id, domain, incognito);
+                        return;
+                    }
                     default:
                     {
                         ResolveBridge(id, false, "Unsupported bridge method: " + method);
@@ -2087,11 +2111,18 @@ namespace TedcubWindowsShell
             }
 
             // Single atomic host HWND reposition without triggering WinForms Resize/PaintBackground bounce.
-            if (_lastHostBoundsPx != _lastBrowserBoundsPx)
+            // Drop SWP_NOZORDER when transitioning from hidden so the child WebView2 host always rises above _webView.
+            bool wasHostHidden = !_browserHostPanel.Visible;
+            if (wasHostHidden || _lastHostBoundsPx != _lastBrowserBoundsPx)
             {
                 _lastHostBoundsPx = _lastBrowserBoundsPx;
                 if (_browserHostPanel.IsHandleCreated)
                 {
+                    uint swpFlags = NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOCOPYBITS | NativeMethods.SWP_DEFERERASE;
+                    if (!wasHostHidden)
+                    {
+                        swpFlags |= NativeMethods.SWP_NOZORDER;
+                    }
                     NativeMethods.SetWindowPos(
                         _browserHostPanel.Handle,
                         IntPtr.Zero,
@@ -2099,7 +2130,7 @@ namespace TedcubWindowsShell
                         _lastBrowserBoundsPx.Y,
                         _lastBrowserBoundsPx.Width,
                         _lastBrowserBoundsPx.Height,
-                        NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOCOPYBITS | NativeMethods.SWP_DEFERERASE
+                        swpFlags
                     );
                 }
                 else
@@ -2113,7 +2144,7 @@ namespace TedcubWindowsShell
                 }
             }
 
-            if (!_browserHostPanel.Visible)
+            if (wasHostHidden)
             {
                 _browserHostPanel.Visible = true;
                 _browserHostPanel.BringToFront();
@@ -2127,7 +2158,7 @@ namespace TedcubWindowsShell
                     activeHost.LastBoundsPx = childBounds;
                     activeHost.Controller.Bounds = childBounds;
                 }
-                if (!activeHost.LastVisible)
+                if (wasHostHidden || !activeHost.LastVisible)
                 {
                     activeHost.LastVisible = true;
                     activeHost.Controller.IsVisible = true;
@@ -2326,6 +2357,9 @@ namespace TedcubWindowsShell
             }
         }
 
+        private static readonly DateTime UnixEpochUtc = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        private const double MaxCookieUnixSeconds = 253370764800.0; // 9999-01-01T00:00:00Z
+
         private async void HandleBrowserClearAllDataAsync(int id, bool incognito)
         {
             try
@@ -2346,6 +2380,190 @@ namespace TedcubWindowsShell
             catch (Exception ex)
             {
                 LogShell("browserClearAllData failed: " + ex.Message);
+                ResolveBridge(id, false, ex.Message);
+            }
+        }
+
+        private void HandleBrowserImportCookiesAsync(int id, System.Collections.IEnumerable rawCookies, bool incognito)
+        {
+            int imported = 0;
+            int failed = 0;
+            List<string> errors = new List<string>();
+            try
+            {
+                CoreWebView2Profile profile = incognito ? _incognitoBrowserProfile : _persistentBrowserProfile;
+                if (profile == null)
+                {
+                    Dictionary<string, object> noProfile = new Dictionary<string, object>();
+                    noProfile["imported"] = 0;
+                    noProfile["failed"] = 0;
+                    errors.Add(incognito ? "No active incognito browser session." : "No active browser profile yet.");
+                    noProfile["errors"] = errors;
+                    ResolveBridge(id, true, noProfile);
+                    return;
+                }
+
+                if (rawCookies != null)
+                {
+                    foreach (object rawObj in rawCookies)
+                    {
+                        Dictionary<string, object> item = rawObj as Dictionary<string, object>;
+                        if (item == null)
+                        {
+                            failed++;
+                            continue;
+                        }
+                        string name = GetStringArg(item, "name").Trim();
+                        string value = item.ContainsKey("value") && item["value"] != null ? Convert.ToString(item["value"]) : "";
+                        string domain = GetStringArg(item, "domain").Trim();
+                        string path = GetStringArg(item, "path").Trim();
+                        if (string.IsNullOrEmpty(path)) path = "/";
+                        if (!path.StartsWith("/")) path = "/" + path;
+
+                        if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(domain))
+                        {
+                            failed++;
+                            if (errors.Count < 8) errors.Add("Missing name or domain");
+                            continue;
+                        }
+
+                        bool hostOnly = GetBoolArg(item, "hostOnly", !domain.StartsWith("."));
+                        string cleanHost = domain.TrimStart('.').ToLowerInvariant();
+                        if (string.IsNullOrEmpty(cleanHost))
+                        {
+                            failed++;
+                            if (errors.Count < 8) errors.Add("Invalid domain: " + domain);
+                            continue;
+                        }
+
+                        bool secure = GetBoolArg(item, "secure", false);
+                        bool httpOnly = GetBoolArg(item, "httpOnly", false);
+                        string sameSiteStr = GetStringArg(item, "sameSite").Trim().ToLowerInvariant();
+
+                        if (name.StartsWith("__Secure-", StringComparison.Ordinal))
+                        {
+                            secure = true;
+                        }
+                        if (name.StartsWith("__Host-", StringComparison.Ordinal))
+                        {
+                            secure = true;
+                            path = "/";
+                            hostOnly = true;
+                        }
+
+                        string cookieDomain = hostOnly ? cleanHost : ("." + cleanHost);
+                        // CoreWebView2CookieSameSiteKind has no Unspecified value; default omitted to Lax (not None)
+                        // so non-Secure cookies are never dropped by Chromium's SameSite=None+Secure rule.
+                        CoreWebView2CookieSameSiteKind sameSite = CoreWebView2CookieSameSiteKind.Lax;
+                        if (sameSiteStr == "none" || sameSiteStr == "norestriction")
+                        {
+                            sameSite = CoreWebView2CookieSameSiteKind.None;
+                            secure = true;
+                        }
+                        else if (sameSiteStr == "strict")
+                        {
+                            sameSite = CoreWebView2CookieSameSiteKind.Strict;
+                        }
+
+                        try
+                        {
+                            CoreWebView2Cookie cookie = profile.CookieManager.CreateCookie(name, value, cookieDomain, path);
+                            cookie.IsHttpOnly = httpOnly;
+                            cookie.IsSecure = secure;
+                            cookie.SameSite = sameSite;
+
+                            bool isSession = GetBoolArg(item, "isSession", false);
+                            bool hasExpires = item.ContainsKey("expires") && item["expires"] != null;
+                            if (!isSession && hasExpires)
+                            {
+                                double expSec = GetDoubleArg(item, "expires", 0);
+                                if (!double.IsNaN(expSec) && !double.IsInfinity(expSec) && expSec > 0)
+                                {
+                                    double clamped = Math.Min(Math.Max(expSec, 1.0), MaxCookieUnixSeconds);
+                                    cookie.Expires = UnixEpochUtc.AddSeconds(clamped);
+                                }
+                            }
+                            profile.CookieManager.AddOrUpdateCookie(cookie);
+                            imported++;
+                        }
+                        catch (Exception itemEx)
+                        {
+                            failed++;
+                            if (errors.Count < 8)
+                            {
+                                errors.Add(name + "@" + cookieDomain + ": " + itemEx.Message);
+                            }
+                        }
+                    }
+                }
+
+                Dictionary<string, object> summary = new Dictionary<string, object>();
+                summary["imported"] = imported;
+                summary["failed"] = failed;
+                if (errors.Count > 0) summary["errors"] = errors;
+                ResolveBridge(id, true, summary);
+            }
+            catch (Exception ex)
+            {
+                LogShell("browserImportCookies failed: " + ex.Message);
+                ResolveBridge(id, false, ex.Message);
+            }
+        }
+
+        private async void HandleBrowserExportCookiesAsync(int id, string rawDomain, bool incognito)
+        {
+            try
+            {
+                CoreWebView2Profile profile = incognito ? _incognitoBrowserProfile : _persistentBrowserProfile;
+                if (profile == null)
+                {
+                    ResolveBridge(id, true, new List<object>());
+                    return;
+                }
+                string filter = (rawDomain ?? "").Trim().TrimStart('.').ToLowerInvariant();
+                IReadOnlyList<CoreWebView2Cookie> cookies = await profile.CookieManager.GetCookiesAsync("");
+                List<Dictionary<string, object>> result = new List<Dictionary<string, object>>();
+                foreach (CoreWebView2Cookie c in cookies)
+                {
+                    string rawCd = (c.Domain ?? "").Trim();
+                    string cleanCd = rawCd.TrimStart('.').ToLowerInvariant();
+                    if (!string.IsNullOrEmpty(filter))
+                    {
+                        if (!string.Equals(cleanCd, filter, StringComparison.OrdinalIgnoreCase) &&
+                            !cleanCd.EndsWith("." + filter, StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+                    }
+                    Dictionary<string, object> row = new Dictionary<string, object>();
+                    row["name"] = c.Name ?? "";
+                    row["value"] = c.Value ?? "";
+                    row["domain"] = rawCd;
+                    row["path"] = string.IsNullOrEmpty(c.Path) ? "/" : c.Path;
+                    row["hostOnly"] = !rawCd.StartsWith(".");
+                    row["secure"] = c.IsSecure;
+                    row["httpOnly"] = c.IsHttpOnly;
+                    row["isSession"] = c.IsSession;
+                    if (c.IsSession)
+                    {
+                        row["expires"] = null;
+                    }
+                    else
+                    {
+                        DateTime utc = c.Expires.Kind == DateTimeKind.Utc ? c.Expires : c.Expires.ToUniversalTime();
+                        double expUnix = (utc - UnixEpochUtc).TotalSeconds;
+                        row["expires"] = expUnix > 0 ? (object)Math.Floor(expUnix) : null;
+                    }
+                    if (c.SameSite == CoreWebView2CookieSameSiteKind.None) row["sameSite"] = "none";
+                    else if (c.SameSite == CoreWebView2CookieSameSiteKind.Strict) row["sameSite"] = "strict";
+                    else row["sameSite"] = "lax";
+                    result.Add(row);
+                }
+                ResolveBridge(id, true, result);
+            }
+            catch (Exception ex)
+            {
+                LogShell("browserExportCookies failed: " + ex.Message);
                 ResolveBridge(id, false, ex.Message);
             }
         }

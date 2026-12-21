@@ -2108,6 +2108,26 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
                 }
             }
 
+        case "browserImportCookies":
+            let incognito = args["incognito"] as? Bool ?? false
+            let rawCookies = args["cookies"] as? [[String: Any]] ?? []
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                self.importBrowserCookies(rawCookies: rawCookies, incognito: incognito) { summary in
+                    self.resolveBridge(id: id, ok: true, payload: summary)
+                }
+            }
+
+        case "browserExportCookies":
+            let domain = (args["domain"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let incognito = args["incognito"] as? Bool ?? false
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                self.exportBrowserCookies(domain: domain, incognito: incognito) { items in
+                    self.resolveBridge(id: id, ok: true, payload: items)
+                }
+            }
+
         default:
             resolveBridge(id: id, ok: false, payload: "Unknown bridge method: \(method)")
         }
@@ -2311,6 +2331,168 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         }
         store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {
             completion()
+        }
+    }
+
+    private func importBrowserCookies(rawCookies: [[String: Any]], incognito: Bool, completion: @escaping ([String: Any]) -> Void) {
+        guard let store: WKWebsiteDataStore = incognito ? incognitoBrowserDataStore : persistentBrowserDataStore else {
+            completion([
+                "imported": 0,
+                "failed": 0,
+                "errors": [incognito ? "No active incognito browser session." : "No active browser profile yet."],
+            ])
+            return
+        }
+        let maxUnixSec = 253370764800.0
+        var imported = 0
+        var failed = 0
+        var errors: [String] = []
+        let group = DispatchGroup()
+
+        for item in rawCookies {
+            let name = (item["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let value: String
+            if let v = item["value"] as? String {
+                value = v
+            } else if let v = item["value"] {
+                value = "\(v)"
+            } else {
+                value = ""
+            }
+            let rawDomain = (item["domain"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            var path = (item["path"] as? String ?? "/").trimmingCharacters(in: .whitespacesAndNewlines)
+            if path.isEmpty { path = "/" }
+            if !path.hasPrefix("/") { path = "/" + path }
+
+            let cleanHost = rawDomain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+            if name.isEmpty || cleanHost.isEmpty {
+                failed += 1
+                if errors.count < 8 { errors.append("Missing name or domain") }
+                continue
+            }
+
+            var hostOnly = item["hostOnly"] as? Bool ?? !rawDomain.hasPrefix(".")
+            var secure = item["secure"] as? Bool ?? false
+            let httpOnly = item["httpOnly"] as? Bool ?? false
+            let sameSiteStr = (item["sameSite"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+            if name.hasPrefix("__Secure-") {
+                secure = true
+            }
+            if name.hasPrefix("__Host-") {
+                secure = true
+                path = "/"
+                hostOnly = true
+            }
+
+            let cookieDomain = hostOnly ? cleanHost : ("." + cleanHost)
+            var props: [HTTPCookiePropertyKey: Any] = [
+                .name: name,
+                .value: value,
+                .domain: cookieDomain,
+                .path: path,
+            ]
+            if secure {
+                props[.secure] = "TRUE"
+            }
+            if httpOnly {
+                props[HTTPCookiePropertyKey("HttpOnly")] = "TRUE"
+            }
+            if sameSiteStr == "none" || sameSiteStr == "norestriction" {
+                props[.secure] = "TRUE"
+                if #available(macOS 10.15, *) {
+                    props[.sameSitePolicy] = HTTPCookieStringPolicy.sameSiteNone
+                }
+            } else if sameSiteStr == "strict" {
+                if #available(macOS 10.15, *) {
+                    props[.sameSitePolicy] = HTTPCookieStringPolicy.sameSiteStrict
+                }
+            } else {
+                if #available(macOS 10.15, *) {
+                    props[.sameSitePolicy] = HTTPCookieStringPolicy.sameSiteLax
+                }
+            }
+
+            let isSession = item["isSession"] as? Bool ?? false
+            if !isSession, let rawExp = item["expires"] {
+                let expNum: Double?
+                if let d = rawExp as? Double { expNum = d }
+                else if let i = rawExp as? Int { expNum = Double(i) }
+                else if let n = rawExp as? NSNumber { expNum = n.doubleValue }
+                else { expNum = nil }
+                if let exp = expNum, exp.isFinite, exp > 0 {
+                    let clamped = min(max(exp, 1.0), maxUnixSec)
+                    props[.expires] = Date(timeIntervalSince1970: clamped)
+                }
+            }
+
+            guard let cookie = HTTPCookie(properties: props) else {
+                failed += 1
+                if errors.count < 8 { errors.append("\(name)@\(cookieDomain): invalid cookie properties") }
+                continue
+            }
+            imported += 1
+            group.enter()
+            store.httpCookieStore.setCookie(cookie) {
+                group.leave()
+            }
+        }
+
+        group.notify(queue: .main) {
+            var summary: [String: Any] = [
+                "imported": imported,
+                "failed": failed,
+            ]
+            if !errors.isEmpty { summary["errors"] = errors }
+            completion(summary)
+        }
+    }
+
+    private func exportBrowserCookies(domain: String, incognito: Bool, completion: @escaping ([[String: Any]]) -> Void) {
+        guard let store: WKWebsiteDataStore = incognito ? incognitoBrowserDataStore : persistentBrowserDataStore else {
+            completion([])
+            return
+        }
+        let filter = domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+        store.httpCookieStore.getAllCookies { cookies in
+            var result: [[String: Any]] = []
+            for c in cookies {
+                let rawCd = c.domain.trimmingCharacters(in: .whitespacesAndNewlines)
+                let cleanCd = rawCd.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+                if !filter.isEmpty && cleanCd != filter && !cleanCd.hasSuffix("." + filter) {
+                    continue
+                }
+                var sameSite = "lax"
+                if #available(macOS 10.15, *) {
+                    if let p = c.sameSitePolicy {
+                        if p == .sameSiteNone { sameSite = "none" }
+                        else if p == .sameSiteStrict { sameSite = "strict" }
+                    }
+                }
+                var row: [String: Any] = [
+                    "name": c.name,
+                    "value": c.value,
+                    "domain": rawCd,
+                    "path": c.path.isEmpty ? "/" : c.path,
+                    "hostOnly": !rawCd.hasPrefix("."),
+                    "secure": c.isSecure,
+                    "httpOnly": c.isHTTPOnly,
+                    "isSession": c.isSessionOnly,
+                    "sameSite": sameSite,
+                ]
+                if !c.isSessionOnly, let exp = c.expiresDate {
+                    let ts = exp.timeIntervalSince1970
+                    if ts > 0 {
+                        row["expires"] = floor(ts)
+                    } else {
+                        row["expires"] = NSNull()
+                    }
+                } else {
+                    row["expires"] = NSNull()
+                }
+                result.append(row)
+            }
+            completion(result)
         }
     }
 
