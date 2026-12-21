@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom";
 import {
   AppWindow,
+  Camera,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -11,14 +12,20 @@ import {
   Loader2,
   Maximize2,
   Minimize2,
-  Music,
   Pause,
   Play,
+  Quote,
+  Repeat,
   Volume2,
   VolumeX,
   X,
 } from "lucide-react";
-import { api, type ArtifactMeta } from "../api";
+import { api, type ArtifactMeta, type ChatAttachment } from "../api";
+import {
+  formatMediaCitationTag,
+  formatPreciseTime,
+} from "../utils/media-citation";
+import { AudioWaveformPlayer } from "./AudioWaveformPlayer";
 import {
   classifyPreviewableMediaKind,
   normalizeMediaMatchKey,
@@ -123,12 +130,21 @@ function VideoControlBar({
   effectiveVolume,
   muted,
   playbackRate,
+  loop,
   isFullscreen,
+  canCite,
+  capturingFrame,
+  citeTimeFeedback,
+  citeFrameFeedback,
   onTogglePlay,
+  onStepFrame,
+  onToggleLoop,
   onSeekStart,
   onSeekEnd,
   onSeek,
   onCycleRate,
+  onCiteTime,
+  onCiteFrame,
   onToggleMute,
   onVolumeChange,
   onToggleFullscreen,
@@ -142,12 +158,21 @@ function VideoControlBar({
   effectiveVolume: number;
   muted: boolean;
   playbackRate: number;
+  loop: boolean;
   isFullscreen: boolean;
+  canCite: boolean;
+  capturingFrame: boolean;
+  citeTimeFeedback: string | null;
+  citeFrameFeedback: string | null;
   onTogglePlay: () => void;
+  onStepFrame: (deltaFrames: number) => void;
+  onToggleLoop: () => void;
   onSeekStart: () => void;
   onSeekEnd: () => void;
   onSeek: (nextTime: number) => void;
   onCycleRate: () => void;
+  onCiteTime: () => void;
+  onCiteFrame: () => void;
   onToggleMute: () => void;
   onVolumeChange: (nextVal: number) => void;
   onToggleFullscreen: () => void;
@@ -174,17 +199,17 @@ function VideoControlBar({
     >
       <div className="flex items-center gap-2.5">
         <span
-          className={`w-11 shrink-0 text-left font-mono text-[11px] tabular-nums ${
+          className={`w-14 shrink-0 text-left font-mono text-[11px] tabular-nums ${
             isTheater ? "text-slate-200" : "text-slate-600"
           }`}
         >
-          {formatMediaClock(currentTime)}
+          {formatPreciseTime(currentTime)}
         </span>
         <input
           type="range"
           min={0}
           max={duration > 0 ? duration : 0}
-          step={0.05}
+          step={0.033}
           value={Math.min(currentTime, duration || 0)}
           disabled={duration <= 0}
           onPointerDown={onSeekStart}
@@ -199,16 +224,31 @@ function VideoControlBar({
           className="tedcub-sound-slider min-w-0 flex-1 disabled:cursor-default disabled:opacity-50"
         />
         <span
-          className={`w-11 shrink-0 text-right font-mono text-[11px] tabular-nums ${
+          className={`w-14 shrink-0 text-right font-mono text-[11px] tabular-nums ${
             isTheater ? "text-slate-400" : "text-slate-500"
           }`}
         >
-          {formatMediaClock(duration)}
+          {formatPreciseTime(duration)}
         </span>
       </div>
 
-      <div className="mt-2 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => onStepFrame(-1)}
+            disabled={duration <= 0}
+            title={isEn ? "Previous frame (,)" : "上一帧 (,)"}
+            aria-label={isEn ? "Previous frame" : "上一帧"}
+            className={
+              isTheater
+                ? "flex h-8 w-7 cursor-pointer items-center justify-center rounded-lg text-slate-200 transition hover:bg-white/15 disabled:cursor-default disabled:opacity-40"
+                : "flex h-7 w-6 cursor-pointer items-center justify-center rounded-lg text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 disabled:cursor-default disabled:opacity-40"
+            }
+          >
+            <ChevronLeft className="h-3.5 w-3.5" />
+          </button>
           <button
             type="button"
             onMouseDown={(e) => e.preventDefault()}
@@ -230,19 +270,121 @@ function VideoControlBar({
           <button
             type="button"
             onMouseDown={(e) => e.preventDefault()}
+            onClick={() => onStepFrame(1)}
+            disabled={duration <= 0}
+            title={isEn ? "Next frame (.)" : "下一帧 (.)"}
+            aria-label={isEn ? "Next frame" : "下一帧"}
+            className={
+              isTheater
+                ? "flex h-8 w-7 cursor-pointer items-center justify-center rounded-lg text-slate-200 transition hover:bg-white/15 disabled:cursor-default disabled:opacity-40"
+                : "flex h-7 w-6 cursor-pointer items-center justify-center rounded-lg text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 disabled:cursor-default disabled:opacity-40"
+            }
+          >
+            <ChevronRight className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
             onClick={onCycleRate}
             title={isEn ? "Playback speed" : "切换播放倍速"}
             className={
               isTheater
-                ? "h-8 cursor-pointer rounded-lg border border-white/15 bg-white/10 px-2.5 font-mono text-[11px] font-medium tabular-nums text-slate-100 transition hover:bg-white/20"
-                : "h-7 cursor-pointer rounded-lg border border-slate-200/90 bg-slate-50 px-2 font-mono text-[11px] font-medium tabular-nums text-slate-600 transition hover:border-slate-300 hover:bg-slate-100 hover:text-slate-900"
+                ? "ml-0.5 h-8 cursor-pointer rounded-lg border border-white/15 bg-white/10 px-2 font-mono text-[11px] font-medium tabular-nums text-slate-100 transition hover:bg-white/20"
+                : "ml-0.5 h-7 cursor-pointer rounded-lg border border-slate-200/90 bg-slate-50 px-2 font-mono text-[11px] font-medium tabular-nums text-slate-600 transition hover:border-slate-300 hover:bg-slate-100 hover:text-slate-900"
             }
           >
             {playbackRate}x
           </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={onToggleLoop}
+            title={isEn ? "Loop (L)" : "循环播放 (L)"}
+            aria-label={isEn ? "Loop" : "循环播放"}
+            className={
+              isTheater
+                ? `flex h-8 cursor-pointer items-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition ${
+                    loop
+                      ? "border-blue-400/50 bg-blue-500/25 text-blue-200"
+                      : "border-white/15 bg-white/10 text-slate-200 hover:bg-white/20"
+                  }`
+                : `flex h-7 cursor-pointer items-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition ${
+                    loop
+                      ? "border-blue-500/40 bg-blue-50 text-blue-700"
+                      : "border-slate-200/90 bg-slate-50 text-slate-600 hover:bg-slate-100"
+                  }`
+            }
+          >
+            <Repeat className="h-3 w-3" />
+            <span className="hidden min-[460px]:inline">{isEn ? "Loop" : "循环"}</span>
+          </button>
         </div>
 
         <div className="flex items-center gap-1.5">
+          {canCite && (
+            <>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={onCiteTime}
+                title={
+                  isEn
+                    ? "Insert [filename @ time] into composer"
+                    : "插入 [文件名 @ 时间] 到输入框"
+                }
+                className={
+                  isTheater
+                    ? "inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-white/15 bg-white/10 px-2.5 text-[11px] font-medium text-white transition hover:bg-white/20"
+                    : "inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border border-slate-200/90 bg-slate-50 px-2 text-[11px] font-medium text-slate-700 transition hover:bg-slate-100"
+                }
+              >
+                {citeTimeFeedback ? (
+                  <>
+                    <Check className="h-3 w-3 text-emerald-500" />
+                    <span>{citeTimeFeedback}</span>
+                  </>
+                ) : (
+                  <>
+                    <Quote className="h-3 w-3" />
+                    <span className="hidden min-[430px]:inline">
+                      {isEn ? "Cite Time" : "引用时间点"}
+                    </span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={onCiteFrame}
+                disabled={capturingFrame}
+                title={
+                  isEn
+                    ? "Insert timestamp and attach current frame"
+                    : "插入时间戳并附带当前帧截图"
+                }
+                className={
+                  isTheater
+                    ? "inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg bg-white px-2.5 text-[11px] font-medium text-slate-950 transition hover:bg-slate-200 active:scale-95 disabled:opacity-60"
+                    : "inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg bg-slate-900 px-2 text-[11px] font-medium text-white transition hover:bg-slate-800 active:scale-95 disabled:opacity-60"
+                }
+              >
+                {capturingFrame ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : citeFrameFeedback ? (
+                  <Check className="h-3 w-3 text-emerald-400" />
+                ) : (
+                  <Camera className="h-3 w-3" />
+                )}
+                <span>
+                  {citeFrameFeedback
+                    ? citeFrameFeedback
+                    : isEn
+                      ? "Cite Frame"
+                      : "截帧引用"}
+                </span>
+              </button>
+            </>
+          )}
           <button
             type="button"
             onMouseDown={(e) => e.preventDefault()}
@@ -272,7 +414,7 @@ function VideoControlBar({
             style={{
               background: `linear-gradient(to right, ${volumeFill} 0%, ${volumeFill} ${volumePct}%, ${trackBg} ${volumePct}%, ${trackBg} 100%)`,
             }}
-            className="tedcub-sound-slider w-16 sm:w-20"
+            className="tedcub-sound-slider w-14 sm:w-20"
           />
           <button
             type="button"
@@ -327,11 +469,15 @@ function VideoPreviewPlayer({
   title,
   isEn,
   onFailed,
+  onCiteMedia,
+  onOpenFolder,
 }: {
   src: string;
   title: string;
   isEn: boolean;
   onFailed: () => void;
+  onCiteMedia?: (opts: { text: string; attachment?: ChatAttachment }) => void;
+  onOpenFolder?: () => void;
 }) {
   const { resolvedTheme } = useAppPreferences();
   const isDark = resolvedTheme === "dark";
@@ -340,6 +486,7 @@ function VideoPreviewPlayer({
   const theaterOverlayRef = useRef<HTMLDivElement | null>(null);
   const pendingSyncRef = useRef<VideoPlaybackSnapshot | null>(null);
   const idleTimerRef = useRef<number | null>(null);
+  const feedbackTimerRef = useRef<number | null>(null);
 
   const [isTheaterFullscreen, setIsTheaterFullscreen] = useState(false);
   const [theaterControlsVisible, setTheaterControlsVisible] = useState(true);
@@ -349,7 +496,12 @@ function VideoPreviewPlayer({
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
+  const [loop, setLoop] = useState(false);
   const [seeking, setSeeking] = useState(false);
+  const [audioOnlyWarning, setAudioOnlyWarning] = useState(false);
+  const [capturingFrame, setCapturingFrame] = useState(false);
+  const [citeTimeFeedback, setCiteTimeFeedback] = useState<string | null>(null);
+  const [citeFrameFeedback, setCiteFrameFeedback] = useState<string | null>(null);
 
   const getActiveVideo = useCallback(() => {
     return isTheaterFullscreen ? theaterVideoRef.current : inlineVideoRef.current;
@@ -363,7 +515,128 @@ function VideoPreviewPlayer({
     setCurrentTime(0);
     setDuration(0);
     setSeeking(false);
+    setAudioOnlyWarning(false);
+    setCapturingFrame(false);
+    setCiteTimeFeedback(null);
+    setCiteFrameFeedback(null);
   }, [src]);
+
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current !== null) {
+        window.clearTimeout(feedbackTimerRef.current);
+      }
+    };
+  }, []);
+
+  const flashFeedback = useCallback(
+    (kind: "time" | "frame", msg: string) => {
+      if (kind === "time") setCiteTimeFeedback(msg);
+      else setCiteFrameFeedback(msg);
+      if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
+      feedbackTimerRef.current = window.setTimeout(() => {
+        setCiteTimeFeedback(null);
+        setCiteFrameFeedback(null);
+      }, 1800);
+    },
+    [],
+  );
+
+  const toggleLoop = useCallback(() => {
+    setLoop((prev) => !prev);
+  }, []);
+
+  const stepFrame = useCallback(
+    (deltaFrames: number) => {
+      const v = getActiveVideo();
+      if (!v) return;
+      if (!v.paused) v.pause();
+      const stepSec = 1 / 30;
+      const maxDur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : duration;
+      const next = Math.max(0, maxDur > 0 ? Math.min(maxDur, v.currentTime + deltaFrames * stepSec) : v.currentTime + deltaFrames * stepSec);
+      v.currentTime = next;
+      setCurrentTime(next);
+    },
+    [duration, getActiveVideo],
+  );
+
+  const handleCiteTime = useCallback(() => {
+    if (!onCiteMedia) return;
+    const v = getActiveVideo();
+    const t = v && Number.isFinite(v.currentTime) ? v.currentTime : currentTime;
+    const tag = formatMediaCitationTag({
+      kind: "video",
+      name: title,
+      timeSec: t,
+      isEn,
+    });
+    onCiteMedia({ text: tag });
+    flashFeedback("time", `${isEn ? "Inserted" : "已插入"} ${formatPreciseTime(t)}`);
+  }, [currentTime, flashFeedback, getActiveVideo, isEn, onCiteMedia, title]);
+
+  const handleCiteFrame = useCallback(async () => {
+    if (!onCiteMedia || capturingFrame) return;
+    const v = getActiveVideo();
+    const t = v && Number.isFinite(v.currentTime) ? v.currentTime : currentTime;
+    const tag = formatMediaCitationTag({
+      kind: "video",
+      name: title,
+      timeSec: t,
+      isEn,
+    });
+    if (!v || v.readyState < 2 || v.videoWidth <= 0 || v.videoHeight <= 0) {
+      // Fallback cleanly to timestamp-only citation when video frame isn't decodable
+      onCiteMedia({ text: tag });
+      flashFeedback("frame", `${isEn ? "Cited" : "已引用"} ${formatPreciseTime(t)}`);
+      return;
+    }
+
+    setCapturingFrame(true);
+    try {
+      // Wait for an in-flight seek to land so we never capture a stale/black frame
+      if (v.seeking) {
+        await new Promise<void>((resolve) => {
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            v.removeEventListener("seeked", finish);
+            window.clearTimeout(timer);
+            resolve();
+          };
+          const timer = window.setTimeout(finish, 800);
+          v.addEventListener("seeked", finish, { once: true });
+        });
+      }
+      const maxWidth = 1280;
+      const scale = v.videoWidth > maxWidth ? maxWidth / v.videoWidth : 1;
+      const cw = Math.max(1, Math.round(v.videoWidth * scale));
+      const ch = Math.max(1, Math.round(v.videoHeight * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = cw;
+      canvas.height = ch;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("Canvas context unavailable");
+      ctx.drawImage(v, 0, 0, cw, ch);
+
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, "image/png"),
+      );
+      if (!blob) throw new Error("Frame export failed");
+      const safeStamp = formatPreciseTime(t).replace(/[:.]/g, "-");
+      const safeBase = title.replace(/\.[^.]+$/, "").replace(/[^\w\u4e00-\u9fa5-]+/g, "_") || "frame";
+      const file = new File([blob], `${safeBase}_${safeStamp}.png`, { type: "image/png" });
+      const attachment = await api.uploadFile(file);
+      onCiteMedia({ text: tag, attachment });
+      flashFeedback("frame", `${isEn ? "Captured" : "已截帧"} ${formatPreciseTime(t)}`);
+    } catch {
+      // SecurityError (CORS-tainted canvas) or upload failure: degrade to timestamp citation
+      onCiteMedia({ text: tag });
+      flashFeedback("frame", `${isEn ? "Time only" : "仅引时间"} ${formatPreciseTime(t)}`);
+    } finally {
+      setCapturingFrame(false);
+    }
+  }, [capturingFrame, currentTime, flashFeedback, getActiveVideo, isEn, onCiteMedia, title]);
 
   useEffect(() => {
     if (!seeking) return;
@@ -523,6 +796,21 @@ function VideoPreviewPlayer({
       } else if (e.code === "ArrowRight" && v) {
         e.preventDefault();
         v.currentTime = Math.min(duration || v.currentTime + 5, v.currentTime + 5);
+      } else if (e.key === "," && v) {
+        e.preventDefault();
+        stepFrame(-1);
+      } else if (e.key === "." && v) {
+        e.preventDefault();
+        stepFrame(1);
+      } else if (e.key.toLowerCase() === "j" && v) {
+        e.preventDefault();
+        v.currentTime = Math.max(0, v.currentTime - 5);
+      } else if (e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        togglePlay();
+      } else if (e.key.toLowerCase() === "l") {
+        e.preventDefault();
+        toggleLoop();
       } else if (e.key.toLowerCase() === "m") {
         e.preventDefault();
         toggleMute();
@@ -536,7 +824,9 @@ function VideoPreviewPlayer({
       exitTheaterFullscreen,
       getActiveVideo,
       isTheaterFullscreen,
+      stepFrame,
       toggleFullscreen,
+      toggleLoop,
       toggleMute,
       togglePlay,
     ],
@@ -605,6 +895,7 @@ function VideoPreviewPlayer({
           key={src}
           src={src}
           playsInline
+          loop={loop}
           preload="metadata"
           onError={() => {
             setIsTheaterFullscreen(false);
@@ -613,6 +904,7 @@ function VideoPreviewPlayer({
           onLoadedMetadata={(e) => {
             const v = e.currentTarget;
             setDuration(Number.isFinite(v.duration) ? v.duration : 0);
+            setAudioOnlyWarning(v.videoWidth === 0 && v.duration > 0);
             if (!isTheaterFullscreen) {
               setVolume(v.volume);
               setMuted(v.muted);
@@ -654,6 +946,26 @@ function VideoPreviewPlayer({
         )}
       </div>
 
+      {/* Audio-only / missing codec fallback hint (e.g. HEVC on WebView2 without extension) */}
+      {audioOnlyWarning && (
+        <div className="flex w-full max-w-3xl items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/90 px-3 py-2 text-[11.5px] text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+          <span>
+            {isEn
+              ? "Video track cannot be decoded by this WebView (codec such as HEVC/H.265 may be missing)."
+              : "当前内置内核无法解码该视频画面（例如 Windows WebView2 缺少 HEVC/H.265 扩展），仅有声音或黑屏。"}
+          </span>
+          {onOpenFolder && (
+            <button
+              type="button"
+              onClick={onOpenFolder}
+              className="shrink-0 cursor-pointer rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-100"
+            >
+              {isEn ? "Open Folder" : "打开所在文件夹"}
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Crisp High-Contrast Control Bar (always visible & sharp at any pane width) */}
       <VideoControlBar
         variant="inline"
@@ -665,12 +977,21 @@ function VideoPreviewPlayer({
         effectiveVolume={effectiveVolume}
         muted={muted}
         playbackRate={playbackRate}
+        loop={loop}
         isFullscreen={false}
+        canCite={Boolean(onCiteMedia)}
+        capturingFrame={capturingFrame}
+        citeTimeFeedback={citeTimeFeedback}
+        citeFrameFeedback={citeFrameFeedback}
         onTogglePlay={togglePlay}
+        onStepFrame={stepFrame}
+        onToggleLoop={toggleLoop}
         onSeekStart={() => setSeeking(true)}
         onSeekEnd={() => setSeeking(false)}
         onSeek={handleSeek}
         onCycleRate={cyclePlaybackRate}
+        onCiteTime={handleCiteTime}
+        onCiteFrame={() => void handleCiteFrame()}
         onToggleMute={toggleMute}
         onVolumeChange={handleVolumeChange}
         onToggleFullscreen={enterTheaterFullscreen}
@@ -724,6 +1045,7 @@ function VideoPreviewPlayer({
                 key={`theater-${src}`}
                 src={src}
                 playsInline
+                loop={loop}
                 preload="auto"
                 onError={() => {
                   setIsTheaterFullscreen(false);
@@ -813,12 +1135,21 @@ function VideoPreviewPlayer({
                   effectiveVolume={effectiveVolume}
                   muted={muted}
                   playbackRate={playbackRate}
+                  loop={loop}
                   isFullscreen
+                  canCite={Boolean(onCiteMedia)}
+                  capturingFrame={capturingFrame}
+                  citeTimeFeedback={citeTimeFeedback}
+                  citeFrameFeedback={citeFrameFeedback}
                   onTogglePlay={togglePlay}
+                  onStepFrame={stepFrame}
+                  onToggleLoop={toggleLoop}
                   onSeekStart={() => setSeeking(true)}
                   onSeekEnd={() => setSeeking(false)}
                   onSeek={handleSeek}
                   onCycleRate={cyclePlaybackRate}
+                  onCiteTime={handleCiteTime}
+                  onCiteFrame={() => void handleCiteFrame()}
                   onToggleMute={toggleMute}
                   onVolumeChange={handleVolumeChange}
                   onToggleFullscreen={exitTheaterFullscreen}
@@ -1132,12 +1463,14 @@ export function ArtifactTabContent({
   onOpenArtifact,
   roomMediaItems,
   onNavigateMedia,
+  onCiteMedia,
 }: {
   targetPath: string;
   expanded?: boolean;
   onOpenArtifact?: (path: string, label?: string) => void;
   roomMediaItems?: RoomMediaItem[];
   onNavigateMedia?: (path: string, label?: string) => void;
+  onCiteMedia?: (opts: { text: string; attachment?: ChatAttachment }) => void;
 }) {
   const { language } = useAppPreferences();
   const isEn = language === "en";
@@ -1707,24 +2040,20 @@ export function ArtifactTabContent({
             title={artifact.name}
             isEn={isEn}
             onFailed={handleRenderFailure}
+            onCiteMedia={onCiteMedia}
+            onOpenFolder={mergedOpenFolder}
           />
         ) : artifact.previewKind === "audio" ? (
-          <div className="flex min-h-[calc(100%+1px)] flex-col items-center justify-center gap-4 p-6">
-            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-white text-cyan-600 shadow-xs ring-1 ring-slate-200/80">
-              <Music className="h-6 w-6" />
-            </div>
-            <div className="max-w-xs truncate text-xs font-medium text-slate-700">
-              {artifact.name}
-            </div>
-            <audio
-              key={artifact.path}
-              src={artifact.rawUrl}
-              controls
-              preload="metadata"
-              onError={handleRenderFailure}
-              className="w-full max-w-sm"
-            />
-          </div>
+          <AudioWaveformPlayer
+            path={artifact.path}
+            name={artifact.name}
+            rawUrl={artifact.rawUrl}
+            size={artifact.size}
+            isEn={isEn}
+            onCiteText={onCiteMedia ? (text) => onCiteMedia({ text }) : undefined}
+            onOpenExternal={mergedOpenFolder}
+            onFailed={handleRenderFailure}
+          />
         ) : artifact.previewKind === "pdf" ? (
           <PdfReadOnlyPreview
             key={artifact.path}

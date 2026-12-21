@@ -25,6 +25,7 @@ import {
   type VirtualRoom,
 } from "./api";
 import { ActivityRail } from "./components/ActivityRail";
+import { AudioPlayerProvider } from "./components/AudioPlayerContext";
 import { BrowserPaneTab } from "./components/BrowserPaneTab";
 import { GitPaneTab } from "./components/GitPaneTab";
 import { ChatInfoSheet } from "./components/ChatInfoSheet";
@@ -1559,6 +1560,42 @@ export default function App() {
       setDraftAttachmentsForKey(targetKey || activeDraftKey, nextOrUpdater);
     },
     [activeDraftKey, setDraftAttachmentsForKey, acknowledgeRoomUnread],
+  );
+  const handleCiteMedia = useCallback(
+    (opts: { text: string; attachment?: ChatAttachment }) => {
+      const draftKey = getCurrentActiveDraftKey();
+      if (!draftModeRef.current && activeRoomIdRef.current) {
+        acknowledgeRoomUnread(activeRoomIdRef.current);
+      }
+      const snippet = String(opts.text || "").trim();
+      if (snippet) {
+        setInputText((prev) => {
+          const base = prev || "";
+          const sep = base.length === 0 ? "" : /\s$/.test(base) ? "" : " ";
+          const next = `${base}${sep}${snippet} `;
+          writeDraftText(draftKey, next, draftTextMemoryRef.current);
+          return next;
+        });
+      }
+      if (opts.attachment) {
+        const incoming = opts.attachment;
+        setDraftAttachmentsForKey(draftKey, (prev) =>
+          prev.some((a) => a.id === incoming.id) ? prev : [...prev, incoming],
+        );
+      }
+      requestAnimationFrame(() => {
+        const el = composerRef.current;
+        if (!el) return;
+        el.focus();
+        const end = el.value.length;
+        try {
+          el.setSelectionRange(end, end);
+        } catch {
+          // ignore on unsupported input types
+        }
+      });
+    },
+    [acknowledgeRoomUnread, getCurrentActiveDraftKey, setDraftAttachmentsForKey],
   );
 
   const { finalizeLiveTaskPlan } = useLiveTaskPlanFinalizer({
@@ -3718,7 +3755,7 @@ export default function App() {
     appUpdateState?.status === "installing";
 
   return (
-    <>
+    <AudioPlayerProvider>
       {/* Transparent full-viewport capture layer while resizing so iframes never steal pointer events */}
       {resizingPanel && (
         <div
@@ -4005,6 +4042,7 @@ export default function App() {
               handleCloseRightTab={handleCloseRightTab}
               handleOpenArtifact={handleOpenArtifact}
               handleReplaceArtifactTab={handleReplaceArtifactTab}
+              handleCiteMedia={handleCiteMedia}
               handleOpenRightPluginTabStable={handleOpenRightPluginTabStable}
               handleRemoveRightRecent={handleRemoveRightRecent}
               handleToggleRightExpandStable={handleToggleRightExpandStable}
@@ -4174,6 +4212,6 @@ export default function App() {
       />
 
       <UsageDashboard open={usageDashOpen} onClose={() => setUsageDashOpen(false)} isZh={uiZh} />
-    </>
+    </AudioPlayerProvider>
   );
 }

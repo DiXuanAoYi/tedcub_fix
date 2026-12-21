@@ -73,6 +73,7 @@ test("registerArtifactRoutes registers the full uploads/artifacts surface", () =
     "DELETE /api/uploads/:name",
     "GET /api/artifacts/meta",
     "GET /api/artifacts/raw",
+    "GET /api/artifacts/audio-peaks",
     "POST /api/artifacts/reveal",
     "GET /api/artifacts/diff",
   ];
@@ -361,4 +362,18 @@ test("DELETE /api/uploads/:name deletes unreferenced files and protects referenc
   assert.equal(delRes.status, 200);
   assert.deepEqual(await delRes.json(), { deleted: true, storageName: "att_free_c.txt" });
   assert.ok(!fs.existsSync(freeFile));
+});
+
+test("GET /api/artifacts/audio-peaks validates path and media extension", async () => {
+  const { app, root } = makeEnv();
+
+  const missing = await app.request("/api/artifacts/audio-peaks");
+  assert.equal(missing.status, 400);
+
+  const dirRes = await app.request(`/api/artifacts/audio-peaks?path=${encodeURIComponent(root)}`);
+  assert.equal(dirRes.status, 400);
+
+  const textFile = writeFile(root, "notes.txt", "not audio");
+  const badExt = await app.request(`/api/artifacts/audio-peaks?path=${encodeURIComponent(textFile)}`);
+  assert.equal(badExt.status, 400);
 });

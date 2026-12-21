@@ -2627,6 +2627,17 @@ export const api = {
       `/api/artifacts/meta?path=${encodeURIComponent(filePath)}`,
     ),
 
+  getArtifactAudioPeaks: (filePath: string, bins = 800) =>
+    jsonFetch<{
+      ok: boolean;
+      peaks: number[] | null;
+      durationSec: number | null;
+      bins: number;
+      source: "ffmpeg" | "unavailable";
+    }>(
+      `/api/artifacts/audio-peaks?path=${encodeURIComponent(filePath)}&bins=${encodeURIComponent(String(bins))}`,
+    ),
+
   revealArtifact: (filePath: string) =>
     jsonFetch<{ ok: boolean; revealedPath: string; openedParentFallback?: boolean }>(
       "/api/artifacts/reveal",

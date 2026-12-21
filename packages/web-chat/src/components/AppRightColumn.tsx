@@ -1,5 +1,6 @@
 import React from "react";
 import type {
+  ChatAttachment,
   IosSimulatorPluginStatus,
   Persona,
   ScheduledTask,
@@ -73,6 +74,7 @@ export interface AppRightColumnProps {
   handleCloseRightTab: (tabId: string) => void;
   handleOpenArtifact: (filePath: string, label?: string) => void;
   handleReplaceArtifactTab: (tabId: string, filePath: string, label?: string) => void;
+  handleCiteMedia?: (opts: { text: string; attachment?: ChatAttachment }) => void;
   handleOpenRightPluginTabStable: (pluginId: string) => void;
   handleRemoveRightRecent: (id: string) => void;
   handleToggleRightExpandStable: () => void;
@@ -151,6 +153,7 @@ export function AppRightColumn({
   handleCloseRightTab,
   handleOpenArtifact,
   handleReplaceArtifactTab,
+  handleCiteMedia,
   handleOpenRightPluginTabStable,
   handleRemoveRightRecent,
   handleToggleRightExpandStable,
@@ -242,6 +245,7 @@ export function AppRightColumn({
           onCloseTab={handleCloseRightTab}
           onOpenArtifact={handleOpenArtifact}
           onReplaceArtifactTab={handleReplaceArtifactTab}
+          onCiteMedia={handleCiteMedia}
           onOpenPluginTab={handleOpenRightPluginTabStable}
           renderPluginTab={(tab) => {
             if (tab.pluginId === BUILTIN_BROWSER_PLUGIN_ID) {

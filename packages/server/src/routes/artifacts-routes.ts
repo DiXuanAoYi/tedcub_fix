@@ -2,10 +2,12 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
 import type { Context, Hono } from "hono";
 import type { SopKernel } from "@chat-sop/sop-kernel";
 import type { ChatSopEngine } from "@chat-sop/harness-pi";
 import { isSensitiveSecretPath, isUncOrDevicePath } from "../lan-access.js";
+import { computeAudioPeaks } from "../audio-peaks.js";
 import {
   ARTIFACT_MIME_MAP,
   classifyPreviewKind,
@@ -421,18 +423,66 @@ export function registerArtifactRoutes(app: Hono, deps: ArtifactRouteDeps): void
       }
     }
 
-    const buf = await fs.promises.readFile(absPath);
-    c.header("Content-Type", mime);
-    c.header("Accept-Ranges", "bytes");
-    c.header("Content-Length", String(buf.length));
-    c.header("X-Content-Type-Options", "nosniff");
-    c.header("Cache-Control", "no-store");
-    if (ext === ".html" || ext === ".htm") {
-      c.header("Content-Security-Policy", "sandbox allow-scripts allow-forms");
-    } else if (ext === ".svg") {
-      c.header("Content-Security-Policy", "sandbox");
+    const sandboxCsp =
+      ext === ".html" || ext === ".htm"
+        ? "sandbox allow-scripts allow-forms"
+        : ext === ".svg"
+          ? "sandbox"
+          : undefined;
+    const stream = fs.createReadStream(absPath);
+    const webStream = Readable.toWeb(stream) as unknown as ReadableStream<Uint8Array>;
+    return new Response(webStream, {
+      status: 200,
+      headers: {
+        "Content-Type": mime,
+        "Accept-Ranges": "bytes",
+        "Content-Length": String(stat.size),
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+        ...(sandboxCsp ? { "Content-Security-Policy": sandboxCsp } : {}),
+      },
+    });
+  });
+
+  app.get("/api/artifacts/audio-peaks", async (c) => {
+    const rawPath = c.req.query("path") || "";
+    const resolved = resolveSafeArtifactPath(rawPath);
+    if (!resolved.ok) {
+      return c.json({ error: resolved.error }, resolved.status);
     }
-    return c.body(buf);
+    const absPath = resolved.absPath;
+    const stat = fs.statSync(absPath);
+    if (stat.isDirectory()) {
+      return c.json({ error: "Cannot extract audio peaks from a directory" }, 400);
+    }
+    const ext = path.extname(absPath).toLowerCase();
+    if (!PREVIEW_AUDIO_EXTS.has(ext) && !PREVIEW_VIDEO_EXTS.has(ext)) {
+      return c.json({ error: "Unsupported media extension for peaks" }, 400);
+    }
+    const rawBins = Number.parseInt(c.req.query("bins") || "800", 10);
+    const bins = Number.isFinite(rawBins) ? Math.max(64, Math.min(2048, rawBins)) : 800;
+    const result = await computeAudioPeaks({
+      absPath,
+      size: stat.size,
+      mtimeMs: stat.mtimeMs,
+      bins,
+    });
+    if (!result) {
+      return c.json({
+        ok: true,
+        peaks: null,
+        durationSec: null,
+        bins,
+        source: "unavailable",
+      });
+    }
+    return c.json({
+      ok: true,
+      peaks: result.peaks,
+      durationSec: result.durationSec,
+      bins: result.bins,
+      source: result.source,
+    });
   });
 
   app.post("/api/artifacts/reveal", async (c) => {

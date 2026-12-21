@@ -21,12 +21,14 @@ import {
   Terminal,
   X,
 } from "lucide-react";
+import type { ChatAttachment } from "../api";
 import type { RightPaneRecentItem, RightPaneTab } from "../plugins/right-pane-tabs";
 import type { RoomMediaItem } from "../plugins/artifact-extractor";
 import { useAppPreferences } from "../preferences";
 import { handleFramelessTopbarMouseDown } from "../shell-bridge";
 import { FileFormatIcon } from "../utils/file-link";
 import { ArtifactTabContent } from "./ArtifactPreviewDrawer";
+import { AudioMiniBar } from "./AudioMiniBar";
 
 export interface SuggestedArtifactItem {
   path: string;
@@ -125,6 +127,7 @@ export const RightPaneHost = React.memo(function RightPaneHost({
   onCloseTab,
   onOpenArtifact,
   onReplaceArtifactTab,
+  onCiteMedia,
   onOpenPluginTab,
   renderPluginTab,
   onRemoveRecent,
@@ -150,6 +153,7 @@ export const RightPaneHost = React.memo(function RightPaneHost({
   onCloseTab: (tabId: string) => void;
   onOpenArtifact: (path: string, label?: string) => void;
   onReplaceArtifactTab?: (tabId: string, nextPath: string, nextLabel?: string) => void;
+  onCiteMedia?: (opts: { text: string; attachment?: ChatAttachment }) => void;
   onOpenPluginTab?: (pluginId: string) => void;
   renderPluginTab?: (tab: RightPaneTab) => React.ReactNode;
   onRemoveRecent?: (id: string) => void;
@@ -578,6 +582,7 @@ export const RightPaneHost = React.memo(function RightPaneHost({
                   ? (nextPath, nextLabel) => onReplaceArtifactTab(activeTab.id, nextPath, nextLabel)
                   : undefined
               }
+              onCiteMedia={onCiteMedia}
             />
           )
         ) : renderPluginTab ? (
@@ -589,6 +594,21 @@ export const RightPaneHost = React.memo(function RightPaneHost({
           </div>
         )
       ) : null}
+
+      <AudioMiniBar
+        activeArtifactPath={
+          !isHomeViewActive &&
+          activeTab?.pluginId === "artifact-preview" &&
+          !hibernateHeavyContent
+            ? activeTab.targetPath || null
+            : null
+        }
+        isEn={isEn}
+        onJumpToTrack={(path, name) => {
+          setShowHomeOverlay(false);
+          onOpenArtifact(path, name);
+        }}
+      />
     </aside>
   );
 });
