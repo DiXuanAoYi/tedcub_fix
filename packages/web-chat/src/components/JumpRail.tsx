@@ -49,6 +49,24 @@ function compactText(raw: string, max = 52): string {
   return clean.length > max ? `${clean.slice(0, max)}…` : clean;
 }
 
+/** 在当前筛选结果里计算上一轮/下一轮的位置（-1 上一条，+1 下一条；支持首尾循环）。 */
+export function computeJumpStepPos(
+  filteredIndices: readonly number[],
+  activeIdx: number,
+  dir: -1 | 1,
+): number | null {
+  const count = filteredIndices.length;
+  if (count === 0) return null;
+  const exact = filteredIndices.indexOf(activeIdx);
+  if (exact >= 0) {
+    if (count === 1) return null;
+    return (exact + dir + count) % count;
+  }
+  const firstAfter = filteredIndices.findIndex((idx) => idx > activeIdx);
+  if (dir === 1) return firstAfter >= 0 ? firstAfter : 0;
+  return firstAfter < 0 ? count - 1 : (firstAfter - 1 + count) % count;
+}
+
 export const JumpRail = React.memo(function JumpRail({
   roomId,
   messages,
@@ -58,10 +76,60 @@ export const JumpRail = React.memo(function JumpRail({
   const [starredIds, setStarredIds] = useState<Set<string>>(() => loadStarredIds(roomId));
   const [activeIdx, setActiveIdx] = useState<number>(0);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const [previewIdx, setPreviewIdx] = useState<number | null>(null);
   const [dragging, setDragging] = useState(false);
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [filter, setFilter] = useState<JumpRailFilter>("all");
   const trackRef = useRef<HTMLDivElement | null>(null);
+  const leaveTimerRef = useRef<number | null>(null);
+  const unmountPreviewTimerRef = useRef<number | null>(null);
+
+  const cancelLeaveClose = useCallback(() => {
+    if (leaveTimerRef.current !== null) {
+      window.clearTimeout(leaveTimerRef.current);
+      leaveTimerRef.current = null;
+    }
+  }, []);
+
+  const showHoverPreview = useCallback(
+    (idx: number) => {
+      cancelLeaveClose();
+      if (unmountPreviewTimerRef.current !== null) {
+        window.clearTimeout(unmountPreviewTimerRef.current);
+        unmountPreviewTimerRef.current = null;
+      }
+      setHoverIdx(idx);
+      setPreviewIdx(idx);
+    },
+    [cancelLeaveClose],
+  );
+
+  const closeHoverPreviewNow = useCallback(() => {
+    cancelLeaveClose();
+    setHoverIdx(null);
+    if (unmountPreviewTimerRef.current !== null) {
+      window.clearTimeout(unmountPreviewTimerRef.current);
+    }
+    unmountPreviewTimerRef.current = window.setTimeout(() => {
+      unmountPreviewTimerRef.current = null;
+      setPreviewIdx(null);
+    }, 160);
+  }, [cancelLeaveClose]);
+
+  const scheduleHoverClose = useCallback(() => {
+    cancelLeaveClose();
+    leaveTimerRef.current = window.setTimeout(() => {
+      leaveTimerRef.current = null;
+      closeHoverPreviewNow();
+    }, 180);
+  }, [cancelLeaveClose, closeHoverPreviewNow]);
+
+  useEffect(() => {
+    return () => {
+      if (leaveTimerRef.current !== null) window.clearTimeout(leaveTimerRef.current);
+      if (unmountPreviewTimerRef.current !== null) window.clearTimeout(unmountPreviewTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     setStarredIds(loadStarredIds(roomId));
@@ -181,19 +249,14 @@ export const JumpRail = React.memo(function JumpRail({
     };
   }, [scrollContainerRef, turns]);
 
-  /** 在当前筛选结果里找上一轮/下一轮的位置（-1 上一条，+1 下一条；到头返回 null）。 */
+  /** 在当前筛选结果里找上一轮/下一轮的位置（-1 上一条，+1 下一条；首尾循环）。 */
   const computeStepPos = useCallback(
     (dir: -1 | 1): number | null => {
-      if (filteredTurns.length === 0) return null;
-      const exact = filteredTurns.findIndex((t) => t.index === activeIdx);
-      if (exact >= 0) {
-        const np = exact + dir;
-        return np >= 0 && np < filteredTurns.length ? np : null;
-      }
-      const firstAfter = filteredTurns.findIndex((t) => t.index > activeIdx);
-      if (dir === 1) return firstAfter >= 0 ? firstAfter : null;
-      const before = firstAfter < 0 ? filteredTurns.length - 1 : firstAfter - 1;
-      return before >= 0 ? before : null;
+      return computeJumpStepPos(
+        filteredTurns.map((t) => t.index),
+        activeIdx,
+        dir,
+      );
     },
     [filteredTurns, activeIdx],
   );
@@ -229,10 +292,10 @@ export const JumpRail = React.memo(function JumpRail({
       const rect = track.getBoundingClientRect();
       const ratio = Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)));
       const idx = Math.min(turns.length - 1, Math.round(ratio * (turns.length - 1)));
-      setHoverIdx(idx);
+      showHoverPreview(idx);
       scrollToTurn(turns[idx], false);
     },
-    [turns, scrollToTurn],
+    [turns, scrollToTurn, showHoverPreview],
   );
 
   useEffect(() => {
@@ -249,7 +312,8 @@ export const JumpRail = React.memo(function JumpRail({
 
   if (turns.length < 2) return null;
 
-  const hoveredTurn = hoverIdx !== null ? turns[hoverIdx] ?? null : null;
+  const isPreviewOpen = hoverIdx !== null;
+  const hoveredTurn = previewIdx !== null ? turns[previewIdx] ?? null : null;
 
   const filterChips: Array<{ id: JumpRailFilter; labelZh: string; labelEn: string; dotClass?: string; count: number }> = [
     { id: "all", labelZh: "全部", labelEn: "All", count: turns.length },
@@ -263,15 +327,19 @@ export const JumpRail = React.memo(function JumpRail({
     <>
       <div
         className="pointer-events-auto absolute right-2 top-1/2 z-20 hidden -translate-y-1/2 flex-col items-end sm:flex"
+        onMouseEnter={cancelLeaveClose}
         onMouseLeave={() => {
-          if (!dragging) setHoverIdx(null);
+          if (!dragging) scheduleHoverClose();
         }}
       >
         <div className="relative flex flex-col items-center gap-1 rounded-full bg-white/80 px-1 py-1.5 shadow-2xs backdrop-blur-xs ring-1 ring-slate-200/80 select-none">
           <button
             type="button"
             onPointerDown={(e) => e.stopPropagation()}
-            onClick={() => setOutlineOpen((v) => !v)}
+            onClick={() => {
+              closeHoverPreviewNow();
+              setOutlineOpen((v) => !v);
+            }}
             title={isEn ? "Conversation Outline & Filters (Alt+↑/↓)" : "对话目录大纲与语义筛选（Alt+↑/↓ 快速跳转）"}
             aria-label={isEn ? "Conversation Outline" : "对话目录大纲"}
             className={`flex h-5 w-5 items-center justify-center rounded-full transition ${
@@ -315,7 +383,7 @@ export const JumpRail = React.memo(function JumpRail({
                 <button
                   key={turn.messageId}
                   type="button"
-                  onMouseEnter={() => setHoverIdx(idx)}
+                  onMouseEnter={() => showHoverPreview(idx)}
                   onClick={(e) => {
                     e.stopPropagation();
                     scrollToTurn(turn, true);
@@ -342,7 +410,7 @@ export const JumpRail = React.memo(function JumpRail({
               onPointerDown={(e) => e.stopPropagation()}
               onClick={() => stepTurn(-1)}
               disabled={!canStepPrev}
-              title={isEn ? "Previous turn (Alt+↑)" : "上一轮（Alt+↑）"}
+              title={isEn ? "Previous turn (Alt+↑, loops)" : "上一轮（Alt+↑，首尾循环）"}
               aria-label={isEn ? "Previous turn" : "上一轮"}
               className={`flex h-5 w-5 items-center justify-center rounded-full transition ${
                 canStepPrev
@@ -357,7 +425,7 @@ export const JumpRail = React.memo(function JumpRail({
               onPointerDown={(e) => e.stopPropagation()}
               onClick={() => stepTurn(1)}
               disabled={!canStepNext}
-              title={isEn ? "Next turn (Alt+↓)" : "下一轮（Alt+↓）"}
+              title={isEn ? "Next turn (Alt+↓, loops)" : "下一轮（Alt+↓，首尾循环）"}
               aria-label={isEn ? "Next turn" : "下一轮"}
               className={`flex h-5 w-5 items-center justify-center rounded-full transition ${
                 canStepNext
@@ -370,33 +438,51 @@ export const JumpRail = React.memo(function JumpRail({
           </div>
 
           {hoveredTurn && (
-            <div className="pointer-events-auto absolute right-9 top-1/2 w-60 -translate-y-1/2 rounded-xl border border-slate-200 bg-white/95 p-2.5 shadow-lg backdrop-blur-xs">
-              <div className="flex items-center justify-between gap-1 text-[10px] text-slate-400">
-                <span className="font-mono font-semibold text-slate-600">
-                  #{hoveredTurn.index + 1} / {turns.length}
-                </span>
-                <div className="flex items-center gap-1">
-                  {hoveredTurn.hasMutation && <span className="h-1.5 w-1.5 rounded-full bg-blue-500" title="文件改动" />}
-                  {hoveredTurn.hasDeliverable && <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" title="交付成果" />}
-                  {hoveredTurn.hasError && <span className="h-1.5 w-1.5 rounded-full bg-rose-500" title="报错中断" />}
-                  <button
-                    type="button"
-                    onClick={(e) => toggleStar(hoveredTurn.messageId, e)}
-                    className={`rounded p-0.5 ${hoveredTurn.starred ? "text-amber-500" : "text-slate-300 hover:text-amber-500"}`}
-                  >
-                    <Star className={`h-3 w-3 ${hoveredTurn.starred ? "fill-current" : ""}`} />
-                  </button>
+            <>
+              <div
+                aria-hidden="true"
+                onMouseEnter={cancelLeaveClose}
+                className={`absolute inset-y-0 -left-3.5 w-4 ${
+                  isPreviewOpen ? "pointer-events-auto" : "pointer-events-none"
+                }`}
+              />
+              <div
+                onMouseEnter={cancelLeaveClose}
+                className={`absolute right-[calc(100%-2px)] top-1/2 -translate-y-1/2 pr-2.5 transition-all duration-150 ease-out ${
+                  isPreviewOpen
+                    ? "pointer-events-auto translate-x-0 opacity-100"
+                    : "pointer-events-none translate-x-1 opacity-0"
+                }`}
+              >
+                <div className="w-60 rounded-xl border border-slate-200 bg-white/95 p-2.5 shadow-lg backdrop-blur-xs">
+                  <div className="flex items-center justify-between gap-1 text-[10px] text-slate-400">
+                    <span className="font-mono font-semibold text-slate-600">
+                      #{hoveredTurn.index + 1} / {turns.length}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      {hoveredTurn.hasMutation && <span className="h-1.5 w-1.5 rounded-full bg-blue-500" title="文件改动" />}
+                      {hoveredTurn.hasDeliverable && <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" title="交付成果" />}
+                      {hoveredTurn.hasError && <span className="h-1.5 w-1.5 rounded-full bg-rose-500" title="报错中断" />}
+                      <button
+                        type="button"
+                        onClick={(e) => toggleStar(hoveredTurn.messageId, e)}
+                        className={`rounded p-0.5 ${hoveredTurn.starred ? "text-amber-500" : "text-slate-300 hover:text-amber-500"}`}
+                      >
+                        <Star className={`h-3 w-3 ${hoveredTurn.starred ? "fill-current" : ""}`} />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="mt-1 text-[11.5px] font-semibold leading-snug text-slate-900">
+                    {hoveredTurn.title}
+                  </div>
+                  {hoveredTurn.replyPreview && (
+                    <div className="mt-1 line-clamp-2 text-[10.5px] leading-snug text-slate-500">
+                      {hoveredTurn.replyPreview}
+                    </div>
+                  )}
                 </div>
               </div>
-              <div className="mt-1 text-[11.5px] font-semibold leading-snug text-slate-900">
-                {hoveredTurn.title}
-              </div>
-              {hoveredTurn.replyPreview && (
-                <div className="mt-1 line-clamp-2 text-[10.5px] leading-snug text-slate-500">
-                  {hoveredTurn.replyPreview}
-                </div>
-              )}
-            </div>
+            </>
           )}
         </div>
       </div>
