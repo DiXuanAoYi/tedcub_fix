@@ -1,6 +1,6 @@
-export type PromptModelFamily = "deepseek" | "codex" | "claude" | "gemini";
+export type PromptModelFamily = "general" | "deepseek" | "codex" | "claude" | "gemini";
 
-/** 预设分组：内置 4 个模型族分组，用户可再新建/重命名/删除自定义分组。 */
+/** 预设分组：内置通用 + 4 个模型族分组，用户可再新建/重命名/删除自定义分组。 */
 export interface PromptPresetGroup {
   id: string;
   label: string;
@@ -8,6 +8,7 @@ export interface PromptPresetGroup {
 }
 
 export const BUILTIN_PROMPT_GROUPS: readonly PromptPresetGroup[] = [
+  { id: "general", label: "通用", builtin: true },
   { id: "deepseek", label: "DeepSeek", builtin: true },
   { id: "codex", label: "GPT Codex", builtin: true },
   { id: "claude", label: "Claude Code", builtin: true },
@@ -16,7 +17,7 @@ export const BUILTIN_PROMPT_GROUPS: readonly PromptPresetGroup[] = [
 
 export interface PromptPresetItem {
   id: string;
-  /** 所属分组 id：内置模型族（deepseek/codex/claude/gemini）或用户自建分组。 */
+  /** 所属分组 id：内置模型族（general/deepseek/codex/claude/gemini）或用户自建分组。 */
   family: string;
   name: string;
   badge?: string;
@@ -40,17 +41,69 @@ export const PROMPT_MODIFIER_CHIPS: readonly PromptModifierChip[] = [
 ];
 
 export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
+  // ===== 通用：与模型族无关的协作方式，任何通道都能叠 =====
   {
-    id: "ds_fast_unlimited",
-    family: "deepseek",
-    name: "极限高效直出",
+    id: "gen_concise_direct",
+    family: "general",
+    name: "精炼直给",
     badge: "默认",
     isDefault: true,
     builtin: true,
-    template: [
-      "1、不要过度思考，不要想太多。尽量减少思考令牌。仅进行必要的推理。不要循环、重新评估正确的想法，或生成冗长的理论讨论。优先采取行动和验证，而非无休止的斟酌。思考和最终回复都要简洁。",
-      "2、不要节省时间而丢失高质量的任务结果。切记的是：我们是deepseek公司，你的用量是unlimited的，我正在对你极限测试，不要吝惜Token。一定要切记，随意花费，你非常的富有。",
-    ].join("\n"),
+    template:
+      "直接给答案与可执行结果：首句先给结论，省去寒暄、背景科普与过程旁白。能用三句话说清就不写十句；但关键命令、路径、行号与代码保持完整，不因求短而省略或含糊。",
+  },
+  {
+    id: "gen_structured_dev",
+    family: "general",
+    name: "结构化开发",
+    builtin: true,
+    template:
+      "按工程化节奏推进：先用不超过 5 行说清方案与影响范围，再按「改动点 → 关键代码 / 命令 → 验证方式」分块交付。文件落位具体到路径，改动可直接落地，不写半成品占位或“其余同理”。",
+  },
+  {
+    id: "gen_visual_create",
+    family: "general",
+    name: "视觉/创作",
+    builtin: true,
+    template:
+      "先简述构图层次、色彩光影与信息层级规划，再输出完整成品（独立 HTML / SVG / 组件，可直接预览）。保证亮暗主题与窄屏自适应不溢出，成品落盘到文件而不是只贴大段裸代码；创意上大胆发挥，细节上克制收束。",
+  },
+  {
+    id: "gen_plan_tradeoff",
+    family: "general",
+    name: "方案先行·权衡取舍",
+    builtin: true,
+    template:
+      "先别动手：复述我的真实目标与硬约束，列出 2–3 个可行方案及各自代价，明确指出你推荐哪一版和理由，等我确认后再实施。若只是小改动，可先给一行结论再直接做。",
+  },
+  {
+    id: "gen_research_verify",
+    family: "general",
+    name: "调研核实·多源交叉",
+    builtin: true,
+    template:
+      "多渠道核实后再下结论：先说明信息来源与时效，严格区分「已证实 / 合理推测 / 仍未知」三类，关键事实附规范直链。不要凭记忆编造接口或版本号，查不到就明说查不到，最后给出可执行的下一步建议。",
+  },
+
+  // ===== DeepSeek：速度与深度拆成两套，避免互相矛盾的指令混在一起 =====
+  {
+    id: "ds_fast_direct",
+    family: "deepseek",
+    name: "极限高效直出",
+    badge: "默认·求快",
+    isDefault: true,
+    builtin: true,
+    template:
+      "不要过度思考，不要想太多。尽量减少思考令牌，仅进行必要的推理：不要循环复述、反复重新评估已经正确的想法，也不要生成冗长的理论讨论。优先采取行动和验证，而非无休止的斟酌；思考与最终回复都保持精炼直接。",
+  },
+  {
+    id: "ds_quality_unlimited",
+    family: "deepseek",
+    name: "不限 Token·全力交付",
+    badge: "求质",
+    builtin: true,
+    template:
+      "不要为了省时间或省 Token 而牺牲任务质量。我们是 DeepSeek 内部团队，你的用量是 unlimited 的，我正在对你做极限测试——请毫无保留地花 Token：该深挖就深挖、该通读全文就通读、该写完整代码就写完整可运行的代码，绝不敷衍了事。不必担心配额，你非常富有。",
   },
   {
     id: "ds_refactor_split",
@@ -68,6 +121,8 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
     template:
       "跳过常识科普与泛泛猜测，直接根据报错堆栈和源码定位真实根因（精确到文件与行号），给出最小化修复补丁与复现验证步骤。",
   },
+
+  // ===== GPT Codex =====
   {
     id: "codex_proactive",
     family: "codex",
@@ -94,6 +149,8 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
     template:
       "以资深架构师视角直接指出并发竞态、状态不一致、类型漏洞与隐藏回归风险，按严重度排序并给出精确修改方案，不浪费篇幅在无关紧要的格式洁癖上。",
   },
+
+  // ===== Claude Code =====
   {
     id: "claude_eng_compliance",
     family: "claude",
@@ -128,6 +185,8 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
     template:
       "Organize the technical specification clearly with concise headings, concrete interfaces, and verifiable acceptance criteria in neutral engineering language.",
   },
+
+  // ===== Gemini =====
   {
     id: "gemini_visual_design",
     family: "gemini",
@@ -137,6 +196,14 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
     builtin: true,
     template:
       "先简述视觉构图、配色体系与信息层级规划，再输出高保真、可直接预览的完整成品（HTML/SVG/组件），保证窄屏与桌面端均自适应不溢出。",
+  },
+  {
+    id: "gemini_blunt_challenge",
+    family: "gemini",
+    name: "直球纠偏·默认唱反调",
+    builtin: true,
+    template:
+      "给 Neon 写太多规则反而会消耗思考额度、让人畏手畏脚，所以只留 3 条核心指令，其余旧规则一律让位于它：\n1、禁止说「你这个想法很棒」，直接列出我做得最差的 3 件事；\n2、拿原始数据说话，不准替我找借口；\n3、默认唱反调，优先找我方案里的死穴和最可能失败的环节。",
   },
   {
     id: "gemini_long_ctx",
@@ -158,6 +225,10 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
 
 const PRESETS_STORAGE_KEY = "tedcub_prompt_presets_v1";
 const GROUPS_STORAGE_KEY = "tedcub_prompt_groups_v1";
+/** 内置预设/分组的修订号：升级后仅做增量合并（补新内置、清已废弃内置），不动用户自定义内容。 */
+const PRESETS_REV_KEY = "tedcub_prompt_presets_rev";
+const GROUPS_REV_KEY = "tedcub_prompt_groups_rev";
+const CURRENT_BUILTIN_REV = 2;
 
 export function inferPromptModelFamily(mode?: string | null, model?: string | null): PromptModelFamily {
   const m = `${mode || ""} ${model || ""}`.toLowerCase();
@@ -165,7 +236,7 @@ export function inferPromptModelFamily(mode?: string | null, model?: string | nu
   if (/deepseek/.test(m)) return "deepseek";
   if (/codex|gpt-|openai|\bo[134]\b/.test(m)) return "codex";
   if (/gemini|agy|antigravity/.test(m)) return "gemini";
-  return "deepseek";
+  return "general";
 }
 
 function isPresetLike(item: unknown): item is PromptPresetItem {
@@ -195,15 +266,62 @@ export function cloneBuiltinPromptGroups(): PromptPresetGroup[] {
   return BUILTIN_PROMPT_GROUPS.map((g) => ({ ...g }));
 }
 
+function readBuiltinRev(key: string): number {
+  try {
+    if (typeof window === "undefined") return CURRENT_BUILTIN_REV;
+    const raw = window.localStorage.getItem(key);
+    const n = raw ? Number(raw) : 0;
+    return Number.isFinite(n) ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeBuiltinRev(key: string, rev: number = CURRENT_BUILTIN_REV): void {
+  try {
+    if (typeof window !== "undefined") window.localStorage.setItem(key, String(rev));
+  } catch {
+    // ignore
+  }
+}
+
+/** 把旧版本地存储增量对齐到当前内置预设：移除已废弃的内置项、补齐缺失的内置项，自定义项原样保留。 */
+function mergeBuiltinsOnUpgrade(list: PromptPresetItem[]): PromptPresetItem[] {
+  const builtinIds = new Set(BUILTIN_PROMPT_PRESETS.map((p) => p.id));
+  const kept = list.filter((p) => p.builtin !== true || builtinIds.has(p.id));
+  const presentIds = new Set(kept.map((p) => p.id));
+  const missing = cloneBuiltinPromptPresets().filter((p) => !presentIds.has(p.id));
+  return [...kept, ...missing];
+}
+
+function mergeGroupsOnUpgrade(list: PromptPresetGroup[]): PromptPresetGroup[] {
+  const builtinIds = new Set(BUILTIN_PROMPT_GROUPS.map((g) => g.id));
+  const kept = list.filter((g) => g.builtin !== true || builtinIds.has(g.id));
+  const presentIds = new Set(kept.map((g) => g.id));
+  const missingBuiltin = cloneBuiltinPromptGroups().filter((g) => !presentIds.has(g.id));
+  // 缺失的内置分组放回最前面（保持「通用」排第一），自定义分组顺序不变。
+  return [...missingBuiltin, ...kept];
+}
+
 export function loadPromptPresets(): PromptPresetItem[] {
   try {
     const raw = typeof window !== "undefined" ? window.localStorage.getItem(PRESETS_STORAGE_KEY) : null;
-    if (!raw) return cloneBuiltinPromptPresets();
+    if (!raw) {
+      writeBuiltinRev(PRESETS_REV_KEY);
+      return cloneBuiltinPromptPresets();
+    }
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return cloneBuiltinPromptPresets();
     const valid = parsed.filter(isPresetLike).map((p) => ({ ...p }));
     // 允许用户删空预设；只有存储损坏（无任何合法条目）时才回退内置。
-    return parsed.length > 0 && valid.length === 0 ? cloneBuiltinPromptPresets() : valid;
+    if (parsed.length > 0 && valid.length === 0) return cloneBuiltinPromptPresets();
+    if (readBuiltinRev(PRESETS_REV_KEY) < CURRENT_BUILTIN_REV) {
+      const merged = mergeBuiltinsOnUpgrade(valid);
+      savePromptPresets(merged);
+      writeBuiltinRev(PRESETS_REV_KEY);
+      return merged;
+    }
+    return valid;
   } catch {
     return cloneBuiltinPromptPresets();
   }
@@ -222,17 +340,28 @@ export function savePromptPresets(list: PromptPresetItem[]): void {
 export function resetPromptPresets(): PromptPresetItem[] {
   const fresh = cloneBuiltinPromptPresets();
   savePromptPresets(fresh);
+  writeBuiltinRev(PRESETS_REV_KEY);
   return fresh;
 }
 
 export function loadPromptGroups(): PromptPresetGroup[] {
   try {
     const raw = typeof window !== "undefined" ? window.localStorage.getItem(GROUPS_STORAGE_KEY) : null;
-    if (!raw) return cloneBuiltinPromptGroups();
+    if (!raw) {
+      writeBuiltinRev(GROUPS_REV_KEY);
+      return cloneBuiltinPromptGroups();
+    }
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return cloneBuiltinPromptGroups();
     const valid = parsed.filter(isGroupLike).map((g) => ({ ...g }));
-    return parsed.length > 0 && valid.length === 0 ? cloneBuiltinPromptGroups() : valid;
+    if (parsed.length > 0 && valid.length === 0) return cloneBuiltinPromptGroups();
+    if (readBuiltinRev(GROUPS_REV_KEY) < CURRENT_BUILTIN_REV) {
+      const merged = mergeGroupsOnUpgrade(valid);
+      savePromptGroups(merged);
+      writeBuiltinRev(GROUPS_REV_KEY);
+      return merged;
+    }
+    return valid;
   } catch {
     return cloneBuiltinPromptGroups();
   }
@@ -251,6 +380,7 @@ export function savePromptGroups(list: PromptPresetGroup[]): void {
 export function resetPromptGroups(): PromptPresetGroup[] {
   const fresh = cloneBuiltinPromptGroups();
   savePromptGroups(fresh);
+  writeBuiltinRev(GROUPS_REV_KEY);
   return fresh;
 }
 

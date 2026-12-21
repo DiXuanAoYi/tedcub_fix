@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { List, Star, X } from "lucide-react";
+import { ChevronDown, ChevronUp, List, Star, X } from "lucide-react";
 import type { ChatMessage } from "../api";
 import { hasDeliverableMutation, hasInlineVisualBlock } from "../utils/deliverable-files";
 
@@ -181,23 +181,46 @@ export const JumpRail = React.memo(function JumpRail({
     };
   }, [scrollContainerRef, turns]);
 
+  /** 在当前筛选结果里找上一轮/下一轮的位置（-1 上一条，+1 下一条；到头返回 null）。 */
+  const computeStepPos = useCallback(
+    (dir: -1 | 1): number | null => {
+      if (filteredTurns.length === 0) return null;
+      const exact = filteredTurns.findIndex((t) => t.index === activeIdx);
+      if (exact >= 0) {
+        const np = exact + dir;
+        return np >= 0 && np < filteredTurns.length ? np : null;
+      }
+      const firstAfter = filteredTurns.findIndex((t) => t.index > activeIdx);
+      if (dir === 1) return firstAfter >= 0 ? firstAfter : null;
+      const before = firstAfter < 0 ? filteredTurns.length - 1 : firstAfter - 1;
+      return before >= 0 ? before : null;
+    },
+    [filteredTurns, activeIdx],
+  );
+
+  const stepTurn = useCallback(
+    (dir: -1 | 1) => {
+      const pos = computeStepPos(dir);
+      if (pos === null) return;
+      scrollToTurn(filteredTurns[pos], true);
+    },
+    [computeStepPos, filteredTurns, scrollToTurn],
+  );
+
+  const canStepPrev = computeStepPos(-1) !== null;
+  const canStepNext = computeStepPos(1) !== null;
+
   useEffect(() => {
     if (turns.length < 2) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
       if (filteredTurns.length === 0) return;
       e.preventDefault();
-      const curPos = filteredTurns.findIndex((t) => t.index >= activeIdx);
-      const basePos = curPos >= 0 ? curPos : filteredTurns.length - 1;
-      const nextPos =
-        e.key === "ArrowUp"
-          ? Math.max(0, basePos - 1)
-          : Math.min(filteredTurns.length - 1, basePos + 1);
-      scrollToTurn(filteredTurns[nextPos], true);
+      stepTurn(e.key === "ArrowUp" ? -1 : 1);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [turns.length, filteredTurns, activeIdx, scrollToTurn]);
+  }, [turns.length, filteredTurns.length, stepTurn]);
 
   const scrubFromClientY = useCallback(
     (clientY: number) => {
@@ -335,6 +358,35 @@ export const JumpRail = React.memo(function JumpRail({
             </div>
           )}
         </div>
+
+        <button
+          type="button"
+          onClick={() => stepTurn(-1)}
+          disabled={!canStepPrev}
+          title={isEn ? "Previous turn (Alt+↑)" : "上一轮（Alt+↑）"}
+          aria-label={isEn ? "Previous turn" : "上一轮"}
+          className={`flex h-6 w-6 items-center justify-center rounded-full border shadow-2xs transition ${
+            canStepPrev
+              ? "border-slate-200/90 bg-white/90 text-slate-500 hover:border-slate-300 hover:text-slate-900 active:scale-95"
+              : "cursor-not-allowed border-slate-200/60 bg-white/60 text-slate-300"
+          }`}
+        >
+          <ChevronUp className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => stepTurn(1)}
+          disabled={!canStepNext}
+          title={isEn ? "Next turn (Alt+↓)" : "下一轮（Alt+↓）"}
+          aria-label={isEn ? "Next turn" : "下一轮"}
+          className={`flex h-6 w-6 items-center justify-center rounded-full border shadow-2xs transition ${
+            canStepNext
+              ? "border-slate-200/90 bg-white/90 text-slate-500 hover:border-slate-300 hover:text-slate-900 active:scale-95"
+              : "cursor-not-allowed border-slate-200/60 bg-white/60 text-slate-300"
+          }`}
+        >
+          <ChevronDown className="h-3.5 w-3.5" />
+        </button>
       </div>
 
       {outlineOpen && (

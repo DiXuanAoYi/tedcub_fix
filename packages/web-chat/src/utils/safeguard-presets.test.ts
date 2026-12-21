@@ -14,28 +14,54 @@ import {
   scanClaudeSafeguard,
 } from "./safeguard-engine.js";
 
-test("BUILTIN_PROMPT_PRESETS contains all 13 presets across 4 model families", () => {
-  assert.equal(BUILTIN_PROMPT_PRESETS.length, 13);
-  assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "deepseek").length, 3);
+test("BUILTIN_PROMPT_PRESETS contains all 20 presets across general + 4 model families", () => {
+  assert.equal(BUILTIN_PROMPT_PRESETS.length, 20);
+  assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "general").length, 5);
+  assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "deepseek").length, 4);
   assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "codex").length, 3);
   assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "claude").length, 4);
-  assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "gemini").length, 3);
+  assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "gemini").length, 4);
   assert.equal(inferPromptModelFamily("claude-cli", ""), "claude");
   assert.equal(inferPromptModelFamily("openai-compatible", "deepseek-chat"), "deepseek");
+  assert.equal(inferPromptModelFamily("", "some-unknown-model"), "general");
+  // 模式名带 openai-compatible 时仍归到 codex 族（不误判成通用）。
+  assert.equal(inferPromptModelFamily("openai-compatible", "some-unknown-model"), "codex");
 
-  const dsDef = BUILTIN_PROMPT_PRESETS.find((p) => p.family === "deepseek" && p.isDefault)!;
+  // DeepSeek 的「极限高效直出」已拆成两张不矛盾的预设：求快 / 求质各一张。
+  const dsDefault = BUILTIN_PROMPT_PRESETS.find((p) => p.family === "deepseek" && p.isDefault)!;
+  assert.equal(dsDefault.id, "ds_fast_direct");
+  assert.ok(!dsDefault.template.includes("unlimited"));
+  const dsQuality = BUILTIN_PROMPT_PRESETS.find((p) => p.id === "ds_quality_unlimited")!;
+  assert.ok(dsQuality.template.includes("unlimited"));
+
+  // Gemini 新增「直球纠偏·默认唱反调」三条核心指令。
+  const gemBlunt = BUILTIN_PROMPT_PRESETS.find((p) => p.family === "gemini" && p.id === "gemini_blunt_challenge")!;
+  assert.ok(gemBlunt.template.includes("默认唱反调"));
+  assert.ok(gemBlunt.template.includes("原始数据"));
+  assert.ok(gemBlunt.template.includes("最差的 3 件事"));
+
+  // 通用分组已内置精炼直给 / 结构化开发 / 视觉创作。
+  const generalNames = BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "general").map((p) => p.name);
+  assert.ok(generalNames.includes("精炼直给"));
+  assert.ok(generalNames.includes("结构化开发"));
+  assert.ok(generalNames.includes("视觉/创作"));
+
   const out = buildOptimizedPrompt({
     rawInput: "修一下端口冲突",
-    preset: dsDef,
+    preset: dsDefault,
     modifierIds: ["conclusion-first"],
   });
-  assert.ok(out.includes("unlimited"));
+  assert.ok(out.includes("【协作指引 · 极限高效直出】"));
+  assert.ok(out.includes("首句直接给结论"));
   assert.ok(out.includes("修一下端口冲突"));
+  // 预览即最终效果：四个叠加条件（含 +结论先行）都必须显式出现。
+  assert.ok(out.includes("【附加要求】"));
 });
 
 test("preset groups & custom preset helpers support add/remove management", () => {
-  // 4 个内置分组必须覆盖 13 套内置预设的全部 family。
-  assert.equal(BUILTIN_PROMPT_GROUPS.length, 4);
+  // 5 个内置分组（通用 + 4 个模型族）必须覆盖全部内置预设的 family，且「通用」排第一。
+  assert.equal(BUILTIN_PROMPT_GROUPS.length, 5);
+  assert.equal(BUILTIN_PROMPT_GROUPS[0].id, "general");
   const groupIds = new Set(BUILTIN_PROMPT_GROUPS.map((g) => g.id));
   for (const preset of BUILTIN_PROMPT_PRESETS) {
     assert.ok(groupIds.has(preset.family), `preset ${preset.id} references unknown group ${preset.family}`);

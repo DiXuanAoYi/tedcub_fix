@@ -2555,6 +2555,14 @@ ${text}` : text);
                 onChange(optimized);
                 textareaRef.current?.focus();
               }}
+              onSendOptimized={(optimized) => {
+                if (originalBeforeOptimize === null) setOriginalBeforeOptimize(value);
+                onChange(optimized);
+                latestValueRef.current = optimized;
+                window.setTimeout(() => {
+                  void executeComposerSubmitRef.current();
+                }, 30);
+              }}
               onOpenConfigDrawer={() => setSafeguardDrawerOpen(true)}
             />
             <SafeguardStatusPill

@@ -8,6 +8,7 @@ import {
   Loader2,
   Plus,
   RotateCcw,
+  Send,
   Shield,
   ShieldAlert,
   ShieldCheck,
@@ -18,6 +19,8 @@ import {
   Zap,
 } from "lucide-react";
 import {
+  BUILTIN_PROMPT_GROUPS,
+  BUILTIN_PROMPT_PRESETS,
   buildOptimizedPrompt,
   createPromptGroup,
   createPromptPreset,
@@ -52,6 +55,8 @@ interface PromptOptimizerPopoverProps {
   presets: PromptPresetItem[];
   onPresetsChange: (next: PromptPresetItem[]) => void;
   onApplyOptimized: (optimizedText: string) => void;
+  /** 「直接发送」：把最终文本填入输入框后立刻发出（不经过二次确认）。 */
+  onSendOptimized?: (optimizedText: string) => void;
   onOpenConfigDrawer?: () => void;
 }
 
@@ -71,6 +76,7 @@ export function PromptOptimizerPopover({
   presets,
   onPresetsChange,
   onApplyOptimized,
+  onSendOptimized,
   onOpenConfigDrawer,
 }: PromptOptimizerPopoverProps) {
   const [open, setOpen] = useState(false);
@@ -144,6 +150,16 @@ export function PromptOptimizerPopover({
       }),
     [rawInput, activePreset, selectedModifiers],
   );
+
+  /** 已勾选附加条件（用于预览区逐条展示 +结论先行 / +严禁省略代码 …）。 */
+  const selectedModChips = useMemo(
+    () => PROMPT_MODIFIER_CHIPS.filter((m) => selectedModifiers.includes(m.id)),
+    [selectedModifiers],
+  );
+  /** 「直接发送 / 仅套模板」最终会发出去的文本：有新鲜优化结果用结果，否则用模板拼接预览。 */
+  const sendableText = optStatus === "done" && !isStale && optResult.trim() ? optResult : previewText;
+  const canDirectSend = Boolean(sendableText.trim()) && optStatus !== "loading" && Boolean(onSendOptimized);
+  const directSendUsesOptimized = optStatus === "done" && !isStale && Boolean(optResult.trim());
 
   useEffect(() => {
     if (!open) abortRef.current?.abort();
@@ -390,6 +406,16 @@ export function PromptOptimizerPopover({
                   {isZh ? `预设管理 ${presets.length}` : `Presets ${presets.length}`}
                 </button>
               </div>
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                title={isZh ? "关闭（Esc）" : "Close (Esc)"}
+                aria-label={isZh ? "关闭" : "Close"}
+                className="ml-1 inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900"
+              >
+                <X className="h-3.5 w-3.5" />
+                <span>{isZh ? "关闭" : "Close"}</span>
+              </button>
             </div>
           </div>
 
@@ -480,18 +506,62 @@ export function PromptOptimizerPopover({
 
                 <div
                   data-testid="optimize-source-box"
-                  className={`mb-2 max-h-52 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] rounded-xl border p-2.5 transition ${
-                    activePreset ? "border-blue-200 bg-blue-50/30" : "border-slate-200 bg-slate-50/80"
+                  className={`mb-2 max-h-60 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] rounded-xl border p-2.5 transition ${
+                    activePreset || selectedModChips.length > 0
+                      ? "border-blue-200 bg-blue-50/30"
+                      : "border-slate-200 bg-slate-50/80"
                   }`}
                 >
-                  {activePreset?.template.trim() && (
-                    <div className="mb-1.5 whitespace-pre-wrap break-words rounded-lg border border-blue-100 bg-blue-50/60 px-2 py-1 text-[10.5px] leading-relaxed text-blue-700">
-                      <span className="font-semibold text-blue-800">{isZh ? "模板：" : "Template: "}</span>
-                      {activePreset.template.trim()}
+                  <div className="mb-1.5 flex items-center justify-between gap-2 text-[10px] font-semibold text-slate-500">
+                    <span>{isZh ? "最终效果预览 · 发出去的就是这段" : "Final prompt preview"}</span>
+                    <span className="shrink-0 font-mono font-normal text-slate-400">
+                      {previewText.length} {isZh ? "字" : "chars"}
+                    </span>
+                  </div>
+
+                  {activePreset?.template.trim() ? (
+                    <div className="mb-1.5 rounded-lg border border-blue-100 bg-blue-50/60 px-2 py-1.5">
+                      <div className="mb-0.5 text-[10px] font-semibold text-blue-800">
+                        {isZh ? `【协作指引 · ${activePreset.name}】` : `[Preset · ${activePreset.name}]`}
+                        {activePreset.badge && (
+                          <span className="ml-1 rounded bg-blue-100 px-1 text-[9.5px] font-medium text-blue-700">
+                            {activePreset.badge}
+                          </span>
+                        )}
+                      </div>
+                      <div className="whitespace-pre-wrap break-words text-[10.5px] leading-relaxed text-blue-700">
+                        {activePreset.template.trim()}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="mb-1.5 text-[10px] text-slate-400">
+                      {isZh ? "未选预设：只按下面的附加条件 + 原文拼装" : "No preset selected — modifiers + task only"}
                     </div>
                   )}
-                  <div className="whitespace-pre-wrap break-words text-[11px] leading-relaxed text-slate-600">
-                    {rawInput.trim() || (isZh ? "（输入框为空，请先写下你的需求）" : "(Composer is empty)")}
+
+                  {selectedModChips.length > 0 && (
+                    <div className="mb-1.5 rounded-lg border border-emerald-100 bg-emerald-50/60 px-2 py-1.5">
+                      <div className="mb-0.5 text-[10px] font-semibold text-emerald-800">
+                        {isZh ? "【附加要求】" : "[Modifiers]"}
+                      </div>
+                      <ul className="space-y-0.5">
+                        {selectedModChips.map((mod) => (
+                          <li key={mod.id} className="flex gap-1 text-[10.5px] leading-relaxed text-emerald-700">
+                            <span className="shrink-0 font-semibold">{mod.label}</span>
+                            <span className="text-emerald-700/80">：{mod.snippet}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  <div className="rounded-lg border border-slate-200/80 bg-white/70 px-2 py-1.5">
+                    <div className="mb-0.5 text-[10px] font-semibold text-slate-600">
+                      {isZh ? "【具体任务】" : "[Task]"}
+                    </div>
+                    <div className="whitespace-pre-wrap break-words text-[11px] leading-relaxed text-slate-600">
+                      {rawInput.trim() || (isZh ? "（输入框为空，请先写下你的需求）" : "(Composer is empty)")}
+                    </div>
                   </div>
                 </div>
 
@@ -530,48 +600,54 @@ export function PromptOptimizerPopover({
                   </div>
                 )}
 
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onApplyOptimized(previewText);
-                      setOpen(false);
-                    }}
-                    disabled={!canTemplateFill}
-                    title={
-                      canTemplateFill
-                        ? isZh
-                          ? "不调用模型，直接把所选预设模板拼接到原文前面填入"
-                          : "Merge the selected template without calling a model"
-                        : isZh
-                          ? "请先选择一套预设或附加要求"
-                          : "Select a preset or modifier first"
-                    }
-                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition ${
-                      canTemplateFill
-                        ? "border-amber-300 bg-amber-50 text-amber-800 shadow-2xs hover:border-amber-400 hover:bg-amber-100 hover:text-amber-900"
-                        : "cursor-not-allowed border-slate-200 bg-slate-50 text-slate-400"
-                    }`}
-                  >
-                    <Zap
-                      className={`h-3.5 w-3.5 shrink-0 ${
-                        canTemplateFill ? "text-amber-500" : "text-slate-300"
-                      }`}
-                    />
-                    <span>{isZh ? "不想等？仅套模板填入" : "Skip: merge template only"}</span>
-                  </button>
-                  <div className="flex items-center gap-1.5">
+                <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2">
+                  {/* 第一层（轻量辅助，靠左）：重置 · 不想等？仅套模板填入 */}
+                  <div className="flex flex-wrap items-center gap-1.5">
                     {(Boolean(activePreset) || isModifiersDirty || optStatus !== "idle") && (
                       <button
                         type="button"
                         onClick={resetOptimize}
                         title={isZh ? "重置：取消已选预设与附加要求，回到原始输入" : "Reset to the original input"}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11.5px] font-medium text-slate-700 hover:bg-slate-50"
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
                       >
-                        <X className="h-3.5 w-3.5" />
+                        <X className="h-3 w-3" />
                         <span>{isZh ? "重置" : "Reset"}</span>
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onApplyOptimized(previewText);
+                        setOpen(false);
+                      }}
+                      disabled={!canTemplateFill}
+                      title={
+                        canTemplateFill
+                          ? isZh
+                            ? "不调用模型，直接把所选预设模板拼接到原文前面填入"
+                            : "Merge the selected template without calling a model"
+                          : isZh
+                            ? "请先选择一套预设或附加要求"
+                            : "Select a preset or modifier first"
+                      }
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+                        canTemplateFill
+                          ? "border-amber-300 bg-amber-50 text-amber-800 hover:border-amber-400 hover:bg-amber-100 hover:text-amber-900"
+                          : "cursor-not-allowed border-slate-200 bg-slate-50 text-slate-400"
+                      }`}
+                    >
+                      <Zap
+                        className={`h-3 w-3 shrink-0 ${canTemplateFill ? "text-amber-500" : "text-slate-300"}`}
+                      />
+                      <span>{isZh ? "不想等？仅套模板填入" : "Skip: merge template only"}</span>
+                    </button>
+                    <span className="ml-auto text-[10px] text-slate-400">
+                      {isZh ? "「填入」先核对 · 「直接发送」立刻发出" : "Fill to review · Send to fire immediately"}
+                    </span>
+                  </div>
+
+                  {/* 第二层（主操作，靠右）：重新优化 · 填入输入框 / 开始优化 · 直接发送 */}
+                  <div className="flex flex-wrap items-center justify-end gap-1.5">
                     {optStatus === "done" && (
                       <button
                         type="button"
@@ -589,6 +665,7 @@ export function PromptOptimizerPopover({
                           onApplyOptimized(optResult);
                           setOpen(false);
                         }}
+                        title={isZh ? "把优化结果填入输入框，发送前还能再改" : "Fill the composer for review"}
                         className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-[11.5px] font-semibold text-white hover:bg-blue-700"
                       >
                         <Check className="h-3.5 w-3.5" />
@@ -613,10 +690,43 @@ export function PromptOptimizerPopover({
                         </span>
                       </button>
                     )}
+                    {onSendOptimized && (
+                      <button
+                        type="button"
+                        disabled={!canDirectSend}
+                        onClick={() => {
+                          if (!canDirectSend) return;
+                          onSendOptimized(sendableText);
+                          setOpen(false);
+                        }}
+                        title={
+                          !canDirectSend
+                            ? isZh
+                              ? "请先写下需求，等待优化完成或选好预设"
+                              : "Write a request first"
+                            : directSendUsesOptimized
+                              ? isZh
+                                ? "跳过核对：直接发送优化后的提示词"
+                                : "Send the optimized prompt immediately"
+                              : isZh
+                                ? "跳过核对：直接把预览区这段（预设+附加要求+原文）发出去"
+                                : "Send the previewed prompt immediately"
+                        }
+                        className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-[11.5px] font-semibold transition ${
+                          canDirectSend
+                            ? "bg-slate-900 text-white shadow-2xs hover:bg-slate-800"
+                            : "cursor-not-allowed bg-slate-200 text-slate-400"
+                        }`}
+                      >
+                        {optStatus === "loading" ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Send className="h-3.5 w-3.5" />
+                        )}
+                        <span>{isZh ? "直接发送" : "Send now"}</span>
+                      </button>
+                    )}
                   </div>
-                </div>
-                <div className="mt-1.5 text-right text-[10px] text-slate-400">
-                  {isZh ? "由当前通道模型真实改写；填入后可一键「还原原文」" : "Rewritten by your current channel model; undo available"}
                 </div>
               </>
             ) : (
@@ -670,7 +780,11 @@ export function PromptOptimizerPopover({
                       <button
                         type="button"
                         onClick={() => setConfirmResetAll(true)}
-                        title={isZh ? "恢复到内置的 13 套预设与 4 个模型分组（自定义内容会清空）" : "Restore built-in presets and groups"}
+                        title={
+                          isZh
+                            ? `恢复到内置的 ${BUILTIN_PROMPT_PRESETS.length} 套预设与 ${BUILTIN_PROMPT_GROUPS.length} 个分组（自定义内容会清空）`
+                            : "Restore built-in presets and groups"
+                        }
                         className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-[10.5px] text-slate-600 hover:bg-slate-50"
                       >
                         <RotateCcw className="h-3 w-3" />
