@@ -248,12 +248,17 @@ export function AppRightColumn({
               return (
                 <BrowserPaneTab
                   initialUrl={tab.targetPath}
+                  openRequestKey={`${tab.openedAt || 0}:${tab.targetPath || ""}`}
                   isEn={language === "en"}
-                  onUrlChange={(nextUrl) => {
+                  occluded={isPreviewOpen || !isVisualRightOpen || isRightIdleHidden}
+                  onUrlChange={(nextUrl, nextTitle) => {
                     setRightPaneTabs((prev) =>
                       prev.map((t) =>
                         t.id === BUILTIN_BROWSER_TAB_ID
-                          ? { ...t, ...createBrowserTab(nextUrl, language) }
+                          ? {
+                              ...t,
+                              subtitle: nextTitle ? `${nextTitle} · ${nextUrl}` : nextUrl,
+                            }
                           : t,
                       ),
                     );

@@ -89,6 +89,54 @@ export interface NativeSoundPlayPayload {
   isPreview?: boolean;
 }
 
+export interface NativeBrowserBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface NativeBrowserEnsureTabPayload {
+  tabId: string;
+  url?: string;
+  incognito?: boolean;
+}
+
+export interface NativeBrowserNavigatePayload {
+  tabId: string;
+  url: string;
+}
+
+export type NativeBrowserActionType = "back" | "forward" | "reload" | "stop" | "devtools";
+
+export interface NativeBrowserActionPayload {
+  tabId: string;
+  action: NativeBrowserActionType;
+}
+
+export interface NativeBrowserSyncStatePayload {
+  visible: boolean;
+  activeTabId: string | null;
+  bounds: NativeBrowserBounds;
+}
+
+export interface NativeBrowserCookieDomainItem {
+  domain: string;
+  cookieCount: number;
+  hasSessionCookie: boolean;
+}
+
+export interface NativeBrowserEventDetail {
+  type: "state" | "new-tab" | "error";
+  tabId: string;
+  url?: string;
+  title?: string;
+  canGoBack?: boolean;
+  canGoForward?: boolean;
+  isLoading?: boolean;
+  error?: string;
+}
+
 export interface DesktopShellBridge {
   getShellInfo(): Promise<OsShellInfo>;
   pickDirectory(prompt?: string): Promise<string | null>;
@@ -112,6 +160,17 @@ export interface DesktopShellBridge {
   installUpdate?(): Promise<AppUpdateState | null>;
   reloadApp?(): Promise<boolean>;
   playNotificationSound?(payload: NativeSoundPlayPayload): Promise<boolean>;
+  hasNativeBrowser?(): boolean;
+  browserEnsureTab?(payload: NativeBrowserEnsureTabPayload): Promise<boolean>;
+  browserNavigate?(payload: NativeBrowserNavigatePayload): Promise<boolean>;
+  browserAction?(payload: NativeBrowserActionPayload): Promise<boolean>;
+  browserSyncState?(payload: NativeBrowserSyncStatePayload): Promise<boolean>;
+  browserSetVisible?(visible: boolean): Promise<boolean>;
+  browserCloseTab?(tabId: string): Promise<boolean>;
+  browserCloseAllTabs?(): Promise<boolean>;
+  browserListCookieDomains?(payload?: { incognito?: boolean }): Promise<NativeBrowserCookieDomainItem[]>;
+  browserClearDomainData?(payload: { domain: string; incognito?: boolean }): Promise<number>;
+  browserClearAllData?(payload?: { incognito?: boolean }): Promise<boolean>;
 }
 
 declare global {
@@ -355,6 +414,126 @@ export const shellBridge: DesktopShellBridge = {
     if (window.TedcubNativeShell?.playNotificationSound) {
       try {
         return Boolean(await window.TedcubNativeShell.playNotificationSound(payload));
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  },
+
+  hasNativeBrowser(): boolean {
+    return (
+      typeof window !== "undefined" &&
+      typeof window.TedcubNativeShell?.browserEnsureTab === "function" &&
+      typeof window.TedcubNativeShell?.browserSyncState === "function"
+    );
+  },
+
+  async browserEnsureTab(payload: NativeBrowserEnsureTabPayload): Promise<boolean> {
+    if (window.TedcubNativeShell?.browserEnsureTab) {
+      try {
+        return Boolean(await window.TedcubNativeShell.browserEnsureTab(payload));
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  },
+
+  async browserNavigate(payload: NativeBrowserNavigatePayload): Promise<boolean> {
+    if (window.TedcubNativeShell?.browserNavigate) {
+      try {
+        return Boolean(await window.TedcubNativeShell.browserNavigate(payload));
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  },
+
+  async browserAction(payload: NativeBrowserActionPayload): Promise<boolean> {
+    if (window.TedcubNativeShell?.browserAction) {
+      try {
+        return Boolean(await window.TedcubNativeShell.browserAction(payload));
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  },
+
+  async browserSyncState(payload: NativeBrowserSyncStatePayload): Promise<boolean> {
+    if (window.TedcubNativeShell?.browserSyncState) {
+      try {
+        return Boolean(await window.TedcubNativeShell.browserSyncState(payload));
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  },
+
+  async browserSetVisible(visible: boolean): Promise<boolean> {
+    if (window.TedcubNativeShell?.browserSetVisible) {
+      try {
+        return Boolean(await window.TedcubNativeShell.browserSetVisible(visible));
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  },
+
+  async browserCloseTab(tabId: string): Promise<boolean> {
+    if (window.TedcubNativeShell?.browserCloseTab) {
+      try {
+        return Boolean(await window.TedcubNativeShell.browserCloseTab(tabId));
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  },
+
+  async browserCloseAllTabs(): Promise<boolean> {
+    if (window.TedcubNativeShell?.browserCloseAllTabs) {
+      try {
+        return Boolean(await window.TedcubNativeShell.browserCloseAllTabs());
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  },
+
+  async browserListCookieDomains(payload?: { incognito?: boolean }): Promise<NativeBrowserCookieDomainItem[]> {
+    if (window.TedcubNativeShell?.browserListCookieDomains) {
+      try {
+        const res = await window.TedcubNativeShell.browserListCookieDomains(payload);
+        return Array.isArray(res) ? res : [];
+      } catch {
+        return [];
+      }
+    }
+    return [];
+  },
+
+  async browserClearDomainData(payload: { domain: string; incognito?: boolean }): Promise<number> {
+    if (window.TedcubNativeShell?.browserClearDomainData) {
+      try {
+        const res = await window.TedcubNativeShell.browserClearDomainData(payload);
+        return typeof res === "number" ? res : 0;
+      } catch {
+        return 0;
+      }
+    }
+    return 0;
+  },
+
+  async browserClearAllData(payload?: { incognito?: boolean }): Promise<boolean> {
+    if (window.TedcubNativeShell?.browserClearAllData) {
+      try {
+        return Boolean(await window.TedcubNativeShell.browserClearAllData(payload));
       } catch {
         return false;
       }

@@ -46,6 +46,20 @@ const APPEARANCE_METHODS = [
   "setAppearance: (mode) => invoke('setAppearance', { mode: mode || 'system' }),",
 ];
 
+// Native embedded browser methods (isolated WebView2 on Windows, WKWebView on macOS).
+const NATIVE_BROWSER_METHODS = [
+  "browserEnsureTab: (payload) => invoke('browserEnsureTab', payload || {}),",
+  "browserNavigate: (payload) => invoke('browserNavigate', payload || {}),",
+  "browserAction: (payload) => invoke('browserAction', payload || {}),",
+  "browserSyncState: (payload) => invoke('browserSyncState', payload || {}),",
+  "browserSetVisible: (visible) => invoke('browserSetVisible', { visible: Boolean(visible) }),",
+  "browserCloseTab: (tabId) => invoke('browserCloseTab', { tabId: String(tabId || '') }),",
+  "browserCloseAllTabs: () => invoke('browserCloseAllTabs'),",
+  "browserListCookieDomains: (payload) => invoke('browserListCookieDomains', payload || {}),",
+  "browserClearDomainData: (payload) => invoke('browserClearDomainData', payload || {}),",
+  "browserClearAllData: (payload) => invoke('browserClearAllData', payload || {}),",
+];
+
 // macOS-only updater / reload / notification helpers (after the appearance methods).
 const MACOS_UPDATE_METHODS = [
   "getUpdateState: () => invoke('getUpdateState'),",
@@ -81,9 +95,9 @@ const WINDOWS_DROP_BRIDGE_LINES = [
 
 function bridgeMethodsFor(host) {
   if (host === "macos") {
-    return [...CORE_METHODS, ...MACOS_WINDOW_METHODS, ...APPEARANCE_METHODS, ...MACOS_UPDATE_METHODS];
+    return [...CORE_METHODS, ...MACOS_WINDOW_METHODS, ...APPEARANCE_METHODS, ...NATIVE_BROWSER_METHODS, ...MACOS_UPDATE_METHODS];
   }
-  return [...CORE_METHODS, ...APPEARANCE_METHODS];
+  return [...CORE_METHODS, ...APPEARANCE_METHODS, ...NATIVE_BROWSER_METHODS];
 }
 
 /**

@@ -162,6 +162,27 @@ namespace TedcubWindowsShell
         private readonly JavaScriptSerializer _json = new JavaScriptSerializer();
         private readonly HttpClient _http = new HttpClient();
         private readonly WebView2 _webView = new WebView2();
+        private readonly Panel _browserHostPanel = new Panel();
+
+        private sealed class BrowserTabHost
+        {
+            public string TabId;
+            public bool Incognito;
+            public CoreWebView2Controller Controller;
+            public CoreWebView2 Core;
+            public bool IsLoading;
+            public string LastUrl = "";
+            public string LastTitle = "";
+        }
+
+        private CoreWebView2Environment _browserEnv;
+        private readonly Dictionary<string, BrowserTabHost> _browserTabs = new Dictionary<string, BrowserTabHost>(StringComparer.Ordinal);
+        private readonly SemaphoreSlim _browserEnvLock = new SemaphoreSlim(1, 1);
+        private CoreWebView2Profile _persistentBrowserProfile;
+        private CoreWebView2Profile _incognitoBrowserProfile;
+        private string _activeBrowserTabId;
+        private bool _browserVisible;
+        private Rectangle _lastBrowserBoundsPx = Rectangle.Empty;
 
         private Process _spawnedServer;
         private IntPtr _serverJobHandle = IntPtr.Zero;
@@ -202,6 +223,15 @@ namespace TedcubWindowsShell
             _webView.Dock = DockStyle.Fill;
             Controls.Add(_webView);
 
+            _browserHostPanel.Visible = false;
+            _browserHostPanel.BackColor = _lastSystemAppearance == "dark" ? Color.FromArgb(20, 22, 27) : Color.White;
+            _browserHostPanel.TabStop = false;
+            _browserHostPanel.Resize += delegate { UpdateActiveBrowserControllerBounds(); };
+            Controls.Add(_browserHostPanel);
+            _browserHostPanel.BringToFront();
+
+            Move += delegate { NotifyBrowserControllersMoved(); };
+            Resize += delegate { NotifyBrowserControllersMoved(); };
             SystemEvents.UserPreferenceChanged += OnSystemPreferenceChanged;
             Load += OnFormLoad;
             Shown += delegate
@@ -1348,6 +1378,80 @@ namespace TedcubWindowsShell
                         ResolveBridge(id, true, resolved);
                         return;
                     }
+                    case "browserEnsureTab":
+                    {
+                        string tabId = GetStringArg(args, "tabId");
+                        string url = GetStringArg(args, "url");
+                        bool incognito = GetBoolArg(args, "incognito", false);
+                        HandleBrowserEnsureTabAsync(id, tabId, url, incognito);
+                        return;
+                    }
+                    case "browserNavigate":
+                    {
+                        string tabId = GetStringArg(args, "tabId");
+                        string url = GetStringArg(args, "url");
+                        bool ok = NavigateBrowserTab(tabId, url);
+                        ResolveBridge(id, true, ok);
+                        return;
+                    }
+                    case "browserAction":
+                    {
+                        string tabId = GetStringArg(args, "tabId");
+                        string action = GetStringArg(args, "action");
+                        bool ok = PerformBrowserAction(tabId, action);
+                        ResolveBridge(id, true, ok);
+                        return;
+                    }
+                    case "browserSyncState":
+                    {
+                        bool visible = GetBoolArg(args, "visible", false);
+                        string activeTabId = GetStringArg(args, "activeTabId");
+                        Dictionary<string, object> bounds = args.ContainsKey("bounds") && args["bounds"] is Dictionary<string, object>
+                            ? (Dictionary<string, object>)args["bounds"]
+                            : null;
+                        bool ok = SyncBrowserState(visible, activeTabId, bounds);
+                        ResolveBridge(id, true, ok);
+                        return;
+                    }
+                    case "browserSetVisible":
+                    {
+                        bool visible = GetBoolArg(args, "visible", false);
+                        _browserVisible = visible;
+                        ApplyBrowserVisibilityAndBounds();
+                        ResolveBridge(id, true, true);
+                        return;
+                    }
+                    case "browserCloseTab":
+                    {
+                        string tabId = GetStringArg(args, "tabId");
+                        HandleBrowserCloseTabAsync(id, tabId);
+                        return;
+                    }
+                    case "browserCloseAllTabs":
+                    {
+                        DisposeAllBrowserTabs(true);
+                        ResolveBridge(id, true, true);
+                        return;
+                    }
+                    case "browserListCookieDomains":
+                    {
+                        bool incognito = GetBoolArg(args, "incognito", false);
+                        HandleBrowserListCookieDomainsAsync(id, incognito);
+                        return;
+                    }
+                    case "browserClearDomainData":
+                    {
+                        string domain = GetStringArg(args, "domain");
+                        bool incognito = GetBoolArg(args, "incognito", false);
+                        HandleBrowserClearDomainDataAsync(id, domain, incognito);
+                        return;
+                    }
+                    case "browserClearAllData":
+                    {
+                        bool incognito = GetBoolArg(args, "incognito", false);
+                        HandleBrowserClearAllDataAsync(id, incognito);
+                        return;
+                    }
                     default:
                     {
                         ResolveBridge(id, false, "Unsupported bridge method: " + method);
@@ -1378,6 +1482,608 @@ namespace TedcubWindowsShell
                 return Convert.ToString(val);
             }
             return "";
+        }
+
+        private static bool GetBoolArg(Dictionary<string, object> args, string key, bool fallback)
+        {
+            object val;
+            if (args != null && args.TryGetValue(key, out val) && val != null)
+            {
+                if (val is bool) return (bool)val;
+                bool parsed;
+                if (bool.TryParse(Convert.ToString(val), out parsed)) return parsed;
+            }
+            return fallback;
+        }
+
+        private static double GetDoubleArg(Dictionary<string, object> args, string key, double fallback)
+        {
+            object val;
+            if (args != null && args.TryGetValue(key, out val) && val != null)
+            {
+                try
+                {
+                    return Convert.ToDouble(val, System.Globalization.CultureInfo.InvariantCulture);
+                }
+                catch { }
+            }
+            return fallback;
+        }
+
+        private static bool IsAllowedBrowserUrl(string url)
+        {
+            if (string.IsNullOrWhiteSpace(url)) return false;
+            Uri uri;
+            if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out uri)) return false;
+            return string.Equals(uri.Scheme, "http", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private async Task<CoreWebView2Environment> EnsureBrowserEnvironmentAsync()
+        {
+            if (_browserEnv != null) return _browserEnv;
+            await _browserEnvLock.WaitAsync();
+            try
+            {
+                if (_browserEnv != null) return _browserEnv;
+                // Strictly isolated UserDataFolder from Tedcub's own app shell WebView2.
+                string browserDataDir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "Tedcub",
+                    "BrowserWebView2"
+                );
+                Directory.CreateDirectory(browserDataDir);
+                _browserEnv = await CoreWebView2Environment.CreateAsync(null, browserDataDir);
+                LogShell("Embedded browser WebView2 env created at " + browserDataDir);
+                return _browserEnv;
+            }
+            finally
+            {
+                _browserEnvLock.Release();
+            }
+        }
+
+        private async void HandleBrowserEnsureTabAsync(int id, string tabId, string url, bool incognito)
+        {
+            if (string.IsNullOrWhiteSpace(tabId) || _isClosing)
+            {
+                ResolveBridge(id, false, "Invalid browser tabId");
+                return;
+            }
+            try
+            {
+                BrowserTabHost existing;
+                if (_browserTabs.TryGetValue(tabId, out existing))
+                {
+                    if (IsAllowedBrowserUrl(url))
+                    {
+                        existing.Core.Navigate(url.Trim());
+                    }
+                    ApplyBrowserVisibilityAndBounds();
+                    ResolveBridge(id, true, true);
+                    return;
+                }
+
+                CoreWebView2Environment env = await EnsureBrowserEnvironmentAsync();
+                if (_isClosing)
+                {
+                    ResolveBridge(id, false, "Window closing");
+                    return;
+                }
+
+                // Make sure the host panel HWND exists before creating the child WebView2 controller.
+                if (!_browserHostPanel.IsHandleCreated)
+                {
+                    _browserHostPanel.CreateControl();
+                }
+
+                CoreWebView2Controller controller = null;
+                bool needsFallbackController = false;
+                try
+                {
+                    CoreWebView2ControllerOptions opts = env.CreateCoreWebView2ControllerOptions();
+                    opts.IsInPrivateModeEnabled = incognito;
+                    opts.ProfileName = incognito ? "tedcub-incognito" : "tedcub-browser";
+                    controller = await env.CreateCoreWebView2ControllerAsync(_browserHostPanel.Handle, opts);
+                }
+                catch (Exception optEx)
+                {
+                    LogShell("CreateCoreWebView2ControllerOptions failed (incognito=" + incognito + "): " + optEx.Message);
+                    if (incognito)
+                    {
+                        ResolveBridge(id, false, "Current WebView2 Runtime does not support InPrivate isolated profile.");
+                        return;
+                    }
+                    needsFallbackController = true;
+                }
+                if (needsFallbackController)
+                {
+                    controller = await env.CreateCoreWebView2ControllerAsync(_browserHostPanel.Handle);
+                }
+
+                if (_isClosing)
+                {
+                    try { controller.Close(); } catch { }
+                    ResolveBridge(id, false, "Window closing");
+                    return;
+                }
+
+                CoreWebView2 core = controller.CoreWebView2;
+                core.Settings.IsStatusBarEnabled = false;
+                core.Settings.AreDefaultContextMenusEnabled = true;
+                core.Settings.AreDevToolsEnabled = true;
+                core.Settings.IsZoomControlEnabled = true;
+                // Security isolation: third-party pages in the built-in browser never get native bridge access.
+                core.Settings.IsWebMessageEnabled = false;
+
+                try
+                {
+                    if (incognito) _incognitoBrowserProfile = core.Profile;
+                    else _persistentBrowserProfile = core.Profile;
+                }
+                catch { }
+
+                BrowserTabHost tabHost = new BrowserTabHost();
+                tabHost.TabId = tabId;
+                tabHost.Incognito = incognito;
+                tabHost.Controller = controller;
+                tabHost.Core = core;
+
+                core.NavigationStarting += delegate(object s, CoreWebView2NavigationStartingEventArgs ev)
+                {
+                    tabHost.IsLoading = true;
+                    if (!string.IsNullOrEmpty(ev.Uri)) tabHost.LastUrl = ev.Uri;
+                    EmitBrowserStateEvent(tabHost);
+                };
+                core.NavigationCompleted += delegate(object s, CoreWebView2NavigationCompletedEventArgs ev)
+                {
+                    tabHost.IsLoading = false;
+                    EmitBrowserStateEvent(tabHost);
+                    if (!ev.IsSuccess &&
+                        ev.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled &&
+                        ev.WebErrorStatus != CoreWebView2WebErrorStatus.ConnectionAborted)
+                    {
+                        Dictionary<string, object> errDetail = new Dictionary<string, object>();
+                        errDetail["type"] = "error";
+                        errDetail["tabId"] = tabHost.TabId;
+                        errDetail["url"] = tabHost.Core.Source ?? tabHost.LastUrl ?? "";
+                        errDetail["error"] = ev.WebErrorStatus.ToString();
+                        EmitBrowserEvent(errDetail);
+                    }
+                };
+                core.SourceChanged += delegate
+                {
+                    tabHost.LastUrl = tabHost.Core.Source ?? "";
+                    EmitBrowserStateEvent(tabHost);
+                };
+                core.DocumentTitleChanged += delegate
+                {
+                    tabHost.LastTitle = tabHost.Core.DocumentTitle ?? "";
+                    EmitBrowserStateEvent(tabHost);
+                };
+                core.HistoryChanged += delegate
+                {
+                    EmitBrowserStateEvent(tabHost);
+                };
+                core.NewWindowRequested += delegate(object s, CoreWebView2NewWindowRequestedEventArgs ev)
+                {
+                    string target = ev.Uri ?? "";
+                    if (IsAllowedBrowserUrl(target))
+                    {
+                        ev.Handled = true;
+                        Dictionary<string, object> nt = new Dictionary<string, object>();
+                        nt["type"] = "new-tab";
+                        nt["tabId"] = tabHost.TabId;
+                        nt["url"] = target;
+                        EmitBrowserEvent(nt);
+                    }
+                    else
+                    {
+                        ev.Handled = true;
+                    }
+                };
+
+                _browserTabs[tabId] = tabHost;
+                if (IsAllowedBrowserUrl(url))
+                {
+                    tabHost.LastUrl = url.Trim();
+                    core.Navigate(url.Trim());
+                }
+                ApplyBrowserVisibilityAndBounds();
+                ResolveBridge(id, true, true);
+            }
+            catch (Exception ex)
+            {
+                LogShell("browserEnsureTab failed: " + ex);
+                ResolveBridge(id, false, ex.Message);
+            }
+        }
+
+        private bool NavigateBrowserTab(string tabId, string url)
+        {
+            BrowserTabHost host;
+            if (string.IsNullOrWhiteSpace(tabId) || !_browserTabs.TryGetValue(tabId, out host)) return false;
+            if (!IsAllowedBrowserUrl(url)) return false;
+            try
+            {
+                host.LastUrl = url.Trim();
+                host.Core.Navigate(url.Trim());
+                return true;
+            }
+            catch (Exception ex)
+            {
+                LogShell("browserNavigate failed: " + ex.Message);
+                return false;
+            }
+        }
+
+        private bool PerformBrowserAction(string tabId, string action)
+        {
+            BrowserTabHost host;
+            if (string.IsNullOrWhiteSpace(tabId) || !_browserTabs.TryGetValue(tabId, out host)) return false;
+            try
+            {
+                switch (action)
+                {
+                    case "back":
+                        if (host.Core.CanGoBack) host.Core.GoBack();
+                        return true;
+                    case "forward":
+                        if (host.Core.CanGoForward) host.Core.GoForward();
+                        return true;
+                    case "reload":
+                        host.Core.Reload();
+                        return true;
+                    case "stop":
+                        host.Core.Stop();
+                        return true;
+                    case "devtools":
+                        host.Core.OpenDevToolsWindow();
+                        return true;
+                    default:
+                        return false;
+                }
+            }
+            catch (Exception ex)
+            {
+                LogShell("browserAction failed [" + action + "]: " + ex.Message);
+                return false;
+            }
+        }
+
+        private bool SyncBrowserState(bool visible, string activeTabId, Dictionary<string, object> bounds)
+        {
+            _browserVisible = visible;
+            _activeBrowserTabId = string.IsNullOrWhiteSpace(activeTabId) ? null : activeTabId;
+
+            if (bounds != null)
+            {
+                double x = GetDoubleArg(bounds, "x", 0);
+                double y = GetDoubleArg(bounds, "y", 0);
+                double w = GetDoubleArg(bounds, "width", 0);
+                double h = GetDoubleArg(bounds, "height", 0);
+                double zoom = 1.0;
+                try { zoom = _webView.ZoomFactor; } catch { }
+                if (zoom <= 0.1) zoom = 1.0;
+                double dpiScale = DeviceDpi / 96.0;
+                if (dpiScale <= 0.1) dpiScale = 1.0;
+                double scale = dpiScale * zoom;
+
+                int px = (int)Math.Round(x * scale);
+                int py = (int)Math.Round(y * scale);
+                int pw = Math.Max(0, (int)Math.Round(w * scale));
+                int ph = Math.Max(0, (int)Math.Round(h * scale));
+
+                if (px < 0) { pw += px; px = 0; }
+                if (py < 0) { ph += py; py = 0; }
+                int maxW = Math.Max(0, ClientSize.Width - px);
+                int maxH = Math.Max(0, ClientSize.Height - py);
+                if (pw > maxW) pw = maxW;
+                if (ph > maxH) ph = maxH;
+
+                _lastBrowserBoundsPx = new Rectangle(px, py, pw, ph);
+            }
+
+            ApplyBrowserVisibilityAndBounds();
+            return true;
+        }
+
+        private void ApplyBrowserVisibilityAndBounds()
+        {
+            bool shouldShow = _browserVisible &&
+                              !string.IsNullOrEmpty(_activeBrowserTabId) &&
+                              _browserTabs.ContainsKey(_activeBrowserTabId) &&
+                              _lastBrowserBoundsPx.Width > 8 &&
+                              _lastBrowserBoundsPx.Height > 8 &&
+                              Visible &&
+                              WindowState != FormWindowState.Minimized;
+
+            if (!shouldShow)
+            {
+                foreach (BrowserTabHost th in _browserTabs.Values)
+                {
+                    try { th.Controller.IsVisible = false; } catch { }
+                }
+                if (_browserHostPanel.Visible)
+                {
+                    _browserHostPanel.Visible = false;
+                }
+                return;
+            }
+
+            if (_browserHostPanel.Bounds != _lastBrowserBoundsPx)
+            {
+                _browserHostPanel.SetBounds(
+                    _lastBrowserBoundsPx.X,
+                    _lastBrowserBoundsPx.Y,
+                    _lastBrowserBoundsPx.Width,
+                    _lastBrowserBoundsPx.Height
+                );
+            }
+            if (!_browserHostPanel.Visible)
+            {
+                _browserHostPanel.Visible = true;
+                _browserHostPanel.BringToFront();
+            }
+
+            foreach (KeyValuePair<string, BrowserTabHost> kv in _browserTabs)
+            {
+                bool isActive = string.Equals(kv.Key, _activeBrowserTabId, StringComparison.Ordinal);
+                try
+                {
+                    if (isActive)
+                    {
+                        kv.Value.Controller.Bounds = new Rectangle(0, 0, _browserHostPanel.ClientSize.Width, _browserHostPanel.ClientSize.Height);
+                        kv.Value.Controller.IsVisible = true;
+                        kv.Value.Controller.NotifyParentWindowPositionChanged();
+                    }
+                    else
+                    {
+                        kv.Value.Controller.IsVisible = false;
+                    }
+                }
+                catch { }
+            }
+        }
+
+        private void UpdateActiveBrowserControllerBounds()
+        {
+            if (!_browserVisible || string.IsNullOrEmpty(_activeBrowserTabId)) return;
+            BrowserTabHost active;
+            if (_browserTabs.TryGetValue(_activeBrowserTabId, out active))
+            {
+                try
+                {
+                    active.Controller.Bounds = new Rectangle(0, 0, _browserHostPanel.ClientSize.Width, _browserHostPanel.ClientSize.Height);
+                }
+                catch { }
+            }
+        }
+
+        private void NotifyBrowserControllersMoved()
+        {
+            foreach (BrowserTabHost th in _browserTabs.Values)
+            {
+                try { th.Controller.NotifyParentWindowPositionChanged(); } catch { }
+            }
+        }
+
+        private async void HandleBrowserCloseTabAsync(int id, string tabId)
+        {
+            try
+            {
+                BrowserTabHost host;
+                if (!string.IsNullOrEmpty(tabId) && _browserTabs.TryGetValue(tabId, out host))
+                {
+                    _browserTabs.Remove(tabId);
+                    bool wasIncognito = host.Incognito;
+                    try { host.Controller.IsVisible = false; } catch { }
+                    try { host.Controller.Close(); } catch { }
+                    if (string.Equals(_activeBrowserTabId, tabId, StringComparison.Ordinal))
+                    {
+                        _activeBrowserTabId = null;
+                    }
+                    // When the last incognito tab closes, wipe all ephemeral incognito data cleanly.
+                    if (wasIncognito && !HasAnyIncognitoTab() && _incognitoBrowserProfile != null)
+                    {
+                        try
+                        {
+                            _incognitoBrowserProfile.CookieManager.DeleteAllCookies();
+                            await _incognitoBrowserProfile.ClearBrowsingDataAsync(
+                                CoreWebView2BrowsingDataKinds.Cookies |
+                                CoreWebView2BrowsingDataKinds.AllDomStorage |
+                                CoreWebView2BrowsingDataKinds.DiskCache |
+                                CoreWebView2BrowsingDataKinds.CacheStorage
+                            );
+                        }
+                        catch { }
+                        _incognitoBrowserProfile = null;
+                    }
+                    ApplyBrowserVisibilityAndBounds();
+                }
+                ResolveBridge(id, true, true);
+            }
+            catch (Exception ex)
+            {
+                ResolveBridge(id, false, ex.Message);
+            }
+        }
+
+        private bool HasAnyIncognitoTab()
+        {
+            foreach (BrowserTabHost th in _browserTabs.Values)
+            {
+                if (th.Incognito) return true;
+            }
+            return false;
+        }
+
+        private void DisposeAllBrowserTabs(bool wipeIncognito)
+        {
+            _browserVisible = false;
+            _activeBrowserTabId = null;
+            List<BrowserTabHost> all = new List<BrowserTabHost>(_browserTabs.Values);
+            _browserTabs.Clear();
+            foreach (BrowserTabHost th in all)
+            {
+                try { th.Controller.IsVisible = false; } catch { }
+                try { th.Controller.Close(); } catch { }
+            }
+            if (wipeIncognito && _incognitoBrowserProfile != null)
+            {
+                try { _incognitoBrowserProfile.CookieManager.DeleteAllCookies(); } catch { }
+                _incognitoBrowserProfile = null;
+            }
+            try { _browserHostPanel.Visible = false; } catch { }
+        }
+
+        private async void HandleBrowserListCookieDomainsAsync(int id, bool incognito)
+        {
+            try
+            {
+                CoreWebView2Profile profile = incognito ? _incognitoBrowserProfile : _persistentBrowserProfile;
+                if (profile == null)
+                {
+                    ResolveBridge(id, true, new List<object>());
+                    return;
+                }
+                IReadOnlyList<CoreWebView2Cookie> cookies = await profile.CookieManager.GetCookiesAsync("");
+                Dictionary<string, int> counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                Dictionary<string, bool> sessionFlags = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+                foreach (CoreWebView2Cookie c in cookies)
+                {
+                    string domain = (c.Domain ?? "").Trim().TrimStart('.').ToLowerInvariant();
+                    if (string.IsNullOrEmpty(domain)) continue;
+                    int prev;
+                    counts.TryGetValue(domain, out prev);
+                    counts[domain] = prev + 1;
+                    bool prevSess;
+                    sessionFlags.TryGetValue(domain, out prevSess);
+                    sessionFlags[domain] = prevSess || c.IsSession;
+                }
+                List<Dictionary<string, object>> result = new List<Dictionary<string, object>>();
+                foreach (KeyValuePair<string, int> kv in counts)
+                {
+                    Dictionary<string, object> item = new Dictionary<string, object>();
+                    item["domain"] = kv.Key;
+                    item["cookieCount"] = kv.Value;
+                    item["hasSessionCookie"] = sessionFlags[kv.Key];
+                    result.Add(item);
+                }
+                result.Sort(delegate(Dictionary<string, object> a, Dictionary<string, object> b)
+                {
+                    int ca = Convert.ToInt32(a["cookieCount"]);
+                    int cb = Convert.ToInt32(b["cookieCount"]);
+                    if (ca != cb) return cb.CompareTo(ca);
+                    return string.Compare(Convert.ToString(a["domain"]), Convert.ToString(b["domain"]), StringComparison.OrdinalIgnoreCase);
+                });
+                ResolveBridge(id, true, result);
+            }
+            catch (Exception ex)
+            {
+                LogShell("browserListCookieDomains failed: " + ex.Message);
+                ResolveBridge(id, false, ex.Message);
+            }
+        }
+
+        private async void HandleBrowserClearDomainDataAsync(int id, string rawDomain, bool incognito)
+        {
+            try
+            {
+                string target = (rawDomain ?? "").Trim().TrimStart('.').ToLowerInvariant();
+                if (string.IsNullOrEmpty(target))
+                {
+                    ResolveBridge(id, true, 0);
+                    return;
+                }
+                CoreWebView2Profile profile = incognito ? _incognitoBrowserProfile : _persistentBrowserProfile;
+                int deleted = 0;
+                if (profile != null)
+                {
+                    IReadOnlyList<CoreWebView2Cookie> cookies = await profile.CookieManager.GetCookiesAsync("");
+                    foreach (CoreWebView2Cookie c in cookies)
+                    {
+                        string cd = (c.Domain ?? "").Trim().TrimStart('.').ToLowerInvariant();
+                        if (string.Equals(cd, target, StringComparison.OrdinalIgnoreCase) ||
+                            cd.EndsWith("." + target, StringComparison.OrdinalIgnoreCase))
+                        {
+                            profile.CookieManager.DeleteCookie(c);
+                            deleted++;
+                        }
+                    }
+                }
+                foreach (BrowserTabHost th in _browserTabs.Values)
+                {
+                    if (th.Incognito != incognito) continue;
+                    Uri tabUri;
+                    if (Uri.TryCreate(th.Core.Source ?? "", UriKind.Absolute, out tabUri))
+                    {
+                        string host = tabUri.Host.ToLowerInvariant();
+                        if (string.Equals(host, target, StringComparison.OrdinalIgnoreCase) ||
+                            host.EndsWith("." + target, StringComparison.OrdinalIgnoreCase))
+                        {
+                            try { await th.Core.ExecuteScriptAsync("try{localStorage.clear();sessionStorage.clear();}catch(e){}"); } catch { }
+                        }
+                    }
+                }
+                ResolveBridge(id, true, deleted);
+            }
+            catch (Exception ex)
+            {
+                LogShell("browserClearDomainData failed: " + ex.Message);
+                ResolveBridge(id, false, ex.Message);
+            }
+        }
+
+        private async void HandleBrowserClearAllDataAsync(int id, bool incognito)
+        {
+            try
+            {
+                CoreWebView2Profile profile = incognito ? _incognitoBrowserProfile : _persistentBrowserProfile;
+                if (profile != null)
+                {
+                    profile.CookieManager.DeleteAllCookies();
+                    await profile.ClearBrowsingDataAsync(
+                        CoreWebView2BrowsingDataKinds.Cookies |
+                        CoreWebView2BrowsingDataKinds.AllDomStorage |
+                        CoreWebView2BrowsingDataKinds.DiskCache |
+                        CoreWebView2BrowsingDataKinds.CacheStorage
+                    );
+                }
+                ResolveBridge(id, true, true);
+            }
+            catch (Exception ex)
+            {
+                LogShell("browserClearAllData failed: " + ex.Message);
+                ResolveBridge(id, false, ex.Message);
+            }
+        }
+
+        private void EmitBrowserStateEvent(BrowserTabHost tabHost)
+        {
+            if (tabHost == null || tabHost.Core == null) return;
+            Dictionary<string, object> detail = new Dictionary<string, object>();
+            detail["type"] = "state";
+            detail["tabId"] = tabHost.TabId;
+            try { detail["url"] = tabHost.Core.Source ?? tabHost.LastUrl ?? ""; } catch { detail["url"] = tabHost.LastUrl ?? ""; }
+            try { detail["title"] = tabHost.Core.DocumentTitle ?? tabHost.LastTitle ?? ""; } catch { detail["title"] = tabHost.LastTitle ?? ""; }
+            try { detail["canGoBack"] = tabHost.Core.CanGoBack; } catch { detail["canGoBack"] = false; }
+            try { detail["canGoForward"] = tabHost.Core.CanGoForward; } catch { detail["canGoForward"] = false; }
+            detail["isLoading"] = tabHost.IsLoading;
+            EmitBrowserEvent(detail);
+        }
+
+        private void EmitBrowserEvent(Dictionary<string, object> detail)
+        {
+            if (_isClosing || _webView.CoreWebView2 == null) return;
+            try
+            {
+                string json = _json.Serialize(detail);
+                _webView.CoreWebView2.ExecuteScriptAsync(
+                    "window.dispatchEvent(new CustomEvent('tedcub:native-browser-event', { detail: " + json + " }));"
+                );
+            }
+            catch { }
         }
 
         private static bool RevealPathInExplorer(string targetPath)
@@ -1506,6 +2212,7 @@ namespace TedcubWindowsShell
                 _trayIcon = null;
             }
             SystemEvents.UserPreferenceChanged -= OnSystemPreferenceChanged;
+            DisposeAllBrowserTabs(true);
             TerminateSpawnedServer();
         }
 

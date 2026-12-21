@@ -1,0 +1,533 @@
+import type { NativeBrowserEventDetail } from "../shell-bridge";
+
+export const BROWSER_NEW_TAB_URL = "tedcub://newtab";
+export const DEFAULT_BROWSER_HOME_URL = "https://developer.mozilla.org";
+export const BROWSER_TABS_STORAGE_KEY = "tedcub.builtinBrowser.tabs.v1";
+export const MAX_RECENTLY_CLOSED_TABS = 10;
+export const MAX_WARM_IFRAME_TABS = 4;
+
+export interface BrowserTabRecord {
+  id: string;
+  url: string;
+  title: string;
+  history: string[];
+  histIdx: number;
+  incognito?: boolean;
+  pinned?: boolean;
+  canGoBack?: boolean;
+  canGoForward?: boolean;
+  isLoading?: boolean;
+  error?: string | null;
+  createdAt: number;
+  lastActiveAt: number;
+}
+
+export interface ClosedBrowserTabEntry {
+  url: string;
+  title: string;
+  closedAt: number;
+}
+
+export interface BrowserTabsState {
+  tabs: BrowserTabRecord[];
+  activeTabId: string;
+  recentlyClosed: ClosedBrowserTabEntry[];
+}
+
+export interface OpenBrowserTabOptions {
+  incognito?: boolean;
+  background?: boolean;
+  forceNew?: boolean;
+  pinned?: boolean;
+  id?: string;
+  title?: string;
+}
+
+let tabIdCounter = 0;
+
+export function generateBrowserTabId(): string {
+  tabIdCounter += 1;
+  return `btab-${Date.now().toString(36)}-${tabIdCounter.toString(36)}`;
+}
+
+export function isNewTabUrl(url?: string | null): boolean {
+  if (!url) return true;
+  const trimmed = url.trim().toLowerCase();
+  return !trimmed || trimmed === BROWSER_NEW_TAB_URL || trimmed === "about:blank";
+}
+
+export function normalizeBrowserInput(raw: string): string {
+  const trimmed = (raw || "").trim();
+  if (!trimmed || isNewTabUrl(trimmed)) return BROWSER_NEW_TAB_URL;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  // Support localhost / loopback / IPv4 / IPv6 with optional port & path
+  if (/^(?:localhost|127\.0\.0\.1|\[::1\]|(?:\d{1,3}\.){3}\d{1,3})(?::\d+)?(?:\/.*)?$/i.test(trimmed)) {
+    return `http://${trimmed}`;
+  }
+  if (/^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+(?::\d+)?(?:\/.*)?$/.test(trimmed)) {
+    return `https://${trimmed}`;
+  }
+  return `https://www.bing.com/search?q=${encodeURIComponent(trimmed)}`;
+}
+
+export function extractDomainFromUrl(url?: string | null): string | null {
+  if (!url || isNewTabUrl(url)) return null;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+export function extractBrowserHostLabel(url?: string | null, isEn = false): string {
+  if (isNewTabUrl(url)) return isEn ? "New Tab" : "新标签页";
+  try {
+    const parsed = new URL(url!);
+    const host = parsed.hostname.replace(/^www\./i, "");
+    return parsed.port ? `${host}:${parsed.port}` : host || url!;
+  } catch {
+    return (url || "").slice(0, 28) || (isEn ? "New Tab" : "新标签页");
+  }
+}
+
+export function isLocalOriginUrl(url?: string | null): boolean {
+  if (!url || isNewTabUrl(url)) return false;
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
+export function isTedcubSelfOriginUrl(url?: string | null): boolean {
+  if (!url || isNewTabUrl(url) || typeof window === "undefined") return false;
+  try {
+    return new URL(url).host.toLowerCase() === window.location.host.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+export function isGitHubRepoLikeUrl(url?: string | null): boolean {
+  if (!url || isNewTabUrl(url)) return false;
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+    if (host !== "github.com" && host !== "www.github.com") return false;
+    const parts = parsed.pathname.split("/").filter(Boolean);
+    return parts.length >= 2;
+  } catch {
+    return false;
+  }
+}
+
+export function createBrowserTabRecord(
+  rawUrl?: string,
+  options?: OpenBrowserTabOptions,
+  isEn = false,
+): BrowserTabRecord {
+  const now = Date.now();
+  const normalized = rawUrl ? normalizeBrowserInput(rawUrl) : BROWSER_NEW_TAB_URL;
+  const isNewTab = isNewTabUrl(normalized);
+  return {
+    id: options?.id || generateBrowserTabId(),
+    url: normalized,
+    title: options?.title || extractBrowserHostLabel(normalized, isEn),
+    history: [normalized],
+    histIdx: 0,
+    incognito: Boolean(options?.incognito),
+    pinned: Boolean(options?.pinned),
+    canGoBack: false,
+    canGoForward: false,
+    isLoading: !isNewTab,
+    error: null,
+    createdAt: now,
+    lastActiveAt: now,
+  };
+}
+
+function sortTabsPinnedFirst(tabs: BrowserTabRecord[]): BrowserTabRecord[] {
+  const pinned: BrowserTabRecord[] = [];
+  const regular: BrowserTabRecord[] = [];
+  for (const tab of tabs) {
+    if (tab.pinned) pinned.push(tab);
+    else regular.push(tab);
+  }
+  return [...pinned, ...regular];
+}
+
+export function createInitialBrowserTabsState(
+  initialUrl?: string,
+  isEn = false,
+): BrowserTabsState {
+  const startUrl = initialUrl ? normalizeBrowserInput(initialUrl) : BROWSER_NEW_TAB_URL;
+  const tab = createBrowserTabRecord(startUrl, undefined, isEn);
+  return {
+    tabs: [tab],
+    activeTabId: tab.id,
+    recentlyClosed: [],
+  };
+}
+
+export function openOrFocusBrowserTab(
+  state: BrowserTabsState,
+  rawUrl?: string,
+  options?: OpenBrowserTabOptions,
+  isEn = false,
+): { state: BrowserTabsState; tabId: string; reused: boolean } {
+  const normalized = rawUrl ? normalizeBrowserInput(rawUrl) : BROWSER_NEW_TAB_URL;
+  const isBlank = isNewTabUrl(normalized);
+  const now = Date.now();
+
+  if (!isBlank && !options?.forceNew && !options?.incognito) {
+    const existing = state.tabs.find((t) => !t.incognito && t.url === normalized);
+    if (existing) {
+      const nextTabs = state.tabs.map((t) =>
+        t.id === existing.id ? { ...t, lastActiveAt: now } : t,
+      );
+      return {
+        state: {
+          ...state,
+          tabs: nextTabs,
+          activeTabId: options?.background ? state.activeTabId : existing.id,
+        },
+        tabId: existing.id,
+        reused: true,
+      };
+    }
+  }
+
+  const newTab = createBrowserTabRecord(normalized, options, isEn);
+  const nextTabs = sortTabsPinnedFirst([...state.tabs, newTab]);
+  return {
+    state: {
+      ...state,
+      tabs: nextTabs,
+      activeTabId: options?.background ? state.activeTabId : newTab.id,
+    },
+    tabId: newTab.id,
+    reused: false,
+  };
+}
+
+export function selectBrowserTab(state: BrowserTabsState, tabId: string): BrowserTabsState {
+  if (state.activeTabId === tabId) return state;
+  if (!state.tabs.some((t) => t.id === tabId)) return state;
+  const now = Date.now();
+  return {
+    ...state,
+    activeTabId: tabId,
+    tabs: state.tabs.map((t) => (t.id === tabId ? { ...t, lastActiveAt: now } : t)),
+  };
+}
+
+export function closeBrowserTab(
+  state: BrowserTabsState,
+  tabId: string,
+  isEn = false,
+): { state: BrowserTabsState; closedTab: BrowserTabRecord | null } {
+  const idx = state.tabs.findIndex((t) => t.id === tabId);
+  if (idx < 0) return { state, closedTab: null };
+  const target = state.tabs[idx];
+  const nextRecentlyClosed =
+    !target.incognito && !isNewTabUrl(target.url)
+      ? [
+          { url: target.url, title: target.title, closedAt: Date.now() },
+          ...state.recentlyClosed.filter((r) => r.url !== target.url),
+        ].slice(0, MAX_RECENTLY_CLOSED_TABS)
+      : state.recentlyClosed;
+
+  const remaining = state.tabs.filter((t) => t.id !== tabId);
+  if (remaining.length === 0) {
+    const fresh = createBrowserTabRecord(BROWSER_NEW_TAB_URL, undefined, isEn);
+    return {
+      state: {
+        tabs: [fresh],
+        activeTabId: fresh.id,
+        recentlyClosed: nextRecentlyClosed,
+      },
+      closedTab: target,
+    };
+  }
+
+  let nextActiveId = state.activeTabId;
+  if (state.activeTabId === tabId) {
+    const fallback = remaining[Math.min(idx, remaining.length - 1)];
+    nextActiveId = fallback.id;
+  }
+
+  return {
+    state: {
+      tabs: remaining,
+      activeTabId: nextActiveId,
+      recentlyClosed: nextRecentlyClosed,
+    },
+    closedTab: target,
+  };
+}
+
+export function closeOtherBrowserTabs(
+  state: BrowserTabsState,
+  keepTabId: string,
+): { state: BrowserTabsState; closedIds: string[] } {
+  const kept = state.tabs.filter((t) => t.id === keepTabId || t.pinned);
+  const removed = state.tabs.filter((t) => t.id !== keepTabId && !t.pinned);
+  if (removed.length === 0) return { state, closedIds: [] };
+
+  const newRecentEntries = removed
+    .filter((t) => !t.incognito && !isNewTabUrl(t.url))
+    .map((t) => ({ url: t.url, title: t.title, closedAt: Date.now() }));
+  const seenUrls = new Set(newRecentEntries.map((e) => e.url));
+  const mergedRecent = [
+    ...newRecentEntries,
+    ...state.recentlyClosed.filter((r) => !seenUrls.has(r.url)),
+  ].slice(0, MAX_RECENTLY_CLOSED_TABS);
+
+  return {
+    state: {
+      tabs: kept,
+      activeTabId: kept.some((t) => t.id === keepTabId) ? keepTabId : kept[0]?.id || keepTabId,
+      recentlyClosed: mergedRecent,
+    },
+    closedIds: removed.map((t) => t.id),
+  };
+}
+
+export function togglePinBrowserTab(state: BrowserTabsState, tabId: string): BrowserTabsState {
+  if (!state.tabs.some((t) => t.id === tabId)) return state;
+  const updated = state.tabs.map((t) => (t.id === tabId ? { ...t, pinned: !t.pinned } : t));
+  return {
+    ...state,
+    tabs: sortTabsPinnedFirst(updated),
+  };
+}
+
+export function navigateBrowserTab(
+  state: BrowserTabsState,
+  tabId: string,
+  rawUrl: string,
+  isEn = false,
+): BrowserTabsState {
+  const normalized = normalizeBrowserInput(rawUrl);
+  const isBlank = isNewTabUrl(normalized);
+  return {
+    ...state,
+    tabs: state.tabs.map((t) => {
+      if (t.id !== tabId) return t;
+      const nextHistory = [...t.history.slice(0, t.histIdx + 1), normalized];
+      const nextIdx = nextHistory.length - 1;
+      return {
+        ...t,
+        url: normalized,
+        title: extractBrowserHostLabel(normalized, isEn),
+        history: nextHistory,
+        histIdx: nextIdx,
+        canGoBack: nextIdx > 0,
+        canGoForward: false,
+        isLoading: !isBlank,
+        error: null,
+        lastActiveAt: Date.now(),
+      };
+    }),
+  };
+}
+
+export function stepBrowserTabHistory(
+  state: BrowserTabsState,
+  tabId: string,
+  delta: -1 | 1,
+  isEn = false,
+): { state: BrowserTabsState; targetUrl: string | null } {
+  let targetUrl: string | null = null;
+  const tabs = state.tabs.map((t) => {
+    if (t.id !== tabId) return t;
+    const nextIdx = t.histIdx + delta;
+    if (nextIdx < 0 || nextIdx >= t.history.length) return t;
+    const nextUrl = t.history[nextIdx];
+    targetUrl = nextUrl;
+    return {
+      ...t,
+      url: nextUrl,
+      title: extractBrowserHostLabel(nextUrl, isEn),
+      histIdx: nextIdx,
+      canGoBack: nextIdx > 0,
+      canGoForward: nextIdx < t.history.length - 1,
+      isLoading: !isNewTabUrl(nextUrl),
+      error: null,
+      lastActiveAt: Date.now(),
+    };
+  });
+  return { state: targetUrl ? { ...state, tabs } : state, targetUrl };
+}
+
+export function setBrowserTabLoading(
+  state: BrowserTabsState,
+  tabId: string,
+  isLoading: boolean,
+): BrowserTabsState {
+  return {
+    ...state,
+    tabs: state.tabs.map((t) => (t.id === tabId ? { ...t, isLoading } : t)),
+  };
+}
+
+export function applyNativeBrowserEvent(
+  state: BrowserTabsState,
+  ev: NativeBrowserEventDetail,
+  isEn = false,
+): BrowserTabsState {
+  if (ev.type === "new-tab") {
+    const sourceTab = state.tabs.find((t) => t.id === ev.tabId);
+    const { state: next } = openOrFocusBrowserTab(
+      state,
+      ev.url || BROWSER_NEW_TAB_URL,
+      { incognito: sourceTab?.incognito, forceNew: true },
+      isEn,
+    );
+    return next;
+  }
+
+  if (!state.tabs.some((t) => t.id === ev.tabId)) return state;
+
+  if (ev.type === "error") {
+    return {
+      ...state,
+      tabs: state.tabs.map((t) =>
+        t.id === ev.tabId
+          ? { ...t, isLoading: false, error: ev.error || (isEn ? "Failed to load page" : "页面加载失败") }
+          : t,
+      ),
+    };
+  }
+
+  return {
+    ...state,
+    tabs: state.tabs.map((t) => {
+      if (t.id !== ev.tabId) return t;
+      const nextUrl =
+        typeof ev.url === "string" && ev.url.trim() && ev.url !== "about:blank"
+          ? ev.url.trim()
+          : t.url;
+      const nextTitle =
+        typeof ev.title === "string" && ev.title.trim()
+          ? ev.title.trim()
+          : nextUrl !== t.url
+            ? extractBrowserHostLabel(nextUrl, isEn)
+            : t.title;
+      return {
+        ...t,
+        url: nextUrl,
+        title: nextTitle,
+        canGoBack: typeof ev.canGoBack === "boolean" ? ev.canGoBack : t.canGoBack,
+        canGoForward: typeof ev.canGoForward === "boolean" ? ev.canGoForward : t.canGoForward,
+        isLoading: typeof ev.isLoading === "boolean" ? ev.isLoading : t.isLoading,
+        error: ev.isLoading ? null : t.error,
+      };
+    }),
+  };
+}
+
+export function shouldKeepIframeTabWarm(
+  tab: BrowserTabRecord,
+  activeTabId: string,
+  allTabs: BrowserTabRecord[],
+  maxWarmTabs = MAX_WARM_IFRAME_TABS,
+): boolean {
+  if (isNewTabUrl(tab.url)) return false;
+  if (tab.id === activeTabId) return true;
+  if (tab.pinned) return true;
+  const candidates = allTabs
+    .filter((t) => !isNewTabUrl(t.url) && t.id !== activeTabId && !t.pinned)
+    .sort((a, b) => b.lastActiveAt - a.lastActiveAt);
+  const pinnedCount = allTabs.filter((t) => t.pinned && !isNewTabUrl(t.url) && t.id !== activeTabId).length;
+  const budget = Math.max(0, maxWarmTabs - 1 - pinnedCount);
+  const keepIdx = candidates.findIndex((t) => t.id === tab.id);
+  return keepIdx >= 0 && keepIdx < budget;
+}
+
+export function serializeBrowserTabsState(state: BrowserTabsState): string {
+  const persistedTabs = state.tabs
+    .filter((t) => !t.incognito)
+    .map((t) => ({
+      id: t.id,
+      url: t.url,
+      title: t.title,
+      pinned: Boolean(t.pinned),
+      createdAt: t.createdAt,
+      lastActiveAt: t.lastActiveAt,
+    }));
+  const activeId = persistedTabs.some((t) => t.id === state.activeTabId)
+    ? state.activeTabId
+    : persistedTabs[0]?.id || "";
+  return JSON.stringify({
+    tabs: persistedTabs,
+    activeTabId: activeId,
+    recentlyClosed: state.recentlyClosed.slice(0, MAX_RECENTLY_CLOSED_TABS),
+  });
+}
+
+export function deserializeBrowserTabsState(
+  raw: string | null,
+  fallbackUrl?: string,
+  isEn = false,
+): BrowserTabsState {
+  if (!raw) return createInitialBrowserTabsState(fallbackUrl, isEn);
+  try {
+    const parsed = JSON.parse(raw) as {
+      tabs?: Array<{
+        id?: string;
+        url?: string;
+        title?: string;
+        pinned?: boolean;
+        createdAt?: number;
+        lastActiveAt?: number;
+      }>;
+      activeTabId?: string;
+      recentlyClosed?: ClosedBrowserTabEntry[];
+    };
+    const now = Date.now();
+    const rawTabs = Array.isArray(parsed.tabs) ? parsed.tabs : [];
+    const restored: BrowserTabRecord[] = rawTabs
+      .filter((t) => t && typeof t.id === "string" && typeof t.url === "string")
+      .map((t) => {
+        const normalized = normalizeBrowserInput(t.url!);
+        const isBlank = isNewTabUrl(normalized);
+        return {
+          id: t.id!,
+          url: normalized,
+          title: t.title || extractBrowserHostLabel(normalized, isEn),
+          history: [normalized],
+          histIdx: 0,
+          incognito: false,
+          pinned: Boolean(t.pinned),
+          canGoBack: false,
+          canGoForward: false,
+          isLoading: !isBlank,
+          error: null,
+          createdAt: typeof t.createdAt === "number" ? t.createdAt : now,
+          lastActiveAt: typeof t.lastActiveAt === "number" ? t.lastActiveAt : now,
+        };
+      });
+
+    if (restored.length === 0) {
+      return createInitialBrowserTabsState(fallbackUrl, isEn);
+    }
+
+    const sorted = sortTabsPinnedFirst(restored);
+    const activeTabId = sorted.some((t) => t.id === parsed.activeTabId)
+      ? parsed.activeTabId!
+      : sorted[0].id;
+    const recentlyClosed = Array.isArray(parsed.recentlyClosed)
+      ? parsed.recentlyClosed
+          .filter((r) => r && typeof r.url === "string" && !isNewTabUrl(r.url))
+          .slice(0, MAX_RECENTLY_CLOSED_TABS)
+      : [];
+
+    return { tabs: sorted, activeTabId, recentlyClosed };
+  } catch {
+    return createInitialBrowserTabsState(fallbackUrl, isEn);
+  }
+}

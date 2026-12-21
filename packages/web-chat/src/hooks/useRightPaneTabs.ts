@@ -243,10 +243,24 @@ export function useRightPaneTabs({
         const idx = prev.findIndex((t) => t.id === BUILTIN_BROWSER_TAB_ID);
         if (idx >= 0) {
           const copy = [...prev];
-          copy[idx] = { ...copy[idx], ...nextTab, targetPath: url || copy[idx].targetPath };
+          // Keep the single right-pane tab title stable ("Browser" / "内置浏览器");
+          // BrowserPaneTab handles opening/focusing URLs inside its secondary tab bar.
+          copy[idx] = {
+            ...copy[idx],
+            title: language === "en" ? "Browser" : "内置浏览器",
+            subtitle: url || copy[idx].subtitle,
+            targetPath: url || copy[idx].targetPath,
+            openedAt: Date.now(),
+          };
           return copy;
         }
-        return [...prev, nextTab];
+        return [
+          ...prev,
+          {
+            ...nextTab,
+            title: language === "en" ? "Browser" : "内置浏览器",
+          },
+        ];
       });
       setActiveRightTabId(BUILTIN_BROWSER_TAB_ID);
       setRightPaneRevealSeq((n) => n + 1);

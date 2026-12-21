@@ -56,6 +56,16 @@ namespace TedcubWindowsShell
       revealAppBundle: () => invoke('revealAppBundle'),
       getSystemAppearance: () => invoke('getSystemAppearance'),
       setAppearance: (mode) => invoke('setAppearance', { mode: mode || 'system' }),
+      browserEnsureTab: (payload) => invoke('browserEnsureTab', payload || {}),
+      browserNavigate: (payload) => invoke('browserNavigate', payload || {}),
+      browserAction: (payload) => invoke('browserAction', payload || {}),
+      browserSyncState: (payload) => invoke('browserSyncState', payload || {}),
+      browserSetVisible: (visible) => invoke('browserSetVisible', { visible: Boolean(visible) }),
+      browserCloseTab: (tabId) => invoke('browserCloseTab', { tabId: String(tabId || '') }),
+      browserCloseAllTabs: () => invoke('browserCloseAllTabs'),
+      browserListCookieDomains: (payload) => invoke('browserListCookieDomains', payload || {}),
+      browserClearDomainData: (payload) => invoke('browserClearDomainData', payload || {}),
+      browserClearAllData: (payload) => invoke('browserClearAllData', payload || {}),
     };
     window.__tedcubNativeBridgeInstalled = true;
     window.addEventListener('dragover', (ev) => {

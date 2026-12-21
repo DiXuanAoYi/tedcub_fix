@@ -1,140 +1,635 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
+  Code2,
+  Cookie,
   ExternalLink,
+  EyeOff,
   Globe,
+  Info,
+  Lock,
+  Pin,
+  PinOff,
+  Plus,
   RefreshCw,
+  RotateCcw,
+  Search,
   Shield,
+  Square,
+  Trash2,
+  X,
 } from "lucide-react";
+import {
+  shellBridge,
+  type NativeBrowserCookieDomainItem,
+  type NativeBrowserEventDetail,
+} from "../shell-bridge";
+import {
+  BROWSER_NEW_TAB_URL,
+  BROWSER_TABS_STORAGE_KEY,
+  applyNativeBrowserEvent,
+  closeBrowserTab,
+  closeOtherBrowserTabs,
+  deserializeBrowserTabsState,
+  extractBrowserHostLabel,
+  extractDomainFromUrl,
+  isGitHubRepoLikeUrl,
+  isLocalOriginUrl,
+  isNewTabUrl,
+  isTedcubSelfOriginUrl,
+  navigateBrowserTab,
+  normalizeBrowserInput,
+  openOrFocusBrowserTab,
+  selectBrowserTab,
+  serializeBrowserTabsState,
+  setBrowserTabLoading,
+  shouldKeepIframeTabWarm,
+  stepBrowserTabHistory,
+  togglePinBrowserTab,
+  type BrowserTabRecord,
+  type BrowserTabsState,
+} from "../utils/browser-tabs";
 
-interface BrowserPaneTabProps {
+export interface BrowserPaneTabProps {
   initialUrl?: string;
+  openRequestKey?: string;
   isEn?: boolean;
-  onUrlChange?: (url: string) => void;
+  occluded?: boolean;
+  onUrlChange?: (url: string, title?: string) => void;
 }
 
-function normalizeBrowserInput(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return "https://developer.mozilla.org";
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  if (/^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(?:\/.*)?$/.test(trimmed)) {
-    return `https://${trimmed}`;
+const DEFAULT_SHORTCUTS = [
+  { label: "GitHub 仓库", labelEn: "GitHub Repo", url: "https://github.com/DiXuanAoYi/tedcub_fix" },
+  { label: "GitHub Actions", labelEn: "GitHub Actions", url: "https://github.com/DiXuanAoYi/tedcub_fix/actions" },
+  { label: "MDN Web Docs", labelEn: "MDN Web Docs", url: "https://developer.mozilla.org" },
+  { label: "本地开发服务", labelEn: "Localhost :5173", url: "http://localhost:5173" },
+];
+
+function hasVisibleModalOverlay(): boolean {
+  if (typeof document === "undefined") return false;
+  const dialogs = document.querySelectorAll('[role="dialog"], [aria-modal="true"]');
+  for (const el of Array.from(dialogs)) {
+    const html = el as HTMLElement;
+    const style = window.getComputedStyle(html);
+    if (style.display !== "none" && style.visibility !== "hidden" && style.opacity !== "0") {
+      const rect = html.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) return true;
+    }
   }
-  return `https://www.bing.com/search?q=${encodeURIComponent(trimmed)}`;
+  return false;
+}
+
+function loadInitialState(initialUrl?: string, isEn = false): BrowserTabsState {
+  let raw: string | null = null;
+  try {
+    raw = window.localStorage.getItem(BROWSER_TABS_STORAGE_KEY);
+  } catch {
+    raw = null;
+  }
+  let state = deserializeBrowserTabsState(raw, initialUrl, isEn);
+  if (initialUrl && !isNewTabUrl(initialUrl)) {
+    state = openOrFocusBrowserTab(state, initialUrl, undefined, isEn).state;
+  }
+  return state;
 }
 
 export function BrowserPaneTab({
   initialUrl,
+  openRequestKey,
   isEn = false,
+  occluded = false,
   onUrlChange,
 }: BrowserPaneTabProps) {
-  const startUrl = normalizeBrowserInput(initialUrl || "https://developer.mozilla.org");
-  const [history, setHistory] = useState<string[]>([startUrl]);
-  const [histIdx, setHistIdx] = useState(0);
-  const [inputVal, setInputVal] = useState(startUrl);
+  const isNativeEngine = useMemo(() => shellBridge.hasNativeBrowser?.() ?? false, []);
+
+  const [state, setState] = useState<BrowserTabsState>(() => loadInitialState(initialUrl, isEn));
+  const activeTab = useMemo<BrowserTabRecord>(
+    () => state.tabs.find((t) => t.id === state.activeTabId) || state.tabs[0],
+    [state.tabs, state.activeTabId],
+  );
+
+  const [inputVal, setInputVal] = useState(() =>
+    isNewTabUrl(activeTab.url) ? "" : activeTab.url,
+  );
+  const [newTabQuery, setNewTabQuery] = useState("");
   const [useProxy, setUseProxy] = useState(true);
-  const [reloadNonce, setReloadNonce] = useState(0);
-  const [isLoading, setIsLoading] = useState(true);
+  const [reloadNonces, setReloadNonces] = useState<Record<string, number>>({});
+  const [sitePopoverOpen, setSitePopoverOpen] = useState(false);
+  const [cookieDomains, setCookieDomains] = useState<NativeBrowserCookieDomainItem[]>([]);
+  const [cookieFilter, setCookieFilter] = useState("");
+  const [cookieBusy, setCookieBusy] = useState(false);
+  const [cookieFeedback, setCookieFeedback] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    tabId: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [docHidden, setDocHidden] = useState(
+    () => typeof document !== "undefined" && document.visibilityState === "hidden",
+  );
 
-  const currentUrl = history[histIdx] || startUrl;
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const iframeRefs = useRef<Record<string, HTMLIFrameElement | null>>({});
+  const ensuredNativeTabsRef = useRef<Set<string>>(new Set());
+  const lastHandledReqKeyRef = useRef<string | undefined>(openRequestKey);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const activeTabIdRef = useRef(activeTab.id);
+  activeTabIdRef.current = activeTab.id;
+  const stateRef = useRef(state);
+  stateRef.current = state;
 
+  // Persist non-incognito tabs & recently closed list
   useEffect(() => {
-    if (!initialUrl) return;
-    const normalized = normalizeBrowserInput(initialUrl);
-    if (normalized === currentUrl) return;
-    setHistory((prev) => [...prev.slice(0, histIdx + 1), normalized]);
-    setHistIdx((i) => i + 1);
-    setInputVal(normalized);
-  }, [initialUrl]);
+    try {
+      window.localStorage.setItem(BROWSER_TABS_STORAGE_KEY, serializeBrowserTabsState(state));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [state.tabs, state.activeTabId, state.recentlyClosed]);
 
-  const iframeRef = useRef<HTMLIFrameElement | null>(null);
-
-  // Keep link clicks inside proxied pages navigating in THIS built-in browser tab!
+  // Keep address bar synced with active tab URL
   useEffect(() => {
-    const onMessage = (ev: MessageEvent) => {
-      if (!iframeRef.current?.contentWindow || ev.source !== iframeRef.current.contentWindow) {
-        return;
+    setInputVal(isNewTabUrl(activeTab.url) ? "" : activeTab.url);
+    onUrlChange?.(activeTab.url, activeTab.title);
+  }, [activeTab.id, activeTab.url]);
+
+  // Handle external link clicks from chat / right pane without overwriting existing tabs
+  useEffect(() => {
+    if (!openRequestKey || openRequestKey === lastHandledReqKeyRef.current) return;
+    lastHandledReqKeyRef.current = openRequestKey;
+    if (!initialUrl || isNewTabUrl(initialUrl)) return;
+    setState((prev) => openOrFocusBrowserTab(prev, initialUrl, undefined, isEn).state);
+  }, [openRequestKey, initialUrl, isEn]);
+
+  // Close popovers/menus on outside click or Escape
+  useEffect(() => {
+    if (!sitePopoverOpen && !contextMenu) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (sitePopoverOpen && popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
+        setSitePopoverOpen(false);
       }
+      if (contextMenu) {
+        setContextMenu(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSitePopoverOpen(false);
+        setContextMenu(null);
+      }
+    };
+    window.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [sitePopoverOpen, contextMenu]);
+
+  // Detect modal overlays & tab visibility so native WebView2 yields cleanly (no airspace overlap)
+  useEffect(() => {
+    if (!isNativeEngine) return;
+    const checkModal = () => setModalOpen(hasVisibleModalOverlay());
+    checkModal();
+    const mo = new MutationObserver(checkModal);
+    mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-modal", "role", "style", "class"] });
+    const onVis = () => setDocHidden(document.visibilityState === "hidden");
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      mo.disconnect();
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [isNativeEngine]);
+
+  // Listen to native WebView2/WKWebView events
+  useEffect(() => {
+    if (!isNativeEngine) return;
+    const onNativeEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<NativeBrowserEventDetail>).detail;
+      if (!detail || !detail.tabId) return;
+      setState((prev) => applyNativeBrowserEvent(prev, detail, isEn));
+    };
+    window.addEventListener("tedcub:native-browser-event", onNativeEvent);
+    return () => window.removeEventListener("tedcub:native-browser-event", onNativeEvent);
+  }, [isNativeEngine, isEn]);
+
+  // Ensure active native tab exists & navigate when needed
+  useEffect(() => {
+    if (!isNativeEngine) return;
+    if (isNewTabUrl(activeTab.url)) return;
+    const tabId = activeTab.id;
+    if (!ensuredNativeTabsRef.current.has(tabId)) {
+      ensuredNativeTabsRef.current.add(tabId);
+      void shellBridge.browserEnsureTab?.({
+        tabId,
+        url: activeTab.url,
+        incognito: Boolean(activeTab.incognito),
+      });
+    }
+  }, [isNativeEngine, activeTab.id, activeTab.url, activeTab.incognito]);
+
+  // Sync native WebView2/WKWebView bounds & visibility
+  const nativeShouldShow =
+    isNativeEngine &&
+    !occluded &&
+    !modalOpen &&
+    !docHidden &&
+    !sitePopoverOpen &&
+    !contextMenu &&
+    !isNewTabUrl(activeTab.url);
+
+  const syncNativeViewport = useCallback(() => {
+    if (!isNativeEngine) return;
+    const el = viewportRef.current;
+    if (!el || !nativeShouldShow) {
+      void shellBridge.browserSyncState?.({
+        visible: false,
+        activeTabId: null,
+        bounds: { x: 0, y: 0, width: 0, height: 0 },
+      });
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    const visible = rect.width >= 20 && rect.height >= 20;
+    void shellBridge.browserSyncState?.({
+      visible,
+      activeTabId: visible ? activeTabIdRef.current : null,
+      bounds: {
+        x: Math.round(rect.left),
+        y: Math.round(rect.top),
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+      },
+    });
+  }, [isNativeEngine, nativeShouldShow]);
+
+  useEffect(() => {
+    if (!isNativeEngine) return;
+    let rafId = 0;
+    const scheduleSync = () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(syncNativeViewport);
+    };
+    scheduleSync();
+    const el = viewportRef.current;
+    const ro = el && typeof ResizeObserver !== "undefined" ? new ResizeObserver(scheduleSync) : null;
+    if (el && ro) ro.observe(el);
+    window.addEventListener("resize", scheduleSync);
+    window.addEventListener("scroll", scheduleSync, true);
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      ro?.disconnect();
+      window.removeEventListener("resize", scheduleSync);
+      window.removeEventListener("scroll", scheduleSync, true);
+    };
+  }, [isNativeEngine, syncNativeViewport, activeTab.id, activeTab.url]);
+
+  // Always hide native child WebView when component unmounts
+  useEffect(() => {
+    if (!isNativeEngine) return;
+    return () => {
+      void shellBridge.browserSetVisible?.(false);
+    };
+  }, [isNativeEngine]);
+
+  // Handle iframe navigation postMessage in fallback proxy mode
+  useEffect(() => {
+    if (isNativeEngine) return;
+    const onMessage = (ev: MessageEvent) => {
+      const entries = Object.entries(iframeRefs.current);
+      const matched = entries.find(([, frame]) => frame?.contentWindow && ev.source === frame.contentWindow);
+      if (!matched) return;
+      const [sourceTabId] = matched;
       if (ev.data && ev.data.type === "tedcub:browser-navigate" && typeof ev.data.url === "string") {
         try {
           const parsed = new URL(ev.data.url);
           if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return;
-          const host = parsed.hostname.toLowerCase();
-          if (
-            host === "localhost" ||
-            host === "127.0.0.1" ||
-            host === "::1" ||
-            host === "[::1]" ||
-            parsed.host.toLowerCase() === window.location.host.toLowerCase()
-          ) {
-            return;
-          }
+          if (isLocalOriginUrl(ev.data.url) || isTedcubSelfOriginUrl(ev.data.url)) return;
         } catch {
           return;
         }
-        navigateTo(ev.data.url);
+        setState((prev) => navigateBrowserTab(prev, sourceTabId, ev.data.url, isEn));
       }
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [histIdx, history]);
+  }, [isNativeEngine, isEn]);
 
-  const navigateTo = (raw: string) => {
-    const target = normalizeBrowserInput(raw);
-    setHistory((prev) => [...prev.slice(0, histIdx + 1), target]);
-    setHistIdx((i) => i + 1);
-    setInputVal(target);
-    onUrlChange?.(target);
+  const navigateActiveTab = useCallback(
+    (rawUrl: string) => {
+      const normalized = normalizeBrowserInput(rawUrl);
+      const tabId = activeTab.id;
+      setInputVal(isNewTabUrl(normalized) ? "" : normalized);
+      setState((prev) => navigateBrowserTab(prev, tabId, normalized, isEn));
+      if (isNativeEngine && !isNewTabUrl(normalized)) {
+        if (!ensuredNativeTabsRef.current.has(tabId)) {
+          ensuredNativeTabsRef.current.add(tabId);
+          void shellBridge.browserEnsureTab?.({
+            tabId,
+            url: normalized,
+            incognito: Boolean(activeTab.incognito),
+          });
+        } else {
+          void shellBridge.browserNavigate?.({ tabId, url: normalized });
+        }
+      }
+    },
+    [activeTab.id, activeTab.incognito, isEn, isNativeEngine],
+  );
+
+  const handleOpenNewTab = useCallback(
+    (rawUrl?: string, opts?: { incognito?: boolean; background?: boolean; forceNew?: boolean }) => {
+      const { state: next, tabId } = openOrFocusBrowserTab(
+        stateRef.current,
+        rawUrl || BROWSER_NEW_TAB_URL,
+        { forceNew: !rawUrl || Boolean(opts?.forceNew), incognito: opts?.incognito, background: opts?.background },
+        isEn,
+      );
+      setState(next);
+      const targetTab = next.tabs.find((t) => t.id === tabId);
+      if (isNativeEngine && targetTab && !isNewTabUrl(targetTab.url) && !ensuredNativeTabsRef.current.has(tabId)) {
+        ensuredNativeTabsRef.current.add(tabId);
+        void shellBridge.browserEnsureTab?.({
+          tabId,
+          url: targetTab.url,
+          incognito: Boolean(targetTab.incognito),
+        });
+      }
+    },
+    [isEn, isNativeEngine],
+  );
+
+  const handleCloseTab = useCallback(
+    (tabId: string) => {
+      const { state: next, closedTab } = closeBrowserTab(stateRef.current, tabId, isEn);
+      setState(next);
+      if (closedTab && isNativeEngine && ensuredNativeTabsRef.current.has(tabId)) {
+        ensuredNativeTabsRef.current.delete(tabId);
+        void shellBridge.browserCloseTab?.(tabId);
+      }
+      if (iframeRefs.current[tabId]) delete iframeRefs.current[tabId];
+    },
+    [isEn, isNativeEngine],
+  );
+
+  const handleCloseOtherTabs = useCallback(
+    (keepTabId: string) => {
+      const { state: next, closedIds } = closeOtherBrowserTabs(stateRef.current, keepTabId);
+      setState(next);
+      for (const id of closedIds) {
+        if (isNativeEngine && ensuredNativeTabsRef.current.has(id)) {
+          ensuredNativeTabsRef.current.delete(id);
+          void shellBridge.browserCloseTab?.(id);
+        }
+        if (iframeRefs.current[id]) delete iframeRefs.current[id];
+      }
+    },
+    [isNativeEngine],
+  );
+
+  const handleBack = () => {
+    if (isNativeEngine && !isNewTabUrl(activeTab.url)) {
+      void shellBridge.browserAction?.({ tabId: activeTab.id, action: "back" });
+      return;
+    }
+    const { state: next } = stepBrowserTabHistory(state, activeTab.id, -1, isEn);
+    setState(next);
   };
 
-  const canBack = histIdx > 0;
-  const canForward = histIdx < history.length - 1;
+  const handleForward = () => {
+    if (isNativeEngine && !isNewTabUrl(activeTab.url)) {
+      void shellBridge.browserAction?.({ tabId: activeTab.id, action: "forward" });
+      return;
+    }
+    const { state: next } = stepBrowserTabHistory(state, activeTab.id, 1, isEn);
+    setState(next);
+  };
 
-  let isLocalOrigin = false;
-  let isTedcubSelfOrigin = false;
-  try {
-    const parsed = new URL(currentUrl);
-    const host = parsed.hostname.toLowerCase();
-    isLocalOrigin =
-      host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
-    isTedcubSelfOrigin =
-      typeof window !== "undefined" &&
-      parsed.host.toLowerCase() === window.location.host.toLowerCase();
-  } catch {
-    isLocalOrigin = false;
-    isTedcubSelfOrigin = false;
-  }
+  const handleReloadOrStop = () => {
+    if (isNewTabUrl(activeTab.url)) return;
+    if (isNativeEngine) {
+      void shellBridge.browserAction?.({
+        tabId: activeTab.id,
+        action: activeTab.isLoading ? "stop" : "reload",
+      });
+      return;
+    }
+    setReloadNonces((prev) => ({ ...prev, [activeTab.id]: (prev[activeTab.id] || 0) + 1 }));
+    setState((prev) => setBrowserTabLoading(prev, activeTab.id, true));
+  };
 
-  const shouldUseProxy = useProxy && !isLocalOrigin;
-  const iframeSrc = shouldUseProxy
-    ? `/api/browser/proxy?url=${encodeURIComponent(currentUrl)}&_r=${reloadNonce}`
-    : currentUrl;
-  // Never grant allow-same-origin to proxied responses or Tedcub's own origin.
-  const iframeSandbox =
-    shouldUseProxy || isTedcubSelfOrigin
-      ? "allow-scripts allow-forms allow-popups"
-      : "allow-scripts allow-forms allow-popups allow-same-origin";
+  const loadCookieDomains = useCallback(
+    async (incognito?: boolean) => {
+      if (!isNativeEngine) return;
+      setCookieBusy(true);
+      try {
+        const list = (await shellBridge.browserListCookieDomains?.({ incognito })) || [];
+        setCookieDomains(list);
+      } finally {
+        setCookieBusy(false);
+      }
+    },
+    [isNativeEngine],
+  );
 
-  useEffect(() => {
-    setIsLoading(true);
-  }, [iframeSrc, reloadNonce]);
+  const toggleSitePopover = () => {
+    const next = !sitePopoverOpen;
+    setSitePopoverOpen(next);
+    setCookieFeedback(null);
+    if (next && isNativeEngine) {
+      void loadCookieDomains(Boolean(activeTab.incognito));
+    }
+  };
+
+  const handleClearDomain = async (domain: string) => {
+    if (!isNativeEngine || !domain) return;
+    setCookieBusy(true);
+    try {
+      const removed = (await shellBridge.browserClearDomainData?.({
+        domain,
+        incognito: Boolean(activeTab.incognito),
+      })) ?? 0;
+      setCookieFeedback(
+        isEn
+          ? `Cleared ${removed} cookie(s) for ${domain}`
+          : `已清除 ${domain} 的 ${removed} 条 Cookie`,
+      );
+      await loadCookieDomains(Boolean(activeTab.incognito));
+      if (extractDomainFromUrl(activeTab.url)?.endsWith(domain.replace(/^\./, ""))) {
+        void shellBridge.browserAction?.({ tabId: activeTab.id, action: "reload" });
+      }
+    } finally {
+      setCookieBusy(false);
+    }
+  };
+
+  const handleClearAllSiteData = async () => {
+    if (!isNativeEngine) return;
+    setCookieBusy(true);
+    try {
+      await shellBridge.browserClearAllData?.({ incognito: Boolean(activeTab.incognito) });
+      setCookieFeedback(isEn ? "Cleared all cookies & site data" : "已清除全部站点 Cookie 与缓存");
+      await loadCookieDomains(Boolean(activeTab.incognito));
+      if (!isNewTabUrl(activeTab.url)) {
+        void shellBridge.browserAction?.({ tabId: activeTab.id, action: "reload" });
+      }
+    } finally {
+      setCookieBusy(false);
+    }
+  };
+
+  const currentDomain = extractDomainFromUrl(activeTab.url);
+  const filteredCookieDomains = useMemo(() => {
+    const q = cookieFilter.trim().toLowerCase();
+    if (!q) return cookieDomains;
+    return cookieDomains.filter((d) => d.domain.toLowerCase().includes(q));
+  }, [cookieDomains, cookieFilter]);
+
+  const currentDomainCookieCount = useMemo(() => {
+    if (!currentDomain) return 0;
+    return cookieDomains
+      .filter((d) => {
+        const clean = d.domain.replace(/^\./, "").toLowerCase();
+        return currentDomain === clean || currentDomain.endsWith(`.${clean}`);
+      })
+      .reduce((sum, item) => sum + item.cookieCount, 0);
+  }, [cookieDomains, currentDomain]);
+
+  const isBlankTab = isNewTabUrl(activeTab.url);
+  const canBack = Boolean(activeTab.canGoBack);
+  const canForward = Boolean(activeTab.canGoForward);
+  const activeIsLocal = isLocalOriginUrl(activeTab.url);
+  const shouldUseProxy = !isNativeEngine && useProxy && !activeIsLocal && !isBlankTab;
+  const showGitHubProxyHint = shouldUseProxy && isGitHubRepoLikeUrl(activeTab.url);
+
+  const contextMenuTab = contextMenu
+    ? state.tabs.find((t) => t.id === contextMenu.tabId) || null
+    : null;
 
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden bg-slate-100/70">
-      <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-slate-200/80 bg-white px-2.5 py-2 text-[11.5px]">
+    <div className="relative flex h-full w-full flex-col overflow-hidden bg-slate-100/75">
+      {/* Secondary Multi-Tab Strip inside the single Browser right-pane tab */}
+      <div className="flex shrink-0 items-center gap-1 border-b border-slate-200/80 bg-slate-100/90 px-2 pt-1.5">
+        <div
+          role="tablist"
+          aria-label={isEn ? "Browser tabs" : "内置浏览器标签页"}
+          onWheel={(e) => {
+            if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+              e.currentTarget.scrollLeft += e.deltaY;
+            }
+          }}
+          className="flex min-w-0 flex-1 items-end gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
+          {state.tabs.map((tab) => {
+            const isActive = tab.id === activeTab.id;
+            const isPinned = Boolean(tab.pinned);
+            const isIncog = Boolean(tab.incognito);
+            const label = tab.title || extractBrowserHostLabel(tab.url, isEn);
+            return (
+              <div
+                key={tab.id}
+                role="tab"
+                aria-selected={isActive}
+                title={isNewTabUrl(tab.url) ? label : `${label}\n${tab.url}`}
+                onClick={() => setState((prev) => selectBrowserTab(prev, tab.id))}
+                onMouseDown={(e) => {
+                  if (e.button === 1 && !isPinned) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    handleCloseTab(tab.id);
+                  }
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setContextMenu({ tabId: tab.id, x: e.clientX, y: e.clientY });
+                }}
+                className={`group flex h-[28px] shrink-0 cursor-pointer items-center gap-1.5 rounded-t-lg border-x border-t px-2 text-[11px] transition select-none ${
+                  isPinned ? "max-w-[110px]" : "min-w-[82px] max-w-[168px]"
+                } ${
+                  isActive
+                    ? isIncog
+                      ? "border-slate-700 bg-slate-800 font-medium text-slate-100"
+                      : "border-slate-200/90 bg-white font-medium text-slate-900"
+                    : isIncog
+                      ? "border-transparent bg-slate-700/15 text-slate-700 hover:bg-slate-700/25"
+                      : "border-transparent text-slate-600 hover:bg-white/60 hover:text-slate-900"
+                }`}
+              >
+                {tab.isLoading && !isNewTabUrl(tab.url) ? (
+                  <RefreshCw className={`h-3 w-3 shrink-0 animate-spin ${isIncog && isActive ? "text-amber-300" : "text-emerald-600"}`} />
+                ) : isIncog ? (
+                  <EyeOff className={`h-3 w-3 shrink-0 ${isActive ? "text-amber-300" : "text-slate-600"}`} />
+                ) : (
+                  <Globe className={`h-3 w-3 shrink-0 ${isActive ? "text-blue-600" : "text-slate-400"}`} />
+                )}
+                <span className="min-w-0 flex-1 truncate">{label}</span>
+                {isPinned && (
+                  <Pin className={`h-2.5 w-2.5 shrink-0 ${isActive && isIncog ? "text-amber-300" : "text-slate-400"}`} />
+                )}
+                {!isPinned && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleCloseTab(tab.id);
+                    }}
+                    title={isEn ? "Close tab" : "关闭标签"}
+                    aria-label={isEn ? `Close ${label}` : `关闭 ${label}`}
+                    className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded transition ${
+                      isActive && isIncog
+                        ? "text-slate-300 hover:bg-slate-600 hover:text-white"
+                        : "text-slate-400 hover:bg-slate-200/80 hover:text-slate-800"
+                    } ${isActive ? "opacity-80 hover:opacity-100" : "opacity-0 group-hover:opacity-100"}`}
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="mb-1 flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            onClick={() => handleOpenNewTab()}
+            title={isEn ? "New tab" : "新建标签页"}
+            aria-label={isEn ? "New tab" : "新建标签页"}
+            className="flex h-6 w-6 items-center justify-center rounded-md text-slate-600 transition hover:bg-white hover:text-slate-900"
+          >
+            <Plus className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => handleOpenNewTab(BROWSER_NEW_TAB_URL, { incognito: true, forceNew: true })}
+            title={isEn ? "New incognito tab (isolated session)" : "新建无痕标签页（独立临时会话）"}
+            aria-label={isEn ? "New incognito tab" : "新建无痕标签页"}
+            className="flex h-6 w-6 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-800 hover:text-amber-300"
+          >
+            <EyeOff className="h-3 w-3" />
+          </button>
+        </div>
+      </div>
+
+      {/* Navigation & Address Bar */}
+      <div
+        className={`relative z-20 flex shrink-0 items-center gap-1.5 border-b px-2.5 py-1.5 text-[11.5px] ${
+          activeTab.incognito
+            ? "border-slate-700 bg-slate-800 text-slate-100"
+            : "border-slate-200/80 bg-white text-slate-700"
+        }`}
+      >
         <div className="flex items-center gap-0.5">
           <button
             type="button"
             disabled={!canBack}
-            onClick={() => {
-              if (!canBack) return;
-              const next = histIdx - 1;
-              setHistIdx(next);
-              setInputVal(history[next]);
-              onUrlChange?.(history[next]);
-            }}
-            className="rounded-md p-1 text-slate-600 hover:bg-slate-100 disabled:opacity-30"
+            onClick={handleBack}
+            className={`rounded-md p-1 disabled:opacity-30 ${
+              activeTab.incognito ? "text-slate-200 hover:bg-slate-700" : "text-slate-600 hover:bg-slate-100"
+            }`}
             title={isEn ? "Back" : "后退"}
           >
             <ArrowLeft className="h-3.5 w-3.5" />
@@ -142,96 +637,668 @@ export function BrowserPaneTab({
           <button
             type="button"
             disabled={!canForward}
-            onClick={() => {
-              if (!canForward) return;
-              const next = histIdx + 1;
-              setHistIdx(next);
-              setInputVal(history[next]);
-              onUrlChange?.(history[next]);
-            }}
-            className="rounded-md p-1 text-slate-600 hover:bg-slate-100 disabled:opacity-30"
+            onClick={handleForward}
+            className={`rounded-md p-1 disabled:opacity-30 ${
+              activeTab.incognito ? "text-slate-200 hover:bg-slate-700" : "text-slate-600 hover:bg-slate-100"
+            }`}
             title={isEn ? "Forward" : "前进"}
           >
             <ArrowRight className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
-            onClick={() => setReloadNonce((n) => n + 1)}
-            className="rounded-md p-1 text-slate-600 hover:bg-slate-100"
-            title={isEn ? "Reload" : "刷新"}
+            disabled={isBlankTab}
+            onClick={handleReloadOrStop}
+            className={`rounded-md p-1 disabled:opacity-30 ${
+              activeTab.incognito ? "text-slate-200 hover:bg-slate-700" : "text-slate-600 hover:bg-slate-100"
+            }`}
+            title={
+              isNativeEngine && activeTab.isLoading
+                ? isEn
+                  ? "Stop loading"
+                  : "停止加载"
+                : isEn
+                  ? "Reload"
+                  : "刷新"
+            }
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? "animate-spin text-emerald-600" : ""}`} />
+            {isNativeEngine && activeTab.isLoading ? (
+              <Square className="h-3 w-3 fill-current" />
+            ) : (
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${
+                  activeTab.isLoading && !isBlankTab ? "animate-spin text-emerald-500" : ""
+                }`}
+              />
+            )}
           </button>
         </div>
 
+        {/* Shield / Cookie & Site Data Popover Trigger */}
+        <div className="relative" ref={popoverRef}>
+          <button
+            type="button"
+            onClick={toggleSitePopover}
+            title={
+              isNativeEngine
+                ? isEn
+                  ? "Site data, cookies & engine status"
+                  : "站点数据、Cookie 管理与内核状态"
+                : isEn
+                  ? "Read-only embed proxy status"
+                  : "防白屏代理（无痕只读模式说明）"
+            }
+            className={`flex h-7 items-center gap-1 rounded-md border px-1.5 text-[10.5px] font-medium transition ${
+              activeTab.incognito
+                ? "border-amber-400/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25"
+                : isNativeEngine
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                  : shouldUseProxy
+                    ? "border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
+                    : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+            }`}
+          >
+            {activeTab.incognito ? (
+              <EyeOff className="h-3 w-3" />
+            ) : isNativeEngine ? (
+              <Lock className="h-3 w-3" />
+            ) : (
+              <Shield className="h-3 w-3" />
+            )}
+            <span className="hidden sm:inline">
+              {activeTab.incognito
+                ? isEn
+                  ? "Incognito"
+                  : "无痕"
+                : isNativeEngine
+                  ? isEn
+                    ? "Native"
+                    : "原生"
+                  : shouldUseProxy
+                    ? isEn
+                      ? "Proxy"
+                      : "代理"
+                    : isEn
+                      ? "Direct"
+                      : "直连"}
+            </span>
+          </button>
+
+          {sitePopoverOpen && (
+            <div className="absolute top-8 left-0 z-50 w-[300px] rounded-xl border border-slate-200 bg-white p-3 text-slate-800 shadow-xl">
+              <div className="mb-2 flex items-center justify-between border-b border-slate-100 pb-2">
+                <div className="flex items-center gap-1.5 text-[12px] font-semibold">
+                  {isNativeEngine ? (
+                    <Cookie className="h-3.5 w-3.5 text-emerald-600" />
+                  ) : (
+                    <Shield className="h-3.5 w-3.5 text-blue-600" />
+                  )}
+                  <span>
+                    {isNativeEngine
+                      ? activeTab.incognito
+                        ? isEn
+                          ? "Incognito Session"
+                          : "无痕临时会话"
+                        : isEn
+                          ? "Site Data & Cookies"
+                          : "站点数据与 Cookie"
+                      : isEn
+                        ? "Embed Proxy (Read-only)"
+                        : "防白屏代理（无痕只读）"}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSitePopoverOpen(false)}
+                  className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              {!isNativeEngine ? (
+                <div className="space-y-2 text-[11px] leading-relaxed text-slate-600">
+                  <p>
+                    {isEn
+                      ? "Current environment uses sandboxed iframe fallback. No cookies or login credentials are stored in Tedcub's backend."
+                      : "当前运行在浏览器沙盒降级模式：代理页为无痕只读，不在后端存储任何第三方 Cookie 或登录态。"}
+                  </p>
+                  <p className="text-slate-500">
+                    {isEn
+                      ? "Use Tedcub Desktop (WebView2 / WKWebView) for full dynamic pages, cookies, and per-domain cleanup."
+                      : "在桌面端原生内核（WebView2 / WKWebView）下自动启用完整动态渲染、Cookie 隔离存储与按域名一键清理。"}
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2.5 text-[11px]">
+                  <div className="rounded-lg bg-slate-50 px-2.5 py-2">
+                    <div className="flex items-center justify-between">
+                      <span className="font-medium text-slate-700">
+                        {currentDomain || (isEn ? "New Tab" : "新标签页")}
+                      </span>
+                      {currentDomain && (
+                        <span className="rounded bg-white px-1.5 py-0.5 text-[10px] text-slate-500 ring-1 ring-slate-200">
+                          {currentDomainCookieCount} Cookie
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 text-[10.5px] text-slate-500">
+                      {activeTab.incognito
+                        ? isEn
+                          ? "Isolated temporary profile; data is cleared on close."
+                          : "独立无痕会话容器，不与普通标签共享登录态。"
+                        : isEn
+                          ? "Isolated native browser profile (never shared with Tedcub app API)."
+                          : "独立原生浏览器存储容器，与 Tedcub 主程序权限严格隔离。"}
+                    </p>
+                    {currentDomain && (
+                      <button
+                        type="button"
+                        disabled={cookieBusy}
+                        onClick={() => void handleClearDomain(currentDomain)}
+                        className="mt-2 inline-flex w-full items-center justify-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[10.5px] font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        <span>
+                          {isEn ? `Clear ${currentDomain} & reload` : `清除当前站点数据并刷新`}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+
+                  {cookieFeedback && (
+                    <div className="rounded-md bg-emerald-50 px-2 py-1 text-[10.5px] text-emerald-700">
+                      {cookieFeedback}
+                    </div>
+                  )}
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10.5px] font-medium text-slate-500">
+                        {isEn ? `Stored domains (${cookieDomains.length})` : `已存 Cookie 域名（${cookieDomains.length}）`}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void loadCookieDomains(Boolean(activeTab.incognito))}
+                        className="text-[10.5px] text-blue-600 hover:underline"
+                      >
+                        {isEn ? "Refresh" : "刷新"}
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      value={cookieFilter}
+                      onChange={(e) => setCookieFilter(e.target.value)}
+                      placeholder={isEn ? "Filter domain…" : "搜索域名…"}
+                      className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] outline-none focus:border-slate-400 focus:bg-white"
+                    />
+                    <div className="max-h-36 space-y-1 overflow-y-auto pr-0.5">
+                      {cookieBusy && cookieDomains.length === 0 ? (
+                        <div className="py-3 text-center text-[10.5px] text-slate-400">
+                          {isEn ? "Loading…" : "读取中…"}
+                        </div>
+                      ) : filteredCookieDomains.length === 0 ? (
+                        <div className="py-3 text-center text-[10.5px] text-slate-400">
+                          {isEn ? "No stored cookies" : "暂无已存 Cookie"}
+                        </div>
+                      ) : (
+                        filteredCookieDomains.map((item) => (
+                          <div
+                            key={item.domain}
+                            className="flex items-center justify-between gap-2 rounded-md border border-slate-100 bg-slate-50/70 px-2 py-1"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate font-mono text-[10.5px] text-slate-700">
+                                {item.domain}
+                              </div>
+                              <div className="text-[10px] text-slate-400">
+                                {item.cookieCount} Cookie
+                                {item.hasSessionCookie
+                                  ? isEn
+                                    ? " · session"
+                                    : " · 会话态"
+                                  : ""}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={cookieBusy}
+                              onClick={() => void handleClearDomain(item.domain)}
+                              title={isEn ? `Clear ${item.domain}` : `清除 ${item.domain}`}
+                              className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 border-t border-slate-100 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSitePopoverOpen(false);
+                        handleOpenNewTab(BROWSER_NEW_TAB_URL, { incognito: true, forceNew: true });
+                      }}
+                      className="inline-flex flex-1 items-center justify-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      <EyeOff className="h-3 w-3" />
+                      <span>{isEn ? "Incognito Tab" : "新建无痕"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={cookieBusy}
+                      onClick={() => void handleClearAllSiteData()}
+                      className="inline-flex flex-1 items-center justify-center gap-1 rounded-md border border-rose-200 bg-white px-2 py-1 text-[10.5px] font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      <span>{isEn ? "Clear All" : "清空全部"}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* URL / Search Box */}
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            navigateTo(inputVal);
+            navigateActiveTab(inputVal);
           }}
-          className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50/80 px-2 py-1 focus-within:border-slate-400 focus-within:bg-white"
+          className={`flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border px-2 py-1 ${
+            activeTab.incognito
+              ? "border-slate-600 bg-slate-900/60 focus-within:border-amber-400/70"
+              : "border-slate-200 bg-slate-50/80 focus-within:border-slate-400 focus-within:bg-white"
+          }`}
         >
-          <Globe className="h-3.5 w-3.5 shrink-0 text-slate-400" />
           <input
             type="text"
             value={inputVal}
             onChange={(e) => setInputVal(e.target.value)}
-            placeholder={isEn ? "Enter URL or search…" : "输入网址或关键词回车打开…"}
-            className="min-w-0 flex-1 bg-transparent font-mono text-[11px] text-slate-800 outline-none"
+            onFocus={(e) => e.currentTarget.select()}
+            placeholder={
+              isEn ? "Enter URL, localhost:5173, or search…" : "输入网址、localhost:5173 或关键词回车…"
+            }
+            className={`min-w-0 flex-1 bg-transparent font-mono text-[11px] outline-none ${
+              activeTab.incognito ? "text-slate-100 placeholder:text-slate-400" : "text-slate-800"
+            }`}
           />
         </form>
 
-        <button
-          type="button"
-          onClick={() => setUseProxy((v) => !v)}
-          title={
-            useProxy
-              ? isEn
-                ? "Embed proxy ON (strips frame-blocking headers; use New Window if a site needs full cookies/login)"
-                : "防白屏代理已开启（绕过禁止嵌入头；若复杂站点需登录态/完整脚本，请点右侧「新窗口打开」）"
-              : isEn
-                ? "Direct mode (full origin support; switch back to Embed Proxy if blocked/blank)"
-                : "当前为直连模式（支持同源脚本与登录态；如遇禁止嵌入或白屏请点此切回防白屏代理）"
-          }
-          className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-[10.5px] font-medium transition ${
-            useProxy
-              ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-              : "border-slate-200 bg-white text-slate-500 hover:bg-slate-50"
-          }`}
-        >
-          <Shield className="h-3 w-3" />
-          <span>{useProxy ? (isEn ? "Embed Proxy" : "防白屏代理") : isEn ? "Direct" : "直连"}</span>
-        </button>
+        {!isNativeEngine && (
+          <button
+            type="button"
+            onClick={() => setUseProxy((v) => !v)}
+            title={
+              useProxy
+                ? isEn
+                  ? "Embed proxy ON (strips frame-blocking headers)"
+                  : "防白屏代理已开启（绕过禁止嵌入头）"
+                : isEn
+                  ? "Direct mode (switch back to Embed Proxy if blocked/blank)"
+                  : "直连模式（如遇禁止嵌入或白屏请切回防白屏代理）"
+            }
+            className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-[10.5px] font-medium transition ${
+              useProxy
+                ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                : "border-slate-200 bg-white text-slate-500 hover:bg-slate-50"
+            }`}
+          >
+            <span>{useProxy ? (isEn ? "Embed Proxy" : "防白屏代理") : isEn ? "Direct" : "直连"}</span>
+          </button>
+        )}
 
-        {/* ONLY explicit click here opens an external browser window */}
-        <a
-          href={currentUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-950"
-          title={isEn ? "Open in system external browser window" : "在外部独立浏览器窗口中打开"}
-        >
-          <ExternalLink className="h-3 w-3" />
-          <span>{isEn ? "New Window" : "新窗口打开"}</span>
-        </a>
+        {isNativeEngine && !isBlankTab && (
+          <button
+            type="button"
+            onClick={() => void shellBridge.browserAction?.({ tabId: activeTab.id, action: "devtools" })}
+            title={isEn ? "Open DevTools" : "打开开发者工具 (DevTools)"}
+            className={`rounded-md p-1 transition ${
+              activeTab.incognito
+                ? "text-slate-300 hover:bg-slate-700 hover:text-white"
+                : "text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+            }`}
+          >
+            <Code2 className="h-3.5 w-3.5" />
+          </button>
+        )}
+
+        {!isBlankTab && (
+          <a
+            href={activeTab.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-[10.5px] font-medium transition ${
+              activeTab.incognito
+                ? "border-slate-600 bg-slate-700/70 text-slate-100 hover:bg-slate-700"
+                : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-950"
+            }`}
+            title={isEn ? "Open in system external browser window" : "在外部系统浏览器中打开"}
+          >
+            <ExternalLink className="h-3 w-3" />
+            <span className="hidden md:inline">{isEn ? "New Window" : "新窗口"}</span>
+          </a>
+        )}
       </div>
 
-      <div className="relative flex-1 overflow-hidden p-1.5">
-        {isLoading && (
+      {/* Subtle GitHub proxy-mode hint (only shown in iframe fallback) */}
+      {showGitHubProxyHint && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-amber-200/80 bg-amber-50/90 px-3 py-1 text-[10.5px] text-amber-800">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <Info className="h-3 w-3 shrink-0 text-amber-600" />
+            <span className="truncate">
+              {isEn
+                ? "Read-only proxy mode: GitHub sidebar widgets (Releases/Languages/Contributors) require native desktop engine or external browser."
+                : "当前为只读防白屏代理：GitHub 右侧 Releases / Languages / Contributors 动态区块需桌面原生内核或外部浏览器加载。"}
+            </span>
+          </div>
+          <a
+            href={activeTab.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="shrink-0 font-medium text-amber-900 underline underline-offset-2 hover:text-amber-950"
+          >
+            {isEn ? "Open" : "外部打开"}
+          </a>
+        </div>
+      )}
+
+      {/* Viewport */}
+      <div className="relative flex-1 overflow-hidden p-1.5" ref={viewportRef}>
+        {activeTab.isLoading && !isBlankTab && (
           <div className="pointer-events-none absolute top-1.5 right-1.5 left-1.5 z-10 h-0.5 overflow-hidden rounded-full bg-emerald-100">
             <div className="h-full w-1/2 animate-pulse rounded-full bg-emerald-500/80" />
           </div>
         )}
-        <iframe
-          ref={iframeRef}
-          key={`${iframeSrc}:${reloadNonce}`}
-          title="Tedcub Built-in Browser"
-          src={iframeSrc}
-          sandbox={iframeSandbox}
-          onLoad={() => setIsLoading(false)}
-          className="h-full w-full rounded-lg border border-slate-200/80 bg-white shadow-xs"
-        />
+
+        {isBlankTab ? (
+          <div
+            className={`flex h-full w-full flex-col items-center overflow-y-auto rounded-lg border px-6 py-10 ${
+              activeTab.incognito
+                ? "border-slate-700 bg-slate-900 text-slate-100"
+                : "border-slate-200/80 bg-white text-slate-800"
+            }`}
+          >
+            <div className="w-full max-w-md space-y-6">
+              <div className="text-center">
+                <div
+                  className={`mx-auto mb-2.5 flex h-10 w-10 items-center justify-center rounded-2xl ${
+                    activeTab.incognito ? "bg-amber-500/20 text-amber-300" : "bg-blue-50 text-blue-600"
+                  }`}
+                >
+                  {activeTab.incognito ? <EyeOff className="h-5 w-5" /> : <Globe className="h-5 w-5" />}
+                </div>
+                <h2 className="text-[15px] font-semibold">
+                  {activeTab.incognito
+                    ? isEn
+                      ? "New Incognito Tab"
+                      : "无痕标签页"
+                    : isEn
+                      ? "Built-in Browser"
+                      : "Tedcub 内置浏览器"}
+                </h2>
+                <p
+                  className={`mt-1 text-[11.5px] ${
+                    activeTab.incognito ? "text-slate-400" : "text-slate-500"
+                  }`}
+                >
+                  {isNativeEngine
+                    ? activeTab.incognito
+                      ? isEn
+                        ? "Isolated temporary session — cookies are not saved to normal tabs."
+                        : "独立临时会话，登录态与 Cookie 不会混入普通标签页。"
+                      : isEn
+                        ? "Native WebView engine active — full dynamic pages & cookies supported."
+                        : "已启用桌面原生内核 — 支持完整动态渲染、多标签与独立 Cookie 管理。"
+                    : isEn
+                      ? "Fallback iframe mode — open in desktop app for native full rendering."
+                      : "当前为降级沙盒预览模式，支持多标签与防白屏只读速览。"}
+                </p>
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!newTabQuery.trim()) return;
+                  navigateActiveTab(newTabQuery);
+                  setNewTabQuery("");
+                }}
+                className={`flex items-center gap-2 rounded-xl border px-3 py-2 shadow-xs ${
+                  activeTab.incognito
+                    ? "border-slate-700 bg-slate-800 focus-within:border-amber-400/70"
+                    : "border-slate-200 bg-slate-50 focus-within:border-slate-400 focus-within:bg-white"
+                }`}
+              >
+                <Search className="h-4 w-4 shrink-0 text-slate-400" />
+                <input
+                  type="text"
+                  autoFocus
+                  value={newTabQuery}
+                  onChange={(e) => setNewTabQuery(e.target.value)}
+                  placeholder={isEn ? "Search the web or enter URL…" : "输入网址或搜索关键词…"}
+                  className="min-w-0 flex-1 bg-transparent text-[12.5px] outline-none"
+                />
+              </form>
+
+              <div>
+                <div
+                  className={`mb-2 text-[11px] font-medium ${
+                    activeTab.incognito ? "text-slate-400" : "text-slate-500"
+                  }`}
+                >
+                  {isEn ? "Quick shortcuts" : "快捷入口"}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {DEFAULT_SHORTCUTS.map((sc) => (
+                    <button
+                      key={sc.url}
+                      type="button"
+                      onClick={() => navigateActiveTab(sc.url)}
+                      className={`flex flex-col items-start rounded-xl border px-3 py-2 text-left transition ${
+                        activeTab.incognito
+                          ? "border-slate-700 bg-slate-800/80 hover:border-slate-500"
+                          : "border-slate-200/80 bg-slate-50/70 hover:border-slate-300 hover:bg-white"
+                      }`}
+                    >
+                      <span className="text-[12px] font-medium">
+                        {isEn ? sc.labelEn : sc.label}
+                      </span>
+                      <span
+                        className={`mt-0.5 w-full truncate font-mono text-[10px] ${
+                          activeTab.incognito ? "text-slate-400" : "text-slate-400"
+                        }`}
+                      >
+                        {sc.url.replace(/^https?:\/\//, "")}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {state.recentlyClosed.length > 0 && !activeTab.incognito && (
+                <div>
+                  <div className="mb-2 flex items-center gap-1 text-[11px] font-medium text-slate-500">
+                    <RotateCcw className="h-3 w-3" />
+                    <span>{isEn ? "Recently closed" : "最近关闭的标签"}</span>
+                  </div>
+                  <div className="space-y-1">
+                    {state.recentlyClosed.slice(0, 5).map((entry) => (
+                      <button
+                        key={entry.url}
+                        type="button"
+                        onClick={() => navigateActiveTab(entry.url)}
+                        className="flex w-full items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50/60 px-2.5 py-1.5 text-left text-[11.5px] transition hover:border-slate-200 hover:bg-white"
+                      >
+                        <span className="truncate font-medium text-slate-700">{entry.title}</span>
+                        <span className="shrink-0 truncate font-mono text-[10px] text-slate-400">
+                          {extractBrowserHostLabel(entry.url, isEn)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        ) : isNativeEngine ? (
+          <div className="flex h-full w-full items-center justify-center rounded-lg border border-slate-200/80 bg-white">
+            {activeTab.error ? (
+              <div className="max-w-sm space-y-3 px-4 text-center">
+                <div className="text-[13px] font-semibold text-rose-700">
+                  {isEn ? "Failed to load page" : "页面加载失败"}
+                </div>
+                <div className="rounded-md bg-rose-50 px-2.5 py-1.5 font-mono text-[11px] text-rose-600">
+                  {activeTab.error}
+                </div>
+                <div className="flex items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleReloadOrStop}
+                    className="rounded-md bg-slate-900 px-3 py-1.5 text-[11.5px] font-medium text-white hover:bg-slate-800"
+                  >
+                    {isEn ? "Retry" : "重试"}
+                  </button>
+                  <a
+                    href={activeTab.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-[11.5px] font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    {isEn ? "Open Externally" : "外部打开"}
+                  </a>
+                </div>
+              </div>
+            ) : (
+              <span className="text-[11px] text-slate-400">
+                {nativeShouldShow
+                  ? isEn
+                    ? "Native WebView attached…"
+                    : "原生浏览器视图已挂载…"
+                  : isEn
+                    ? "Native view paused while overlay is open"
+                    : "弹窗打开期间已自动隐藏原生视图"}
+              </span>
+            )}
+          </div>
+        ) : (
+          /* Fallback Iframe Engine with LRU hibernation */
+          state.tabs.map((tab) => {
+            const keepWarm = shouldKeepIframeTabWarm(tab, activeTab.id, state.tabs);
+            if (!keepWarm) return null;
+            const isTabLocal = isLocalOriginUrl(tab.url);
+            const isTabSelf = isTedcubSelfOriginUrl(tab.url);
+            const tabUseProxy = useProxy && !isTabLocal;
+            const nonce = reloadNonces[tab.id] || 0;
+            const src = tabUseProxy
+              ? `/api/browser/proxy?url=${encodeURIComponent(tab.url)}&_r=${nonce}`
+              : tab.url;
+            const sandbox =
+              tabUseProxy || isTabSelf
+                ? "allow-scripts allow-forms allow-popups"
+                : "allow-scripts allow-forms allow-popups allow-same-origin";
+            return (
+              <iframe
+                key={`${tab.id}:${src}`}
+                ref={(node) => {
+                  iframeRefs.current[tab.id] = node;
+                }}
+                title={tab.title || "Tedcub Built-in Browser"}
+                src={src}
+                sandbox={sandbox}
+                onLoad={() => setState((prev) => setBrowserTabLoading(prev, tab.id, false))}
+                className={`h-full w-full rounded-lg border border-slate-200/80 bg-white shadow-xs ${
+                  tab.id === activeTab.id ? "block" : "hidden"
+                }`}
+              />
+            );
+          })
+        )}
       </div>
+
+      {/* Tab Context Menu */}
+      {contextMenu && contextMenuTab && (
+        <div
+          style={{
+            left: Math.min(contextMenu.x, window.innerWidth - 180),
+            top: Math.min(contextMenu.y, window.innerHeight - 180),
+          }}
+          onMouseDown={(e) => e.stopPropagation()}
+          className="fixed z-[100] w-44 rounded-lg border border-slate-200 bg-white py-1 text-[11.5px] text-slate-700 shadow-lg"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setContextMenu(null);
+              handleOpenNewTab();
+            }}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-slate-100"
+          >
+            <Plus className="h-3.5 w-3.5 text-slate-400" />
+            <span>{isEn ? "New Tab" : "新建标签页"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setState((prev) => togglePinBrowserTab(prev, contextMenuTab.id));
+              setContextMenu(null);
+            }}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-slate-100"
+          >
+            {contextMenuTab.pinned ? (
+              <>
+                <PinOff className="h-3.5 w-3.5 text-slate-400" />
+                <span>{isEn ? "Unpin Tab" : "取消固定"}</span>
+              </>
+            ) : (
+              <>
+                <Pin className="h-3.5 w-3.5 text-slate-400" />
+                <span>{isEn ? "Pin Tab" : "固定标签"}</span>
+              </>
+            )}
+          </button>
+          {!isNewTabUrl(contextMenuTab.url) && (
+            <a
+              href={contextMenuTab.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => setContextMenu(null)}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-slate-100"
+            >
+              <ExternalLink className="h-3.5 w-3.5 text-slate-400" />
+              <span>{isEn ? "Open Externally" : "在外部浏览器打开"}</span>
+            </a>
+          )}
+          <div className="my-1 border-t border-slate-100" />
+          <button
+            type="button"
+            onClick={() => {
+              handleCloseOtherTabs(contextMenuTab.id);
+              setContextMenu(null);
+            }}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-slate-100"
+          >
+            <X className="h-3.5 w-3.5 text-slate-400" />
+            <span>{isEn ? "Close Other Tabs" : "关闭其他标签"}</span>
+          </button>
+          {!contextMenuTab.pinned && (
+            <button
+              type="button"
+              onClick={() => {
+                handleCloseTab(contextMenuTab.id);
+                setContextMenu(null);
+              }}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-rose-600 hover:bg-rose-50"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>{isEn ? "Close Tab" : "关闭此标签"}</span>
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

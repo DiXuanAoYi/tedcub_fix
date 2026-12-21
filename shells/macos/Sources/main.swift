@@ -191,9 +191,78 @@ final class TedcubWebView: WKWebView {
     }
 }
 
+final class BrowserTabDelegate: NSObject, WKNavigationDelegate, WKUIDelegate {
+    weak var owner: TedcubAppDelegate?
+    let tabId: String
+
+    init(owner: TedcubAppDelegate, tabId: String) {
+        self.owner = owner
+        self.tabId = tabId
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        owner?.emitNativeBrowserState(tabId: tabId, webView: webView, isLoading: true)
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        owner?.emitNativeBrowserState(tabId: tabId, webView: webView, isLoading: true)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        owner?.emitNativeBrowserState(tabId: tabId, webView: webView, isLoading: false)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        let nsErr = error as NSError
+        owner?.emitNativeBrowserState(tabId: tabId, webView: webView, isLoading: false)
+        if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled { return }
+        owner?.emitNativeBrowserError(tabId: tabId, url: webView.url?.absoluteString ?? "", message: error.localizedDescription)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        let nsErr = error as NSError
+        owner?.emitNativeBrowserState(tabId: tabId, webView: webView, isLoading: false)
+        if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled { return }
+        owner?.emitNativeBrowserError(tabId: tabId, url: webView.url?.absoluteString ?? "", message: error.localizedDescription)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        if let targetURL = navigationAction.request.url,
+           let scheme = targetURL.scheme?.lowercased(),
+           (scheme == "http" || scheme == "https") {
+            owner?.emitNativeBrowserNewTab(tabId: tabId, url: targetURL.absoluteString)
+        }
+        return nil
+    }
+}
+
 final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate, NSSoundDelegate {
+    private struct BrowserTabEntry {
+        let tabId: String
+        let incognito: Bool
+        let webView: WKWebView
+        let delegate: BrowserTabDelegate
+    }
+
     private var window: NSWindow!
     private var webView: WKWebView!
+    private var browserTabs: [String: BrowserTabEntry] = [:]
+    private var activeBrowserTabId: String? = nil
+    private var browserVisible = false
+    private var lastBrowserBoundsCss: NSRect = .zero
+    private lazy var persistentBrowserDataStore: WKWebsiteDataStore = {
+        if #available(macOS 14.0, *),
+           let id = UUID(uuidString: "9C1E8B10-6F3A-4E2F-A7D5-000000000001") {
+            return WKWebsiteDataStore(forIdentifier: id)
+        }
+        return .default()
+    }()
+    private var incognitoBrowserDataStore: WKWebsiteDataStore? = nil
     private var spawnedServerProcess: Process?
     private var isAppTerminating = false
     private var forceDistNextSpawn = false
@@ -313,6 +382,7 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
 
     func windowDidResize(_ notification: Notification) {
         repositionTrafficLights()
+        applyBrowserLayout()
     }
 
     func windowDidExitFullScreen(_ notification: Notification) {
@@ -403,6 +473,7 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
 
     func applicationWillTerminate(_ notification: Notification) {
         isAppTerminating = true
+        disposeAllBrowserTabs(wipeIncognito: true)
         DistributedNotificationCenter.default().removeObserver(self)
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         appearanceObservation?.invalidate()
@@ -1935,8 +2006,351 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
                 self.resolveBridge(id: id, ok: true, payload: opened)
             }
 
+        case "browserEnsureTab":
+            let tabId = (args["tabId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let urlStr = (args["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let incognito = args["incognito"] as? Bool ?? false
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, !tabId.isEmpty else {
+                    self?.resolveBridge(id: id, ok: false, payload: "Invalid tabId")
+                    return
+                }
+                self.ensureBrowserTab(tabId: tabId, urlString: urlStr, incognito: incognito)
+                self.resolveBridge(id: id, ok: true, payload: true)
+            }
+
+        case "browserNavigate":
+            let tabId = args["tabId"] as? String ?? ""
+            let urlStr = (args["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                let ok = self.navigateBrowserTab(tabId: tabId, urlString: urlStr)
+                self.resolveBridge(id: id, ok: true, payload: ok)
+            }
+
+        case "browserAction":
+            let tabId = args["tabId"] as? String ?? ""
+            let action = args["action"] as? String ?? ""
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                let ok = self.performBrowserAction(tabId: tabId, action: action)
+                self.resolveBridge(id: id, ok: true, payload: ok)
+            }
+
+        case "browserSyncState":
+            let visible = args["visible"] as? Bool ?? false
+            let activeTabId = (args["activeTabId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let boundsDict = args["bounds"] as? [String: Any]
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                self.browserVisible = visible
+                self.activeBrowserTabId = (activeTabId?.isEmpty == true) ? nil : activeTabId
+                if let b = boundsDict {
+                    let x = (b["x"] as? NSNumber)?.doubleValue ?? 0
+                    let y = (b["y"] as? NSNumber)?.doubleValue ?? 0
+                    let w = (b["width"] as? NSNumber)?.doubleValue ?? 0
+                    let h = (b["height"] as? NSNumber)?.doubleValue ?? 0
+                    self.lastBrowserBoundsCss = NSRect(x: x, y: y, width: max(0, w), height: max(0, h))
+                }
+                self.applyBrowserLayout()
+                self.resolveBridge(id: id, ok: true, payload: true)
+            }
+
+        case "browserSetVisible":
+            let visible = args["visible"] as? Bool ?? false
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                self.browserVisible = visible
+                self.applyBrowserLayout()
+                self.resolveBridge(id: id, ok: true, payload: true)
+            }
+
+        case "browserCloseTab":
+            let tabId = args["tabId"] as? String ?? ""
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                self.closeBrowserTab(tabId: tabId)
+                self.resolveBridge(id: id, ok: true, payload: true)
+            }
+
+        case "browserCloseAllTabs":
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                self.disposeAllBrowserTabs(wipeIncognito: true)
+                self.resolveBridge(id: id, ok: true, payload: true)
+            }
+
+        case "browserListCookieDomains":
+            let incognito = args["incognito"] as? Bool ?? false
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                self.listBrowserCookieDomains(incognito: incognito) { items in
+                    self.resolveBridge(id: id, ok: true, payload: items)
+                }
+            }
+
+        case "browserClearDomainData":
+            let domain = (args["domain"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let incognito = args["incognito"] as? Bool ?? false
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                self.clearBrowserDomainData(domain: domain, incognito: incognito) { count in
+                    self.resolveBridge(id: id, ok: true, payload: count)
+                }
+            }
+
+        case "browserClearAllData":
+            let incognito = args["incognito"] as? Bool ?? false
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                self.clearAllBrowserData(incognito: incognito) {
+                    self.resolveBridge(id: id, ok: true, payload: true)
+                }
+            }
+
         default:
             resolveBridge(id: id, ok: false, payload: "Unknown bridge method: \(method)")
+        }
+    }
+
+    // MARK: - Native Embedded Browser (WKWebView)
+
+    private func isAllowedBrowserURL(_ urlString: String) -> URL? {
+        guard let url = URL(string: urlString),
+              let scheme = url.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https") else {
+            return nil
+        }
+        return url
+    }
+
+    private func ensureBrowserTab(tabId: String, urlString: String, incognito: Bool) {
+        if let existing = browserTabs[tabId] {
+            if let url = isAllowedBrowserURL(urlString) {
+                existing.webView.load(URLRequest(url: url))
+            }
+            applyBrowserLayout()
+            return
+        }
+        let config = WKWebViewConfiguration()
+        if incognito {
+            if incognitoBrowserDataStore == nil {
+                incognitoBrowserDataStore = WKWebsiteDataStore.nonPersistent()
+            }
+            config.websiteDataStore = incognitoBrowserDataStore!
+        } else {
+            config.websiteDataStore = persistentBrowserDataStore
+        }
+        // Security isolation: never attach `tedcubBridge` or privileged user scripts.
+        config.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        let bv = WKWebView(frame: .zero, configuration: config)
+        let delegate = BrowserTabDelegate(owner: self, tabId: tabId)
+        bv.navigationDelegate = delegate
+        bv.uiDelegate = delegate
+        bv.isHidden = true
+        window.contentView?.addSubview(bv, positioned: .above, relativeTo: webView)
+        browserTabs[tabId] = BrowserTabEntry(tabId: tabId, incognito: incognito, webView: bv, delegate: delegate)
+        if let url = isAllowedBrowserURL(urlString) {
+            bv.load(URLRequest(url: url))
+        }
+        applyBrowserLayout()
+    }
+
+    private func navigateBrowserTab(tabId: String, urlString: String) -> Bool {
+        guard let entry = browserTabs[tabId], let url = isAllowedBrowserURL(urlString) else {
+            return false
+        }
+        entry.webView.load(URLRequest(url: url))
+        return true
+    }
+
+    private func performBrowserAction(tabId: String, action: String) -> Bool {
+        guard let entry = browserTabs[tabId] else { return false }
+        switch action {
+        case "back":
+            if entry.webView.canGoBack { entry.webView.goBack() }
+            return true
+        case "forward":
+            if entry.webView.canGoForward { entry.webView.goForward() }
+            return true
+        case "reload":
+            entry.webView.reload()
+            return true
+        case "stop":
+            entry.webView.stopLoading()
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func applyBrowserLayout() {
+        guard let contentView = window?.contentView else { return }
+        let show = browserVisible
+            && activeBrowserTabId != nil
+            && browserTabs[activeBrowserTabId!] != nil
+            && lastBrowserBoundsCss.width > 8
+            && lastBrowserBoundsCss.height > 8
+
+        let contentH = contentView.bounds.height
+        let frame = NSRect(
+            x: lastBrowserBoundsCss.origin.x,
+            y: contentH - lastBrowserBoundsCss.origin.y - lastBrowserBoundsCss.height,
+            width: lastBrowserBoundsCss.width,
+            height: lastBrowserBoundsCss.height
+        )
+        for (tid, entry) in browserTabs {
+            if show && tid == activeBrowserTabId {
+                entry.webView.frame = frame
+                entry.webView.isHidden = false
+            } else {
+                entry.webView.isHidden = true
+            }
+        }
+    }
+
+    private func closeBrowserTab(tabId: String) {
+        guard let entry = browserTabs.removeValue(forKey: tabId) else { return }
+        entry.webView.stopLoading()
+        entry.webView.removeFromSuperview()
+        if activeBrowserTabId == tabId {
+            activeBrowserTabId = nil
+        }
+        if entry.incognito && !browserTabs.values.contains(where: { $0.incognito }) {
+            if let store = incognitoBrowserDataStore {
+                store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
+                incognitoBrowserDataStore = nil
+            }
+        }
+        applyBrowserLayout()
+    }
+
+    private func disposeAllBrowserTabs(wipeIncognito: Bool) {
+        browserVisible = false
+        activeBrowserTabId = nil
+        for entry in browserTabs.values {
+            entry.webView.stopLoading()
+            entry.webView.removeFromSuperview()
+        }
+        browserTabs.removeAll()
+        if wipeIncognito, let store = incognitoBrowserDataStore {
+            store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
+            incognitoBrowserDataStore = nil
+        }
+    }
+
+    private func listBrowserCookieDomains(incognito: Bool, completion: @escaping ([[String: Any]]) -> Void) {
+        guard let store: WKWebsiteDataStore = incognito ? incognitoBrowserDataStore : persistentBrowserDataStore else {
+            completion([])
+            return
+        }
+        store.httpCookieStore.getAllCookies { cookies in
+            var counts: [String: Int] = [:]
+            var sessions: [String: Bool] = [:]
+            for c in cookies {
+                let d = c.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+                if d.isEmpty { continue }
+                counts[d, default: 0] += 1
+                sessions[d] = (sessions[d] ?? false) || c.isSessionOnly
+            }
+            let items: [[String: Any]] = counts.map { (k, v) in
+                ["domain": k, "cookieCount": v, "hasSessionCookie": sessions[k] ?? false]
+            }.sorted { a, b in
+                let ca = a["cookieCount"] as? Int ?? 0
+                let cb = b["cookieCount"] as? Int ?? 0
+                if ca != cb { return ca > cb }
+                return (a["domain"] as? String ?? "") < (b["domain"] as? String ?? "")
+            }
+            completion(items)
+        }
+    }
+
+    private func clearBrowserDomainData(domain: String, incognito: Bool, completion: @escaping (Int) -> Void) {
+        let target = domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+        guard !target.isEmpty,
+              let store: WKWebsiteDataStore = incognito ? incognitoBrowserDataStore : persistentBrowserDataStore else {
+            completion(0)
+            return
+        }
+        store.httpCookieStore.getAllCookies { cookies in
+            let matching = cookies.filter { c in
+                let d = c.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+                return d == target || d.hasSuffix("." + target)
+            }
+            if matching.isEmpty {
+                completion(0)
+                return
+            }
+            let group = DispatchGroup()
+            for c in matching {
+                group.enter()
+                store.httpCookieStore.delete(c) { group.leave() }
+            }
+            group.notify(queue: .main) {
+                store.fetchDataRecords(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes()) { records in
+                    let recs = records.filter { r in
+                        let dn = r.displayName.lowercased()
+                        return dn == target || dn.hasSuffix("." + target)
+                    }
+                    if !recs.isEmpty {
+                        store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: recs) {
+                            completion(matching.count)
+                        }
+                    } else {
+                        completion(matching.count)
+                    }
+                }
+            }
+        }
+    }
+
+    private func clearAllBrowserData(incognito: Bool, completion: @escaping () -> Void) {
+        guard let store: WKWebsiteDataStore = incognito ? incognitoBrowserDataStore : persistentBrowserDataStore else {
+            completion()
+            return
+        }
+        store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {
+            completion()
+        }
+    }
+
+    func emitNativeBrowserState(tabId: String, webView bv: WKWebView, isLoading: Bool) {
+        emitNativeBrowserEvent([
+            "type": "state",
+            "tabId": tabId,
+            "url": bv.url?.absoluteString ?? "",
+            "title": bv.title ?? "",
+            "canGoBack": bv.canGoBack,
+            "canGoForward": bv.canGoForward,
+            "isLoading": isLoading,
+        ])
+    }
+
+    func emitNativeBrowserNewTab(tabId: String, url: String) {
+        emitNativeBrowserEvent([
+            "type": "new-tab",
+            "tabId": tabId,
+            "url": url,
+        ])
+    }
+
+    func emitNativeBrowserError(tabId: String, url: String, message: String) {
+        emitNativeBrowserEvent([
+            "type": "error",
+            "tabId": tabId,
+            "url": url,
+            "error": message,
+        ])
+    }
+
+    private func emitNativeBrowserEvent(_ detail: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: detail),
+              let json = String(data: data, encoding: .utf8) else {
+            return
+        }
+        let js = "window.dispatchEvent(new CustomEvent('tedcub:native-browser-event', { detail: \(json) }));"
+        DispatchQueue.main.async { [weak self] in
+            self?.webView?.evaluateJavaScript(js, completionHandler: nil)
         }
     }
 
