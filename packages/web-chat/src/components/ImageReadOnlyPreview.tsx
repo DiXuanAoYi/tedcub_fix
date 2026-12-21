@@ -1,9 +1,20 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Check, Columns2, Copy, Expand, Grid } from "lucide-react";
+import { api } from "../api";
+import {
+  copyImageToClipboard,
+  getImageBackdropLabel,
+  getImageBackdropStyle,
+  nextImageBackdrop,
+  type ImageBackdropMode,
+} from "../utils/image-clipboard";
 import {
   clampZoomScale,
   stepZoomScale,
   usePanZoomViewport,
 } from "../utils/pan-zoom";
+import { ImageCompareView, type ImageSiblingOption } from "./ImageCompareView";
+import { ImageLightboxModal } from "./ImageLightboxModal";
 import { PreviewToolbar, type PreviewMediaNavInfo } from "./PreviewToolbar";
 
 const IMAGE_ZOOM_STEPS = [
@@ -30,6 +41,7 @@ type ImageZoomState =
 export function ImageReadOnlyPreview({
   src,
   name,
+  artifactPath,
   isSvg = false,
   isEn,
   onFailed,
@@ -44,6 +56,7 @@ export function ImageReadOnlyPreview({
 }: {
   src: string;
   name: string;
+  artifactPath?: string;
   isSvg?: boolean;
   isEn: boolean;
   onFailed: () => void;
@@ -66,6 +79,53 @@ export function ImageReadOnlyPreview({
   const [viewportSize, setViewportSize] = useState<{ width: number; height: number } | null>(null);
   const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null);
   const [zoomState, setZoomState] = useState<ImageZoomState>({ mode: "fit" });
+  const [backdrop, setBackdrop] = useState<ImageBackdropMode>("white");
+  const [copyStatus, setCopyStatus] = useState<"idle" | "image" | "svg-text" | "failed">("idle");
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [siblings, setSiblings] = useState<ImageSiblingOption[]>([]);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [comparePath, setComparePath] = useState<string | null>(null);
+  const [compareSwapped, setCompareSwapped] = useState(false);
+
+  useEffect(() => {
+    setCompareOpen(false);
+    setComparePath(null);
+    setCompareSwapped(false);
+    setSiblings([]);
+    if (!artifactPath || /^(?:data:|https?:)/i.test(artifactPath)) return;
+    let cancelled = false;
+    void api
+      .getArtifactSiblings(artifactPath)
+      .then((res) => {
+        if (cancelled || !res.ok || res.kind !== "image") return;
+        const others = res.siblings
+          .filter((s) => !s.isCurrent)
+          .map(({ name: sName, path: sPath, rawUrl, ext }) => ({
+            name: sName,
+            path: sPath,
+            rawUrl,
+            ext,
+          }));
+        setSiblings(others);
+        if (others.length > 0) {
+          setComparePath((prev) =>
+            prev && others.some((o) => o.path === prev) ? prev : others[0].path,
+          );
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [artifactPath]);
+
+  const handleCopyImage = useCallback(async () => {
+    const res = await copyImageToClipboard({ src, isSvg });
+    setCopyStatus(res);
+    window.setTimeout(() => setCopyStatus("idle"), 1800);
+  }, [isSvg, src]);
+
+  const compareSibling = siblings.find((s) => s.path === comparePath) ?? siblings[0] ?? null;
 
   const measureViewport = useCallback(() => {
     const el = scrollContainerRef.current;
@@ -281,9 +341,92 @@ export function ImageReadOnlyPreview({
     <div className="relative flex min-h-0 flex-1 h-full w-full flex-col bg-[#fafbfc]">
       <PreviewToolbar
         isEn={isEn}
-        onFit={handleResetFit}
-        fitActive={zoomState.mode === "fit"}
+        onFit={!compareOpen ? handleResetFit : undefined}
+        fitActive={!compareOpen && zoomState.mode === "fit"}
         fitTitle={isEn ? "Fit to window (0)" : "缩放至适应窗口 (0)"}
+        extraLeft={
+          <>
+            <button
+              type="button"
+              onClick={() => setBackdrop((b) => nextImageBackdrop(b))}
+              title={getImageBackdropLabel(backdrop, isEn)}
+              aria-label={getImageBackdropLabel(backdrop, isEn)}
+              className={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 font-medium transition ${
+                backdrop === "checker"
+                  ? "bg-slate-800 text-white"
+                  : backdrop === "dark"
+                    ? "bg-slate-900 text-amber-200"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+              }`}
+            >
+              <Grid className="h-3 w-3" />
+              <span className="hidden min-[520px]:inline">
+                {backdrop === "checker"
+                  ? isEn
+                    ? "Grid"
+                    : "棋盘格"
+                  : backdrop === "dark"
+                    ? isEn
+                      ? "Dark"
+                      : "深底"
+                    : isEn
+                      ? "White"
+                      : "白底"}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopyImage()}
+              title={isEn ? "Copy image to clipboard" : "复制图片到剪贴板"}
+              aria-label={isEn ? "Copy image" : "复制图片"}
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 font-medium text-slate-600 transition hover:bg-slate-200"
+            >
+              {copyStatus === "image" || copyStatus === "svg-text" ? (
+                <Check className="h-3 w-3 text-emerald-600" />
+              ) : (
+                <Copy className="h-3 w-3" />
+              )}
+              <span className="hidden min-[560px]:inline">
+                {copyStatus === "image"
+                  ? isEn
+                    ? "Copied"
+                    : "已复制"
+                  : copyStatus === "failed"
+                    ? isEn
+                      ? "Failed"
+                      : "失败"
+                    : isEn
+                      ? "Copy"
+                      : "复制"}
+              </span>
+            </button>
+            {compareSibling && (
+              <button
+                type="button"
+                onClick={() => setCompareOpen((v) => !v)}
+                title={isEn ? "A/B compare with sibling image" : "与同目录图片 A/B 对比"}
+                aria-label={isEn ? "Compare images" : "对比图片"}
+                className={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 font-medium transition ${
+                  compareOpen
+                    ? "bg-blue-600 text-white"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                }`}
+              >
+                <Columns2 className="h-3 w-3" />
+                <span className="hidden min-[480px]:inline">{isEn ? "A/B" : "对比"}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setLightboxOpen(true)}
+              title={isEn ? "Open fullscreen lightbox" : "全屏灯箱查看"}
+              aria-label={isEn ? "Fullscreen lightbox" : "全屏灯箱"}
+              className="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-md bg-slate-100 px-1.5 py-0.5 text-slate-600 transition hover:bg-slate-200 hover:text-slate-900"
+            >
+              <Expand className="h-3 w-3" />
+            </button>
+          </>
+        }
         pathLabel={pathLabel}
         pathTitle={pathTitle}
         copiedPath={copiedPath}
@@ -294,25 +437,46 @@ export function ImageReadOnlyPreview({
         externalTitle={isEn ? "Open image in browser" : "在浏览器中打开原图"}
         mediaNav={mediaNav}
         rightExtra={
-          naturalSize ? (
+          !compareOpen && naturalSize ? (
             <span className="mr-1 hidden font-mono text-[10.5px] tabular-nums text-slate-500 sm:inline">
               {naturalSize.width} × {naturalSize.height}
             </span>
           ) : null
         }
-        zoom={{
-          percent: effectiveScale,
-          atActual: isAtOneToOne,
-          canZoomOut: Boolean(naturalSize) && effectiveScale > minAllowedScale + 0.005,
-          canZoomIn: Boolean(naturalSize) && effectiveScale < MAX_IMAGE_SCALE - 0.005,
-          onZoomOut: () => handleStepZoom(-1),
-          onZoomIn: () => handleStepZoom(1),
-          onActualSize: handleActualSize,
-          onResetFit: handleResetFit,
-        }}
+        zoom={
+          !compareOpen
+            ? {
+                percent: effectiveScale,
+                atActual: isAtOneToOne,
+                canZoomOut: Boolean(naturalSize) && effectiveScale > minAllowedScale + 0.005,
+                canZoomIn: Boolean(naturalSize) && effectiveScale < MAX_IMAGE_SCALE - 0.005,
+                onZoomOut: () => handleStepZoom(-1),
+                onZoomIn: () => handleStepZoom(1),
+                onActualSize: handleActualSize,
+                onResetFit: handleResetFit,
+              }
+            : undefined
+        }
       />
 
-      {/* Scrollable + Hand-Draggable Pan/Zoom Viewport (m-auto avoids negative-offset left/top clipping) */}
+      {compareOpen && compareSibling ? (
+        <ImageCompareView
+          primarySrc={compareSwapped ? compareSibling.rawUrl : src}
+          primaryName={compareSwapped ? compareSibling.name : name}
+          compareSrc={compareSwapped ? src : compareSibling.rawUrl}
+          compareName={compareSwapped ? name : compareSibling.name}
+          siblings={siblings}
+          backdrop={backdrop}
+          isEn={isEn}
+          onSelectCompare={(nextPath) => {
+            setComparePath(nextPath);
+            setCompareSwapped(false);
+          }}
+          onSwap={() => setCompareSwapped((v) => !v)}
+          onClose={() => setCompareOpen(false)}
+        />
+      ) : (
+      /* Scrollable + Hand-Draggable Pan/Zoom Viewport (m-auto avoids negative-offset left/top clipping) */
       <div
         ref={scrollContainerRef}
         tabIndex={0}
@@ -333,7 +497,8 @@ export function ImageReadOnlyPreview({
               e.stopPropagation();
               handleFrameClick(e);
             }}
-            className={`m-auto shrink-0 rounded-xl border border-slate-200/80 bg-white shadow-xs ${
+            style={getImageBackdropStyle(backdrop)}
+            className={`m-auto shrink-0 rounded-xl border border-slate-200/80 shadow-xs ${
               isSvg ? "p-4" : "overflow-hidden"
             } ${cursorClass}`}
           >
@@ -359,6 +524,20 @@ export function ImageReadOnlyPreview({
           </div>
         </div>
       </div>
+      )}
+
+      {lightboxOpen && (
+        <ImageLightboxModal
+          src={src}
+          name={name}
+          isSvg={isSvg}
+          backdrop={backdrop}
+          isEn={isEn}
+          mediaNav={mediaNav}
+          onBackdropChange={setBackdrop}
+          onClose={() => setLightboxOpen(false)}
+        />
+      )}
     </div>
   );
 }

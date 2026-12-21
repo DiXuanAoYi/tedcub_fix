@@ -22,10 +22,26 @@ export interface AbLoopRange {
 }
 
 export type AudioPeaksState =
-  | { status: "idle"; peaks: null; source: null }
-  | { status: "loading"; peaks: null; source: null }
-  | { status: "ready"; peaks: number[]; source: "ffmpeg" | "web-audio" }
-  | { status: "unavailable"; peaks: null; source: null };
+  | { status: "idle"; peaks: null; source: null; rmsDb: null; peakDb: null }
+  | { status: "loading"; peaks: null; source: null; rmsDb: null; peakDb: null }
+  | {
+      status: "ready";
+      peaks: number[];
+      source: "ffmpeg" | "web-audio";
+      rmsDb: number | null;
+      peakDb: number | null;
+    }
+  | { status: "unavailable"; peaks: null; source: null; rmsDb: null; peakDb: null };
+
+export interface AudioLoadTrackOptions {
+  autoplay?: boolean;
+  /** Preserve current playback position when switching versions (e.g. v1 vs v2). */
+  preserveTime?: boolean;
+  /** Preserve playing/paused state across version switch. */
+  preservePlayState?: boolean;
+  /** Keep current A-B loop markers across version switch. */
+  preserveAbLoop?: boolean;
+}
 
 export interface AudioPlayerContextValue {
   track: AudioTrackInfo | null;
@@ -39,7 +55,8 @@ export interface AudioPlayerContextValue {
   abLoop: AbLoopRange;
   error: boolean;
   peaksState: AudioPeaksState;
-  loadTrack: (track: AudioTrackInfo, opts?: { autoplay?: boolean }) => void;
+  getAnalyser: () => AnalyserNode | null;
+  loadTrack: (track: AudioTrackInfo, opts?: AudioLoadTrackOptions) => void;
   togglePlay: () => void;
   pause: () => void;
   seek: (timeSec: number) => void;
@@ -61,6 +78,32 @@ const DEFAULT_PEAK_BINS = 800;
 interface CachedPeaks {
   peaks: number[];
   source: "ffmpeg" | "web-audio";
+  rmsDb: number | null;
+  peakDb: number | null;
+}
+
+function linearToDb(amp: number): number | null {
+  if (!Number.isFinite(amp) || amp <= 1e-6) return null;
+  return Math.round(20 * Math.log10(amp) * 10) / 10;
+}
+
+function computeClientLoudness(channels: Float32Array[]): { rmsDb: number | null; peakDb: number | null } {
+  let sumSq = 0;
+  let count = 0;
+  let peak = 0;
+  for (let c = 0; c < channels.length; c++) {
+    const data = channels[c];
+    const step = Math.max(1, Math.floor(data.length / 48000));
+    for (let i = 0; i < data.length; i += step) {
+      const v = data[i];
+      sumSq += v * v;
+      const a = Math.abs(v);
+      if (a > peak) peak = a;
+      count++;
+    }
+  }
+  const rms = count > 0 ? Math.sqrt(sumSq / count) : 0;
+  return { rmsDb: linearToDb(rms), peakDb: linearToDb(peak) };
 }
 
 function downsampleChannelData(channels: Float32Array[], targetBins: number): number[] {
@@ -96,7 +139,7 @@ async function decodePeaksClientFallback(
   size: number | undefined,
   bins: number,
   signal: AbortSignal,
-): Promise<number[] | null> {
+): Promise<{ peaks: number[]; rmsDb: number | null; peakDb: number | null } | null> {
   if (typeof size === "number" && size > FRONTEND_DECODE_MAX_BYTES) {
     return null;
   }
@@ -119,7 +162,9 @@ async function decodePeaksClientFallback(
     for (let c = 0; c < Math.min(audioBuf.numberOfChannels, 2); c++) {
       channels.push(audioBuf.getChannelData(c));
     }
-    return downsampleChannelData(channels, bins);
+    const peaks = downsampleChannelData(channels, bins);
+    const loudness = computeClientLoudness(channels);
+    return { peaks, ...loudness };
   } catch {
     return null;
   } finally {
@@ -133,6 +178,10 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const peaksCacheRef = useRef<Map<string, CachedPeaks>>(new Map());
   const peaksAbortRef = useRef<AbortController | null>(null);
+  const pendingSwitchRef = useRef<{ time: number; resumePlay: boolean } | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const analyserFailedRef = useRef(false);
 
   const [track, setTrack] = useState<AudioTrackInfo | null>(null);
   const [playing, setPlaying] = useState(false);
@@ -148,6 +197,8 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
     status: "idle",
     peaks: null,
     source: null,
+    rmsDb: null,
+    peakDb: null,
   });
 
   const abLoopRef = useRef(abLoop);
@@ -155,25 +206,85 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
   const trackRef = useRef(track);
   trackRef.current = track;
 
+  const ensureAnalyser = useCallback((): AnalyserNode | null => {
+    if (analyserRef.current) {
+      if (audioCtxRef.current?.state === "suspended") {
+        void audioCtxRef.current.resume().catch(() => {});
+      }
+      return analyserRef.current;
+    }
+    if (analyserFailedRef.current) return null;
+    const el = audioRef.current;
+    if (!el) return null;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) {
+      analyserFailedRef.current = true;
+      return null;
+    }
+    try {
+      const ctx = new AudioCtx();
+      const source = ctx.createMediaElementSource(el);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 64;
+      analyser.smoothingTimeConstant = 0.78;
+      source.connect(analyser);
+      analyser.connect(ctx.destination);
+      audioCtxRef.current = ctx;
+      analyserRef.current = analyser;
+      if (ctx.state === "suspended") {
+        void ctx.resume().catch(() => {});
+      }
+      return analyser;
+    } catch {
+      analyserFailedRef.current = true;
+      return null;
+    }
+  }, []);
+
+  const getAnalyser = useCallback((): AnalyserNode | null => {
+    return analyserRef.current;
+  }, []);
+
   const fetchPeaksForTrack = useCallback((nextTrack: AudioTrackInfo) => {
     peaksAbortRef.current?.abort();
     const cacheKey = `${nextTrack.path}|${nextTrack.size ?? ""}`;
     const cached = peaksCacheRef.current.get(cacheKey);
     if (cached) {
-      setPeaksState({ status: "ready", peaks: cached.peaks, source: cached.source });
+      setPeaksState({
+        status: "ready",
+        peaks: cached.peaks,
+        source: cached.source,
+        rmsDb: cached.rmsDb,
+        peakDb: cached.peakDb,
+      });
       return;
     }
     const ctrl = new AbortController();
     peaksAbortRef.current = ctrl;
-    setPeaksState({ status: "loading", peaks: null, source: null });
+    setPeaksState({ status: "loading", peaks: null, source: null, rmsDb: null, peakDb: null });
 
     void (async () => {
       try {
         const res = await api.getArtifactAudioPeaks(nextTrack.path, DEFAULT_PEAK_BINS);
         if (ctrl.signal.aborted) return;
         if (res.peaks && res.peaks.length > 0) {
-          peaksCacheRef.current.set(cacheKey, { peaks: res.peaks, source: "ffmpeg" });
-          setPeaksState({ status: "ready", peaks: res.peaks, source: "ffmpeg" });
+          const rmsDb = typeof res.rmsDb === "number" ? res.rmsDb : null;
+          const peakDb = typeof res.peakDb === "number" ? res.peakDb : null;
+          peaksCacheRef.current.set(cacheKey, {
+            peaks: res.peaks,
+            source: "ffmpeg",
+            rmsDb,
+            peakDb,
+          });
+          setPeaksState({
+            status: "ready",
+            peaks: res.peaks,
+            source: "ffmpeg",
+            rmsDb,
+            peakDb,
+          });
           if (typeof res.durationSec === "number" && res.durationSec > 0) {
             setDuration((prev) => (prev > 0 ? prev : res.durationSec!));
           }
@@ -183,18 +294,29 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
         // fall through to client-side small-file decode
       }
       if (ctrl.signal.aborted) return;
-      const clientPeaks = await decodePeaksClientFallback(
+      const clientRes = await decodePeaksClientFallback(
         nextTrack.rawUrl,
         nextTrack.size,
         DEFAULT_PEAK_BINS,
         ctrl.signal,
       );
       if (ctrl.signal.aborted) return;
-      if (clientPeaks && clientPeaks.length > 0) {
-        peaksCacheRef.current.set(cacheKey, { peaks: clientPeaks, source: "web-audio" });
-        setPeaksState({ status: "ready", peaks: clientPeaks, source: "web-audio" });
+      if (clientRes && clientRes.peaks.length > 0) {
+        peaksCacheRef.current.set(cacheKey, {
+          peaks: clientRes.peaks,
+          source: "web-audio",
+          rmsDb: clientRes.rmsDb,
+          peakDb: clientRes.peakDb,
+        });
+        setPeaksState({
+          status: "ready",
+          peaks: clientRes.peaks,
+          source: "web-audio",
+          rmsDb: clientRes.rmsDb,
+          peakDb: clientRes.peakDb,
+        });
       } else {
-        setPeaksState({ status: "unavailable", peaks: null, source: null });
+        setPeaksState({ status: "unavailable", peaks: null, source: null, rmsDb: null, peakDb: null });
       }
     })();
   }, []);
@@ -202,38 +324,58 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
   useEffect(() => {
     return () => {
       peaksAbortRef.current?.abort();
+      if (audioCtxRef.current) {
+        void audioCtxRef.current.close().catch(() => {});
+        audioCtxRef.current = null;
+        analyserRef.current = null;
+      }
     };
   }, []);
 
   const loadTrack = useCallback(
-    (nextTrack: AudioTrackInfo, opts?: { autoplay?: boolean }) => {
+    (nextTrack: AudioTrackInfo, opts?: AudioLoadTrackOptions) => {
       const prev = trackRef.current;
       const el = audioRef.current;
       if (prev && prev.path === nextTrack.path && prev.rawUrl === nextTrack.rawUrl) {
         if (opts?.autoplay && el && el.paused) {
+          ensureAnalyser();
           void el.play().catch(() => {});
         }
         return;
       }
+      const prevTime = el && Number.isFinite(el.currentTime) ? el.currentTime : 0;
+      const wasPlaying = Boolean(el && !el.paused && !el.ended);
+      const keepTime = Boolean(opts?.preserveTime && prevTime > 0.02);
+      const shouldPlay = Boolean(opts?.autoplay || (opts?.preservePlayState && wasPlaying));
+
       setTrack(nextTrack);
       setError(false);
-      setCurrentTime(0);
+      if (!keepTime) {
+        setCurrentTime(0);
+      }
       setDuration(0);
-      setAbLoop({ a: null, b: null });
+      if (!opts?.preserveAbLoop) {
+        setAbLoop({ a: null, b: null });
+      }
       fetchPeaksForTrack(nextTrack);
       if (el) {
+        pendingSwitchRef.current =
+          keepTime || shouldPlay
+            ? { time: keepTime ? prevTime : 0, resumePlay: shouldPlay }
+            : null;
         el.src = nextTrack.rawUrl;
         el.playbackRate = playbackRate;
         el.volume = volume;
         el.muted = muted;
         el.loop = loop;
         el.load();
-        if (opts?.autoplay) {
+        if (shouldPlay && !keepTime) {
+          ensureAnalyser();
           void el.play().catch(() => {});
         }
       }
     },
-    [fetchPeaksForTrack, loop, muted, playbackRate, volume],
+    [ensureAnalyser, fetchPeaksForTrack, loop, muted, playbackRate, volume],
   );
 
   // Sync loop / volume / rate flags to singleton <audio>
@@ -292,11 +434,12 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
       ) {
         el.currentTime = ab.a;
       }
+      ensureAnalyser();
       void el.play().catch(() => {});
     } else {
       el.pause();
     }
-  }, []);
+  }, [ensureAnalyser]);
 
   const pause = useCallback(() => {
     audioRef.current?.pause();
@@ -375,6 +518,7 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
 
   const stopAndClear = useCallback(() => {
     peaksAbortRef.current?.abort();
+    pendingSwitchRef.current = null;
     const el = audioRef.current;
     if (el) {
       el.pause();
@@ -387,7 +531,7 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
     setDuration(0);
     setAbLoop({ a: null, b: null });
     setError(false);
-    setPeaksState({ status: "idle", peaks: null, source: null });
+    setPeaksState({ status: "idle", peaks: null, source: null, rmsDb: null, peakDb: null });
   }, []);
 
   const value = useMemo<AudioPlayerContextValue>(
@@ -403,6 +547,7 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
       abLoop,
       error,
       peaksState,
+      getAnalyser,
       loadTrack,
       togglePlay,
       pause,
@@ -428,6 +573,7 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
       abLoop,
       error,
       peaksState,
+      getAnalyser,
       loadTrack,
       togglePlay,
       pause,
@@ -451,9 +597,23 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
         preload="metadata"
         style={{ display: "none" }}
         onLoadedMetadata={(e) => {
-          const d = e.currentTarget.duration;
+          const el = e.currentTarget;
+          const d = el.duration;
           if (Number.isFinite(d) && d > 0) setDuration(d);
           setError(false);
+          const pending = pendingSwitchRef.current;
+          if (pending) {
+            pendingSwitchRef.current = null;
+            if (pending.time > 0.02 && Number.isFinite(d) && d > 0) {
+              const clamped = Math.min(Math.max(0, d - 0.05), pending.time);
+              el.currentTime = clamped;
+              setCurrentTime(clamped);
+            }
+            if (pending.resumePlay) {
+              ensureAnalyser();
+              void el.play().catch(() => {});
+            }
+          }
         }}
         onDurationChange={(e) => {
           const d = e.currentTarget.duration;

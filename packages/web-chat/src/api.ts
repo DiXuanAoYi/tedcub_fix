@@ -2632,11 +2632,40 @@ export const api = {
       ok: boolean;
       peaks: number[] | null;
       durationSec: number | null;
+      rmsDb: number | null;
+      peakDb: number | null;
       bins: number;
       source: "ffmpeg" | "unavailable";
     }>(
       `/api/artifacts/audio-peaks?path=${encodeURIComponent(filePath)}&bins=${encodeURIComponent(String(bins))}`,
     ),
+
+  getArtifactSiblings: (filePath: string) =>
+    jsonFetch<{
+      ok: boolean;
+      kind: "image" | "audio" | "video" | "other";
+      siblings: Array<{
+        name: string;
+        path: string;
+        rawUrl: string;
+        ext: string;
+        size: number;
+        mtimeMs: number;
+        isCurrent: boolean;
+      }>;
+      subtitles: Array<{
+        name: string;
+        path: string;
+        rawUrl: string;
+        ext: string;
+        matched: boolean;
+      }>;
+    }>(`/api/artifacts/siblings?path=${encodeURIComponent(filePath)}`),
+
+  getArtifactVideoFrameUrl: (filePath: string, timeSec: number, width = 160) =>
+    `/api/artifacts/video-frame?path=${encodeURIComponent(filePath)}&t=${encodeURIComponent(
+      (Math.round(Math.max(0, timeSec) * 2) / 2).toFixed(2),
+    )}&w=${encodeURIComponent(String(width))}`,
 
   revealArtifact: (filePath: string) =>
     jsonFetch<{ ok: boolean; revealedPath: string; openedParentFallback?: boolean }>(

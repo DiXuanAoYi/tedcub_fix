@@ -7,7 +7,7 @@ import type { Context, Hono } from "hono";
 import type { SopKernel } from "@chat-sop/sop-kernel";
 import type { ChatSopEngine } from "@chat-sop/harness-pi";
 import { isSensitiveSecretPath, isUncOrDevicePath } from "../lan-access.js";
-import { computeAudioPeaks } from "../audio-peaks.js";
+import { computeAudioPeaks, extractVideoFrameThumb } from "../audio-peaks.js";
 import {
   ARTIFACT_MIME_MAP,
   classifyPreviewKind,
@@ -17,6 +17,7 @@ import {
   isUnderDir,
   MAX_UPLOAD_BYTES,
   PREVIEW_AUDIO_EXTS,
+  PREVIEW_IMAGE_EXTS,
   PREVIEW_VIDEO_EXTS,
   SAFE_INLINE_IMAGE_EXTS,
   TEXT_EXTS,
@@ -472,6 +473,8 @@ export function registerArtifactRoutes(app: Hono, deps: ArtifactRouteDeps): void
         ok: true,
         peaks: null,
         durationSec: null,
+        rmsDb: null,
+        peakDb: null,
         bins,
         source: "unavailable",
       });
@@ -480,8 +483,177 @@ export function registerArtifactRoutes(app: Hono, deps: ArtifactRouteDeps): void
       ok: true,
       peaks: result.peaks,
       durationSec: result.durationSec,
+      rmsDb: result.rmsDb,
+      peakDb: result.peakDb,
       bins: result.bins,
       source: result.source,
+    });
+  });
+
+  app.get("/api/artifacts/video-frame", async (c) => {
+    const rawPath = c.req.query("path") || "";
+    const resolved = resolveSafeArtifactPath(rawPath);
+    if (!resolved.ok) {
+      return c.json({ error: resolved.error }, resolved.status);
+    }
+    const absPath = resolved.absPath;
+    const stat = fs.statSync(absPath);
+    if (stat.isDirectory()) {
+      return c.json({ error: "Cannot extract frame from a directory" }, 400);
+    }
+    const ext = path.extname(absPath).toLowerCase();
+    if (!PREVIEW_VIDEO_EXTS.has(ext)) {
+      return c.json({ error: "Unsupported extension for video frame" }, 400);
+    }
+    const rawTime = Number.parseFloat(c.req.query("t") || "0");
+    const timeSec = Number.isFinite(rawTime) && rawTime >= 0 ? rawTime : 0;
+    const rawWidth = Number.parseInt(c.req.query("w") || "160", 10);
+    const width = Number.isFinite(rawWidth) ? Math.max(80, Math.min(320, rawWidth)) : 160;
+    const buf = await extractVideoFrameThumb({
+      absPath,
+      size: stat.size,
+      mtimeMs: stat.mtimeMs,
+      timeSec,
+      width,
+    });
+    if (!buf) {
+      return new Response(null, { status: 204 });
+    }
+    return new Response(new Uint8Array(buf), {
+      status: 200,
+      headers: {
+        "Content-Type": "image/jpeg",
+        "Content-Length": String(buf.length),
+        "Cache-Control": "private, max-age=300",
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
+  });
+
+  const SUBTITLE_EXTS = new Set([".srt", ".vtt"]);
+
+  app.get("/api/artifacts/siblings", (c) => {
+    const rawPath = c.req.query("path") || "";
+    const resolved = resolveSafeArtifactPath(rawPath);
+    if (!resolved.ok) {
+      return c.json({ error: resolved.error }, resolved.status);
+    }
+    const absPath = resolved.absPath;
+    const stat = fs.statSync(absPath);
+    if (stat.isDirectory()) {
+      return c.json({ error: "Expected a file path" }, 400);
+    }
+    const dirPath = path.dirname(absPath);
+    const curExt = path.extname(absPath).toLowerCase();
+    const curBase = path.basename(absPath, curExt).toLowerCase();
+    const curKind: "image" | "audio" | "video" | "other" =
+      PREVIEW_IMAGE_EXTS.has(curExt) || curExt === ".svg"
+        ? "image"
+        : PREVIEW_AUDIO_EXTS.has(curExt)
+          ? "audio"
+          : PREVIEW_VIDEO_EXTS.has(curExt)
+            ? "video"
+            : "other";
+
+    let entries: fs.Dirent[] = [];
+    try {
+      entries = fs.readdirSync(dirPath, { withFileTypes: true });
+    } catch {
+      return c.json({ ok: true, kind: curKind, siblings: [], subtitles: [] });
+    }
+
+    const matchesSameKind = (ext: string) => {
+      if (curKind === "image") return PREVIEW_IMAGE_EXTS.has(ext) || ext === ".svg";
+      if (curKind === "audio") return PREVIEW_AUDIO_EXTS.has(ext);
+      if (curKind === "video") return PREVIEW_VIDEO_EXTS.has(ext);
+      return false;
+    };
+
+    const stemNorm = (name: string) =>
+      name
+        .toLowerCase()
+        .replace(/[_\-. ]*(?:v\d+|ver\d+|draft\d*|final\d*|rev\d*|copy\d*|bak|new|old)$/i, "")
+        .trim();
+    const curStem = stemNorm(curBase);
+
+    const siblings: Array<{
+      name: string;
+      path: string;
+      rawUrl: string;
+      ext: string;
+      size: number;
+      mtimeMs: number;
+      isCurrent: boolean;
+      score: number;
+    }> = [];
+    const subtitles: Array<{
+      name: string;
+      path: string;
+      rawUrl: string;
+      ext: string;
+      matched: boolean;
+    }> = [];
+
+    for (const entry of entries) {
+      if (!entry.isFile() || entry.name.startsWith(".")) continue;
+      const fullPath = path.join(dirPath, entry.name);
+      if (isSensitiveSecretPath(fullPath)) continue;
+      const ext = path.extname(entry.name).toLowerCase();
+      const base = path.basename(entry.name, ext).toLowerCase();
+
+      if (curKind === "video" && SUBTITLE_EXTS.has(ext)) {
+        const matched =
+          base === curBase ||
+          base.startsWith(`${curBase}.`) ||
+          base.startsWith(`${curBase}_`) ||
+          base.startsWith(`${curBase}-`) ||
+          (curStem.length >= 2 && stemNorm(base) === curStem);
+        subtitles.push({
+          name: entry.name,
+          path: fullPath,
+          rawUrl: `/api/artifacts/raw?path=${encodeURIComponent(fullPath)}`,
+          ext,
+          matched,
+        });
+        continue;
+      }
+
+      if (!matchesSameKind(ext)) continue;
+      let st: fs.Stats;
+      try {
+        st = fs.statSync(fullPath);
+      } catch {
+        continue;
+      }
+      const isCurrent = fullPath.toLowerCase() === absPath.toLowerCase();
+      const sameStem = curStem.length >= 2 && stemNorm(base) === curStem;
+      const score = isCurrent ? 3 : sameStem ? 2 : 1;
+      siblings.push({
+        name: entry.name,
+        path: fullPath,
+        rawUrl: `/api/artifacts/raw?path=${encodeURIComponent(fullPath)}`,
+        ext,
+        size: st.size,
+        mtimeMs: Math.floor(st.mtimeMs),
+        isCurrent,
+        score,
+      });
+    }
+
+    siblings.sort((a, b) => {
+      if (a.score !== b.score) return b.score - a.score;
+      return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+    });
+    subtitles.sort((a, b) => {
+      if (a.matched !== b.matched) return a.matched ? -1 : 1;
+      return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+    });
+
+    return c.json({
+      ok: true,
+      kind: curKind,
+      siblings: siblings.slice(0, 60).map(({ score: _score, ...rest }) => rest),
+      subtitles: subtitles.slice(0, 30),
     });
   });
 

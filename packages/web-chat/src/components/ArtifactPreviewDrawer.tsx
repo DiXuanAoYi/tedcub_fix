@@ -16,6 +16,7 @@ import {
   Play,
   Quote,
   Repeat,
+  Subtitles,
   Volume2,
   VolumeX,
   X,
@@ -26,6 +27,8 @@ import {
   formatPreciseTime,
 } from "../utils/media-citation";
 import { AudioWaveformPlayer } from "./AudioWaveformPlayer";
+import { SubtitleFilePreview } from "./SubtitleFilePreview";
+import { findActiveCue, parseSubtitles, type SubtitleCue } from "../utils/subtitles";
 import {
   classifyPreviewableMediaKind,
   normalizeMediaMatchKey,
@@ -122,6 +125,7 @@ interface VideoPlaybackSnapshot {
 
 function VideoControlBar({
   variant,
+  artifactPath,
   isEn,
   isDark,
   playing,
@@ -150,6 +154,7 @@ function VideoControlBar({
   onToggleFullscreen,
 }: {
   variant: "inline" | "theater";
+  artifactPath?: string;
   isEn: boolean;
   isDark: boolean;
   playing: boolean;
@@ -178,6 +183,16 @@ function VideoControlBar({
   onToggleFullscreen: () => void;
 }) {
   const isTheater = variant === "theater";
+  const [hoverTime, setHoverTime] = useState<number | null>(null);
+  const [hoverPct, setHoverPct] = useState(0);
+  const [failedThumbUrl, setFailedThumbUrl] = useState<string | null>(null);
+  const hoverBucketSec =
+    hoverTime !== null ? Math.round(Math.max(0, hoverTime) * 2) / 2 : null;
+  const hoverThumbUrl =
+    artifactPath && hoverBucketSec !== null
+      ? api.getArtifactVideoFrameUrl(artifactPath, hoverBucketSec, 160)
+      : null;
+  const showHoverThumb = Boolean(hoverThumbUrl && hoverThumbUrl !== failedThumbUrl);
   const progressPct =
     duration > 0 ? Math.max(0, Math.min(100, (currentTime / duration) * 100)) : 0;
   const volumePct = Math.round(effectiveVolume * 100);
@@ -205,24 +220,58 @@ function VideoControlBar({
         >
           {formatPreciseTime(currentTime)}
         </span>
-        <input
-          type="range"
-          min={0}
-          max={duration > 0 ? duration : 0}
-          step={0.033}
-          value={Math.min(currentTime, duration || 0)}
-          disabled={duration <= 0}
-          onPointerDown={onSeekStart}
-          onPointerUp={onSeekEnd}
-          onPointerCancel={onSeekEnd}
-          onBlur={onSeekEnd}
-          onChange={(e) => onSeek(Number(e.target.value))}
-          aria-label={isEn ? "Playback progress" : "播放进度"}
-          style={{
-            background: `linear-gradient(to right, ${progressFill} 0%, ${progressFill} ${progressPct}%, ${trackBg} ${progressPct}%, ${trackBg} 100%)`,
+        <div
+          className="relative flex min-w-0 flex-1 items-center"
+          onPointerMove={(e) => {
+            if (duration <= 0) return;
+            const rect = e.currentTarget.getBoundingClientRect();
+            if (rect.width <= 0) return;
+            const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+            setHoverPct(ratio * 100);
+            setHoverTime(ratio * duration);
           }}
-          className="tedcub-sound-slider min-w-0 flex-1 disabled:cursor-default disabled:opacity-50"
-        />
+          onPointerLeave={() => setHoverTime(null)}
+        >
+          {hoverTime !== null && duration > 0 && (
+            <div
+              className="pointer-events-none absolute bottom-full z-30 mb-2 -translate-x-1/2 overflow-hidden rounded-lg border border-white/15 bg-slate-950/95 p-1 text-white shadow-xl"
+              style={{
+                left: `clamp(52px, ${hoverPct}%, calc(100% - 52px))`,
+              }}
+            >
+              {showHoverThumb && hoverThumbUrl && (
+                <img
+                  src={hoverThumbUrl}
+                  alt=""
+                  draggable={false}
+                  onError={() => setFailedThumbUrl(hoverThumbUrl)}
+                  className="mb-1 block h-auto max-h-[96px] w-[152px] rounded bg-black object-cover"
+                />
+              )}
+              <div className="px-1.5 text-center font-mono text-[10.5px] tabular-nums text-white/95">
+                {formatPreciseTime(hoverTime)}
+              </div>
+            </div>
+          )}
+          <input
+            type="range"
+            min={0}
+            max={duration > 0 ? duration : 0}
+            step={0.033}
+            value={Math.min(currentTime, duration || 0)}
+            disabled={duration <= 0}
+            onPointerDown={onSeekStart}
+            onPointerUp={onSeekEnd}
+            onPointerCancel={onSeekEnd}
+            onBlur={onSeekEnd}
+            onChange={(e) => onSeek(Number(e.target.value))}
+            aria-label={isEn ? "Playback progress" : "播放进度"}
+            style={{
+              background: `linear-gradient(to right, ${progressFill} 0%, ${progressFill} ${progressPct}%, ${trackBg} ${progressPct}%, ${trackBg} 100%)`,
+            }}
+            className="tedcub-sound-slider min-w-0 flex-1 disabled:cursor-default disabled:opacity-50"
+          />
+        </div>
         <span
           className={`w-14 shrink-0 text-right font-mono text-[11px] tabular-nums ${
             isTheater ? "text-slate-400" : "text-slate-500"
@@ -467,6 +516,7 @@ function VideoControlBar({
 function VideoPreviewPlayer({
   src,
   title,
+  artifactPath,
   isEn,
   onFailed,
   onCiteMedia,
@@ -474,6 +524,7 @@ function VideoPreviewPlayer({
 }: {
   src: string;
   title: string;
+  artifactPath?: string;
   isEn: boolean;
   onFailed: () => void;
   onCiteMedia?: (opts: { text: string; attachment?: ChatAttachment }) => void;
@@ -485,8 +536,21 @@ function VideoPreviewPlayer({
   const theaterVideoRef = useRef<HTMLVideoElement | null>(null);
   const theaterOverlayRef = useRef<HTMLDivElement | null>(null);
   const pendingSyncRef = useRef<VideoPlaybackSnapshot | null>(null);
+  const versionSyncRef = useRef<VideoPlaybackSnapshot | null>(null);
   const idleTimerRef = useRef<number | null>(null);
   const feedbackTimerRef = useRef<number | null>(null);
+
+  const [activePath, setActivePath] = useState(artifactPath);
+  const [activeSrc, setActiveSrc] = useState(src);
+  const [activeTitle, setActiveTitle] = useState(title);
+  const [videoSiblings, setVideoSiblings] = useState<
+    Array<{ name: string; path: string; rawUrl: string; isCurrent: boolean }>
+  >([]);
+  const [availableSubtitles, setAvailableSubtitles] = useState<
+    Array<{ name: string; path: string; rawUrl: string; ext: string; matched: boolean }>
+  >([]);
+  const [selectedSubtitlePath, setSelectedSubtitlePath] = useState<string | null>(null);
+  const [subtitleCues, setSubtitleCues] = useState<SubtitleCue[]>([]);
 
   const [isTheaterFullscreen, setIsTheaterFullscreen] = useState(false);
   const [theaterControlsVisible, setTheaterControlsVisible] = useState(true);
@@ -508,9 +572,13 @@ function VideoPreviewPlayer({
   }, [isTheaterFullscreen]);
 
   useEffect(() => {
+    setActivePath(artifactPath);
+    setActiveSrc(src);
+    setActiveTitle(title);
     setIsTheaterFullscreen(false);
     setTheaterControlsVisible(true);
     pendingSyncRef.current = null;
+    versionSyncRef.current = null;
     setPlaying(false);
     setCurrentTime(0);
     setDuration(0);
@@ -519,7 +587,93 @@ function VideoPreviewPlayer({
     setCapturingFrame(false);
     setCiteTimeFeedback(null);
     setCiteFrameFeedback(null);
-  }, [src]);
+  }, [artifactPath, src, title]);
+
+  useEffect(() => {
+    if (!artifactPath) {
+      setVideoSiblings([]);
+      setAvailableSubtitles([]);
+      setSelectedSubtitlePath(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .getArtifactSiblings(artifactPath)
+      .then((res) => {
+        if (cancelled || !res.ok) return;
+        const sibs = res.kind === "video" ? res.siblings : [];
+        const subs = res.subtitles || [];
+        setVideoSiblings(sibs);
+        setAvailableSubtitles(subs);
+        const autoSub = subs.find((s) => s.matched);
+        setSelectedSubtitlePath((prev) =>
+          prev && subs.some((s) => s.path === prev) ? prev : autoSub?.path ?? null,
+        );
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setVideoSiblings([]);
+          setAvailableSubtitles([]);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [artifactPath]);
+
+  useEffect(() => {
+    if (!selectedSubtitlePath) {
+      setSubtitleCues([]);
+      return;
+    }
+    const sub = availableSubtitles.find((s) => s.path === selectedSubtitlePath);
+    if (!sub) {
+      setSubtitleCues([]);
+      return;
+    }
+    let cancelled = false;
+    fetch(sub.rawUrl)
+      .then((r) => (r.ok ? r.text() : ""))
+      .then((text) => {
+        if (cancelled) return;
+        try {
+          setSubtitleCues(parseSubtitles(text));
+        } catch {
+          setSubtitleCues([]);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setSubtitleCues([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [availableSubtitles, selectedSubtitlePath]);
+
+  const activeCue = useMemo(
+    () => findActiveCue(subtitleCues, currentTime),
+    [currentTime, subtitleCues],
+  );
+
+  const handleSwitchVideoVersion = useCallback(
+    (target: { name: string; path: string; rawUrl: string }) => {
+      if (target.path === activePath && target.rawUrl === activeSrc) return;
+      const v = getActiveVideo();
+      versionSyncRef.current = {
+        time: v && Number.isFinite(v.currentTime) ? v.currentTime : currentTime,
+        playing: v ? !v.paused && !v.ended : playing,
+        rate: v ? v.playbackRate || playbackRate : playbackRate,
+        volume: v && Number.isFinite(v.volume) ? v.volume : volume,
+        muted: v ? v.muted : muted,
+      };
+      if (v && !v.paused) v.pause();
+      setAudioOnlyWarning(false);
+      setActivePath(target.path);
+      setActiveSrc(target.rawUrl);
+      setActiveTitle(target.name);
+    },
+    [activePath, activeSrc, currentTime, getActiveVideo, muted, playbackRate, playing, volume],
+  );
 
   useEffect(() => {
     return () => {
@@ -566,13 +720,13 @@ function VideoPreviewPlayer({
     const t = v && Number.isFinite(v.currentTime) ? v.currentTime : currentTime;
     const tag = formatMediaCitationTag({
       kind: "video",
-      name: title,
+      name: activeTitle,
       timeSec: t,
       isEn,
     });
     onCiteMedia({ text: tag });
     flashFeedback("time", `${isEn ? "Inserted" : "已插入"} ${formatPreciseTime(t)}`);
-  }, [currentTime, flashFeedback, getActiveVideo, isEn, onCiteMedia, title]);
+  }, [activeTitle, currentTime, flashFeedback, getActiveVideo, isEn, onCiteMedia]);
 
   const handleCiteFrame = useCallback(async () => {
     if (!onCiteMedia || capturingFrame) return;
@@ -580,7 +734,7 @@ function VideoPreviewPlayer({
     const t = v && Number.isFinite(v.currentTime) ? v.currentTime : currentTime;
     const tag = formatMediaCitationTag({
       kind: "video",
-      name: title,
+      name: activeTitle,
       timeSec: t,
       isEn,
     });
@@ -624,7 +778,7 @@ function VideoPreviewPlayer({
       );
       if (!blob) throw new Error("Frame export failed");
       const safeStamp = formatPreciseTime(t).replace(/[:.]/g, "-");
-      const safeBase = title.replace(/\.[^.]+$/, "").replace(/[^\w\u4e00-\u9fa5-]+/g, "_") || "frame";
+      const safeBase = activeTitle.replace(/\.[^.]+$/, "").replace(/[^\w\u4e00-\u9fa5-]+/g, "_") || "frame";
       const file = new File([blob], `${safeBase}_${safeStamp}.png`, { type: "image/png" });
       const attachment = await api.uploadFile(file);
       onCiteMedia({ text: tag, attachment });
@@ -636,7 +790,7 @@ function VideoPreviewPlayer({
     } finally {
       setCapturingFrame(false);
     }
-  }, [capturingFrame, currentTime, flashFeedback, getActiveVideo, isEn, onCiteMedia, title]);
+  }, [activeTitle, capturingFrame, currentTime, flashFeedback, getActiveVideo, isEn, onCiteMedia]);
 
   useEffect(() => {
     if (!seeking) return;
@@ -892,8 +1046,8 @@ function VideoPreviewPlayer({
       >
         <video
           ref={inlineVideoRef}
-          key={src}
-          src={src}
+          key={activeSrc}
+          src={activeSrc}
           playsInline
           loop={loop}
           preload="metadata"
@@ -903,12 +1057,32 @@ function VideoPreviewPlayer({
           }}
           onLoadedMetadata={(e) => {
             const v = e.currentTarget;
-            setDuration(Number.isFinite(v.duration) ? v.duration : 0);
-            setAudioOnlyWarning(v.videoWidth === 0 && v.duration > 0);
-            if (!isTheaterFullscreen) {
+            const dur = Number.isFinite(v.duration) ? v.duration : 0;
+            setDuration(dur);
+            setAudioOnlyWarning(v.videoWidth === 0 && dur > 0);
+            const vsync = versionSyncRef.current;
+            if (vsync) {
+              v.playbackRate = vsync.rate;
+              v.volume = vsync.volume;
+              v.muted = vsync.muted;
+              const targetTime = dur > 0 ? Math.min(dur, Math.max(0, vsync.time)) : vsync.time;
+              if (targetTime > 0.05 && Number.isFinite(targetTime)) {
+                v.currentTime = targetTime;
+              } else {
+                versionSyncRef.current = null;
+                if (vsync.playing) void v.play().catch(() => {});
+              }
+            } else if (!isTheaterFullscreen) {
               setVolume(v.volume);
               setMuted(v.muted);
             }
+          }}
+          onSeeked={() => {
+            const v = inlineVideoRef.current;
+            const vsync = versionSyncRef.current;
+            if (!vsync || !v) return;
+            versionSyncRef.current = null;
+            if (vsync.playing) void v.play().catch(() => {});
           }}
           onTimeUpdate={(e) => {
             if (!isTheaterFullscreen && !seeking) {
@@ -937,6 +1111,13 @@ function VideoPreviewPlayer({
           }}
           className="block max-h-[calc(78vh-92px)] w-auto max-w-full outline-none"
         />
+        {activeCue && !isTheaterFullscreen && (
+          <div className="pointer-events-none absolute inset-x-4 bottom-3 z-10 flex justify-center">
+            <div className="max-w-[92%] whitespace-pre-line rounded-md bg-black/75 px-3 py-1 text-center text-[13px] leading-snug text-white shadow-md backdrop-blur-[2px]">
+              {activeCue.text}
+            </div>
+          </div>
+        )}
         {!playing && !isTheaterFullscreen && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/15 transition group-hover:bg-black/25">
             <span className="flex h-11 w-11 items-center justify-center rounded-full bg-white/90 text-slate-900 shadow-md transition group-hover:scale-105">
@@ -966,9 +1147,61 @@ function VideoPreviewPlayer({
         </div>
       )}
 
+      {/* Multi-version A/B switcher & external subtitle selector */}
+      {(videoSiblings.length > 1 || availableSubtitles.length > 0) && (
+        <div className="flex w-full max-w-3xl flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white px-2.5 py-1.5 text-[11px] shadow-2xs">
+          {videoSiblings.length > 1 ? (
+            <div className="flex min-w-0 flex-wrap items-center gap-1">
+              <span className="mr-0.5 text-[10.5px] font-medium text-slate-400">
+                {isEn ? "Versions" : "版本 A/B"}
+              </span>
+              {videoSiblings.slice(0, 6).map((sib) => {
+                const isActive = sib.path === activePath;
+                return (
+                  <button
+                    key={sib.path}
+                    type="button"
+                    onClick={() => handleSwitchVideoVersion(sib)}
+                    title={sib.name}
+                    className={`max-w-[140px] cursor-pointer truncate rounded-md border px-2 py-0.5 text-[11px] transition ${
+                      isActive
+                        ? "border-slate-900 bg-slate-900 font-medium text-white"
+                        : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                    }`}
+                  >
+                    {sib.name}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div />
+          )}
+          {availableSubtitles.length > 0 && (
+            <label className="flex shrink-0 items-center gap-1.5 text-slate-600">
+              <Subtitles className="h-3.5 w-3.5 text-slate-400" />
+              <select
+                value={selectedSubtitlePath ?? ""}
+                onChange={(e) => setSelectedSubtitlePath(e.target.value || null)}
+                aria-label={isEn ? "Subtitle track" : "外挂字幕"}
+                className="max-w-[160px] cursor-pointer rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] text-slate-700 outline-none focus:border-slate-400"
+              >
+                <option value="">{isEn ? "Subtitles Off" : "关闭字幕"}</option>
+                {availableSubtitles.map((sub) => (
+                  <option key={sub.path} value={sub.path}>
+                    {sub.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
+      )}
+
       {/* Crisp High-Contrast Control Bar (always visible & sharp at any pane width) */}
       <VideoControlBar
         variant="inline"
+        artifactPath={activePath}
         isEn={isEn}
         isDark={isDark}
         playing={playing}
@@ -1006,7 +1239,7 @@ function VideoPreviewPlayer({
             tabIndex={-1}
             role="dialog"
             aria-modal="true"
-            aria-label={title || (isEn ? "Video preview" : "视频全屏预览")}
+            aria-label={activeTitle || (isEn ? "Video preview" : "视频全屏预览")}
             onMouseMove={bumpTheaterActivity}
             onPointerDown={bumpTheaterActivity}
             className="fixed inset-0 z-[1200] flex flex-col bg-black text-white outline-none select-none"
@@ -1018,7 +1251,7 @@ function VideoPreviewPlayer({
               }`}
             >
               <div className="min-w-0 truncate text-[13px] font-medium text-white/90 drop-shadow-xs">
-                {title}
+                {activeTitle}
               </div>
               <button
                 type="button"
@@ -1042,8 +1275,8 @@ function VideoPreviewPlayer({
             >
               <video
                 ref={theaterVideoRef}
-                key={`theater-${src}`}
-                src={src}
+                key={`theater-${activeSrc}`}
+                src={activeSrc}
                 playsInline
                 loop={loop}
                 preload="auto"
@@ -1056,7 +1289,7 @@ function VideoPreviewPlayer({
                   if (Number.isFinite(v.duration)) {
                     setDuration(v.duration);
                   }
-                  const snap = pendingSyncRef.current;
+                  const snap = versionSyncRef.current || pendingSyncRef.current;
                   if (!snap) return;
                   v.playbackRate = snap.rate;
                   v.volume = snap.volume;
@@ -1066,9 +1299,12 @@ function VideoPreviewPlayer({
                     Number.isFinite(snap.time) &&
                     Math.abs(v.currentTime - snap.time) > 0.05
                   ) {
-                    v.currentTime = snap.time;
+                    v.currentTime = Number.isFinite(v.duration) && v.duration > 0
+                      ? Math.min(v.duration, snap.time)
+                      : snap.time;
                   } else {
                     pendingSyncRef.current = null;
+                    versionSyncRef.current = null;
                     if (snap.playing) {
                       void v.play().catch(() => {});
                     }
@@ -1076,9 +1312,10 @@ function VideoPreviewPlayer({
                 }}
                 onSeeked={() => {
                   const v = theaterVideoRef.current;
-                  const snap = pendingSyncRef.current;
+                  const snap = versionSyncRef.current || pendingSyncRef.current;
                   if (!snap || !v) return;
                   pendingSyncRef.current = null;
+                  versionSyncRef.current = null;
                   if (snap.playing) {
                     void v.play().catch(() => {});
                   }
@@ -1100,6 +1337,14 @@ function VideoPreviewPlayer({
                 }}
                 className="max-h-full max-w-full rounded-lg object-contain shadow-2xl outline-none"
               />
+
+              {activeCue && (
+                <div className="pointer-events-none absolute inset-x-10 bottom-28 z-10 flex justify-center">
+                  <div className="max-w-3xl whitespace-pre-line rounded-lg bg-black/75 px-4 py-1.5 text-center text-[18px] leading-snug text-white shadow-xl backdrop-blur-xs">
+                    {activeCue.text}
+                  </div>
+                </div>
+              )}
 
               {!playing && (
                 <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
@@ -1127,6 +1372,7 @@ function VideoPreviewPlayer({
               <div className="pointer-events-auto w-full max-w-4xl">
                 <VideoControlBar
                   variant="theater"
+                  artifactPath={activePath}
                   isEn={isEn}
                   isDark={isDark}
                   playing={playing}
@@ -2008,6 +2254,7 @@ export function ArtifactTabContent({
             src={artifact.rawUrl || undefined}
             svgCode={!artifact.rawUrl ? (artifact.textContent ?? "") : undefined}
             name={artifact.name}
+            artifactPath={artifact.path}
             isEn={isEn}
             pathLabel={toolbarPathText}
             pathTitle={mergedPathTitle}
@@ -2022,6 +2269,7 @@ export function ArtifactTabContent({
             key={artifact.path}
             src={artifact.rawUrl}
             name={artifact.name}
+            artifactPath={!isRemoteHttpImageTarget ? artifact.path : undefined}
             isSvg={false}
             isEn={isEn}
             onFailed={handleRenderFailure}
@@ -2038,6 +2286,7 @@ export function ArtifactTabContent({
           <VideoPreviewPlayer
             src={artifact.rawUrl}
             title={artifact.name}
+            artifactPath={artifact.path}
             isEn={isEn}
             onFailed={handleRenderFailure}
             onCiteMedia={onCiteMedia}
@@ -2142,6 +2391,13 @@ export function ArtifactTabContent({
               </div>
             )}
           </div>
+        ) : artifact.previewKind === "text" &&
+          (artifact.ext === ".srt" || artifact.ext === ".vtt") ? (
+          <SubtitleFilePreview
+            name={artifact.name}
+            content={artifact.textContent || ""}
+            isEn={isEn}
+          />
         ) : artifact.previewKind === "text" ? (
           <div className="min-h-[calc(100%+1px)] p-4">
             <div className="rounded-xl border border-slate-200/80 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">

@@ -4,6 +4,8 @@ export interface AudioPeaksResult {
   peaks: number[];
   durationSec: number;
   bins: number;
+  rmsDb: number | null;
+  peakDb: number | null;
   source: "ffmpeg";
 }
 
@@ -13,9 +15,12 @@ interface CacheEntry {
 }
 
 const MAX_CACHE_ENTRIES = 64;
+const MAX_FRAME_CACHE_ENTRIES = 128;
 const SAMPLE_RATE = 8000;
 const MAX_DECODE_MS = 20_000;
+const MAX_FRAME_MS = 8_000;
 const peaksCache = new Map<string, CacheEntry>();
+const frameCache = new Map<string, Buffer>();
 
 let ffmpegAvailablePromise: Promise<boolean> | null = null;
 
@@ -74,6 +79,8 @@ function createFoldingPeakAccumulator(targetBins: number) {
   let currentPeak = 0;
   let currentCount = 0;
   let totalSamples = 0;
+  let sumSquares = 0;
+  let globalPeak = 0;
   let leftoverByte: number | null = null;
 
   const fold = () => {
@@ -88,6 +95,8 @@ function createFoldingPeakAccumulator(targetBins: number) {
   };
 
   const pushSample = (amp: number) => {
+    if (amp > globalPeak) globalPeak = amp;
+    sumSquares += amp * amp;
     if (amp > currentPeak) currentPeak = amp;
     currentCount += 1;
     totalSamples += 1;
@@ -120,7 +129,7 @@ function createFoldingPeakAccumulator(targetBins: number) {
         leftoverByte = chunk[end];
       }
     },
-    finish(): { peaks: number[]; durationSec: number } {
+    finish(): { peaks: number[]; durationSec: number; rmsDb: number | null; peakDb: number | null } {
       if (currentCount > 0) {
         buckets.push(currentPeak);
         currentPeak = 0;
@@ -128,8 +137,14 @@ function createFoldingPeakAccumulator(targetBins: number) {
       }
       const durationSec = totalSamples / SAMPLE_RATE;
       if (buckets.length === 0) {
-        return { peaks: [], durationSec };
+        return { peaks: [], durationSec, rmsDb: null, peakDb: null };
       }
+      const rms = totalSamples > 0 ? Math.sqrt(sumSquares / totalSamples) : 0;
+      const toDb = (lin: number) =>
+        lin > 1e-6 ? Math.round(Math.max(-96, 20 * Math.log10(lin)) * 10) / 10 : -96;
+      const rmsDb = totalSamples > 0 ? toDb(rms) : null;
+      const peakDb = totalSamples > 0 ? toDb(globalPeak) : null;
+
       const peaks: number[] = new Array(targetBins);
       const srcLen = buckets.length;
       let maxVal = 0;
@@ -147,7 +162,7 @@ function createFoldingPeakAccumulator(targetBins: number) {
       for (let i = 0; i < targetBins; i++) {
         peaks[i] = Math.round(Math.min(1, peaks[i] * scale) * 1000) / 1000;
       }
-      return { peaks, durationSec };
+      return { peaks, durationSec, rmsDb, peakDb };
     },
   };
 }
@@ -226,7 +241,7 @@ export async function computeAudioPeaks(opts: {
           finish(null);
           return;
         }
-        const { peaks, durationSec } = acc.finish();
+        const { peaks, durationSec, rmsDb, peakDb } = acc.finish();
         if (peaks.length === 0) {
           finish(null);
           return;
@@ -235,8 +250,118 @@ export async function computeAudioPeaks(opts: {
           peaks,
           durationSec,
           bins,
+          rmsDb,
+          peakDb,
           source: "ffmpeg",
         });
+      });
+    } catch {
+      finish(null);
+    }
+  });
+}
+
+function getCachedFrame(key: string): Buffer | null {
+  const hit = frameCache.get(key);
+  if (!hit) return null;
+  frameCache.delete(key);
+  frameCache.set(key, hit);
+  return hit;
+}
+
+function setCachedFrame(key: string, buf: Buffer): void {
+  if (frameCache.has(key)) frameCache.delete(key);
+  frameCache.set(key, buf);
+  while (frameCache.size > MAX_FRAME_CACHE_ENTRIES) {
+    const oldestKey = frameCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    frameCache.delete(oldestKey);
+  }
+}
+
+/**
+ * Extract a single JPEG thumbnail frame from a video at `timeSec` via `ffmpeg`.
+ * Returns `null` when ffmpeg is unavailable or decoding fails.
+ */
+export async function extractVideoFrameThumb(opts: {
+  absPath: string;
+  size: number;
+  mtimeMs: number;
+  timeSec: number;
+  width?: number;
+}): Promise<Buffer | null> {
+  const timeSec = Math.max(0, Number.isFinite(opts.timeSec) ? opts.timeSec : 0);
+  const roundedTenths = Math.round(timeSec * 2) / 2; // snap to 0.5s buckets for high cache hit rate
+  const width = Math.max(80, Math.min(320, Math.round(opts.width || 160)));
+  const cacheKey = `${opts.absPath}|${opts.size}|${Math.floor(opts.mtimeMs)}|${roundedTenths}|${width}`;
+  const cached = getCachedFrame(cacheKey);
+  if (cached) return cached;
+
+  const hasFfmpeg = await isFfmpegAvailable();
+  if (!hasFfmpeg) return null;
+
+  return new Promise<Buffer | null>((resolve) => {
+    const chunks: Buffer[] = [];
+    let settled = false;
+    let proc: ReturnType<typeof spawn> | null = null;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        try {
+          proc?.kill("SIGKILL");
+        } catch {
+          // ignore
+        }
+        resolve(null);
+      }
+    }, MAX_FRAME_MS);
+
+    const finish = (buf: Buffer | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (buf && buf.length > 0) setCachedFrame(cacheKey, buf);
+      resolve(buf);
+    };
+
+    try {
+      proc = spawn(
+        "ffmpeg",
+        [
+          "-v",
+          "error",
+          "-nostdin",
+          "-ss",
+          roundedTenths.toFixed(2),
+          "-i",
+          opts.absPath,
+          "-frames:v",
+          "1",
+          "-vf",
+          `scale=${width}:-2`,
+          "-q:v",
+          "6",
+          "-f",
+          "image2pipe",
+          "-vcodec",
+          "mjpeg",
+          "pipe:1",
+        ],
+        {
+          stdio: ["ignore", "pipe", "ignore"],
+          windowsHide: true,
+        },
+      );
+      proc.stdout?.on("data", (chunk: Buffer) => {
+        chunks.push(chunk);
+      });
+      proc.on("error", () => finish(null));
+      proc.on("close", (code) => {
+        if (code !== 0 || chunks.length === 0) {
+          finish(null);
+          return;
+        }
+        finish(Buffer.concat(chunks));
       });
     } catch {
       finish(null);

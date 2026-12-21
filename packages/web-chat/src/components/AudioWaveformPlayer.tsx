@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ArrowLeftRight,
   Check,
   ExternalLink,
   Music,
@@ -10,11 +11,17 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
+import { api } from "../api";
 import { useAppPreferences } from "../preferences";
 import { formatMediaCitationTag, formatPreciseTime } from "../utils/media-citation";
-import { useAudioPlayer } from "./AudioPlayerContext";
+import { useAudioPlayer, type AudioTrackInfo } from "./AudioPlayerContext";
 
 const AUDIO_PLAYBACK_RATES = [1, 1.25, 1.5, 2, 0.75] as const;
+const SPECTRUM_BAR_COUNT = 16;
+
+interface AudioSiblingItem extends AudioTrackInfo {
+  ext: string;
+}
 
 export interface AudioWaveformPlayerProps {
   path: string;
@@ -42,23 +49,160 @@ export function AudioWaveformPlayer({
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const waveWrapRef = useRef<HTMLDivElement | null>(null);
+  const spectrumBarsRef = useRef<Array<HTMLSpanElement | null>>([]);
+  const liveDbRef = useRef<HTMLSpanElement | null>(null);
   const [canvasWidth, setCanvasWidth] = useState(400);
   const [hoverTime, setHoverTime] = useState<number | null>(null);
   const [dragging, setDragging] = useState(false);
   const [citeFeedback, setCiteFeedback] = useState<string | null>(null);
+  const [siblings, setSiblings] = useState<AudioSiblingItem[]>([]);
+  const [activeTrack, setActiveTrack] = useState<AudioTrackInfo>({
+    path,
+    name,
+    rawUrl,
+    size,
+  });
   const feedbackTimerRef = useRef<number | null>(null);
+  const prevPropPathRef = useRef(path);
+  const versionSwitchedRef = useRef(false);
 
-  const isCurrentTrack = player.track?.path === path && player.track?.rawUrl === rawUrl;
+  // Sync local activeTrack when the drawer opens a different audio file
+  useEffect(() => {
+    if (prevPropPathRef.current !== path) {
+      prevPropPathRef.current = path;
+      versionSwitchedRef.current = false;
+      setActiveTrack({ path, name, rawUrl, size });
+    }
+  }, [name, path, rawUrl, size]);
+
+  // Discover sibling audio versions in the same directory for instant A/B switching
+  useEffect(() => {
+    let cancelled = false;
+    setSiblings([]);
+    if (!path || /^(?:data:|https?:)/i.test(path)) return;
+    void api
+      .getArtifactSiblings(path)
+      .then((res) => {
+        if (cancelled || !res.ok || res.kind !== "audio") return;
+        const list = res.siblings.map((s) => ({
+          path: s.path,
+          name: s.name,
+          rawUrl: s.rawUrl,
+          size: s.size,
+          ext: s.ext,
+        }));
+        if (list.length > 1) {
+          setSiblings(list);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [path]);
+
+  const isCurrentTrack =
+    player.track?.path === activeTrack.path && player.track?.rawUrl === activeTrack.rawUrl;
   const displayPlaying = isCurrentTrack && player.playing;
   const displayTime = isCurrentTrack ? player.currentTime : 0;
   const displayDuration = isCurrentTrack ? player.duration : 0;
   const displayAb = isCurrentTrack ? player.abLoop : { a: null, b: null };
-  const displayPeaks = isCurrentTrack ? player.peaksState : { status: "idle" as const, peaks: null, source: null };
+  const displayPeaks = isCurrentTrack
+    ? player.peaksState
+    : { status: "idle" as const, peaks: null, source: null, rmsDb: null, peakDb: null };
   const displayError = isCurrentTrack && player.error;
 
   useEffect(() => {
-    player.loadTrack({ path, name, rawUrl, size }, { autoplay: false });
-  }, [name, path, player.loadTrack, rawUrl, size]);
+    const keepState = versionSwitchedRef.current;
+    versionSwitchedRef.current = false;
+    player.loadTrack(activeTrack, {
+      autoplay: false,
+      preserveTime: keepState,
+      preservePlayState: keepState,
+      preserveAbLoop: keepState,
+    });
+  }, [activeTrack, player.loadTrack]);
+
+  const handleSelectVersion = useCallback((next: AudioTrackInfo) => {
+    if (next.path === activeTrack.path && next.rawUrl === activeTrack.rawUrl) return;
+    versionSwitchedRef.current = true;
+    setActiveTrack(next);
+  }, [activeTrack.path, activeTrack.rawUrl]);
+
+  const handleQuickToggleAbVersion = useCallback(() => {
+    if (siblings.length < 2) return;
+    const idx = siblings.findIndex((s) => s.path === activeTrack.path);
+    const next = siblings[(idx + 1) % siblings.length];
+    if (next) handleSelectVersion(next);
+  }, [activeTrack.path, handleSelectVersion, siblings]);
+
+  // Live lightweight 16-band spectrum & instantaneous dBFS meter (rAF runs only while playing)
+  useEffect(() => {
+    const resetBars = () => {
+      for (let i = 0; i < SPECTRUM_BAR_COUNT; i++) {
+        const el = spectrumBarsRef.current[i];
+        if (el) el.style.height = "12%";
+      }
+      if (liveDbRef.current) {
+        liveDbRef.current.textContent = "— dB";
+      }
+    };
+    if (!displayPlaying) {
+      resetBars();
+      return;
+    }
+    let rafId = 0;
+    let freqData: Uint8Array | null = null;
+    let timeData: Uint8Array | null = null;
+    const tick = () => {
+      const analyser = player.getAnalyser();
+      if (!analyser) {
+        rafId = window.requestAnimationFrame(tick);
+        return;
+      }
+      if (!freqData || freqData.length !== analyser.frequencyBinCount) {
+        freqData = new Uint8Array(analyser.frequencyBinCount);
+      }
+      if (!timeData || timeData.length !== analyser.fftSize) {
+        timeData = new Uint8Array(analyser.fftSize);
+      }
+      analyser.getByteFrequencyData(freqData as Uint8Array<ArrayBuffer>);
+      analyser.getByteTimeDomainData(timeData as Uint8Array<ArrayBuffer>);
+
+      for (let i = 0; i < SPECTRUM_BAR_COUNT; i++) {
+        const start = Math.floor((i * freqData.length) / SPECTRUM_BAR_COUNT);
+        const end = Math.max(
+          start + 1,
+          Math.floor(((i + 1) * freqData.length) / SPECTRUM_BAR_COUNT),
+        );
+        let sum = 0;
+        for (let j = start; j < end; j++) sum += freqData[j];
+        const norm = sum / Math.max(1, end - start) / 255;
+        const barEl = spectrumBarsRef.current[i];
+        if (barEl) {
+          barEl.style.height = `${Math.max(12, Math.round(norm * 100))}%`;
+        }
+      }
+
+      if (liveDbRef.current) {
+        let sumSq = 0;
+        for (let i = 0; i < timeData.length; i++) {
+          const sample = (timeData[i] - 128) / 128;
+          sumSq += sample * sample;
+        }
+        const rms = Math.sqrt(sumSq / Math.max(1, timeData.length));
+        liveDbRef.current.textContent =
+          rms > 1e-4 ? `${Math.max(-60, Math.round(20 * Math.log10(rms)))} dB` : "-∞ dB";
+      }
+
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      resetBars();
+    };
+  }, [displayPlaying, player.getAnalyser]);
 
   useEffect(() => {
     return () => {
@@ -241,14 +385,14 @@ export function AudioWaveformPlayer({
     const tag = hasRange
       ? formatMediaCitationTag({
           kind: "audio",
-          name,
+          name: activeTrack.name,
           timeSec: displayAb.a!,
           endSec: displayAb.b!,
           isEn,
         })
       : formatMediaCitationTag({
           kind: "audio",
-          name,
+          name: activeTrack.name,
           timeSec: displayTime,
           isEn,
         });
@@ -309,12 +453,23 @@ export function AudioWaveformPlayer({
           </div>
           <div className="min-w-0 flex-1">
             <div className="truncate text-[13px] font-semibold text-slate-800 dark:text-slate-100">
-              {name}
+              {activeTrack.name}
             </div>
-            <div className="mt-0.5 flex items-center gap-2 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
               <span>{formatPreciseTime(displayTime)}</span>
               <span className="text-slate-300 dark:text-slate-600">/</span>
               <span>{formatPreciseTime(displayDuration)}</span>
+              {displayPeaks.status === "ready" &&
+                (displayPeaks.rmsDb !== null || displayPeaks.peakDb !== null) && (
+                  <span
+                    title={isEn ? "Track loudness (RMS / Peak dBFS)" : "整轨响度（RMS / Peak dBFS）"}
+                    className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                  >
+                    {displayPeaks.rmsDb !== null ? `RMS ${displayPeaks.rmsDb.toFixed(1)}` : ""}
+                    {displayPeaks.rmsDb !== null && displayPeaks.peakDb !== null ? " · " : ""}
+                    {displayPeaks.peakDb !== null ? `PK ${displayPeaks.peakDb.toFixed(1)} dB` : " dB"}
+                  </span>
+                )}
               {hasRange && (
                 <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-medium text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
                   A-B {formatPreciseTime(displayAb.a!)}–{formatPreciseTime(displayAb.b!)}
@@ -327,7 +482,77 @@ export function AudioWaveformPlayer({
               )}
             </div>
           </div>
+
+          {/* Live 16-band Spectrum + Instant dBFS Meter */}
+          <div
+            title={isEn ? "Real-time spectrum & RMS meter" : "实时简易频谱与响度读数"}
+            className="hidden shrink-0 flex-col items-end gap-0.5 sm:flex"
+          >
+            <div className="flex h-6 items-end gap-[2px] rounded-md bg-slate-100/90 px-1.5 py-1 dark:bg-slate-800/80">
+              {Array.from({ length: SPECTRUM_BAR_COUNT }).map((_, i) => (
+                <span
+                  key={i}
+                  ref={(el) => {
+                    spectrumBarsRef.current[i] = el;
+                  }}
+                  style={{ height: "12%" }}
+                  className={`w-[2.5px] rounded-full transition-[height] duration-75 ${
+                    i >= SPECTRUM_BAR_COUNT - 3
+                      ? "bg-amber-500 dark:bg-amber-400"
+                      : "bg-cyan-500 dark:bg-cyan-400"
+                  }`}
+                />
+              ))}
+            </div>
+            <span
+              ref={liveDbRef}
+              className="font-mono text-[9.5px] tabular-nums text-slate-400"
+            >
+              — dB
+            </span>
+          </div>
         </div>
+
+        {/* Multi-Version Quick A/B Switcher */}
+        {siblings.length > 1 && (
+          <div className="mb-2.5 flex items-center gap-1.5 overflow-x-auto pb-0.5 text-[11px]">
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={handleQuickToggleAbVersion}
+              title={
+                isEn
+                  ? "Switch to next audio version (keeps playback position)"
+                  : "快速 A/B 切换版本（保持当前播放进度）"
+              }
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-cyan-200 bg-cyan-50 px-2 py-0.5 font-medium text-cyan-700 transition hover:bg-cyan-100 dark:border-cyan-800/60 dark:bg-cyan-950/50 dark:text-cyan-300"
+            >
+              <ArrowLeftRight className="h-3 w-3" />
+              <span>{isEn ? "A/B" : "A/B 切换"}</span>
+            </button>
+            <div className="flex min-w-0 items-center gap-1">
+              {siblings.slice(0, 6).map((s) => {
+                const active = s.path === activeTrack.path;
+                return (
+                  <button
+                    key={s.path}
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => handleSelectVersion(s)}
+                    title={s.name}
+                    className={`max-w-[140px] shrink-0 cursor-pointer truncate rounded-md px-2 py-0.5 font-medium transition ${
+                      active
+                        ? "bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950"
+                        : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                    }`}
+                  >
+                    {s.name}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Interactive Canvas Waveform */}
         <div

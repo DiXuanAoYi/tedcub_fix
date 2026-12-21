@@ -74,6 +74,8 @@ test("registerArtifactRoutes registers the full uploads/artifacts surface", () =
     "GET /api/artifacts/meta",
     "GET /api/artifacts/raw",
     "GET /api/artifacts/audio-peaks",
+    "GET /api/artifacts/video-frame",
+    "GET /api/artifacts/siblings",
     "POST /api/artifacts/reveal",
     "GET /api/artifacts/diff",
   ];
@@ -376,4 +378,53 @@ test("GET /api/artifacts/audio-peaks validates path and media extension", async 
   const textFile = writeFile(root, "notes.txt", "not audio");
   const badExt = await app.request(`/api/artifacts/audio-peaks?path=${encodeURIComponent(textFile)}`);
   assert.equal(badExt.status, 400);
+});
+
+test("GET /api/artifacts/video-frame validates path and video extension", async () => {
+  const { app, root } = makeEnv();
+
+  const missing = await app.request("/api/artifacts/video-frame");
+  assert.equal(missing.status, 400);
+
+  const dirRes = await app.request(`/api/artifacts/video-frame?path=${encodeURIComponent(root)}`);
+  assert.equal(dirRes.status, 400);
+
+  const textFile = writeFile(root, "notes.txt", "not video");
+  const badExt = await app.request(`/api/artifacts/video-frame?path=${encodeURIComponent(textFile)}`);
+  assert.equal(badExt.status, 400);
+});
+
+test("GET /api/artifacts/siblings lists same-kind versions and matched subtitles", async () => {
+  const { app, root } = makeEnv();
+
+  const missing = await app.request("/api/artifacts/siblings");
+  assert.equal(missing.status, 400);
+
+  const dirRes = await app.request(`/api/artifacts/siblings?path=${encodeURIComponent(root)}`);
+  assert.equal(dirRes.status, 400);
+
+  const v1 = writeFile(root, "demo_v1.mp4", "v1");
+  writeFile(root, "demo_v2.mp4", "v2");
+  writeFile(root, "other.mp4", "other");
+  writeFile(root, "demo_v1.zh.srt", "1\n00:00:00,000 --> 00:00:01,000\nhello\n");
+  writeFile(root, "unrelated.vtt", "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nhi\n");
+  writeFile(root, "notes.txt", "ignored");
+
+  const res = await app.request(`/api/artifacts/siblings?path=${encodeURIComponent(v1)}`);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.kind, "video");
+  assert.deepEqual(
+    body.siblings.map((s: { name: string }) => s.name),
+    ["demo_v1.mp4", "demo_v2.mp4", "other.mp4"],
+  );
+  assert.equal(body.siblings[0].isCurrent, true);
+  assert.deepEqual(
+    body.subtitles.map((s: { name: string; matched: boolean }) => [s.name, s.matched]),
+    [
+      ["demo_v1.zh.srt", true],
+      ["unrelated.vtt", false],
+    ],
+  );
 });
