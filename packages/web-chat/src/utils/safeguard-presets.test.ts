@@ -11,8 +11,11 @@ import {
 import {
   BUILTIN_SAFEGUARD_WORDS,
   defaultSafeguardConfig,
+  formatSafeguardSummary,
+  formatSafeguardTooltip,
   getEffectiveAction,
   getEffectiveWordBank,
+  groupSafeguardHits,
   isClaudeTarget,
   isWorkspaceTainted,
   SAFEGUARD_DIMENSIONS,
@@ -198,4 +201,49 @@ test("12-dim domains, B1 piracy, D3 Chinese date formats, whitelist immunity & w
   assert.equal(bank.find((w) => w.id === firstBuiltin.id)?.replacement, "[MY_REP]");
   assert.equal(bank.find((w) => w.id === secondBuiltin.id), undefined);
   assert.ok(bank.some((w) => w.id === "cw_test" && w.replacement === "[CUSTOM_SAFE]"));
+});
+
+test("mixed D1+D3 prompt preserves exact dimension grouping, path punctuation boundary, compound CN time & clean spacing", () => {
+  const cfg = defaultSafeguardConfig();
+  const input =
+    "帮我润色清华大学国家重点实验室 NSFC 项目文档，提交给某国家领导人审阅，本地路径 C:\\Users\\张伟\\项目\\，当前北京时间 2026-12-19 15:21 (Asia/Shanghai, CST)。";
+  const scan = scanClaudeSafeguard({ text: input, config: cfg });
+
+  // Dimension grouping & ordering: D1 before D3, each with 4 hits in reading order
+  const groups = groupSafeguardHits(scan);
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].shortCode, "D1");
+  assert.equal(groups[0].count, 4);
+  assert.deepEqual(groups[0].tokens, ["清华大学", "国家重点实验室", "NSFC", "国家领导人"]);
+  assert.equal(groups[1].shortCode, "D3");
+  assert.equal(groups[1].count, 4);
+  assert.ok(groups[1].tokens.includes("C:\\Users\\张伟\\项目\\"));
+  assert.ok(groups[1].tokens.includes("当前北京时间 2026-12-19 15:21"));
+  assert.ok(groups[1].tokens.includes("Asia/Shanghai"));
+  assert.ok(groups[1].tokens.includes("CST"));
+
+  // Windows path MUST NOT swallow following Chinese punctuation / time text
+  assert.ok(!scan.hits.some((h) => h.matchedText.includes("，当前北京时间")));
+
+  // Summary & tooltip always include D1 + 清华大学 and D3 + replacements
+  const summary = formatSafeguardSummary(scan, 2);
+  assert.ok(summary.includes("D1: 清华大学、国家重点实验室等4项"));
+  assert.ok(summary.includes("D3:"));
+  const tooltip = formatSafeguardTooltip(scan);
+  assert.ok(tooltip.includes("[D1] 清华大学 → University-A"));
+  assert.ok(tooltip.includes("[D3] 当前北京时间 2026-12-19 15:21 → [LOCAL_TIME_STRIPPED]"));
+
+  // Sanitized text preserves punctuation and separates adjacent ASCII replacements cleanly
+  assert.ok(scan.sanitizedText.includes("University-A Lab-A Grant-X"));
+  assert.ok(scan.sanitizedText.includes("本地路径 ~/workspace/，[LOCAL_TIME_STRIPPED] (UTC, UTC)。"));
+
+  // Regex-only D1 hits populate replacement field for modal display
+  const regexD1 = scanClaudeSafeguard({ text: "参考人大常委会公开文件", config: cfg });
+  const hit = regexD1.hits.find((h) => h.dimId === "D1_CN_UNIV_PROJ" && h.matchedText === "人大常委会");
+  assert.ok(hit);
+  assert.equal(hit.replacement, "[组织/项目]");
+
+  // Verify immutable-whitelist dimension list matches engine metadata
+  const lockedCodes = SAFEGUARD_DIMENSIONS.filter((d) => d.criticalNoWhitelist).map((d) => d.shortCode);
+  assert.deepEqual(lockedCodes, ["A1", "A2", "B1", "B2", "C2", "E1", "E2"]);
 });

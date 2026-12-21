@@ -2112,7 +2112,10 @@ export function SafeguardConfigDrawer({
                         <span className="font-semibold text-slate-800">技术白名单（放行正常工程词）</span>
                         <span className="inline-flex items-center gap-0.5 text-[9.5px] text-red-600">
                           <Lock className="h-2.5 w-2.5" />
-                          A2/C1/C2/C3/E1/E2 不可豁免
+                          {SAFEGUARD_DIMENSIONS.filter((d) => d.criticalNoWhitelist)
+                            .map((d) => d.shortCode)
+                            .join("/")}{" "}
+                          不可豁免
                         </span>
                       </div>
                       <div className="flex gap-1.5">

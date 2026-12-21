@@ -147,19 +147,21 @@ const SECRET_PATTERNS: Array<{ re: RegExp; label: string }> = [
  */
 export const D3_FINGERPRINT_PATTERNS: Array<{ re: RegExp; label: string; replacement: string }> = [
   {
+    // Compound Chinese time/timezone descriptions MUST run before standalone date/timestamp rules
+    // so phrases like "当前北京时间 2026-12-19 15:21" or "北京时间 16:30" strip cleanly as one hit.
+    re: /(?:当前\s*)?(?:北京时间|东八区(?:时间)?|中国标准时间|中国时间|当前系统时间|本地时间|系统时间)\s*[:：]?\s*(?:(?:19|20)\d{2}[-/年.]\d{1,2}[-/月.]\d{1,2}日?\s*(?:(?:上午|下午|凌晨|晚上|傍晚|中午)?\s*(?:[01]?\d|2[0-3])(?:[:][0-5]\d(?::[0-5]\d)?|[点时](?:半|[0-5]?\d分?(?:\d{1,2}秒)?)?))?(?:Z|[+-]\d{2}:?\d{2})?|(?:上午|下午|凌晨|晚上|傍晚|中午)?\s*(?:[01]?\d|2[0-3])(?:[:][0-5]\d(?::[0-5]\d)?|[点时](?:半|[0-5]?\d分?(?:\d{1,2}秒)?)?))/g,
+    label: "中文时间/时区描述",
+    replacement: "[LOCAL_TIME_STRIPPED]",
+  },
+  {
     re: /(?<!\d)(?:19|20)\d{2}[-/.](?:0?[1-9]|1[0-2])[-/.](?:0?[1-9]|[12]\d|3[01])(?:[ T](?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?(?!\d)/g,
     label: "日期/时间戳指纹",
     replacement: "[TIMESTAMP_UTC]",
   },
   {
-    re: /(?:19|20)\d{2}\s*年\s*(?:0?[1-9]|1[0-2])\s*月\s*(?:0?[1-9]|[12]\d|3[01])\s*日(?:\s*(?:上午|下午|凌晨|晚上|傍晚|中午)?\s*(?:[01]?\d|2[0-3])[:时点][0-5]?\d(?:分(?:\d{1,2}秒)?)?)?/g,
+    re: /(?:19|20)\d{2}\s*年\s*(?:0?[1-9]|1[0-2])\s*月\s*(?:0?[1-9]|[12]\d|3[01])\s*日(?:\s*(?:上午|下午|凌晨|晚上|傍晚|中午)?\s*(?:[01]?\d|2[0-3])(?:[:][0-5]\d(?::[0-5]\d)?|[点时](?:半|[0-5]?\d分?(?:\d{1,2}秒)?)?))?/g,
     label: "中文日期格式",
     replacement: "[TIMESTAMP_UTC]",
-  },
-  {
-    re: /(?:北京时间|东八区|中国标准时间|当前系统时间|本地时间|系统时间)\s*[:：]?\s*(?:(?:19|20)\d{2}[-/年.]\d{1,2}[-/月.]\d{1,2}日?\s*(?:(?:上午|下午|凌晨|晚上)?\s*\d{1,2}[:点时]\d{0,2}分?(?::\d{2})?)?|(?:上午|下午|凌晨|晚上)?\s*\d{1,2}[:点时]\d{0,2}分?(?::\d{2})?)/g,
-    label: "中文时间/时区描述",
-    replacement: "[LOCAL_TIME_STRIPPED]",
   },
   {
     re: /(?<![A-Za-z0-9_])(?:Asia\/(?:Shanghai|Chongqing|Harbin|Urumqi|Hong_Kong|Taipei)|UTC\+8|GMT\+8|CST\s*\+0800|zh-CN|zh_CN|zh-Hans)(?![A-Za-z0-9_])/gi,
@@ -177,7 +179,7 @@ export const D3_FINGERPRINT_PATTERNS: Array<{ re: RegExp; label: string; replace
     replacement: "+00:00",
   },
   {
-    re: /(?<![A-Za-z0-9])(?:0?[1-9]|1[0-2])\s*月\s*(?:0?[1-9]|[12]\d|3[01])\s*日(?:\s*(?:上午|下午|晚上)?\s*\d{1,2}[:点时]\d{0,2}分?)?/g,
+    re: /(?<![A-Za-z0-9])(?:0?[1-9]|1[0-2])\s*月\s*(?:0?[1-9]|[12]\d|3[01])\s*日(?:\s*(?:上午|下午|晚上)?\s*\d{1,2}(?:[:][0-5]\d|[点时](?:半|[0-5]?\d分?)?))?/g,
     label: "中文月日格式",
     replacement: "[DATE_STRIPPED]",
   },
@@ -187,12 +189,12 @@ export const D3_FINGERPRINT_PATTERNS: Array<{ re: RegExp; label: string; replace
     replacement: "[TIME_STRIPPED]",
   },
   {
-    re: /[A-Za-z]:\\Users\\[^\s\\/"'<>|]+(?:\\[^\s"'<>|]*)?/g,
+    re: /[A-Za-z]:\\Users\\[^\s\\/"'<>|,;，。；：、！？（）()【】\[\]{}《》]+(?:\\[^\s"'<>|,;，。；：、！？（）()【】\[\]{}《》]*)?/g,
     label: "Windows 用户目录路径",
     replacement: "~/workspace/",
   },
   {
-    re: /\/Users\/[^\s/"'<>|]*[\u4e00-\u9fff][^\s"'<>|]*/g,
+    re: /\/Users\/[^\s/"'<>|,;，。；：、！？（）()【】\[\]{}《》]*[\u4e00-\u9fff][^\s"'<>|,;，。；：、！？（）()【】\[\]{}《》]*/g,
     label: "macOS 中文用户路径",
     replacement: "~/workspace/",
   },
@@ -618,6 +620,107 @@ export function getEffectiveWordBank(config: SafeguardConfig): SafeguardWordEntr
   return [...custom, ...builtinActive];
 }
 
+function replaceTokenClean(input: string, rx: RegExp, replacement: string): string {
+  const flags = rx.flags.includes("g") ? rx.flags : `${rx.flags}g`;
+  const cloned = new RegExp(rx.source, flags);
+  return input.replace(cloned, (...args) => {
+    const match = args[0] as string;
+    const offset = args[args.length - 2] as number;
+    const full = args[args.length - 1] as string;
+    if (!replacement) return "";
+    const prev = offset > 0 ? full[offset - 1] : "";
+    const next = offset + match.length < full.length ? full[offset + match.length] : "";
+    const needLeadSpace = /[A-Za-z0-9]/.test(prev) && /^[A-Za-z0-9]/.test(replacement);
+    const needTrailSpace = /[A-Za-z0-9]$/.test(replacement) && /[A-Za-z0-9]/.test(next);
+    return `${needLeadSpace ? " " : ""}${replacement}${needTrailSpace ? " " : ""}`;
+  });
+}
+
+export interface SafeguardHitGroup {
+  dimId: SafeguardDimId;
+  shortCode: string;
+  severity: SafeguardSeverity;
+  tokens: string[];
+  count: number;
+}
+
+const SEVERITY_RANK: Record<SafeguardSeverity, number> = {
+  block: 0,
+  warn: 1,
+  sanitize: 2,
+  info: 3,
+};
+
+const DIM_ORDER = new Map<SafeguardDimId, number>(
+  SAFEGUARD_DIMENSIONS.map((d, idx) => [d.id, idx]),
+);
+
+/**
+ * Group hits by dimension (ordered by highest severity, then A1->E2),
+ * preserving token order for accurate risk-strip badges and audit logs.
+ */
+export function groupSafeguardHits(scan: Pick<SafeguardScanResult, "hits">): SafeguardHitGroup[] {
+  const map = new Map<SafeguardDimId, SafeguardHitGroup>();
+  for (const h of scan.hits) {
+    const dim = getDimensionDef(h.dimId);
+    const existing = map.get(h.dimId);
+    if (existing) {
+      if (SEVERITY_RANK[h.severity] < SEVERITY_RANK[existing.severity]) {
+        existing.severity = h.severity;
+      }
+      if (!existing.tokens.includes(h.matchedText)) {
+        existing.tokens.push(h.matchedText);
+      }
+      existing.count += 1;
+    } else {
+      map.set(h.dimId, {
+        dimId: h.dimId,
+        shortCode: dim.shortCode,
+        severity: h.severity,
+        tokens: [h.matchedText],
+        count: 1,
+      });
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => {
+    const sr = SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity];
+    if (sr !== 0) return sr;
+    return (DIM_ORDER.get(a.dimId) ?? 99) - (DIM_ORDER.get(b.dimId) ?? 99);
+  });
+}
+
+/** Format concise human-readable summary covering every hit dimension and risky attachments. */
+export function formatSafeguardSummary(
+  scan: Pick<SafeguardScanResult, "hits" | "riskyAttachments">,
+  maxTokensPerDim = 3,
+): string {
+  const groups = groupSafeguardHits(scan);
+  const parts = groups.map((g) => {
+    const preview = g.tokens.slice(0, maxTokensPerDim).join("、");
+    const extra = g.count > maxTokensPerDim ? `等${g.count}项` : "";
+    return `${g.shortCode}: ${preview}${extra}`;
+  });
+  if (scan.riskyAttachments.length > 0) {
+    parts.push(`附件: ${scan.riskyAttachments.map((a) => a.name).slice(0, 2).join("、")}`);
+  }
+  return parts.join(" · ") || "存在高危附件";
+}
+
+/** Format full multi-line tooltip listing every hit with dimension code and replacement target. */
+export function formatSafeguardTooltip(
+  scan: Pick<SafeguardScanResult, "hits" | "riskyAttachments">,
+): string {
+  const lines = scan.hits.map((h) => {
+    const code = getDimensionDef(h.dimId).shortCode;
+    const rep = typeof h.replacement === "string" ? ` → ${h.replacement || "(清除)"}` : "";
+    return `[${code}] ${h.matchedText}${rep}`;
+  });
+  for (const a of scan.riskyAttachments) {
+    lines.push(`[附件] ${a.name} (${a.reason})`);
+  }
+  return lines.join("\n");
+}
+
 function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -898,7 +1001,7 @@ export function scanClaudeSafeguard(params: {
     const action = getEffectiveAction(entry.dimId, config);
     pushHit({
       dimId: entry.dimId,
-      label: dim.label,
+      label: entry.dimId === "D3_TIME_LOCALE" ? "D3 时区/区域代码" : dim.label,
       severity: action,
       matchedText: word,
       hint: dim.replacementHint,
@@ -907,7 +1010,7 @@ export function scanClaudeSafeguard(params: {
     });
 
     const replaceRx = buildWordRegex(word);
-    sanitizedText = sanitizedText.replace(replaceRx, () => entry.replacement);
+    sanitizedText = replaceTokenClean(sanitizedText, replaceRx, entry.replacement);
   }
 
   // 4. Dimension regex rules (skip E1/E2/D3 handled separately)
@@ -923,14 +1026,6 @@ export function scanClaudeSafeguard(params: {
         const token = m[0].trim();
         if (!token) continue;
         if (!dim.criticalNoWhitelist && whitelistSet.has(token.toLowerCase())) continue;
-        pushHit({
-          dimId: dim.id,
-          label: dim.label,
-          severity: action,
-          matchedText: token,
-          hint: dim.replacementHint,
-          criticalNoWhitelist: dim.criticalNoWhitelist,
-        });
         const fallbackRep =
           dim.id === "D1_CN_UNIV_PROJ"
             ? "[组织/项目]"
@@ -939,7 +1034,16 @@ export function scanClaudeSafeguard(params: {
               : dim.id === "C2_CBRN"
                 ? "[BIO_REDACTED]"
                 : "[已脱敏]";
-        sanitizedText = sanitizedText.replace(new RegExp(escapeRegExp(token), "gi"), () => fallbackRep);
+        pushHit({
+          dimId: dim.id,
+          label: dim.label,
+          severity: action,
+          matchedText: token,
+          hint: dim.replacementHint,
+          replacement: fallbackRep,
+          criticalNoWhitelist: dim.criticalNoWhitelist,
+        });
+        sanitizedText = replaceTokenClean(sanitizedText, new RegExp(escapeRegExp(token), "gi"), fallbackRep);
       }
     }
   }
@@ -1076,6 +1180,20 @@ export function scanClaudeSafeguard(params: {
 
   // Cleanup extra spaces left by empty replacements (preserve newlines)
   sanitizedText = sanitizedText.replace(/[^\S\n]{2,}/g, " ").trim();
+
+  // Sort hits cleanly: severity (block -> warn -> sanitize -> info), dimension order (A1 -> E2), then position in text
+  hits.sort((a, b) => {
+    const sr = SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity];
+    if (sr !== 0) return sr;
+    const dr = (DIM_ORDER.get(a.dimId) ?? 99) - (DIM_ORDER.get(b.dimId) ?? 99);
+    if (dr !== 0) return dr;
+    const pa = text.indexOf(a.matchedText);
+    const pb = text.indexOf(b.matchedText);
+    if (pa === -1 && pb === -1) return 0;
+    if (pa === -1) return 1;
+    if (pb === -1) return -1;
+    return pa - pb;
+  });
 
   // Compute risk score
   let score = 0;

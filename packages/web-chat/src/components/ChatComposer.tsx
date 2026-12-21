@@ -55,6 +55,9 @@ import { PersonaAvatar } from "./PersonaAvatar";
 import { loadPromptPresets, type PromptPresetItem } from "../utils/prompt-presets";
 import {
   appendSafeguardAudit,
+  formatSafeguardSummary,
+  formatSafeguardTooltip,
+  groupSafeguardHits,
   isClaudeTarget,
   isWorkspaceTainted,
   loadSafeguardConfig,
@@ -506,7 +509,7 @@ ${text}` : text);
           score: scan.score,
           decision: scan.level,
           hitCount: scan.hits.length + scan.riskyAttachments.length,
-          summary: scan.hits.map((h) => h.label).slice(0, 3).join(" / ") || "高危附件拦截",
+          summary: formatSafeguardSummary(scan, 2),
         });
         setPendingSafeguardScan(scan);
         return;
@@ -1754,21 +1757,60 @@ ${text}` : text);
             workspaceRoot,
           });
           if (liveScan.score === 0) return null;
+          const hitGroups = groupSafeguardHits(liveScan);
+          const totalItems = liveScan.hits.length + liveScan.riskyAttachments.length;
+          const isBlockLevel = liveScan.level === "block";
+          const tooltipText = formatSafeguardTooltip(liveScan);
           return (
-            <div className="mx-3 mt-2 flex items-center justify-between gap-2 rounded-lg border border-amber-200/90 bg-amber-50/75 px-2.5 py-1 text-[10.5px] text-amber-900">
-              <div className="flex min-w-0 flex-1 items-center gap-2">
+            <div
+              className={`mx-3 mt-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-lg border px-2.5 py-1.5 text-[10.5px] ${
+                isBlockLevel
+                  ? "border-red-300 bg-red-50/85 text-red-900"
+                  : "border-amber-200/90 bg-amber-50/75 text-amber-900"
+              }`}
+            >
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1" title={tooltipText}>
                 <span className="shrink-0 font-semibold">
-                  {liveScan.level === "block" ? "🛡 Claude 强拦截预警" : "🛡 Claude 风险提示"} ({liveScan.score}/100)
+                  {isBlockLevel ? "🛡 Claude 强拦截预警" : "🛡 Claude 风险提示"} ({liveScan.score}/100 · {totalItems}项)
                 </span>
-                <div className="h-1.5 w-20 shrink-0 overflow-hidden rounded-full bg-amber-200">
+                <div className={`h-1.5 w-16 shrink-0 overflow-hidden rounded-full ${isBlockLevel ? "bg-red-200" : "bg-amber-200"}`}>
                   <div
-                    className={`h-full ${liveScan.level === "block" ? "bg-red-600" : "bg-amber-500"}`}
+                    className={`h-full ${isBlockLevel ? "bg-red-600" : "bg-amber-500"}`}
                     style={{ width: `${Math.max(10, liveScan.score)}%` }}
                   />
                 </div>
-                <span className="truncate text-amber-800/90">
-                  {liveScan.hits.map((h) => h.label).slice(0, 2).join(" · ") || "存在高危附件"}
-                </span>
+                <div className="flex min-w-0 flex-wrap items-center gap-1">
+                  {hitGroups.map((g) => {
+                    const chipCls =
+                      g.severity === "block"
+                        ? "border-red-200 bg-red-100 text-red-800"
+                        : g.severity === "warn"
+                          ? "border-amber-300 bg-amber-100 text-amber-900"
+                          : "border-sky-200 bg-sky-100 text-sky-800";
+                    const previewTokens = g.tokens.slice(0, 2).join("、");
+                    const moreSuffix = g.count > 2 ? `等${g.count}项` : "";
+                    return (
+                      <span
+                        key={g.dimId}
+                        className={`inline-flex max-w-[260px] items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] leading-tight ${chipCls}`}
+                      >
+                        <strong className="shrink-0 font-mono">{g.shortCode}</strong>
+                        <span className="truncate">
+                          {previewTokens}
+                          {moreSuffix}
+                        </span>
+                      </span>
+                    );
+                  })}
+                  {liveScan.riskyAttachments.length > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded border border-red-200 bg-red-100 px-1.5 py-0.5 text-[10px] leading-tight text-red-800">
+                      <strong className="shrink-0">附件</strong>
+                      <span className="truncate">
+                        {liveScan.riskyAttachments.map((a) => a.name).slice(0, 2).join("、")}
+                      </span>
+                    </span>
+                  )}
+                </div>
               </div>
               <button
                 type="button"
@@ -2774,8 +2816,16 @@ ${text}` : text);
           };
           setSafeguardConfig(next);
           saveSafeguardConfig(next);
+          const rescanned = scanClaudeSafeguard({
+            text: latestValueRef.current,
+            attachments: attachments.map((a) => ({ name: a.name, localPath: a.localPath })),
+            config: next,
+            workspaceRoot,
+          });
+          setPendingSafeguardScan(
+            rescanned.hits.length > 0 || rescanned.riskyAttachments.length > 0 ? rescanned : null,
+          );
           onNotice?.(isZh ? `已将「${clean}」加入技术白名单（核心红线维度仍保持锁死）` : `Whitelisted "${clean}"`);
-          setPendingSafeguardScan(null);
         }}
       />
 
