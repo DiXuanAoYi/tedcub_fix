@@ -250,7 +250,7 @@ export function AppRightColumn({
                   initialUrl={tab.targetPath}
                   openRequestKey={`${tab.openedAt || 0}:${tab.targetPath || ""}`}
                   isEn={language === "en"}
-                  occluded={isPreviewOpen || !isVisualRightOpen || isRightIdleHidden}
+                  occluded={!isVisualRightOpen || isRightIdleHidden}
                   onUrlChange={(nextUrl, nextTitle) => {
                     setRightPaneTabs((prev) =>
                       prev.map((t) =>
