@@ -1560,6 +1560,37 @@ export const api = {
     return res.attachment;
   },
 
+  deleteUpload: async (
+    storageName: string,
+  ): Promise<{
+    deleted: boolean;
+    reason?: "not_found" | "referenced" | "invalid";
+    error?: string;
+  }> => {
+    const res = await fetch(`/api/uploads/${encodeURIComponent(storageName)}`, {
+      method: "DELETE",
+      cache: "no-store",
+    });
+    const parsed = (await res.json().catch(() => ({}))) as {
+      deleted?: boolean;
+      reason?: "not_found" | "referenced" | "invalid";
+      error?: string;
+    };
+    if (res.ok) {
+      return { deleted: Boolean(parsed.deleted) };
+    }
+    if (res.status === 404) {
+      return { deleted: false, reason: "not_found", error: parsed.error };
+    }
+    if (res.status === 409) {
+      return { deleted: false, reason: "referenced", error: parsed.error };
+    }
+    if (res.status === 400) {
+      return { deleted: false, reason: "invalid", error: parsed.error };
+    }
+    throw new Error(parsed.error || `HTTP ${res.status}`);
+  },
+
   generateSummary: (
     roomId: string,
     options?: {

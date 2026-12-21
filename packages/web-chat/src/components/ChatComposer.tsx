@@ -462,12 +462,20 @@ ${text}` : text);
           return;
         }
         case "clear": {
+          const clearedAttCount = attachments.length;
           onChange("");
           onAttachmentsChange(
             (prev) => (prev.length > 0 ? [] : prev),
             currentRoomId || "__draft__",
           );
           setOriginalBeforeOptimize(null);
+          if (clearedAttCount > 0) {
+            onNotice?.(
+              isZh
+                ? `已清空输入框并移除 ${clearedAttCount} 个附件`
+                : `Cleared input and removed ${clearedAttCount} attachment(s)`,
+            );
+          }
           return;
         }
         default:
@@ -1072,15 +1080,37 @@ ${text}` : text);
     };
   }, []);
 
-  const handleUploadFiles = async (files: FileList | File[]): Promise<ChatAttachment[]> => {
+  const extractUploadStorageName = (att: ChatAttachment): string | null => {
+    if (att.localPath) return null;
+    if (att.storageName) return att.storageName;
+    if (att.url) {
+      const m = att.url.match(/^\/api\/uploads\/([^/?#]+)$/);
+      if (m?.[1]) {
+        try {
+          return decodeURIComponent(m[1]);
+        } catch {
+          return m[1];
+        }
+      }
+    }
+    return null;
+  };
+
+  const handleUploadFiles = async (
+    files: FileList | File[],
+    options?: { showNotice?: boolean },
+  ): Promise<ChatAttachment[]> => {
     const list = Array.from(files);
     if (list.length === 0) return [];
+    const showNotice = options?.showNotice !== false;
     const uploadTargetKey = currentRoomId || "__draft__";
     setUploading(true);
     const uploaded: ChatAttachment[] = [];
+    const failedNames: string[] = [];
     try {
       for (const file of list.slice(0, 6)) {
         if (file.size > 10 * 1024 * 1024) {
+          failedNames.push(file.name);
           onNotice?.(
             isZh
               ? `「${file.name}」超过 10MB 限制`
@@ -1088,22 +1118,110 @@ ${text}` : text);
           );
           continue;
         }
-        const att = await api.uploadFile(file);
-        uploaded.push(att);
+        try {
+          const att = await api.uploadFile(file);
+          uploaded.push(att);
+        } catch (err) {
+          failedNames.push(file.name);
+          onNotice?.(
+            isZh
+              ? `上传「${file.name}」失败：${(err as Error).message}`
+              : `Failed to upload "${file.name}": ${(err as Error).message}`,
+          );
+        }
       }
       if (uploaded.length > 0) {
         onAttachmentsChange((prev) => [...prev, ...uploaded], uploadTargetKey);
+        if (showNotice) {
+          const label =
+            uploaded.length === 1
+              ? isZh
+                ? `已添加附件「${uploaded[0].name}」`
+                : `Attached "${uploaded[0].name}"`
+              : isZh
+                ? `已添加 ${uploaded.length} 个附件`
+                : `Attached ${uploaded.length} file(s)`;
+          onNotice?.(
+            failedNames.length > 0
+              ? isZh
+                ? `${label}（${failedNames.length} 个失败）`
+                : `${label} (${failedNames.length} failed)`
+              : label,
+          );
+        }
       }
-    } catch (err) {
-      onNotice?.(
-        isZh
-          ? `上传附件失败：${(err as Error).message}`
-          : `Failed to upload attachment: ${(err as Error).message}`,
-      );
     } finally {
       setUploading(false);
     }
     return uploaded;
+  };
+
+  const handleRemoveAttachment = (att: ChatAttachment) => {
+    const removeTargetKey = currentRoomId || "__draft__";
+    onAttachmentsChange(
+      (prev) => prev.filter((item) => item.id !== att.id),
+      removeTargetKey,
+    );
+    if (att.localPath) {
+      onNotice?.(
+        isZh
+          ? `已移除「${att.name}」（仅移除引用，原文件未删除）`
+          : `Removed "${att.name}" (reference only; original file untouched)`,
+      );
+      return;
+    }
+    const storageName = extractUploadStorageName(att);
+    if (!storageName) {
+      onNotice?.(isZh ? `已移除「${att.name}」` : `Removed "${att.name}"`);
+      return;
+    }
+    const usedInQueue = queuedFollowUps.some((item) =>
+      item.attachments.some((qAtt) => extractUploadStorageName(qAtt) === storageName),
+    );
+    if (usedInQueue) {
+      onNotice?.(
+        isZh
+          ? `已从输入框移除「${att.name}」（排队消息仍在使用该文件）`
+          : `Removed "${att.name}" from input (still used by a queued message)`,
+      );
+      return;
+    }
+    void api
+      .deleteUpload(storageName)
+      .then((res) => {
+        if (res.deleted) {
+          onNotice?.(
+            isZh
+              ? `已移除「${att.name}」并清理缓存文件`
+              : `Removed "${att.name}" and deleted uploaded file`,
+          );
+        } else if (res.reason === "referenced") {
+          onNotice?.(
+            isZh
+              ? `已从输入框移除「${att.name}」（历史消息或运行中回合仍引用该文件，已保留）`
+              : `Removed "${att.name}" from input (file kept because it is still referenced)`,
+          );
+        } else if (res.reason === "not_found") {
+          onNotice?.(
+            isZh
+              ? `已移除「${att.name}」（缓存文件已不存在）`
+              : `Removed "${att.name}" (cached file no longer exists)`,
+          );
+        } else {
+          onNotice?.(
+            isZh
+              ? `已从输入框移除「${att.name}」`
+              : `Removed "${att.name}" from input`,
+          );
+        }
+      })
+      .catch((err) => {
+        onNotice?.(
+          isZh
+            ? `已从输入框移除「${att.name}」，缓存清理失败：${(err as Error).message}`
+            : `Removed "${att.name}" from input, but cleanup failed: ${(err as Error).message}`,
+        );
+      });
   };
 
   const handlePaste = async (e: React.ClipboardEvent<HTMLElement>) => {
@@ -1132,7 +1250,7 @@ ${text}` : text);
       }
     });
     const imageCount = named.filter((f) => (f.type || "").startsWith("image/")).length;
-    const uploaded = await handleUploadFiles(named);
+    const uploaded = await handleUploadFiles(named, { showNotice: false });
     if (uploaded.length > 0) {
       onNotice?.(
         imageCount > 0
@@ -1703,13 +1821,9 @@ ${text}` : text);
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      const removeTargetKey = currentRoomId || "__draft__";
-                      onAttachmentsChange(
-                        (prev) => prev.filter((item) => item.id !== att.id),
-                        removeTargetKey,
-                      );
+                      handleRemoveAttachment(att);
                     }}
-                    title="Remove"
+                    title={isZh ? "移除附件" : "Remove attachment"}
                     className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-slate-400 transition hover:bg-slate-200 hover:text-slate-700"
                   >
                     <X className="h-3 w-3" />
@@ -2775,7 +2889,19 @@ ${text}` : text);
           onChange(cleanText);
           if (dropRiskyAtts && pendingSafeguardScan?.riskyAttachments.length) {
             const riskyNames = new Set(pendingSafeguardScan.riskyAttachments.map((a) => a.name));
+            const droppedUploads = attachments
+              .filter((a) => riskyNames.has(a.name))
+              .map(extractUploadStorageName)
+              .filter((n): n is string => Boolean(n));
             onAttachmentsChange((prev) => prev.filter((a) => !riskyNames.has(a.name)));
+            for (const storageName of droppedUploads) {
+              const usedInQueue = queuedFollowUps.some((item) =>
+                item.attachments.some((qAtt) => extractUploadStorageName(qAtt) === storageName),
+              );
+              if (!usedInQueue) {
+                void api.deleteUpload(storageName).catch(() => {});
+              }
+            }
           }
           appendSafeguardAudit({
             model: activeModelId || effectiveMode,

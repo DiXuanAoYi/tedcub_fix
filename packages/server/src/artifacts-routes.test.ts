@@ -15,6 +15,8 @@ function makeEnv() {
   fs.mkdirSync(protoRoot, { recursive: true });
 
   const uploads = new Map<string, string>();
+  const referenced = new Set<string>();
+  const activeUploads = new Set<string>();
   const saveCalls: Array<Record<string, unknown>> = [];
   const kernel = {
     saveUpload: (opts: Record<string, unknown>) => {
@@ -22,6 +24,22 @@ function makeEnv() {
       return { id: "att_1", name: opts.name, kind: opts.kind, mimeType: opts.mimeType };
     },
     resolveUploadPath: (name: string) => uploads.get(name) ?? null,
+    deleteUploadIfUnreferenced: (name: string) => {
+      const safe = path.basename(name || "");
+      if (!safe || safe !== name || safe.includes("..") || safe.includes("/") || safe.includes("\\")) {
+        return { status: "invalid", storageName: name };
+      }
+      const p = uploads.get(safe);
+      if (!p || !fs.existsSync(p)) {
+        return { status: "not_found", storageName: safe };
+      }
+      if (referenced.has(safe)) {
+        return { status: "referenced", storageName: safe };
+      }
+      fs.unlinkSync(p);
+      uploads.delete(safe);
+      return { status: "deleted", storageName: safe };
+    },
     getConfig: () => ({ sopHubDir: undefined }),
     getFallbackWorkspaceDir: () => path.join(root, "fallback"),
   };
@@ -33,10 +51,11 @@ function makeEnv() {
     prototypeRoot: protoRoot,
     defaultDataDir: dataDir,
     computeLineDiff,
+    isUploadInActiveTurn: (name: string) => activeUploads.has(name),
   } as any;
   const app = new Hono();
   registerArtifactRoutes(app, deps);
-  return { app, root, dataDir, protoRoot, uploads, saveCalls };
+  return { app, root, dataDir, protoRoot, uploads, referenced, activeUploads, saveCalls };
 }
 
 function writeFile(dir: string, name: string, content: string | Buffer): string {
@@ -51,6 +70,7 @@ test("registerArtifactRoutes registers the full uploads/artifacts surface", () =
   const expected = [
     "POST /api/uploads",
     "GET /api/uploads/:name",
+    "DELETE /api/uploads/:name",
     "GET /api/artifacts/meta",
     "GET /api/artifacts/raw",
     "POST /api/artifacts/reveal",
@@ -299,4 +319,46 @@ test("GET /api/artifacts/diff compares target with backups limited to rewind-bac
   assert.equal(goneJson.hasBackup, true);
   assert.equal(goneJson.added, 0);
   assert.equal(goneJson.removed, 3);
+});
+
+test("DELETE /api/uploads/:name deletes unreferenced files and protects referenced/active ones", async () => {
+  const { app, root, uploads, referenced, activeUploads } = makeEnv();
+
+  // Invalid traversal-like name
+  const bad = await app.request(`/api/uploads/${encodeURIComponent("../secret.txt")}`, {
+    method: "DELETE",
+  });
+  assert.equal(bad.status, 400);
+  assert.equal((await bad.json()).reason, "invalid");
+
+  // Missing file
+  const missing = await app.request("/api/uploads/missing.png", { method: "DELETE" });
+  assert.equal(missing.status, 404);
+  assert.equal((await missing.json()).reason, "not_found");
+
+  // Active turn protection
+  const activeFile = writeFile(root, "att_live_a.png", Buffer.from([1, 2, 3]));
+  uploads.set("att_live_a.png", activeFile);
+  activeUploads.add("att_live_a.png");
+  const activeRes = await app.request("/api/uploads/att_live_a.png", { method: "DELETE" });
+  assert.equal(activeRes.status, 409);
+  assert.equal((await activeRes.json()).reason, "referenced");
+  assert.ok(fs.existsSync(activeFile));
+
+  // History message reference protection
+  const refFile = writeFile(root, "att_hist_b.png", Buffer.from([4, 5, 6]));
+  uploads.set("att_hist_b.png", refFile);
+  referenced.add("att_hist_b.png");
+  const refRes = await app.request("/api/uploads/att_hist_b.png", { method: "DELETE" });
+  assert.equal(refRes.status, 409);
+  assert.equal((await refRes.json()).reason, "referenced");
+  assert.ok(fs.existsSync(refFile));
+
+  // Unreferenced file is really deleted from disk
+  const freeFile = writeFile(root, "att_free_c.txt", "temp upload");
+  uploads.set("att_free_c.txt", freeFile);
+  const delRes = await app.request("/api/uploads/att_free_c.txt", { method: "DELETE" });
+  assert.equal(delRes.status, 200);
+  assert.deepEqual(await delRes.json(), { deleted: true, storageName: "att_free_c.txt" });
+  assert.ok(!fs.existsSync(freeFile));
 });

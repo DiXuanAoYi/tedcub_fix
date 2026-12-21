@@ -1252,6 +1252,26 @@ registerArtifactRoutes(app, {
   defaultDataDir,
   computeLineDiff,
   isLocalDesktopRequest,
+  isUploadInActiveTurn: (storageName) => {
+    const encodedUrl = `/api/uploads/${encodeURIComponent(storageName)}`;
+    const rawUrl = `/api/uploads/${storageName}`;
+    for (const roomId of activeTurnHub.listRunningRoomIds()) {
+      const run = activeTurnHub.getRunningRun(roomId);
+      const atts = run?.attachments;
+      if (!atts?.length) continue;
+      if (
+        atts.some(
+          (a) =>
+            a.storageName === storageName ||
+            a.url === encodedUrl ||
+            a.url === rawUrl,
+        )
+      ) {
+        return true;
+      }
+    }
+    return false;
+  },
 });
 
 // ==================== Pi Layer Capabilities (Read-Only Surface) & Safe Artifact Preview ====================

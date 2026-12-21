@@ -2448,6 +2448,17 @@ export class SopKernel {
     return this.storage.resolveUploadPath(storageName);
   }
 
+  isUploadReferenced(storageName: string): boolean {
+    return this.storage.isUploadReferenced(storageName);
+  }
+
+  deleteUploadIfUnreferenced(storageName: string): {
+    status: "deleted" | "not_found" | "referenced" | "invalid";
+    storageName: string;
+  } {
+    return this.storage.deleteUploadIfUnreferenced(storageName);
+  }
+
   /**
    * Generate a clean plain-text conversation summary ("接力棒") that users can copy
    * or carry directly into a brand new chat to branch cleanly without dragging stale noise.

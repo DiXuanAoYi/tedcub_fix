@@ -29,6 +29,7 @@ export interface ArtifactRouteDeps {
   defaultDataDir: string;
   computeLineDiff: typeof computeLineDiff;
   isLocalDesktopRequest?: (c: Context) => boolean;
+  isUploadInActiveTurn?: (storageName: string) => boolean;
 }
 
 /**
@@ -36,7 +37,15 @@ export interface ArtifactRouteDeps {
  * 逻辑与原 index.ts 内联实现逐字一致，仅把运行时路径与依赖改为 deps 注入。
  */
 export function registerArtifactRoutes(app: Hono, deps: ArtifactRouteDeps): void {
-  const { kernel, engine, prototypeRoot, defaultDataDir, computeLineDiff, isLocalDesktopRequest } = deps;
+  const {
+    kernel,
+    engine,
+    prototypeRoot,
+    defaultDataDir,
+    computeLineDiff,
+    isLocalDesktopRequest,
+    isUploadInActiveTurn,
+  } = deps;
 
   // ==================== Uploads (Images & Files) ====================
 
@@ -105,6 +114,48 @@ export function registerArtifactRoutes(app: Hono, deps: ArtifactRouteDeps): void
     }
     c.header("Cache-Control", "public, max-age=31536000, immutable");
     return c.body(buf);
+  });
+
+  app.delete("/api/uploads/:name", (c) => {
+    const storageName = c.req.param("name");
+    const safe = path.basename(storageName || "");
+    if (
+      !safe ||
+      safe !== storageName ||
+      safe.includes("..") ||
+      safe.includes("/") ||
+      safe.includes("\\")
+    ) {
+      return c.json({ deleted: false, reason: "invalid", error: "Invalid attachment name" }, 400);
+    }
+    if (isUploadInActiveTurn?.(safe)) {
+      return c.json(
+        {
+          deleted: false,
+          reason: "referenced",
+          error: "该附件正在使用中，仅移除输入框引用",
+        },
+        409,
+      );
+    }
+    const result = kernel.deleteUploadIfUnreferenced(safe);
+    if (result.status === "invalid") {
+      return c.json({ deleted: false, reason: "invalid", error: "Invalid attachment name" }, 400);
+    }
+    if (result.status === "not_found") {
+      return c.json({ deleted: false, reason: "not_found", error: "Attachment not found" }, 404);
+    }
+    if (result.status === "referenced") {
+      return c.json(
+        {
+          deleted: false,
+          reason: "referenced",
+          error: "该附件已被历史消息引用，仅移除输入框引用",
+        },
+        409,
+      );
+    }
+    return c.json({ deleted: true, storageName: result.storageName });
   });
 
   // ==================== Safe Artifact Preview ====================

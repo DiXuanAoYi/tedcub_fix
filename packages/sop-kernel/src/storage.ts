@@ -1874,6 +1874,67 @@ export class LocalSopStorage {
     return full;
   }
 
+  isUploadReferenced(storageName: string): boolean {
+    const safe = path.basename(storageName || "");
+    if (!safe || safe !== storageName || safe.includes("..")) return false;
+    const encodedUrl = `/api/uploads/${encodeURIComponent(safe)}`;
+    const rawUrl = `/api/uploads/${safe}`;
+    const msgRow = this.db
+      .prepare(
+        `SELECT 1 AS hit FROM messages
+         WHERE (attachments_json IS NOT NULL AND (
+           instr(attachments_json, ?) > 0
+           OR instr(attachments_json, ?) > 0
+           OR instr(attachments_json, ?) > 0
+         ))
+         OR instr(content, ?) > 0
+         OR instr(content, ?) > 0
+         LIMIT 1`,
+      )
+      .get(safe, encodedUrl, rawUrl, encodedUrl, rawUrl);
+    if (msgRow) return true;
+    const squadRow = this.db
+      .prepare(
+        `SELECT 1 AS hit FROM squad_runs
+         WHERE instr(record_json, ?) > 0
+            OR instr(record_json, ?) > 0
+            OR instr(record_json, ?) > 0
+         LIMIT 1`,
+      )
+      .get(safe, encodedUrl, rawUrl);
+    return Boolean(squadRow);
+  }
+
+  deleteUploadIfUnreferenced(storageName: string): {
+    status: "deleted" | "not_found" | "referenced" | "invalid";
+    storageName: string;
+  } {
+    const safe = path.basename(storageName || "");
+    if (!safe || safe !== storageName || safe.includes("..") || safe.includes("/") || safe.includes("\\")) {
+      return { status: "invalid", storageName };
+    }
+    const uploadsRoot = path.resolve(this.uploadsDir);
+    const full = path.resolve(uploadsRoot, safe);
+    if (path.dirname(full) !== uploadsRoot) {
+      return { status: "invalid", storageName };
+    }
+    if (!fs.existsSync(full)) {
+      return { status: "not_found", storageName: safe };
+    }
+    if (this.isUploadReferenced(safe)) {
+      return { status: "referenced", storageName: safe };
+    }
+    try {
+      fs.unlinkSync(full);
+      return { status: "deleted", storageName: safe };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+        return { status: "not_found", storageName: safe };
+      }
+      throw err;
+    }
+  }
+
   readTrails(): TrailEntry[] {
     if (!fs.existsSync(this.trailsPath)) return [];
     const lines = fs.readFileSync(this.trailsPath, "utf8").split("\n");
