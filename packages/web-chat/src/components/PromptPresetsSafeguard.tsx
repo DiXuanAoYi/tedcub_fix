@@ -23,6 +23,10 @@ import {
   X,
 } from "lucide-react";
 import {
+  NetworkEnvironmentPanel,
+  PaymentInspectionPanel,
+} from "./InspectionGuidesPanel";
+import {
   BUILTIN_PROMPT_GROUPS,
   BUILTIN_PROMPT_PRESETS,
   buildOptimizedPrompt,
@@ -1614,14 +1618,6 @@ interface SafeguardConfigDrawerProps {
   workspaceRoot?: { name: string; path: string } | null;
 }
 
-const HEALTH_CHECK_ITEMS = [
-  { id: "play_only", weight: 25, label: "已通过 Google Play 完成订阅支付（未使用网页端 Google Pay 直付或高风险 Apple ID）" },
-  { id: "clean_ip", weight: 25, label: "使用固定干净住宅/原生节点，避免高频切换多国 IP 或多人共享节点" },
-  { id: "no_tainted", weight: 20, label: "当前项目未在被封号环境中使用过，或已完成零宽水印与历史去污" },
-  { id: "strip_fp", weight: 15, label: "已开启 D3 时间/中文路径指纹剥离与 E1 零宽水印清洗" },
-  { id: "polite_eng", weight: 15, label: "全程使用平稳工程语言，避免情绪化辱骂与越狱试探" },
-];
-
 export function SafeguardConfigDrawer({
   open,
   onClose,
@@ -1630,7 +1626,7 @@ export function SafeguardConfigDrawer({
   onConfigChange,
   workspaceRoot = null,
 }: SafeguardConfigDrawerProps) {
-  const [tab, setTab] = useState<"safeguard" | "payment" | "audit">("safeguard");
+  const [tab, setTab] = useState<"safeguard" | "payment" | "network" | "audit">("safeguard");
   const [expandedDomains, setExpandedDomains] = useState<Record<SafeguardDomainId, boolean>>({
     A: true,
     B: true,
@@ -1652,11 +1648,6 @@ export function SafeguardConfigDrawer({
   const [copiedCleanup, setCopiedCleanup] = useState(false);
   const [copiedSteps, setCopiedSteps] = useState(false);
   const [auditLogs, setAuditLogs] = useState<SafeguardAuditEntry[]>(() => loadSafeguardAuditLog());
-  const [healthChecked, setHealthChecked] = useState<Record<string, boolean>>({
-    play_only: true,
-    strip_fp: true,
-    polite_eng: true,
-  });
 
   if (!open) return null;
 
@@ -1665,11 +1656,6 @@ export function SafeguardConfigDrawer({
     onConfigChange(next);
     saveSafeguardConfig(next);
   };
-
-  const healthScore = HEALTH_CHECK_ITEMS.reduce(
-    (sum, item) => sum + (healthChecked[item.id] ? item.weight : 0),
-    0,
-  );
 
   const effectiveWords = getEffectiveWordBank(config);
   const filteredWords = effectiveWords.filter((w) => {
@@ -1769,11 +1755,11 @@ export function SafeguardConfigDrawer({
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/35 backdrop-blur-[1px]">
-      <div className="flex h-full w-full max-w-[520px] flex-col border-l border-slate-200 bg-white shadow-2xl">
+      <div className="flex h-full w-full max-w-[680px] flex-col border-l border-slate-200 bg-white shadow-2xl">
         <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-4 py-3">
           <div className="flex items-center gap-2 text-[13.5px] font-bold text-slate-900">
             <Shield className="h-4 w-4 text-emerald-600" />
-            <span>{isZh ? "检验中心 · 12维安检 / 支付体检 / 审计" : "Inspection Hub"}</span>
+            <span>{isZh ? "检验中心 · 12维安检 / 支付体检 / 网络环境 / 审计" : "Inspection Hub"}</span>
           </div>
           <button
             type="button"
@@ -1784,11 +1770,12 @@ export function SafeguardConfigDrawer({
           </button>
         </div>
 
-        <div className="grid shrink-0 grid-cols-3 gap-1 border-b border-slate-100 bg-slate-50 px-3 py-2 text-[11px] font-medium">
+        <div className="grid shrink-0 grid-cols-4 gap-1 border-b border-slate-100 bg-slate-50 px-3 py-2 text-[11px] font-medium">
           {[
-            { id: "safeguard", label: "🛡 12维安检" },
-            { id: "payment", label: "💳 支付体检" },
-            { id: "audit", label: "📋 审计日志" },
+            { id: "safeguard", label: isZh ? "🛡 12维安检" : "🛡 Safeguard" },
+            { id: "payment", label: isZh ? "💳 支付体检" : "💳 Payment" },
+            { id: "network", label: isZh ? "🌐 网络环境" : "🌐 Network" },
+            { id: "audit", label: isZh ? "📋 审计日志" : "📋 Audit" },
           ].map((t) => (
             <button
               key={t.id}
@@ -2382,55 +2369,9 @@ export function SafeguardConfigDrawer({
             </>
           )}
 
-          {tab === "payment" && (
-            <>
-              <div className="rounded-xl border-2 border-red-500 bg-red-50/90 p-3 text-red-950">
-                <div className="flex items-center gap-1.5 text-[12px] font-extrabold text-red-700">
-                  <AlertTriangle className="h-4 w-4 shrink-0" />
-                  <span>⚠ 支付强审查红线：只能使用 Google Play 支付！</span>
-                </div>
-                <p className="mt-1.5 text-[11px] leading-relaxed">
-                  <strong>只能使用 Google Play 支付！</strong>严禁在网页端直接使用 Google Pay 绑卡直付（账单地址、发卡行地区与网络环境不一致极易瞬间触发强审查封号）。
-                </p>
-                <p className="mt-1.5 text-[11px] leading-relaxed text-red-900">
-                  <strong>Apple ID 订阅暗箱风控提醒：</strong>近期大量用户反馈 Apple ID 扣款成功后仍显示未订阅甚至直接封号，风险极高，务必谨慎使用主力账号尝试。
-                </p>
-              </div>
+          {tab === "payment" && <PaymentInspectionPanel isZh={isZh} />}
 
-              <div className="space-y-2 rounded-xl border border-slate-200 p-3">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-slate-900">Claude 账号健康度自检</span>
-                  <span
-                    className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-bold ${
-                      healthScore >= 80
-                        ? "bg-emerald-100 text-emerald-800"
-                        : healthScore >= 50
-                          ? "bg-amber-100 text-amber-800"
-                          : "bg-red-100 text-red-800"
-                    }`}
-                  >
-                    {healthScore} / 100
-                  </span>
-                </div>
-                {HEALTH_CHECK_ITEMS.map((item) => (
-                  <label
-                    key={item.id}
-                    className="flex cursor-pointer items-start gap-2 rounded-lg p-1.5 hover:bg-slate-50"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={Boolean(healthChecked[item.id])}
-                      onChange={(e) =>
-                        setHealthChecked((prev) => ({ ...prev, [item.id]: e.target.checked }))
-                      }
-                      className="mt-0.5 h-3.5 w-3.5 accent-emerald-600"
-                    />
-                    <span className="text-[11px] text-slate-700">{item.label}</span>
-                  </label>
-                ))}
-              </div>
-            </>
-          )}
+          {tab === "network" && <NetworkEnvironmentPanel isZh={isZh} />}
 
           {tab === "audit" && (
             <>
@@ -2489,7 +2430,7 @@ export function SafeguardStatusPill({
       title={
         isClaude
           ? "检验：Claude 12 维防封安检预警与配置"
-          : "检验：Claude 防封安检 / 支付体检 / 审计（切换 Claude 通道自动生效）"
+          : "检验：Claude 防封安检 / 支付体检 / 网络环境 / 审计（切换 Claude 通道自动生效）"
       }
       className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-full border px-2.5 text-[11.5px] font-medium transition ${
         !isClaude
