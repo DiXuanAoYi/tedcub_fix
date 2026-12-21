@@ -42,9 +42,11 @@ import {
   BUILTIN_SAFEGUARD_WORDS,
   clearSafeguardAudit,
   defaultSafeguardConfig,
+  getBatchWhitelistState,
   getDimensionDef,
   getEffectiveAction,
   getEffectiveWordBank,
+  isHitWhitelistable,
   isWorkspaceTainted,
   loadSafeguardAuditLog,
   SAFEGUARD_DIMENSIONS,
@@ -1142,6 +1144,7 @@ interface SafeguardInterceptModalProps {
   onForceSend: () => void;
   onRerouteNonClaude?: () => void;
   onAddWhitelist?: (word: string) => void;
+  onAddWhitelistBatch?: (words: string[]) => void;
 }
 
 const ACTION_BADGE_MAP: Record<SafeguardAction, { label: string; cls: string }> = {
@@ -1205,14 +1208,29 @@ export function SafeguardInterceptModal({
   onForceSend,
   onRerouteNonClaude,
   onAddWhitelist,
+  onAddWhitelistBatch,
 }: SafeguardInterceptModalProps) {
   if (!scan) return null;
   const isBlocked = scan.level === "block";
   const highlightTokens = scan.hits.map((h) => h.matchedText);
+  const whitelistState = getBatchWhitelistState(scan);
+  const hasWhitelistHandler = Boolean(onAddWhitelistBatch || onAddWhitelist);
+  const canBatchWhitelist = hasWhitelistHandler && whitelistState.allowed;
+  const batchWhitelistTooltip = isZh
+    ? hasWhitelistHandler
+      ? whitelistState.reason
+      : "当前入口暂不支持直接写入白名单"
+    : canBatchWhitelist
+      ? `Add ${whitelistState.words.length} allowed term(s) to the tech whitelist (locked redlines remain blocked)`
+      : whitelistState.lockedCodes.length > 0 || scan.hasCritical
+        ? "Contains locked redline rule(s) that cannot be whitelisted"
+        : scan.riskyAttachments.length > 0
+          ? "Contains risky attachment(s) that cannot be whitelisted"
+          : "No whitelistable terms in current scan";
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-[1px]">
-      <div className="w-full max-w-xl overflow-hidden rounded-2xl border border-red-200 bg-white shadow-2xl">
+      <div className="w-full max-w-2xl overflow-hidden rounded-2xl border border-red-200 bg-white shadow-2xl">
         <div
           className={`flex items-center justify-between px-4 py-3 ${
             isBlocked ? "bg-red-600 text-white" : "bg-amber-500 text-white"
@@ -1259,12 +1277,7 @@ export function SafeguardInterceptModal({
                 {isZh ? `命中 ${scan.hits.length} 项安检规则：` : `${scan.hits.length} rule hit(s):`}
               </div>
               {scan.hits.map((h, i) => {
-                const canWhitelist =
-                  Boolean(onAddWhitelist) &&
-                  !h.criticalNoWhitelist &&
-                  !h.matchedText.startsWith("共 ") &&
-                  h.dimId !== "E1_WATERMARK" &&
-                  h.dimId !== "E2_TAINTED_REPO";
+                const canWhitelist = Boolean(onAddWhitelist) && isHitWhitelistable(h);
                 return (
                   <div
                     key={`${h.dimId}-${i}`}
@@ -1353,19 +1366,54 @@ export function SafeguardInterceptModal({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/80 px-4 py-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11.5px] font-medium text-slate-600 hover:bg-slate-100"
-          >
-            {isZh ? "返回修改" : "Edit Input"}
-          </button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11.5px] font-medium text-slate-600 hover:bg-slate-100"
+            >
+              {isZh ? "返回修改" : "Edit Input"}
+            </button>
+            <span
+              className={`group relative inline-flex ${canBatchWhitelist ? "" : "cursor-not-allowed"}`}
+              title={batchWhitelistTooltip}
+            >
+              <button
+                type="button"
+                disabled={!canBatchWhitelist}
+                onClick={() => {
+                  if (!canBatchWhitelist) return;
+                  if (onAddWhitelistBatch) {
+                    onAddWhitelistBatch(whitelistState.words);
+                  } else if (onAddWhitelist) {
+                    whitelistState.words.forEach((w) => onAddWhitelist(w));
+                  }
+                }}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11.5px] font-medium transition-colors ${
+                  canBatchWhitelist
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                    : "pointer-events-none border-slate-200 bg-slate-100 text-slate-400"
+                }`}
+              >
+                {!canBatchWhitelist && <Lock className="h-3 w-3 shrink-0" />}
+                <span>{isZh ? "加入合法技术白名单" : "Add to Tech Whitelist"}</span>
+              </button>
+              {!canBatchWhitelist && (
+                <span
+                  role="tooltip"
+                  className="pointer-events-none invisible absolute bottom-full left-0 z-20 mb-2 w-max max-w-[280px] rounded-lg bg-slate-800 px-2.5 py-1.5 text-[10.5px] font-normal leading-snug text-white opacity-0 shadow-lg transition-opacity duration-150 group-hover:visible group-hover:opacity-100"
+                >
+                  {batchWhitelistTooltip}
+                </span>
+              )}
+            </span>
+          </div>
           <div className="flex flex-wrap items-center gap-1.5">
             {onRerouteNonClaude && (
               <button
                 type="button"
                 onClick={onRerouteNonClaude}
-                className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-[11.5px] font-semibold text-sky-800 hover:bg-sky-100"
+                className="rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-[11.5px] font-semibold text-sky-800 hover:bg-sky-100"
               >
                 {isZh ? "⇄ 切换非 Claude 通道" : "Switch Non-Claude"}
               </button>
@@ -1373,7 +1421,7 @@ export function SafeguardInterceptModal({
             <button
               type="button"
               onClick={() => onApplySanitized(scan.sanitizedText, scan.riskyAttachments.length > 0)}
-              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11.5px] font-semibold text-white hover:bg-emerald-700"
+              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11.5px] font-semibold text-white hover:bg-emerald-700"
             >
               <Sparkles className="h-3.5 w-3.5" />
               <span>{isZh ? "一键净化脱敏并填入" : "Sanitize & Fill"}</span>
@@ -1382,7 +1430,7 @@ export function SafeguardInterceptModal({
               <button
                 type="button"
                 onClick={onForceSend}
-                className="rounded-lg bg-slate-900 px-3 py-1.5 text-[11.5px] font-medium text-white hover:bg-slate-800"
+                className="rounded-lg bg-slate-900 px-2.5 py-1.5 text-[11.5px] font-medium text-white hover:bg-slate-800"
               >
                 {isZh ? "仍要发送" : "Send Anyway"}
               </button>

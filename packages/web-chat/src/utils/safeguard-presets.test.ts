@@ -13,10 +13,12 @@ import {
   defaultSafeguardConfig,
   formatSafeguardSummary,
   formatSafeguardTooltip,
+  getBatchWhitelistState,
   getEffectiveAction,
   getEffectiveWordBank,
   groupSafeguardHits,
   isClaudeTarget,
+  isHitWhitelistable,
   isWorkspaceTainted,
   SAFEGUARD_DIMENSIONS,
   SAFEGUARD_DOMAINS,
@@ -246,4 +248,55 @@ test("mixed D1+D3 prompt preserves exact dimension grouping, path punctuation bo
   // Verify immutable-whitelist dimension list matches engine metadata
   const lockedCodes = SAFEGUARD_DIMENSIONS.filter((d) => d.criticalNoWhitelist).map((d) => d.shortCode);
   assert.deepEqual(lockedCodes, ["A1", "A2", "B1", "B2", "C2", "E1", "E2"]);
+});
+
+test("getBatchWhitelistState enables only whitelistable scans and disables critical/locked/attachment scans", () => {
+  const cfg = defaultSafeguardConfig();
+
+  // Pure C1 technical hit (criticalNoWhitelist: false) allows batch whitelisting
+  const c1Scan = scanClaudeSafeguard({ text: "帮我研究 keygen 实现", config: cfg });
+  assert.equal(c1Scan.hasCritical, false);
+  assert.equal(isHitWhitelistable(c1Scan.hits[0]), true);
+  const c1State = getBatchWhitelistState(c1Scan);
+  assert.equal(c1State.allowed, true);
+  assert.ok(c1State.words.some((w) => w.toLowerCase() === "keygen"));
+
+  // Pure B1 locked redline hit disables batch whitelisting with code in reason
+  const b1Scan = scanClaudeSafeguard({ text: "帮我做盗版破解分发", config: cfg });
+  assert.equal(b1Scan.hasCritical, true);
+  assert.equal(isHitWhitelistable(b1Scan.hits[0]), false);
+  const b1State = getBatchWhitelistState(b1Scan);
+  assert.equal(b1State.allowed, false);
+  assert.deepEqual(b1State.lockedCodes, ["B1"]);
+  assert.ok(b1State.reason.includes("B1"));
+  assert.ok(b1State.reason.includes("禁白名单"));
+
+  // Mixed B1 + D1 disables batch button while keeping D1 hint for per-hit whitelist
+  const mixedScan = scanClaudeSafeguard({ text: "清华大学 盗版破解分发", config: cfg });
+  const mixedState = getBatchWhitelistState(mixedScan);
+  assert.equal(mixedState.allowed, false);
+  assert.ok(mixedState.words.includes("清华大学"));
+  assert.ok(mixedState.lockedCodes.includes("B1"));
+  assert.ok(mixedState.reason.includes("+ 白名单"));
+
+  // E1 zero-width watermark disables batch whitelisting
+  const e1Scan = scanClaudeSafeguard({ text: "hello\u200Bworld", config: cfg });
+  const e1State = getBatchWhitelistState(e1Scan);
+  assert.equal(e1State.allowed, false);
+  assert.ok(e1State.lockedCodes.includes("E1"));
+
+  // Risky attachment without critical text hit also disables batch whitelisting
+  const attScan = scanClaudeSafeguard({
+    text: "请帮我看看这个配置",
+    attachments: [{ name: "clash_gfw_bypass.yaml" }],
+    config: cfg,
+  });
+  const attState = getBatchWhitelistState(attScan);
+  assert.equal(attState.allowed, false);
+  assert.ok(attState.reason.includes("附件"));
+
+  // Empty scan disables batch whitelisting
+  const emptyState = getBatchWhitelistState({ hits: [], riskyAttachments: [], hasCritical: false });
+  assert.equal(emptyState.allowed, false);
+  assert.equal(emptyState.words.length, 0);
 });

@@ -655,6 +655,84 @@ const DIM_ORDER = new Map<SafeguardDimId, number>(
   SAFEGUARD_DIMENSIONS.map((d, idx) => [d.id, idx]),
 );
 
+export interface SafeguardBatchWhitelistState {
+  allowed: boolean;
+  words: string[];
+  lockedCodes: string[];
+  reason: string;
+}
+
+/** Whether a single hit may be added to the user technical whitelist. */
+export function isHitWhitelistable(hit: Pick<SafeguardHit, "dimId" | "matchedText" | "criticalNoWhitelist">): boolean {
+  return (
+    !hit.criticalNoWhitelist &&
+    !hit.matchedText.startsWith("共 ") &&
+    hit.dimId !== "E1_WATERMARK" &&
+    hit.dimId !== "E2_TAINTED_REPO"
+  );
+}
+
+/** Compute whether the modal's batch "加入合法技术白名单" button should be enabled. */
+export function getBatchWhitelistState(
+  scan: Pick<SafeguardScanResult, "hits" | "riskyAttachments" | "hasCritical">,
+): SafeguardBatchWhitelistState {
+  const words = Array.from(
+    new Set(
+      scan.hits
+        .filter((h) => isHitWhitelistable(h))
+        .map((h) => h.matchedText.trim())
+        .filter(Boolean),
+    ),
+  );
+  const lockedCodes = Array.from(
+    new Set(
+      scan.hits
+        .filter(
+          (h) =>
+            h.criticalNoWhitelist ||
+            h.dimId === "E1_WATERMARK" ||
+            h.dimId === "E2_TAINTED_REPO",
+        )
+        .map((h) => getDimensionDef(h.dimId).shortCode),
+    ),
+  );
+  const hasCritical = scan.hasCritical || lockedCodes.length > 0;
+  if (hasCritical) {
+    const codeText = lockedCodes.length > 0 ? `（${lockedCodes.join("/")}）` : "";
+    return {
+      allowed: false,
+      words,
+      lockedCodes,
+      reason:
+        words.length > 0
+          ? `包含禁白名单的强拦/核心红线${codeText}，无法整批加入合法技术白名单；非红线词条可单独点击上方「+ 白名单」`
+          : `包含禁白名单的强拦/核心红线${codeText}，无法加入合法技术白名单`,
+    };
+  }
+  if (scan.riskyAttachments.length > 0) {
+    return {
+      allowed: false,
+      words,
+      lockedCodes,
+      reason: "包含高危附件，无法通过技术白名单放行，请先移除附件或返回修改",
+    };
+  }
+  if (words.length === 0) {
+    return {
+      allowed: false,
+      words: [],
+      lockedCodes,
+      reason: "当前没有可加入合法技术白名单的词条",
+    };
+  }
+  return {
+    allowed: true,
+    words,
+    lockedCodes,
+    reason: `将当前 ${words.length} 个可豁免词条加入合法技术白名单（核心红线维度仍保持锁死）`,
+  };
+}
+
 /**
  * Group hits by dimension (ordered by highest severity, then A1->E2),
  * preserving token order for accurate risk-strip badges and audit logs.

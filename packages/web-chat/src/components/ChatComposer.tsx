@@ -2827,6 +2827,32 @@ ${text}` : text);
           );
           onNotice?.(isZh ? `已将「${clean}」加入技术白名单（核心红线维度仍保持锁死）` : `Whitelisted "${clean}"`);
         }}
+        onAddWhitelistBatch={(words) => {
+          const cleaned = Array.from(new Set(words.map((w) => w.trim()).filter(Boolean)));
+          if (cleaned.length === 0) return;
+          const next: SafeguardConfig = {
+            ...safeguardConfig,
+            whitelistWords: Array.from(new Set([...safeguardConfig.whitelistWords, ...cleaned])),
+          };
+          setSafeguardConfig(next);
+          saveSafeguardConfig(next);
+          const rescanned = scanClaudeSafeguard({
+            text: latestValueRef.current,
+            attachments: attachments.map((a) => ({ name: a.name, localPath: a.localPath })),
+            config: next,
+            workspaceRoot,
+          });
+          setPendingSafeguardScan(
+            rescanned.hits.length > 0 || rescanned.riskyAttachments.length > 0 ? rescanned : null,
+          );
+          onNotice?.(
+            isZh
+              ? cleaned.length === 1
+                ? `已将「${cleaned[0]}」加入合法技术白名单（核心红线维度仍保持锁死）`
+                : `已将 ${cleaned.length} 项加入合法技术白名单（核心红线维度仍保持锁死）`
+              : `Whitelisted ${cleaned.length} term(s)`,
+          );
+        }}
       />
 
       <SafeguardConfigDrawer
