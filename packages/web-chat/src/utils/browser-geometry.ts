@@ -87,7 +87,49 @@ export function shouldSendBrowserSync(
   );
 }
 
-const MODAL_SELECTOR = '[role="dialog"], [aria-modal="true"]';
+const MODAL_SELECTOR =
+  '[role="dialog"], [role="alertdialog"], [aria-modal="true"], .tedcub-dialog-overlay, [data-tedcub-overlay="true"]';
+
+const FLOATING_OVERLAP_SELECTOR =
+  '[data-radix-popper-content-wrapper], [role="menu"], [role="listbox"], [role="tooltip"], [data-tedcub-floating="true"]';
+
+const ALL_OVERLAY_SELECTOR = `${MODAL_SELECTOR}, ${FLOATING_OVERLAP_SELECTOR}`;
+
+interface RectLike {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
+export function rectsOverlap(a: RectLike, b: RectLike): boolean {
+  if (a.width <= 0 || a.height <= 0 || b.width <= 0 || b.height <= 0) return false;
+  return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+}
+
+/**
+ * Pure visibility predicate so animated dialogs/overlays (which start at computed `opacity: 0`
+ * on frame 0 under `animation: ... both`) still hide the native WebView2 child HWND immediately
+ * instead of getting stuck behind it forever when no further DOM mutations fire.
+ */
+export function shouldTreatOverlayElementOpen(params: {
+  dataState?: string | null;
+  childDataState?: string | null;
+  inAriaHidden?: boolean;
+  display?: string;
+  visibility?: string;
+  inlineOpacity?: string;
+  rect: RectLike;
+}): boolean {
+  if (params.inAriaHidden) return false;
+  if (params.dataState === "closed") return false;
+  if (!params.dataState && params.childDataState === "closed") return false;
+  if (params.display === "none" || params.visibility === "hidden") return false;
+  if (params.inlineOpacity === "0" && params.dataState !== "open") return false;
+  return params.rect.width > 0 && params.rect.height > 0;
+}
 
 interface MutationLikeRecord {
   type: string;
@@ -105,12 +147,12 @@ interface ElementLike {
   contains?: (other: unknown) => boolean;
 }
 
-function elementTouchesModal(node: unknown): boolean {
+function elementTouchesOverlay(node: unknown): boolean {
   if (!node || typeof node !== "object") return false;
   const el = node as ElementLike;
   if (el.nodeType !== 1) return false;
-  if (el.matches?.(MODAL_SELECTOR)) return true;
-  if (el.querySelector?.(MODAL_SELECTOR)) return true;
+  if (el.matches?.(ALL_OVERLAY_SELECTOR)) return true;
+  if (el.querySelector?.(ALL_OVERLAY_SELECTOR)) return true;
   return false;
 }
 
@@ -129,27 +171,27 @@ export function hasRelevantModalMutation(
       const added = rec.addedNodes;
       if (added) {
         for (let j = 0; j < added.length; j += 1) {
-          if (elementTouchesModal(added[j])) return true;
+          if (elementTouchesOverlay(added[j])) return true;
         }
       }
       if (wasModalOpen) {
         const removed = rec.removedNodes;
         if (removed) {
           for (let j = 0; j < removed.length; j += 1) {
-            if (elementTouchesModal(removed[j])) return true;
+            if (elementTouchesOverlay(removed[j])) return true;
           }
         }
       }
     } else if (rec.type === "attributes") {
       const attr = rec.attributeName;
-      if (attr === "role" || attr === "aria-modal") return true;
+      if (attr === "role" || attr === "aria-modal" || attr === "data-state") return true;
       const target = rec.target as ElementLike | null;
       if (!target || target.nodeType !== 1) continue;
-      if (target.matches?.(MODAL_SELECTOR)) return true;
+      if (target.matches?.(ALL_OVERLAY_SELECTOR)) return true;
       if (wasModalOpen && activeModalAncestors && activeModalAncestors.has(target)) {
         return true;
       }
-      if (wasModalOpen && target.querySelector?.(MODAL_SELECTOR)) {
+      if (wasModalOpen && target.querySelector?.(ALL_OVERLAY_SELECTOR)) {
         return true;
       }
     }
@@ -157,29 +199,64 @@ export function hasRelevantModalMutation(
   return false;
 }
 
-export function collectVisibleModalInfo(): {
+function collectElementAncestors(el: Element, out: Set<Element>): void {
+  let cur: Element | null = el;
+  while (cur && cur !== document.documentElement) {
+    out.add(cur);
+    cur = cur.parentElement;
+  }
+}
+
+export function collectVisibleModalInfo(browserViewportRect?: RectLike | null): {
   open: boolean;
   ancestors: Set<Element>;
 } {
   const ancestors = new Set<Element>();
   if (typeof document === "undefined") return { open: false, ancestors };
-  const dialogs = document.querySelectorAll(MODAL_SELECTOR);
+
   let open = false;
+  const dialogs = document.querySelectorAll(MODAL_SELECTOR);
   for (let i = 0; i < dialogs.length; i += 1) {
     const html = dialogs[i] as HTMLElement;
-    if (html.closest('[aria-hidden="true"]')) continue;
     const style = window.getComputedStyle(html);
-    if (style.display !== "none" && style.visibility !== "hidden" && style.opacity !== "0") {
-      const rect = html.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        open = true;
-        let cur: Element | null = html;
-        while (cur && cur !== document.documentElement) {
-          ancestors.add(cur);
-          cur = cur.parentElement;
-        }
-      }
+    const rect = html.getBoundingClientRect();
+    const isVisible = shouldTreatOverlayElementOpen({
+      dataState: html.getAttribute("data-state"),
+      childDataState: html.firstElementChild?.getAttribute("data-state"),
+      inAriaHidden: Boolean(html.closest('[aria-hidden="true"]')),
+      display: style.display,
+      visibility: style.visibility,
+      inlineOpacity: html.style.opacity,
+      rect,
+    });
+    if (isVisible) {
+      open = true;
+      collectElementAncestors(html, ancestors);
     }
   }
+
+  // Also auto-hide the native WebView2 child HWND whenever any floating popover / dropdown /
+  // menu / tooltip overlaps the browser viewport (avoids z-order punch-through for future UI).
+  const floatings = document.querySelectorAll(FLOATING_OVERLAP_SELECTOR);
+  for (let i = 0; i < floatings.length; i += 1) {
+    const html = floatings[i] as HTMLElement;
+    const style = window.getComputedStyle(html);
+    const rect = html.getBoundingClientRect();
+    const isVisible = shouldTreatOverlayElementOpen({
+      dataState: html.getAttribute("data-state"),
+      childDataState: html.firstElementChild?.getAttribute("data-state"),
+      inAriaHidden: Boolean(html.closest('[aria-hidden="true"]')),
+      display: style.display,
+      visibility: style.visibility,
+      inlineOpacity: html.style.opacity,
+      rect,
+    });
+    if (!isVisible) continue;
+    if (!browserViewportRect || rectsOverlap(rect, browserViewportRect)) {
+      open = true;
+      collectElementAncestors(html, ancestors);
+    }
+  }
+
   return { open, ancestors };
 }

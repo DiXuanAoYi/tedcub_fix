@@ -27,6 +27,13 @@ import {
 import { ActivityRail } from "./components/ActivityRail";
 import { AudioPlayerProvider } from "./components/AudioPlayerContext";
 import { BrowserPaneTab } from "./components/BrowserPaneTab";
+import { useGlobalBuiltinBrowserBridge } from "./hooks/useBuiltinBrowserBridge";
+import {
+  BROWSER_TABS_STORAGE_KEY,
+  deserializeBrowserTabsState,
+  isNewTabUrl,
+} from "./utils/browser-tabs";
+import { exportFullSettingsBackup } from "./utils/settings-backup";
 import { GitPaneTab } from "./components/GitPaneTab";
 import { ChatInfoSheet } from "./components/ChatInfoSheet";
 import { TerminalPaneTab } from "./components/TerminalPaneTab";
@@ -3366,6 +3373,8 @@ export default function App() {
   /* ---------------- Command Palette (Ctrl/⌘+K) + Shortcut Cheat Sheet ---------------- */
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteView, setPaletteView] = useState<CommandPaletteView>("actions");
+  // Always-on AI built-in browser bridge (stays connected even when right pane is collapsed).
+  useGlobalBuiltinBrowserBridge(true);
   const [usageDashOpen, setUsageDashOpen] = useState(false);
 
   useEffect(() => {
@@ -3600,6 +3609,82 @@ export default function App() {
       subtitle: uiZh ? "每日趋势 · 每房间排行 · 缓存命中 · 月度预算提醒" : "Daily trend · per-room ranking · cache hit · monthly budget",
       icon: "💳",
       run: () => setUsageDashOpen(true),
+    },
+    {
+      id: "browser-open-settings",
+      group: uiZh ? "内置浏览器" : "Built-in Browser",
+      title: uiZh ? "内置浏览器设置" : "Built-in Browser settings",
+      subtitle: uiZh ? "两级休眠超时、永不休眠域名、搜索引擎与 AI 禁访名单" : "Sleep timeouts, never-sleep domains, search engine & AI blocklist",
+      keywords: "browser settings sleep tab 浏览器 设置 休眠 域名",
+      icon: "⚙️",
+      run: () => openSettingsWindow("browser"),
+    },
+    {
+      id: "browser-sleep-bg",
+      group: uiZh ? "内置浏览器" : "Built-in Browser",
+      title: uiZh ? "休眠全部后台标签页" : "Sleep all background tabs",
+      subtitle: uiZh ? "释放 WebView 内存（保留 Cookie、登录态与滚动位置）" : "Free WebView memory while preserving cookies & scroll",
+      keywords: "hibernate suspend memory 内存 休眠 浏览器",
+      icon: "🌙",
+      run: () => {
+        window.dispatchEvent(new CustomEvent("tedcub:browser-sleep-background"));
+        toast.success(uiZh ? "已触发后台标签页休眠" : "Requested background tab sleep");
+      },
+    },
+    {
+      id: "browser-audit-dash",
+      group: uiZh ? "内置浏览器" : "Built-in Browser",
+      title: uiZh ? "查看 AI 浏览器操作审计" : "View AI browser audit log",
+      subtitle: uiZh ? "权限层级（只读 / 交互 / 脚本）与域名黑名单拦截记录" : "Read/interact/script tiers & domain blocks",
+      keywords: "audit log browser 审计 黑名单",
+      icon: "🧾",
+      run: () => openSettingsWindow("dashboard"),
+    },
+    ...(() => {
+      if (!paletteOpen || typeof window === "undefined") return [] as CommandPaletteAction[];
+      try {
+        const raw = window.localStorage.getItem(BROWSER_TABS_STORAGE_KEY);
+        if (!raw) return [] as CommandPaletteAction[];
+        const st = deserializeBrowserTabsState(raw, undefined, !uiZh);
+        return st.tabs
+          .filter((t) => !isNewTabUrl(t.url))
+          .slice(0, 8)
+          .map((t): CommandPaletteAction => ({
+            id: `btab:${t.id}`,
+            group: uiZh ? "已打开浏览器标签页" : "Open browser tabs",
+            title: `${t.sleepLevel && t.sleepLevel !== "awake" ? "🌙 " : ""}${t.title || t.url}`,
+            subtitle: t.url,
+            keywords: `tab browser ${t.url}`,
+            icon: "🌐",
+            run: () => {
+              latestUiActionsRef.current.handleOpenBuiltinBrowser();
+              window.setTimeout(() => {
+                window.dispatchEvent(
+                  new CustomEvent("tedcub:browser-focus-tab", { detail: { tabId: t.id } }),
+                );
+              }, 80);
+            },
+          }));
+      } catch {
+        return [] as CommandPaletteAction[];
+      }
+    })(),
+    {
+      id: "sys-export-backup",
+      group: uiZh ? "系统" : "System",
+      title: uiZh ? "导出完整配置备份（脱敏）" : "Export full settings backup",
+      subtitle: uiZh ? "包含独立 API 结构、浏览器设置、增强检索、安检词库与预设" : "Providers, browser, search, safeguard & presets (redacted)",
+      keywords: "backup export 备份 导出 配置",
+      icon: "💾",
+      run: () => {
+        void exportFullSettingsBackup().then((res) => {
+          if (res.ok) {
+            toast.success(uiZh ? `已导出备份：${res.fileName}` : `Exported: ${res.fileName}`);
+          } else {
+            toast.error(uiZh ? `导出失败：${res.error}` : `Export failed: ${res.error}`);
+          }
+        });
+      },
     },
     {
       id: "cmd-tree",

@@ -1,13 +1,89 @@
 import { useEffect, useRef } from "react";
 import { shellBridge } from "../shell-bridge";
-import type { BrowserTabRecord } from "../utils/browser-tabs";
+import {
+  BROWSER_TABS_STORAGE_KEY,
+  closeBrowserTab,
+  createInitialBrowserTabsState,
+  deserializeBrowserTabsState,
+  navigateBrowserTab,
+  openOrFocusBrowserTab,
+  serializeBrowserTabsState,
+  sleepBrowserTab,
+  wakeBrowserTab,
+  type BrowserTabRecord,
+  type BrowserTabsState,
+} from "../utils/browser-tabs";
+import {
+  loadBrowserSettings,
+  subscribeBrowserSettings,
+  type BuiltinBrowserSettings,
+} from "../utils/browser-settings";
 
-import type { BuiltinBrowserSettings } from "../utils/browser-settings";
+export const BROWSER_TABS_UPDATED_EVENT = "tedcub:browser-tabs-updated";
 
 interface BridgeCommand {
   id: string;
   method: string;
   params?: Record<string, unknown>;
+}
+
+interface LiveBrowserBridgeHandlers {
+  isNativeEngine: () => boolean;
+  getTabs: () => BrowserTabRecord[];
+  getActiveTabId: () => string;
+  ensuredNativeTabsRef: React.MutableRefObject<Set<string>>;
+  onOpenOrNavigateTab: (opts: {
+    tabId?: string;
+    url: string;
+    incognito?: boolean;
+    createNew?: boolean;
+    background?: boolean;
+  }) => string;
+  onCloseTab?: (tabId: string) => void;
+  onSleepTab?: (tabId: string, level?: "light" | "deep") => Promise<boolean>;
+  onWakeTab?: (tabId: string) => Promise<boolean>;
+  onFindInPage?: (query: string, forward?: boolean) => Promise<boolean>;
+  onTouchAiLease?: (tabId: string, ttlMs?: number) => void;
+  getSettings?: () => BuiltinBrowserSettings;
+}
+
+// Single active registration when BrowserPaneTab is mounted.
+// When unmounted (e.g., right pane collapsed or showing Files/Git), the global
+// poller in App.tsx keeps the bridge alive via localStorage + shellBridge fallback.
+let activeLiveHandlers: LiveBrowserBridgeHandlers | null = null;
+const fallbackEnsuredNativeTabs = new Set<string>();
+
+function readFallbackTabsState(): BrowserTabsState {
+  if (typeof window === "undefined") return createInitialBrowserTabsState(undefined, false);
+  try {
+    const raw = window.localStorage.getItem(BROWSER_TABS_STORAGE_KEY);
+    if (raw) return deserializeBrowserTabsState(raw, undefined, false);
+  } catch {
+    // ignore storage errors
+  }
+  return createInitialBrowserTabsState(undefined, false);
+}
+
+function writeFallbackTabsState(state: BrowserTabsState): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(BROWSER_TABS_STORAGE_KEY, serializeBrowserTabsState(state));
+    window.dispatchEvent(new CustomEvent(BROWSER_TABS_UPDATED_EVENT));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+async function syncBrowserPolicyToServer(settings: BuiltinBrowserSettings): Promise<void> {
+  try {
+    await fetch("/api/builtin-browser/policy", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ blockedDomains: settings.aiBlockedDomains }),
+    });
+  } catch {
+    // ignore transient offline state
+  }
 }
 
 interface UseBuiltinBrowserBridgeOptions {
@@ -32,8 +108,9 @@ interface UseBuiltinBrowserBridgeOptions {
 }
 
 /**
- * Maintains a lightweight local long-poll bridge so server-side Agents
- * (`tedcub_builtin_browser`) can inspect and control the embedded WebView2/WKWebView.
+ * Registers BrowserPaneTab's live React state handlers into the global bridge singleton.
+ * The actual long-poll connection lives at App root (`useGlobalBuiltinBrowserBridge`) so
+ * AI agents never lose connection when the right pane is collapsed.
  */
 export function useBuiltinBrowserBridge({
   enabled,
@@ -49,6 +126,7 @@ export function useBuiltinBrowserBridge({
   onTouchAiLease,
   getSettings,
 }: UseBuiltinBrowserBridgeOptions): void {
+  const isNativeRef = useRef(isNativeEngine);
   const tabsRef = useRef(tabs);
   const activeTabIdRef = useRef(activeTabId);
   const openTabRef = useRef(onOpenOrNavigateTab);
@@ -59,6 +137,7 @@ export function useBuiltinBrowserBridge({
   const touchLeaseRef = useRef(onTouchAiLease);
   const getSettingsRef = useRef(getSettings);
 
+  isNativeRef.current = isNativeEngine;
   tabsRef.current = tabs;
   activeTabIdRef.current = activeTabId;
   openTabRef.current = onOpenOrNavigateTab;
@@ -71,8 +150,89 @@ export function useBuiltinBrowserBridge({
 
   useEffect(() => {
     if (!enabled) return;
+    const registration: LiveBrowserBridgeHandlers = {
+      isNativeEngine: () => isNativeRef.current,
+      getTabs: () => tabsRef.current,
+      getActiveTabId: () => activeTabIdRef.current,
+      ensuredNativeTabsRef,
+      onOpenOrNavigateTab: (opts) => openTabRef.current(opts),
+      onCloseTab: (tabId) => closeTabRef.current?.(tabId),
+      onSleepTab: (tabId, level) =>
+        sleepTabRef.current ? sleepTabRef.current(tabId, level) : Promise.resolve(false),
+      onWakeTab: (tabId) => (wakeTabRef.current ? wakeTabRef.current(tabId) : Promise.resolve(false)),
+      onFindInPage: (query, forward) =>
+        findInPageRef.current ? findInPageRef.current(query, forward) : Promise.resolve(false),
+      onTouchAiLease: (tabId, ttlMs) => touchLeaseRef.current?.(tabId, ttlMs),
+      getSettings: () => getSettingsRef.current?.() ?? loadBrowserSettings(),
+    };
+    activeLiveHandlers = registration;
+    return () => {
+      if (activeLiveHandlers === registration) {
+        activeLiveHandlers = null;
+      }
+    };
+  }, [enabled, ensuredNativeTabsRef]);
+}
+
+/**
+ * Always-on global bridge mounted once in App.tsx.
+ * Coordinates Server (`tedcub_builtin_browser`) <-> Renderer even when BrowserPaneTab is unmounted,
+ * and keeps server-side `aiBlockedDomains` synced with `BuiltinBrowserSettings`.
+ */
+export function useGlobalBuiltinBrowserBridge(enabled = true): void {
+  useEffect(() => {
+    if (!enabled) return;
     let cancelled = false;
     let abortCtrl: AbortController | null = null;
+
+    // Sync AI blocked domains on mount & whenever browser settings change.
+    void syncBrowserPolicyToServer(loadBrowserSettings());
+    const unsubSettings = subscribeBrowserSettings((next) => {
+      void syncBrowserPolicyToServer(next);
+    });
+
+    // Fallback handler for CommandPalette "Sleep all background tabs" when BrowserPaneTab is unmounted.
+    const onGlobalSleepBg = () => {
+      if (activeLiveHandlers) return;
+      void (async () => {
+        const st = readFallbackTabsState();
+        const isNative = shellBridge.hasNativeBrowser?.() ?? false;
+        let next = st;
+        let changed = false;
+        for (const t of st.tabs) {
+          if (t.id === st.activeTabId || t.pinned) continue;
+          if ((t.sleepLevel || "awake") !== "awake") continue;
+          if (!t.url || t.url === "tedcub://newtab" || t.url === "about:blank") continue;
+          let scrollY = t.scrollY;
+          let level: "light" | "deep" = "light";
+          if (isNative && shellBridge.browserSleepTab) {
+            const res = await shellBridge.browserSleepTab({ tabId: t.id, level: "light" });
+            if (!res.ok) continue;
+            if (res.level) level = res.level;
+            if (typeof res.scrollY === "number") scrollY = res.scrollY;
+          }
+          next = sleepBrowserTab(next, t.id, level, scrollY);
+          changed = true;
+        }
+        if (changed) writeFallbackTabsState(next);
+      })();
+    };
+    window.addEventListener("tedcub:browser-sleep-background", onGlobalSleepBg);
+
+    const getEngineFlag = () => {
+      if (activeLiveHandlers) return activeLiveHandlers.isNativeEngine();
+      return shellBridge.hasNativeBrowser?.() ?? false;
+    };
+
+    const getSnapshotTabs = () => {
+      if (activeLiveHandlers) return activeLiveHandlers.getTabs();
+      return readFallbackTabsState().tabs;
+    };
+
+    const getSnapshotActiveId = () => {
+      if (activeLiveHandlers) return activeLiveHandlers.getActiveTabId();
+      return readFallbackTabsState().activeTabId;
+    };
 
     const postResult = async (id: string, ok: boolean, data?: unknown, error?: string) => {
       try {
@@ -88,33 +248,54 @@ export function useBuiltinBrowserBridge({
 
     const ensureAwakeAndLease = async (tabId: string) => {
       if (!tabId) return;
-      touchLeaseRef.current?.(tabId, 60_000);
-      const tab = tabsRef.current.find((t) => t.id === tabId);
-      if (tab && (tab.sleepLevel || "awake") !== "awake" && wakeTabRef.current) {
-        await wakeTabRef.current(tabId);
+      const live = activeLiveHandlers;
+      if (live) {
+        live.onTouchAiLease?.(tabId, 60_000);
+        const tab = live.getTabs().find((t) => t.id === tabId);
+        if (tab && (tab.sleepLevel || "awake") !== "awake" && live.onWakeTab) {
+          await live.onWakeTab(tabId);
+        }
+        return;
+      }
+      const st = readFallbackTabsState();
+      const tab = st.tabs.find((t) => t.id === tabId);
+      if (tab && (tab.sleepLevel || "awake") !== "awake") {
+        if (getEngineFlag() && shellBridge.browserWakeTab) {
+          await shellBridge.browserWakeTab({
+            tabId,
+            url: tab.url,
+            scrollY: tab.scrollY,
+            incognito: Boolean(tab.incognito),
+          });
+        }
+        writeFallbackTabsState(wakeBrowserTab(st, tabId));
       }
     };
 
     const handleCommand = async (cmd: BridgeCommand) => {
+      const live = activeLiveHandlers;
+      const isNativeEngine = getEngineFlag();
       const params = cmd.params || {};
       const requestedTabId =
         typeof params.tabId === "string" && params.tabId.trim()
           ? params.tabId.trim()
-          : activeTabIdRef.current;
+          : getSnapshotActiveId();
 
       try {
         switch (cmd.method) {
           case "listTabs": {
             const nativeTabs = isNativeEngine ? (await shellBridge.browserListTabs?.()) || [] : [];
             const nativeMap = new Map(nativeTabs.map((t) => [t.tabId, t]));
-            const merged = tabsRef.current.map((t) => {
+            const curTabs = getSnapshotTabs();
+            const curActiveId = getSnapshotActiveId();
+            const merged = curTabs.map((t) => {
               const nt = nativeMap.get(t.id);
               return {
                 tabId: t.id,
                 url: nt?.url || t.url,
                 title: nt?.title || t.title,
                 incognito: Boolean(t.incognito),
-                isActive: t.id === activeTabIdRef.current,
+                isActive: t.id === curActiveId,
                 canGoBack: Boolean(t.canGoBack),
                 canGoForward: Boolean(t.canGoForward),
                 isLoading: nt?.isLoading ?? Boolean(t.isLoading),
@@ -131,23 +312,38 @@ export function useBuiltinBrowserBridge({
             const url = typeof params.url === "string" ? params.url.trim() : "";
             const incognito = Boolean(params.incognito);
             const createNew = Boolean(params.createNew);
+            const settings = live?.getSettings?.() ?? loadBrowserSettings();
             const background =
               typeof params.background === "boolean"
                 ? params.background
-                : Boolean(getSettingsRef.current?.().aiOpenInBackground);
+                : Boolean(settings.aiOpenInBackground);
             if (!url) {
               await postResult(cmd.id, false, undefined, "Missing url");
               return;
             }
-            const targetId = openTabRef.current({
-              tabId: createNew ? undefined : requestedTabId,
-              url,
-              incognito,
-              createNew,
-              background,
-            });
-            touchLeaseRef.current?.(targetId, 60_000);
-            ensuredNativeTabsRef.current.add(targetId);
+            let targetId: string;
+            if (live) {
+              targetId = live.onOpenOrNavigateTab({
+                tabId: createNew ? undefined : requestedTabId,
+                url,
+                incognito,
+                createNew,
+                background,
+              });
+              live.onTouchAiLease?.(targetId, 60_000);
+              live.ensuredNativeTabsRef.current.add(targetId);
+            } else {
+              const st = readFallbackTabsState();
+              const res = createNew
+                ? openOrFocusBrowserTab(st, url, { incognito, background })
+                : {
+                    state: navigateBrowserTab(st, requestedTabId || st.activeTabId, url, false),
+                    tabId: requestedTabId || st.activeTabId,
+                  };
+              targetId = res.tabId;
+              writeFallbackTabsState(res.state);
+              fallbackEnsuredNativeTabs.add(targetId);
+            }
             if (isNativeEngine) {
               await shellBridge.browserEnsureTab?.({ tabId: targetId, url, incognito });
               await shellBridge.browserNavigate?.({ tabId: targetId, url });
@@ -163,8 +359,15 @@ export function useBuiltinBrowserBridge({
               return;
             }
             await ensureAwakeAndLease(requestedTabId);
-            const targetId = openTabRef.current({ tabId: requestedTabId, url });
-            touchLeaseRef.current?.(targetId, 60_000);
+            let targetId: string;
+            if (live) {
+              targetId = live.onOpenOrNavigateTab({ tabId: requestedTabId, url });
+              live.onTouchAiLease?.(targetId, 60_000);
+            } else {
+              const st = readFallbackTabsState();
+              targetId = requestedTabId || st.activeTabId;
+              writeFallbackTabsState(navigateBrowserTab(st, targetId, url, false));
+            }
             if (isNativeEngine) {
               await shellBridge.browserNavigate?.({ tabId: targetId, url });
             }
@@ -177,33 +380,84 @@ export function useBuiltinBrowserBridge({
               await postResult(cmd.id, false, undefined, "Missing tabId");
               return;
             }
-            if (!closeTabRef.current) {
-              await postResult(cmd.id, false, undefined, "closeTab handler unavailable");
-              return;
+            if (live?.onCloseTab) {
+              live.onCloseTab(requestedTabId);
+            } else {
+              if (isNativeEngine) {
+                void shellBridge.browserCloseTab?.(requestedTabId);
+              }
+              writeFallbackTabsState(closeBrowserTab(readFallbackTabsState(), requestedTabId).state);
             }
-            closeTabRef.current(requestedTabId);
             await postResult(cmd.id, true, { tabId: requestedTabId });
             return;
           }
 
           case "sleepTab": {
-            if (!requestedTabId || !sleepTabRef.current) {
-              await postResult(cmd.id, false, undefined, "sleepTab handler unavailable");
+            if (!requestedTabId) {
+              await postResult(cmd.id, false, undefined, "Missing tabId");
               return;
             }
             const level = params.level === "deep" ? "deep" : "light";
-            const ok = await sleepTabRef.current(requestedTabId, level);
-            await postResult(cmd.id, ok, { tabId: requestedTabId, level }, ok ? undefined : "Tab cannot be slept (active or new tab)");
+            let ok = false;
+            if (live?.onSleepTab) {
+              ok = await live.onSleepTab(requestedTabId, level);
+            } else {
+              const st = readFallbackTabsState();
+              const tab = st.tabs.find((t) => t.id === requestedTabId);
+              if (tab && tab.id !== st.activeTabId) {
+                let scrollY = tab.scrollY;
+                let finalLevel: "light" | "deep" = level;
+                if (isNativeEngine && shellBridge.browserSleepTab) {
+                  const res = await shellBridge.browserSleepTab({ tabId: requestedTabId, level });
+                  if (res.level) finalLevel = res.level;
+                  if (typeof res.scrollY === "number") scrollY = res.scrollY;
+                  ok = res.ok;
+                } else {
+                  ok = true;
+                }
+                if (ok) {
+                  writeFallbackTabsState(sleepBrowserTab(st, requestedTabId, finalLevel, scrollY));
+                }
+              }
+            }
+            await postResult(
+              cmd.id,
+              ok,
+              { tabId: requestedTabId, level },
+              ok ? undefined : "Tab cannot be slept (active or new tab)",
+            );
             return;
           }
 
           case "wakeTab": {
-            if (!requestedTabId || !wakeTabRef.current) {
-              await postResult(cmd.id, false, undefined, "wakeTab handler unavailable");
+            if (!requestedTabId) {
+              await postResult(cmd.id, false, undefined, "Missing tabId");
               return;
             }
-            touchLeaseRef.current?.(requestedTabId, 60_000);
-            const ok = await wakeTabRef.current(requestedTabId);
+            let ok = false;
+            if (live?.onWakeTab) {
+              live.onTouchAiLease?.(requestedTabId, 60_000);
+              ok = await live.onWakeTab(requestedTabId);
+            } else {
+              const st = readFallbackTabsState();
+              const tab = st.tabs.find((t) => t.id === requestedTabId);
+              if (tab) {
+                if (isNativeEngine && shellBridge.browserWakeTab) {
+                  const res = await shellBridge.browserWakeTab({
+                    tabId: requestedTabId,
+                    url: tab.url,
+                    scrollY: tab.scrollY,
+                    incognito: Boolean(tab.incognito),
+                  });
+                  ok = res.ok;
+                } else {
+                  ok = true;
+                }
+                if (ok) {
+                  writeFallbackTabsState(wakeBrowserTab(st, requestedTabId));
+                }
+              }
+            }
             await postResult(cmd.id, ok, { tabId: requestedTabId });
             return;
           }
@@ -211,13 +465,25 @@ export function useBuiltinBrowserBridge({
           case "findInPage": {
             const query = typeof params.query === "string" ? params.query : "";
             const forward = params.forward !== false;
-            if (!findInPageRef.current) {
-              await postResult(cmd.id, false, undefined, "findInPage handler unavailable");
+            await ensureAwakeAndLease(requestedTabId);
+            if (live?.onFindInPage) {
+              const found = await live.onFindInPage(query, forward);
+              await postResult(cmd.id, true, { tabId: requestedTabId, query, found });
               return;
             }
-            await ensureAwakeAndLease(requestedTabId);
-            const found = await findInPageRef.current(query, forward);
-            await postResult(cmd.id, true, { tabId: requestedTabId, query, found });
+            if (isNativeEngine && shellBridge.browserExecScript && query.trim()) {
+              const res = await shellBridge.browserExecScript({
+                tabId: requestedTabId,
+                script: `window.find(${JSON.stringify(query)}, false, ${forward ? "false" : "true"}, true, false, false, false)`,
+              });
+              await postResult(cmd.id, true, {
+                tabId: requestedTabId,
+                query,
+                found: Boolean(res?.result),
+              });
+              return;
+            }
+            await postResult(cmd.id, false, undefined, "findInPage handler unavailable");
             return;
           }
 
@@ -320,9 +586,9 @@ export function useBuiltinBrowserBridge({
         abortCtrl = new AbortController();
         try {
           const qs = new URLSearchParams({
-            native: isNativeEngine ? "1" : "0",
-            activeTabId: activeTabIdRef.current || "",
-            tabCount: String(tabsRef.current.length),
+            native: getEngineFlag() ? "1" : "0",
+            activeTabId: getSnapshotActiveId() || "",
+            tabCount: String(getSnapshotTabs().length),
             timeoutMs: "18000",
           });
           const res = await fetch(`/api/builtin-browser/poll?${qs.toString()}`, {
@@ -348,6 +614,8 @@ export function useBuiltinBrowserBridge({
     return () => {
       cancelled = true;
       abortCtrl?.abort();
+      unsubSettings();
+      window.removeEventListener("tedcub:browser-sleep-background", onGlobalSleepBg);
     };
-  }, [enabled, isNativeEngine, ensuredNativeTabsRef]);
+  }, [enabled]);
 }

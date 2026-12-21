@@ -22,6 +22,29 @@ export interface BuiltinBrowserBridgeStatus {
   activeTabId: string | null;
   tabCount: number;
   lastHeartbeatAt: string | null;
+  blockedDomainCount: number;
+  auditCount: number;
+}
+
+export type BuiltinBrowserActionTier = "read" | "interact" | "script";
+
+export interface BuiltinBrowserAuditEntry {
+  id: string;
+  ts: string;
+  action: string;
+  tier: BuiltinBrowserActionTier;
+  roomId?: string;
+  roomPreset?: string;
+  tabId?: string;
+  url?: string;
+  ok: boolean;
+  blocked?: boolean;
+  summary: string;
+}
+
+export interface BuiltinBrowserToolContext {
+  roomId?: string;
+  roomPreset?: string;
 }
 
 export interface BuiltinBrowserBridgeCommand {
@@ -57,6 +80,50 @@ interface PollWaiter {
 
 const DEFAULT_TIMEOUT_MS = 25_000;
 const HEARTBEAT_TTL_MS = 45_000;
+const MAX_AUDIT_ENTRIES = 120;
+
+const READ_ACTIONS = new Set([
+  "status",
+  "tabs",
+  "extract_content",
+  "screenshot",
+  "get_logs",
+  "cookies_status",
+  "find_in_page",
+]);
+
+export function classifyBuiltinBrowserActionTier(action: string): BuiltinBrowserActionTier {
+  if (action === "eval_js") return "script";
+  if (READ_ACTIONS.has(action)) return "read";
+  return "interact";
+}
+
+function normalizeDomainToken(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/\/.*$/, "")
+    .replace(/:\d+$/, "")
+    .replace(/^\.+/, "");
+}
+
+function matchesBlockedDomain(urlStr: string, rules: string[]): string | null {
+  if (!urlStr || rules.length === 0) return null;
+  let host = "";
+  try {
+    host = new URL(urlStr).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+  if (!host) return null;
+  for (const rawRule of rules) {
+    const rule = normalizeDomainToken(rawRule.replace(/^\*\./, ""));
+    if (!rule) continue;
+    if (host === rule || host.endsWith(`.${rule}`)) return rule;
+  }
+  return null;
+}
 
 /**
  * Coordinates Server (MCP / in-process Agent tools) <-> Desktop Renderer (WebView2 / WKWebView).
@@ -71,6 +138,8 @@ export class BuiltinBrowserHub {
   private nativeEngine = false;
   private activeTabId: string | null = null;
   private tabCount = 0;
+  private blockedDomains: string[] = [];
+  private auditLog: BuiltinBrowserAuditEntry[] = [];
 
   constructor(opts: { dataDir: string }) {
     this.capturesDir = path.join(opts.dataDir, "captures");
@@ -105,7 +174,49 @@ export class BuiltinBrowserHub {
       activeTabId: this.activeTabId,
       tabCount: this.tabCount,
       lastHeartbeatAt: this.lastPollAt > 0 ? new Date(this.lastPollAt).toISOString() : null,
+      blockedDomainCount: this.blockedDomains.length,
+      auditCount: this.auditLog.length,
     };
+  }
+
+  setBlockedDomains(domains: string[]): string[] {
+    const seen = new Set<string>();
+    const clean: string[] = [];
+    for (const raw of domains) {
+      if (typeof raw !== "string") continue;
+      const token = normalizeDomainToken(raw);
+      if (!token || seen.has(token)) continue;
+      seen.add(token);
+      clean.push(token);
+      if (clean.length >= 100) break;
+    }
+    this.blockedDomains = clean;
+    return [...this.blockedDomains];
+  }
+
+  getBlockedDomains(): string[] {
+    return [...this.blockedDomains];
+  }
+
+  getAuditLog(limit = 60): BuiltinBrowserAuditEntry[] {
+    const clamped = Math.max(1, Math.min(MAX_AUDIT_ENTRIES, Math.floor(limit) || 60));
+    return this.auditLog.slice(0, clamped);
+  }
+
+  clearAuditLog(): void {
+    this.auditLog = [];
+  }
+
+  private pushAudit(entry: Omit<BuiltinBrowserAuditEntry, "id" | "ts">): void {
+    const record: BuiltinBrowserAuditEntry = {
+      id: `bba_${Date.now()}_${crypto.randomBytes(2).toString("hex")}`,
+      ts: new Date().toISOString(),
+      ...entry,
+    };
+    this.auditLog.unshift(record);
+    if (this.auditLog.length > MAX_AUDIT_ENTRIES) {
+      this.auditLog.length = MAX_AUDIT_ENTRIES;
+    }
   }
 
   async waitForCommand(timeoutMs = 20_000): Promise<BuiltinBrowserBridgeCommand | null> {
@@ -201,8 +312,70 @@ export class BuiltinBrowserHub {
     this.queue = [];
   }
 
-  /** High-level Agent tool dispatcher for `tedcub_builtin_browser`. */
-  async executeTool(args: Record<string, unknown>): Promise<{ ok: boolean; text: string }> {
+  /** High-level Agent tool dispatcher for `tedcub_builtin_browser` with permission gating and audit logging. */
+  async executeTool(
+    args: Record<string, unknown>,
+    ctx: BuiltinBrowserToolContext = {},
+  ): Promise<{ ok: boolean; text: string }> {
+    const action = String(args.action || "status").trim();
+    const tier = classifyBuiltinBrowserActionTier(action);
+    const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
+    const rawUrl = typeof args.url === "string" ? args.url.trim() : undefined;
+    const roomPreset = typeof ctx.roomPreset === "string" ? ctx.roomPreset.toLowerCase() : undefined;
+
+    // Permission gate: in readonly rooms only allow read-tier actions.
+    if (roomPreset === "readonly" && tier !== "read") {
+      const msg = `当前房间为「只读观察」模式，已拦截 ${tier === "script" ? "脚本执行" : "交互写入"} 动作（action="${action}"）。如需操作网页，请将房间权限切为「审批执行」或「全自动」。`;
+      this.pushAudit({
+        action,
+        tier,
+        roomId: ctx.roomId,
+        roomPreset,
+        tabId,
+        url: rawUrl,
+        ok: false,
+        blocked: true,
+        summary: `只读模式拦截 (${action})`,
+      });
+      return { ok: false, text: msg };
+    }
+
+    // Domain blacklist gate for open / navigate / search_x.
+    if (rawUrl && (action === "open" || action === "navigate")) {
+      const hit = matchesBlockedDomain(rawUrl, this.blockedDomains);
+      if (hit) {
+        const msg = `目标域名命中「AI 禁止访问域名」黑名单（${hit}），已拦截 ${action}。如需调整，请前往「设置 → 通用 → 内置浏览器」。`;
+        this.pushAudit({
+          action,
+          tier,
+          roomId: ctx.roomId,
+          roomPreset,
+          tabId,
+          url: rawUrl,
+          ok: false,
+          blocked: true,
+          summary: `域名黑名单拦截: ${hit}`,
+        });
+        return { ok: false, text: msg };
+      }
+    }
+
+    const res = await this.executeToolInner(args);
+    const summaryLine = res.text.replace(/\s+/g, " ").trim().slice(0, 120);
+    this.pushAudit({
+      action,
+      tier,
+      roomId: ctx.roomId,
+      roomPreset,
+      tabId,
+      url: rawUrl,
+      ok: res.ok,
+      summary: summaryLine || (res.ok ? "ok" : "error"),
+    });
+    return res;
+  }
+
+  private async executeToolInner(args: Record<string, unknown>): Promise<{ ok: boolean; text: string }> {
     const action = String(args.action || "status").trim();
     const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
 

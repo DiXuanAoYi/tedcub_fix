@@ -23,6 +23,35 @@ export function registerBuiltinBrowserRoutes(app: Hono, deps: BuiltinBrowserRout
     return c.json({ ok: true, status: builtinBrowserHub.getStatus() });
   });
 
+  app.get("/api/builtin-browser/audit", (c) => {
+    if (!isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "Only desktop localhost can read built-in browser audit log" }, 403);
+    }
+    const limitRaw = Number(c.req.query("limit"));
+    const entries = builtinBrowserHub.getAuditLog(Number.isFinite(limitRaw) ? limitRaw : 60);
+    return c.json({ ok: true, entries });
+  });
+
+  app.post("/api/builtin-browser/audit/clear", (c) => {
+    if (!isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "Only desktop localhost can clear built-in browser audit log" }, 403);
+    }
+    builtinBrowserHub.clearAuditLog();
+    return c.json({ ok: true });
+  });
+
+  app.put("/api/builtin-browser/policy", async (c) => {
+    if (!isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "Only desktop localhost can update built-in browser policy" }, 403);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as { blockedDomains?: unknown };
+    const list = Array.isArray(body.blockedDomains)
+      ? body.blockedDomains.filter((x): x is string => typeof x === "string")
+      : [];
+    const saved = builtinBrowserHub.setBlockedDomains(list);
+    return c.json({ ok: true, blockedDomains: saved });
+  });
+
   app.get("/api/builtin-browser/poll", async (c) => {
     if (!isLocalDesktopRequest(c)) {
       return c.json({ ok: false, error: "Only desktop localhost can poll built-in browser bridge" }, 403);

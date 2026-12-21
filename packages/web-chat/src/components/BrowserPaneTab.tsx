@@ -5,7 +5,9 @@ import {
   Code2,
   ExternalLink,
   Info,
+  Moon,
   RefreshCw,
+  Settings,
   Square,
 } from "lucide-react";
 import {
@@ -60,7 +62,10 @@ import {
   type BrowserCookieImportActionOptions,
 } from "./browser/BrowserSiteDataPopover";
 import { BrowserPartnerBar } from "./browser/BrowserPartnerBar";
-import { useBuiltinBrowserBridge } from "../hooks/useBuiltinBrowserBridge";
+import {
+  BROWSER_TABS_UPDATED_EVENT,
+  useBuiltinBrowserBridge,
+} from "../hooks/useBuiltinBrowserBridge";
 import type { ChatAttachment } from "../api";
 import {
   formatCookiesAsJson,
@@ -217,6 +222,39 @@ export function BrowserPaneTab({
     }
   }, [state.tabs, state.activeTabId, state.recentlyClosed]);
 
+  // Sync changes made by the global fallback bridge (when BrowserPaneTab was unmounted)
+  // and handle CommandPalette quick actions (sleep all background / focus specific tab).
+  useEffect(() => {
+    const onTabsUpdated = () => {
+      try {
+        const raw = window.localStorage.getItem(BROWSER_TABS_STORAGE_KEY);
+        if (!raw) return;
+        const parsed = deserializeBrowserTabsState(raw, undefined, isEn);
+        setState(parsed);
+      } catch {
+        // ignore storage errors
+      }
+    };
+    const onSleepBg = () => {
+      handleSleepAllBgRef.current();
+    };
+    const onFocusTab = (ev: Event) => {
+      const tabId = (ev as CustomEvent<{ tabId?: string }>).detail?.tabId;
+      if (!tabId) return;
+      setState((prev) =>
+        prev.tabs.some((t) => t.id === tabId) ? { ...prev, activeTabId: tabId } : prev,
+      );
+    };
+    window.addEventListener(BROWSER_TABS_UPDATED_EVENT, onTabsUpdated);
+    window.addEventListener("tedcub:browser-sleep-background", onSleepBg);
+    window.addEventListener("tedcub:browser-focus-tab", onFocusTab);
+    return () => {
+      window.removeEventListener(BROWSER_TABS_UPDATED_EVENT, onTabsUpdated);
+      window.removeEventListener("tedcub:browser-sleep-background", onSleepBg);
+      window.removeEventListener("tedcub:browser-focus-tab", onFocusTab);
+    };
+  }, [isEn]);
+
   useEffect(() => {
     setInputVal(isNewTabUrl(activeTab.url) ? "" : activeTab.url);
     onUrlChange?.(activeTab.url, activeTab.title);
@@ -251,13 +289,16 @@ export function BrowserPaneTab({
     };
   }, [sitePopoverOpen, contextMenu]);
 
-  // Targeted MutationObserver with fast pre-filter + rAF batching (skips chat streaming & resize churn)
+  // Targeted MutationObserver with fast pre-filter + rAF batching (skips chat streaming & resize churn).
+  // Automatically detects animated modals (even at frame 0 opacity: 0) and any floating popover/menu
+  // overlapping the native WebView2 viewport so new overlays never render behind the browser window.
   useEffect(() => {
     if (!isNativeEngine) return;
     let rafId = 0;
     const checkModal = () => {
       rafId = 0;
-      const info = collectVisibleModalInfo();
+      const browserRect = viewportRef.current?.getBoundingClientRect() ?? null;
+      const info = collectVisibleModalInfo(browserRect);
       modalOpenRef.current = info.open;
       modalAncestorsRef.current = info.ancestors;
       setModalOpen((prev) => (prev === info.open ? prev : info.open));
@@ -274,14 +315,19 @@ export function BrowserPaneTab({
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ["aria-modal", "aria-hidden", "role", "style", "class"],
+      attributeFilter: ["aria-modal", "aria-hidden", "role", "data-state", "style", "class"],
     });
     const onVis = () => setDocHidden(document.visibilityState === "hidden");
+    const onResize = () => {
+      if (!rafId) rafId = requestAnimationFrame(checkModal);
+    };
     document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("resize", onResize);
     return () => {
       if (rafId) cancelAnimationFrame(rafId);
       mo.disconnect();
       document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("resize", onResize);
     };
   }, [isNativeEngine]);
 
@@ -525,6 +571,9 @@ export function BrowserPaneTab({
       void handleSleepTab(t.id, "light");
     }
   }, [handleSleepTab]);
+
+  const handleSleepAllBgRef = useRef(handleSleepAllBackground);
+  handleSleepAllBgRef.current = handleSleepAllBackground;
 
   const handleReloadTabById = useCallback(
     (tabId: string) => {
@@ -1322,6 +1371,49 @@ export function BrowserPaneTab({
             <span className="hidden md:inline">{isEn ? "New Window" : "新窗口"}</span>
           </a>
         )}
+
+        {state.tabs.length > 1 && (
+          <button
+            type="button"
+            onClick={handleSleepAllBackground}
+            title={
+              isEn
+                ? "Sleep all background tabs (free RAM)"
+                : "休眠全部后台标签页（释放内存，保留登录态）"
+            }
+            aria-label={isEn ? "Sleep all background tabs" : "休眠全部后台标签页"}
+            className={`rounded-md p-1 transition ${
+              activeTab.incognito
+                ? "text-slate-300 hover:bg-slate-700 hover:text-amber-300"
+                : "text-slate-500 hover:bg-indigo-50 hover:text-indigo-600"
+            }`}
+          >
+            <Moon className="h-3.5 w-3.5" />
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={() =>
+            window.dispatchEvent(
+              new CustomEvent("tedcub:open-settings", { detail: { tab: "browser" } }),
+            )
+          }
+          title={
+            isEn
+              ? "Built-in Browser Settings (Tab sleep, search engine, AI guardrails)"
+              : "内置浏览器设置（标签页休眠、搜索引擎、缩放与 AI 协作边界）"
+          }
+          aria-label={isEn ? "Built-in Browser Settings" : "内置浏览器设置"}
+          className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-1 text-[10.5px] font-medium transition ${
+            activeTab.incognito
+              ? "border-slate-600 bg-slate-700/70 text-slate-200 hover:bg-slate-700 hover:text-white"
+              : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+          }`}
+        >
+          <Settings className="h-3.5 w-3.5" />
+          <span className="hidden lg:inline">{isEn ? "Settings" : "设置"}</span>
+        </button>
       </div>
 
       <BrowserPartnerBar

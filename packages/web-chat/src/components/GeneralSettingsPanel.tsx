@@ -24,7 +24,6 @@ import { NextStepSettingsSection } from "./NextStepSettingsSection";
 import { AsrSettingsSection } from "./AsrSettingsSection";
 import { GithubMirrorsSettingsSection } from "./GithubMirrorsSettingsSection";
 import { WebSearchSettingsSection } from "./WebSearchSettingsSection";
-import { BrowserSettingsSection } from "./BrowserSettingsSection";
 
 export function GeneralSettingsPanel() {
   const [codeCollapseMode, setCodeCollapseMode] = React.useState<string>(() =>
@@ -425,11 +424,6 @@ export function GeneralSettingsPanel() {
 
       {/* External Enhanced Web Search Fallback */}
       <WebSearchSettingsSection />
-
-      <div className="border-t border-slate-100" />
-
-      {/* Built-in Browser & Tab Sleep Settings */}
-      <BrowserSettingsSection />
 
       <div className="border-t border-slate-100" />
 

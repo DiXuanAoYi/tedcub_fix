@@ -3,6 +3,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import {
   Activity,
   Cpu,
+  Globe,
   Info,
   Puzzle,
   Search,
@@ -28,6 +29,7 @@ import type { SettingsSubTabState } from "../workspace-state";
 import { useAppPreferences } from "../preferences";
 import { AboutSettingsPanel } from "./AboutSettingsPanel";
 import { ArchiveManagerDialog } from "./ArchiveManagerDialog";
+import { BrowserSettingsSection } from "./BrowserSettingsSection";
 import { GeneralSettingsPanel } from "./GeneralSettingsPanel";
 import { LanSettingsSection } from "./LanSettingsSection";
 import { LlmSettingsDialog } from "./LlmSettingsDialog";
@@ -42,6 +44,7 @@ import { SystemDashboardPanel, type DashboardSubTab } from "./SystemDashboardPan
 
 export type SettingsTabId =
   | "general"
+  | "browser"
   | "model"
   | "capabilities"
   | "permissions"
@@ -86,6 +89,13 @@ const SETTINGS_NAV_ITEMS: SettingsNavItem[] = [
     labelKey: "settings.nav.general.label",
     subtitleKey: "settings.nav.general.subtitle",
     icon: SlidersHorizontal,
+    group: "general",
+  },
+  {
+    id: "browser",
+    labelKey: "settings.nav.browser.label",
+    subtitleKey: "settings.nav.browser.subtitle",
+    icon: Globe,
     group: "general",
   },
   {
@@ -235,6 +245,7 @@ export function SettingsWindow({
 
   const navKeywords: Record<SettingsTabId, string> = {
     general: "通用 外观 字体 语言 音效 语音 识别 麦克风 腾讯 讯飞 豆包 github 镜像 加速 下载 mirror asr voice sound theme language",
+    browser: "浏览器 内置 休眠 标签 搜索引擎 代理 域名 缩放 内存 卸载 审计 browser sleep tab zoom proxy search engine ai",
     model: "模型 通道 独立 api agent2api codebuddy openai anthropic gemini deepseek openrouter ollama fallback model",
     capabilities: "能力 插件 扩展 mcp skills 定时 派单 ios plugins",
     permissions: "权限 授权 安全 审批 只读 全自动 permissions auth",
@@ -448,6 +459,12 @@ export function SettingsWindow({
             {/* Active Setting View */}
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
               {activeTab === "general" && <GeneralSettingsPanel />}
+
+              {activeTab === "browser" && (
+                <div className="p-6">
+                  <BrowserSettingsSection />
+                </div>
+              )}
 
               {/* Kept mounted across tab switches so unsaved model/context drafts survive. */}
               <div className={activeTab === "model" ? "contents" : "hidden"}>

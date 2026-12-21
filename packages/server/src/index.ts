@@ -1475,7 +1475,11 @@ const runtimeHost = {
     : {}),
   builtinBrowser: {
     isAvailable: () => builtinBrowserHub.isAvailable(),
-    execute: (args: Record<string, unknown>) => builtinBrowserHub.executeTool(args),
+    execute: (args: Record<string, unknown>, roomId?: string) =>
+      builtinBrowserHub.executeTool(args, {
+        roomId,
+        roomPreset: roomId ? kernel.getRoom(roomId)?.authState?.preset : undefined,
+      }),
   },
   webSearch: {
     isAvailable: () => webSearchService.isAvailable(),
@@ -1798,7 +1802,13 @@ ${m.content}
 });
 
 // Portable Settings Backup Export / Restore (sanitized by default)
-registerSettingsBackupRoutes(app, { kernel, standaloneProviders, asrConfigStore, githubMirrorStore });
+registerSettingsBackupRoutes(app, {
+  kernel,
+  standaloneProviders,
+  asrConfigStore,
+  githubMirrorStore,
+  webSearchService,
+});
 
 
 // Setup / Ollama / token-optimization routes moved to ./routes/setup-routes.ts (P6-B).

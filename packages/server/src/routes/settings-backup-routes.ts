@@ -4,26 +4,29 @@ import { probeGithubMirrors, type GithubMirrorConfigStore } from "@chat-sop/harn
 import type { AsrConfigStore } from "../asr-config.js";
 import { testAsrProviderConnection } from "../asr-proxy.js";
 import type { StandaloneProviderManager } from "../standalone-providers.js";
+import type { WebSearchService } from "../web-search-service.js";
 
 export interface SettingsBackupRouteDeps {
   kernel: SopKernel;
   standaloneProviders: StandaloneProviderManager;
   asrConfigStore: AsrConfigStore;
   githubMirrorStore: GithubMirrorConfigStore;
+  webSearchService?: WebSearchService;
 }
 
 /** 设置备份与恢复：/api/settings/backup* */
 export function registerSettingsBackupRoutes(app: Hono, deps: SettingsBackupRouteDeps): void {
-  const { kernel, standaloneProviders, asrConfigStore, githubMirrorStore } = deps;
+  const { kernel, standaloneProviders, asrConfigStore, githubMirrorStore, webSearchService } = deps;
 
   app.get("/api/settings/backup", (c) => {
     const backup = {
-      schema: "tedcub-settings-backup-v1",
+      schema: "tedcub-settings-backup-v2",
       exportedAt: new Date().toISOString(),
       standaloneProviders: standaloneProviders.listPublic(),
       asr: asrConfigStore.getPublic(),
       githubMirrors: githubMirrorStore.load(),
       contextConfig: kernel.getContextConfig(),
+      ...(webSearchService ? { webSearch: webSearchService.getPublicConfig() } : {}),
     };
     c.header("Content-Disposition", `attachment; filename="tedcub-settings-backup-${Date.now()}.json"`);
     return c.json(backup);
@@ -31,8 +34,14 @@ export function registerSettingsBackupRoutes(app: Hono, deps: SettingsBackupRout
 
   app.post("/api/settings/backup/restore", async (c) => {
     const body = (await c.req.json().catch(() => null)) as Record<string, any> | null;
-    if (!body || body.schema !== "tedcub-settings-backup-v1") {
-      return c.json({ ok: false, error: "无效的备份文件格式（需要 tedcub-settings-backup-v1）" }, 400);
+    if (
+      !body ||
+      (body.schema !== "tedcub-settings-backup-v1" && body.schema !== "tedcub-settings-backup-v2")
+    ) {
+      return c.json(
+        { ok: false, error: "无效的备份文件格式（需要 tedcub-settings-backup-v1 或 v2）" },
+        400,
+      );
     }
     const restored: string[] = [];
     const warnings: string[] = [];
@@ -104,6 +113,26 @@ export function registerSettingsBackupRoutes(app: Hono, deps: SettingsBackupRout
       if (okCount > 0) {
         restored.push(`独立 API 结构（${okCount} 项，密钥需按需补填）`);
       }
+    }
+    if (webSearchService && body.webSearch && typeof body.webSearch === "object") {
+      const ws = body.webSearch as Record<string, unknown>;
+      webSearchService.updateConfig({
+        provider:
+          ws.provider === "xai" ||
+          ws.provider === "tavily" ||
+          ws.provider === "exa" ||
+          ws.provider === "searxng" ||
+          ws.provider === "none"
+            ? ws.provider
+            : undefined,
+        baseUrl: typeof ws.baseUrl === "string" ? ws.baseUrl : undefined,
+        model: typeof ws.model === "string" ? ws.model : undefined,
+        maxResults:
+          typeof ws.maxResults === "number" && Number.isFinite(ws.maxResults)
+            ? ws.maxResults
+            : undefined,
+      });
+      restored.push("增强联网检索设置（API Key 需按需补填）");
     }
     return c.json({ ok: true, restored, ...(warnings.length > 0 ? { warnings } : {}) });
   });

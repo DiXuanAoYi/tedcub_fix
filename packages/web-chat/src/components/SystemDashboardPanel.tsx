@@ -29,6 +29,21 @@ import {
 import { useAppPreferences } from "../preferences";
 import type { UiPluginId, UiPluginStateMap } from "../plugins";
 import { shellBridge, type OsShellInfo } from "../shell-bridge";
+import { exportFullSettingsBackup, restoreFullSettingsBackup } from "../utils/settings-backup";
+
+interface BrowserAuditEntry {
+  id: string;
+  ts: string;
+  action: string;
+  tier: "read" | "interact" | "script";
+  roomId?: string;
+  roomPreset?: string;
+  tabId?: string;
+  url?: string;
+  ok: boolean;
+  blocked?: boolean;
+  summary: string;
+}
 
 export type DashboardSubTab = "overview" | "memory" | "kernel";
 
@@ -88,6 +103,28 @@ export function SystemDashboardPanel({
   const [showSkillsList, setShowSkillsList] = useState(false);
   const [showLocalDevSync, setShowLocalDevSync] = useState(false);
   const [syncingLocal, setSyncingLocal] = useState(false);
+  const [browserAudit, setBrowserAudit] = useState<BrowserAuditEntry[]>([]);
+  const [loadingBrowserAudit, setLoadingBrowserAudit] = useState(false);
+
+  const loadBrowserAudit = useCallback(async () => {
+    setLoadingBrowserAudit(true);
+    try {
+      const res = await fetch("/api/builtin-browser/audit?limit=40", { cache: "no-store" });
+      if (res.ok) {
+        const data = (await res.json()) as { ok?: boolean; entries?: BrowserAuditEntry[] };
+        setBrowserAudit(Array.isArray(data.entries) ? data.entries : []);
+      }
+    } catch {
+      // ignore local fetch hiccup
+    } finally {
+      setLoadingBrowserAudit(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open || activeSubTab !== "overview") return;
+    void loadBrowserAudit();
+  }, [open, activeSubTab, loadBrowserAudit]);
 
   useEffect(() => {
     setInlineNotice(null);
@@ -242,13 +279,25 @@ export function SystemDashboardPanel({
           >
             <span>{isZh ? "导出脱敏诊断包" : "Export Diagnostics"}</span>
           </a>
-          <a
-            href="/api/settings/backup"
-            download
+          <button
+            type="button"
+            onClick={async () => {
+              const res = await exportFullSettingsBackup();
+              onSynced(
+                res.ok
+                  ? isZh
+                    ? `已导出完整脱敏备份：${res.fileName}`
+                    : `Exported backup: ${res.fileName}`
+                  : isZh
+                    ? `导出失败：${res.error || "未知错误"}`
+                    : `Export failed: ${res.error || "unknown"}`,
+                res.ok,
+              );
+            }}
             className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50"
           >
             <span>{isZh ? "备份配置" : "Backup"}</span>
-          </a>
+          </button>
           <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50">
             <span>{isZh ? "恢复配置" : "Restore"}</span>
             <input
@@ -261,19 +310,14 @@ export function SystemDashboardPanel({
                 if (!f) return;
                 try {
                   const text = await f.text();
-                  const res = await fetch("/api/settings/backup/restore", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: text,
-                  });
-                  const data = await res.json();
-                  if (!res.ok || !data.ok) {
+                  const data = await restoreFullSettingsBackup(text);
+                  if (!data.ok) {
                     onSynced(data.error || "恢复失败", false);
                   } else {
                     onSynced(
                       isZh
-                        ? `已恢复配置：${(data.restored || []).join("、")}`
-                        : `Restored: ${(data.restored || []).join(", ")}`,
+                        ? `已恢复配置：${data.restored.join("、")}`
+                        : `Restored: ${data.restored.join(", ")}`,
                       true,
                     );
                     await onRefreshAll();
@@ -546,6 +590,108 @@ export function SystemDashboardPanel({
                   );
                 });
               })()}
+            </div>
+
+            {/* AI Built-in Browser Audit Log (S2) */}
+            <div className="space-y-2 pt-2">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-[12px] font-semibold text-slate-800">
+                    {isZh ? "AI 内置浏览器操作审计" : "AI Built-in Browser Audit"}
+                  </h4>
+                  <p className="text-[10.5px] text-slate-500">
+                    {isZh
+                      ? "记录 tedcub_builtin_browser 调用权限层级（只读 / 交互 / 脚本）与拦截明细"
+                      : "Recent tedcub_builtin_browser actions by tier (read / interact / script) and blocks"}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={loadingBrowserAudit}
+                    onClick={() => void loadBrowserAudit()}
+                    className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-medium text-slate-600 transition hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    {isZh ? "刷新" : "Refresh"}
+                  </button>
+                  {browserAudit.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await fetch("/api/builtin-browser/audit/clear", { method: "POST" }).catch(() => {});
+                        setBrowserAudit([]);
+                      }}
+                      className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-medium text-slate-500 transition hover:bg-rose-50 hover:text-rose-600"
+                    >
+                      {isZh ? "清空" : "Clear"}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {browserAudit.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-200 px-3 py-3 text-center text-[11px] text-slate-400">
+                  {isZh ? "暂无 AI 浏览器调用记录" : "No AI browser calls recorded yet"}
+                </div>
+              ) : (
+                <div className="max-h-56 space-y-1.5 overflow-y-auto pr-1">
+                  {browserAudit.map((entry) => {
+                    const tierLabel =
+                      entry.tier === "script"
+                        ? isZh
+                          ? "脚本"
+                          : "script"
+                        : entry.tier === "interact"
+                          ? isZh
+                            ? "交互"
+                            : "interact"
+                          : isZh
+                            ? "只读"
+                            : "read";
+                    const tierCls =
+                      entry.tier === "script"
+                        ? "bg-amber-50 text-amber-700 border-amber-200"
+                        : entry.tier === "interact"
+                          ? "bg-sky-50 text-sky-700 border-sky-200"
+                          : "bg-emerald-50 text-emerald-700 border-emerald-200";
+                    return (
+                      <div
+                        key={entry.id}
+                        className={`rounded-lg border px-2.5 py-1.5 text-[10.5px] ${
+                          entry.blocked
+                            ? "border-rose-200 bg-rose-50/70"
+                            : entry.ok
+                              ? "border-slate-200/80 bg-white"
+                              : "border-amber-200 bg-amber-50/50"
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className={`rounded border px-1 py-0.2 font-medium ${tierCls}`}>
+                            {tierLabel}
+                          </span>
+                          <span className="font-mono font-semibold text-slate-800">{entry.action}</span>
+                          {entry.blocked ? (
+                            <span className="rounded bg-rose-100 px-1 py-0.2 text-[9.5px] font-semibold text-rose-700">
+                              {isZh ? "已拦截" : "Blocked"}
+                            </span>
+                          ) : !entry.ok ? (
+                            <span className="rounded bg-amber-100 px-1 py-0.2 text-[9.5px] font-semibold text-amber-700">
+                              {isZh ? "失败" : "Error"}
+                            </span>
+                          ) : null}
+                          {entry.roomId ? (
+                            <span className="text-slate-400">#{entry.roomId.slice(0, 12)}</span>
+                          ) : null}
+                          <span className="ml-auto font-mono text-[9.5px] text-slate-400">
+                            {new Date(entry.ts).toLocaleTimeString()}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 truncate text-slate-600">{entry.summary}</div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </>
         )}
