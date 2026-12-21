@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronUp, List, Star, X } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, List, Star, X } from "lucide-react";
 import type { ChatMessage } from "../api";
 import { hasDeliverableMutation, hasInlineVisualBlock } from "../utils/deliverable-files";
 
@@ -44,6 +44,24 @@ function saveStarredIds(roomId: string, set: Set<string>): void {
   }
 }
 
+const RAIL_COLLAPSED_KEY = "tedcub_jump_rail_collapsed";
+
+function loadRailCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(RAIL_COLLAPSED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function saveRailCollapsed(collapsed: boolean): void {
+  try {
+    window.localStorage.setItem(RAIL_COLLAPSED_KEY, collapsed ? "1" : "0");
+  } catch {
+    // ignore
+  }
+}
+
 function compactText(raw: string, max = 52): string {
   const clean = (raw || "").replace(/\s+/g, " ").trim();
   return clean.length > max ? `${clean.slice(0, max)}…` : clean;
@@ -79,6 +97,7 @@ export const JumpRail = React.memo(function JumpRail({
   const [previewIdx, setPreviewIdx] = useState<number | null>(null);
   const [dragging, setDragging] = useState(false);
   const [outlineOpen, setOutlineOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState<boolean>(() => loadRailCollapsed());
   const [filter, setFilter] = useState<JumpRailFilter>("all");
   const trackRef = useRef<HTMLDivElement | null>(null);
   const leaveTimerRef = useRef<number | null>(null);
@@ -123,6 +142,18 @@ export const JumpRail = React.memo(function JumpRail({
       closeHoverPreviewNow();
     }, 180);
   }, [cancelLeaveClose, closeHoverPreviewNow]);
+
+  const toggleCollapsed = useCallback(
+    (next: boolean) => {
+      setCollapsed(next);
+      saveRailCollapsed(next);
+      if (next) {
+        closeHoverPreviewNow();
+        setOutlineOpen(false);
+      }
+    },
+    [closeHoverPreviewNow],
+  );
 
   useEffect(() => {
     return () => {
@@ -329,165 +360,203 @@ export const JumpRail = React.memo(function JumpRail({
         className="pointer-events-auto absolute right-2 top-1/2 z-20 hidden -translate-y-1/2 flex-col items-end sm:flex"
         onMouseEnter={cancelLeaveClose}
         onMouseLeave={() => {
-          if (!dragging) scheduleHoverClose();
+          if (!dragging && !collapsed) scheduleHoverClose();
         }}
       >
         <div className="relative flex flex-col items-center gap-1 rounded-full bg-white/80 px-1 py-1.5 shadow-2xs backdrop-blur-xs ring-1 ring-slate-200/80 select-none">
           <button
             type="button"
             onPointerDown={(e) => e.stopPropagation()}
-            onClick={() => {
-              closeHoverPreviewNow();
-              setOutlineOpen((v) => !v);
-            }}
-            title={isEn ? "Conversation Outline & Filters (Alt+↑/↓)" : "对话目录大纲与语义筛选（Alt+↑/↓ 快速跳转）"}
-            aria-label={isEn ? "Conversation Outline" : "对话目录大纲"}
-            className={`flex h-5 w-5 items-center justify-center rounded-full transition ${
-              outlineOpen
-                ? "bg-slate-900 text-white shadow-2xs"
-                : "text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-            }`}
+            onClick={() => toggleCollapsed(!collapsed)}
+            title={
+              collapsed
+                ? isEn
+                  ? "Expand jump rail"
+                  : "展开刻度线"
+                : isEn
+                  ? "Collapse jump rail"
+                  : "收起刻度线"
+            }
+            aria-label={
+              collapsed
+                ? isEn
+                  ? "Expand jump rail"
+                  : "展开刻度线"
+                : isEn
+                  ? "Collapse jump rail"
+                  : "收起刻度线"
+            }
+            aria-expanded={!collapsed}
+            className="flex h-5 w-5 items-center justify-center rounded-full text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 active:scale-95"
           >
-            <List className="h-3 w-3" />
+            {collapsed ? (
+              <ChevronLeft className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" />
+            )}
           </button>
 
-          <div className="h-px w-3 bg-slate-200/80" />
-
-          <div
-            ref={trackRef}
-            onPointerDown={(e) => {
-              setDragging(true);
-              scrubFromClientY(e.clientY);
-            }}
-            className="flex max-h-[300px] w-full cursor-ns-resize flex-col items-end justify-between gap-1 px-0.5 py-1"
-          >
-            {turns.map((turn, idx) => {
-              const isActive = idx === activeIdx;
-              const dist = hoverIdx !== null ? Math.abs(idx - hoverIdx) : 99;
-              const widthPx =
-                dist === 0 ? 20 : dist === 1 ? 15 : dist === 2 ? 12 : isActive ? 15 : 9;
-              const barColor = turn.hasError
-                ? "bg-rose-500"
-                : turn.starred
-                  ? "bg-amber-400"
-                  : turn.hasDeliverable
-                    ? "bg-emerald-500"
-                    : turn.hasMutation
-                      ? "bg-blue-500"
-                      : isActive
-                        ? "bg-slate-900"
-                        : "bg-slate-300";
-              const dimmed =
-                filter !== "all" && !filteredTurns.some((f) => f.messageId === turn.messageId);
-              return (
-                <button
-                  key={turn.messageId}
-                  type="button"
-                  onMouseEnter={() => showHoverPreview(idx)}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    scrollToTurn(turn, true);
-                  }}
-                  aria-label={`Jump to turn ${idx + 1}`}
-                  className="flex h-2.5 items-center justify-end py-0.5"
-                >
-                  <span
-                    style={{ width: `${widthPx}px` }}
-                    className={`block rounded-full transition-all duration-150 ${
-                      isActive || dist === 0 ? "h-[3.5px]" : "h-[2px]"
-                    } ${barColor} ${dimmed ? "opacity-25" : "opacity-90"}`}
-                  />
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="h-px w-3 bg-slate-200/80" />
-
-          <div className="flex flex-col items-center gap-0.5">
-            <button
-              type="button"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={() => stepTurn(-1)}
-              disabled={!canStepPrev}
-              title={isEn ? "Previous turn (Alt+↑, loops)" : "上一轮（Alt+↑，首尾循环）"}
-              aria-label={isEn ? "Previous turn" : "上一轮"}
-              className={`flex h-5 w-5 items-center justify-center rounded-full transition ${
-                canStepPrev
-                  ? "text-slate-500 hover:bg-slate-100 hover:text-slate-900 active:scale-95"
-                  : "cursor-not-allowed text-slate-300"
-              }`}
-            >
-              <ChevronUp className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={() => stepTurn(1)}
-              disabled={!canStepNext}
-              title={isEn ? "Next turn (Alt+↓, loops)" : "下一轮（Alt+↓，首尾循环）"}
-              aria-label={isEn ? "Next turn" : "下一轮"}
-              className={`flex h-5 w-5 items-center justify-center rounded-full transition ${
-                canStepNext
-                  ? "text-slate-500 hover:bg-slate-100 hover:text-slate-900 active:scale-95"
-                  : "cursor-not-allowed text-slate-300"
-              }`}
-            >
-              <ChevronDown className="h-3.5 w-3.5" />
-            </button>
-          </div>
-
-          {hoveredTurn && (
+          {!collapsed && (
             <>
-              <div
-                aria-hidden="true"
-                onMouseEnter={cancelLeaveClose}
-                className={`absolute inset-y-0 -left-3.5 w-4 ${
-                  isPreviewOpen ? "pointer-events-auto" : "pointer-events-none"
-                }`}
-              />
-              <div
-                onMouseEnter={cancelLeaveClose}
-                className={`absolute right-[calc(100%-2px)] top-1/2 -translate-y-1/2 pr-2.5 transition-all duration-150 ease-out ${
-                  isPreviewOpen
-                    ? "pointer-events-auto translate-x-0 opacity-100"
-                    : "pointer-events-none translate-x-1 opacity-0"
+              <div className="h-px w-3 bg-slate-200/80" />
+
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={() => {
+                  closeHoverPreviewNow();
+                  setOutlineOpen((v) => !v);
+                }}
+                title={isEn ? "Conversation Outline & Filters (Alt+↑/↓)" : "对话目录大纲与语义筛选（Alt+↑/↓ 快速跳转）"}
+                aria-label={isEn ? "Conversation Outline" : "对话目录大纲"}
+                className={`flex h-5 w-5 items-center justify-center rounded-full transition ${
+                  outlineOpen
+                    ? "bg-slate-900 text-white shadow-2xs"
+                    : "text-slate-500 hover:bg-slate-100 hover:text-slate-900"
                 }`}
               >
-                <div className="w-60 rounded-xl border border-slate-200 bg-white/95 p-2.5 shadow-lg backdrop-blur-xs">
-                  <div className="flex items-center justify-between gap-1 text-[10px] text-slate-400">
-                    <span className="font-mono font-semibold text-slate-600">
-                      #{hoveredTurn.index + 1} / {turns.length}
-                    </span>
-                    <div className="flex items-center gap-1">
-                      {hoveredTurn.hasMutation && <span className="h-1.5 w-1.5 rounded-full bg-blue-500" title="文件改动" />}
-                      {hoveredTurn.hasDeliverable && <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" title="交付成果" />}
-                      {hoveredTurn.hasError && <span className="h-1.5 w-1.5 rounded-full bg-rose-500" title="报错中断" />}
-                      <button
-                        type="button"
-                        onClick={(e) => toggleStar(hoveredTurn.messageId, e)}
-                        className={`rounded p-0.5 ${hoveredTurn.starred ? "text-amber-500" : "text-slate-300 hover:text-amber-500"}`}
-                      >
-                        <Star className={`h-3 w-3 ${hoveredTurn.starred ? "fill-current" : ""}`} />
-                      </button>
-                    </div>
-                  </div>
-                  <div className="mt-1 text-[11.5px] font-semibold leading-snug text-slate-900">
-                    {hoveredTurn.title}
-                  </div>
-                  {hoveredTurn.replyPreview && (
-                    <div className="mt-1 line-clamp-2 text-[10.5px] leading-snug text-slate-500">
-                      {hoveredTurn.replyPreview}
-                    </div>
-                  )}
-                </div>
+                <List className="h-3 w-3" />
+              </button>
+
+              <div className="h-px w-3 bg-slate-200/80" />
+
+              <div
+                ref={trackRef}
+                onPointerDown={(e) => {
+                  setDragging(true);
+                  scrubFromClientY(e.clientY);
+                }}
+                className="flex max-h-[300px] w-full cursor-ns-resize flex-col items-end justify-between gap-1 px-0.5 py-1"
+              >
+                {turns.map((turn, idx) => {
+                  const isActive = idx === activeIdx;
+                  const dist = hoverIdx !== null ? Math.abs(idx - hoverIdx) : 99;
+                  const widthPx =
+                    dist === 0 ? 20 : dist === 1 ? 15 : dist === 2 ? 12 : isActive ? 15 : 9;
+                  const barColor = turn.hasError
+                    ? "bg-rose-500"
+                    : turn.starred
+                      ? "bg-amber-400"
+                      : turn.hasDeliverable
+                        ? "bg-emerald-500"
+                        : turn.hasMutation
+                          ? "bg-blue-500"
+                          : isActive
+                            ? "bg-slate-900"
+                            : "bg-slate-300";
+                  const dimmed =
+                    filter !== "all" && !filteredTurns.some((f) => f.messageId === turn.messageId);
+                  return (
+                    <button
+                      key={turn.messageId}
+                      type="button"
+                      onMouseEnter={() => showHoverPreview(idx)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        scrollToTurn(turn, true);
+                      }}
+                      aria-label={`Jump to turn ${idx + 1}`}
+                      className="flex h-2.5 items-center justify-end py-0.5"
+                    >
+                      <span
+                        style={{ width: `${widthPx}px` }}
+                        className={`block rounded-full transition-all duration-150 ${
+                          isActive || dist === 0 ? "h-[3.5px]" : "h-[2px]"
+                        } ${barColor} ${dimmed ? "opacity-25" : "opacity-90"}`}
+                      />
+                    </button>
+                  );
+                })}
               </div>
+
+              <div className="h-px w-3 bg-slate-200/80" />
+
+              <div className="flex flex-col items-center gap-0.5">
+                <button
+                  type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={() => stepTurn(-1)}
+                  disabled={!canStepPrev}
+                  title={isEn ? "Previous turn (Alt+↑, loops)" : "上一轮（Alt+↑，首尾循环）"}
+                  aria-label={isEn ? "Previous turn" : "上一轮"}
+                  className={`flex h-5 w-5 items-center justify-center rounded-full transition ${
+                    canStepPrev
+                      ? "text-slate-500 hover:bg-slate-100 hover:text-slate-900 active:scale-95"
+                      : "cursor-not-allowed text-slate-300"
+                  }`}
+                >
+                  <ChevronUp className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={() => stepTurn(1)}
+                  disabled={!canStepNext}
+                  title={isEn ? "Next turn (Alt+↓, loops)" : "下一轮（Alt+↓，首尾循环）"}
+                  aria-label={isEn ? "Next turn" : "下一轮"}
+                  className={`flex h-5 w-5 items-center justify-center rounded-full transition ${
+                    canStepNext
+                      ? "text-slate-500 hover:bg-slate-100 hover:text-slate-900 active:scale-95"
+                      : "cursor-not-allowed text-slate-300"
+                  }`}
+                >
+                  <ChevronDown className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              {hoveredTurn && (
+                <>
+                  <div
+                    aria-hidden="true"
+                    onMouseEnter={cancelLeaveClose}
+                    className={`absolute inset-y-0 -left-3.5 w-4 ${
+                      isPreviewOpen ? "pointer-events-auto" : "pointer-events-none"
+                    }`}
+                  />
+                  <div
+                    onMouseEnter={cancelLeaveClose}
+                    className={`absolute right-[calc(100%-2px)] top-1/2 -translate-y-1/2 pr-2.5 transition-all duration-150 ease-out ${
+                      isPreviewOpen
+                        ? "pointer-events-auto translate-x-0 opacity-100"
+                        : "pointer-events-none translate-x-1 opacity-0"
+                    }`}
+                  >
+                    <div className="w-60 rounded-xl border border-slate-200 bg-white/95 p-2.5 shadow-lg backdrop-blur-xs">
+                      <div className="flex items-center justify-between gap-1 text-[10px] text-slate-400">
+                        <span className="font-mono font-semibold text-slate-600">
+                          #{hoveredTurn.index + 1} / {turns.length}
+                        </span>
+                        <div className="flex items-center gap-1">
+                          {hoveredTurn.hasMutation && <span className="h-1.5 w-1.5 rounded-full bg-blue-500" title="文件改动" />}
+                          {hoveredTurn.hasDeliverable && <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" title="交付成果" />}
+                          {hoveredTurn.hasError && <span className="h-1.5 w-1.5 rounded-full bg-rose-500" title="报错中断" />}
+                          <button
+                            type="button"
+                            onClick={(e) => toggleStar(hoveredTurn.messageId, e)}
+                            className={`rounded p-0.5 ${hoveredTurn.starred ? "text-amber-500" : "text-slate-300 hover:text-amber-500"}`}
+                          >
+                            <Star className={`h-3 w-3 ${hoveredTurn.starred ? "fill-current" : ""}`} />
+                          </button>
+                        </div>
+                      </div>
+                      <div className="mt-1 text-[11.5px] font-semibold leading-snug text-slate-900">
+                        {hoveredTurn.title}
+                      </div>
+                      {hoveredTurn.replyPreview && (
+                        <div className="mt-1 line-clamp-2 text-[10.5px] leading-snug text-slate-500">
+                          {hoveredTurn.replyPreview}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
             </>
           )}
         </div>
       </div>
 
-      {outlineOpen && (
+      {!collapsed && outlineOpen && (
         <div className="absolute right-11 top-16 z-30 flex max-h-[70%] w-72 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
           <div className="flex items-center justify-between border-b border-slate-100 px-3 py-2">
             <span className="text-[12px] font-semibold text-slate-900">

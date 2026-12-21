@@ -1367,23 +1367,70 @@ export function SafeguardInterceptModal({
   onAddWhitelist,
   onAddWhitelistBatch,
 }: SafeguardInterceptModalProps) {
+  const [selectedHitKeys, setSelectedHitKeys] = useState<Set<string>>(() => new Set());
+  const scanKey = useMemo(() => {
+    if (!scan) return "";
+    return [
+      scan.hits.map((h, i) => `${h.dimId}:${i}:${h.matchedText}`).join("|"),
+      scan.riskyAttachments.map((a) => a.name).join("|"),
+      scan.hasCritical ? "1" : "0",
+    ].join("::");
+  }, [scan]);
+
+  useEffect(() => {
+    setSelectedHitKeys(new Set());
+  }, [scanKey]);
+
   if (!scan) return null;
   const isBlocked = scan.level === "block";
   const highlightTokens = scan.hits.map((h) => h.matchedText);
   const whitelistState = getBatchWhitelistState(scan);
   const hasWhitelistHandler = Boolean(onAddWhitelistBatch || onAddWhitelist);
-  const canBatchWhitelist = hasWhitelistHandler && whitelistState.allowed;
+
+  const hitItems = scan.hits.map((h, i) => ({
+    key: `${h.dimId}:${i}:${h.matchedText}`,
+    hit: h,
+    word: h.matchedText.trim(),
+    canWhitelist: hasWhitelistHandler && isHitWhitelistable(h) && h.matchedText.trim().length > 0,
+  }));
+  const whitelistableItems = hitItems.filter((it) => it.canWhitelist);
+  const selectedWords = Array.from(
+    new Set(
+      whitelistableItems
+        .filter((it) => selectedHitKeys.has(it.key))
+        .map((it) => it.word),
+    ),
+  );
+  const allWhitelistableSelected =
+    whitelistableItems.length > 0 &&
+    whitelistableItems.every((it) => selectedHitKeys.has(it.key));
+
+  const toggleHitSelection = (key: string) => {
+    setSelectedHitKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const canBatchWhitelist = hasWhitelistHandler && selectedWords.length > 0;
+  const showLockedIcon = whitelistableItems.length === 0;
   const batchWhitelistTooltip = isZh
-    ? hasWhitelistHandler
-      ? whitelistState.reason
-      : "当前入口暂不支持直接写入白名单"
-    : canBatchWhitelist
-      ? `Add ${whitelistState.words.length} allowed term(s) to the tech whitelist (locked redlines remain blocked)`
-      : whitelistState.lockedCodes.length > 0 || scan.hasCritical
-        ? "Contains locked redline rule(s) that cannot be whitelisted"
-        : scan.riskyAttachments.length > 0
-          ? "Contains risky attachment(s) that cannot be whitelisted"
-          : "No whitelistable terms in current scan";
+    ? !hasWhitelistHandler
+      ? "当前入口暂不支持直接写入白名单"
+      : whitelistableItems.length === 0
+        ? whitelistState.reason
+        : "请先在上方勾选要豁免的规则词条（支持多选）"
+    : !hasWhitelistHandler
+      ? "Whitelist editing is unavailable here"
+      : whitelistableItems.length === 0
+        ? whitelistState.lockedCodes.length > 0 || scan.hasCritical
+          ? "Contains locked redline rule(s) that cannot be whitelisted"
+          : scan.riskyAttachments.length > 0
+            ? "Contains risky attachment(s) that cannot be whitelisted"
+            : "No whitelistable terms in current scan"
+        : "Select one or more rule hits above first";
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-[1px]">
@@ -1441,24 +1488,73 @@ export function SafeguardInterceptModal({
 
           {scan.hits.length > 0 && (
             <div className="space-y-1.5">
-              <div className="text-[11px] font-semibold text-slate-500">
-                {isZh ? `命中 ${scan.hits.length} 项安检规则：` : `${scan.hits.length} rule hit(s):`}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="flex items-center gap-2 font-semibold text-slate-500">
+                  <span>
+                    {isZh ? `命中 ${scan.hits.length} 项安检规则：` : `${scan.hits.length} rule hit(s):`}
+                  </span>
+                  {selectedWords.length > 0 && (
+                    <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                      {isZh ? `已选 ${selectedWords.length} 项` : `${selectedWords.length} selected`}
+                    </span>
+                  )}
+                </div>
+                {whitelistableItems.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (allWhitelistableSelected) {
+                        setSelectedHitKeys(new Set());
+                      } else {
+                        setSelectedHitKeys(new Set(whitelistableItems.map((it) => it.key)));
+                      }
+                    }}
+                    className="text-[10.5px] font-medium text-emerald-700 hover:text-emerald-900 hover:underline"
+                  >
+                    {allWhitelistableSelected
+                      ? isZh ? "取消全选" : "Clear all"
+                      : isZh ? "全选可豁免项" : "Select all"}
+                  </button>
+                )}
               </div>
-              {scan.hits.map((h, i) => {
-                const canWhitelist = Boolean(onAddWhitelist) && isHitWhitelistable(h);
+              {hitItems.map(({ key, hit: h, canWhitelist }) => {
+                const isSelected = canWhitelist && selectedHitKeys.has(key);
+                const showSingleWhitelist = Boolean(onAddWhitelist) && isHitWhitelistable(h);
                 return (
                   <div
-                    key={`${h.dimId}-${i}`}
-                    className={`rounded-xl border p-2.5 ${
+                    key={key}
+                    className={`rounded-xl border p-2.5 transition-shadow ${
                       h.severity === "block"
                         ? "border-red-200 bg-red-50/80 text-red-950"
                         : h.severity === "warn"
                           ? "border-amber-200 bg-amber-50/80 text-amber-950"
                           : "border-sky-200 bg-sky-50/80 text-sky-950"
-                    }`}
+                    } ${isSelected ? "ring-2 ring-emerald-400/75" : ""}`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] font-bold">
-                      <span className="flex items-center gap-1.5">
+                      <label
+                        className={`flex items-center gap-1.5 ${
+                          canWhitelist ? "cursor-pointer select-none" : "cursor-not-allowed"
+                        }`}
+                        title={
+                          canWhitelist
+                            ? isZh
+                              ? "勾选后可点击底部「加入合法技术白名单」"
+                              : "Select to add to tech whitelist"
+                            : isZh
+                              ? "该项不可加入合法技术白名单"
+                              : "Cannot be whitelisted"
+                        }
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          disabled={!canWhitelist}
+                          onChange={() => {
+                            if (canWhitelist) toggleHitSelection(key);
+                          }}
+                          className="h-3.5 w-3.5 shrink-0 accent-emerald-600 disabled:cursor-not-allowed disabled:opacity-40"
+                        />
                         <span>{h.label}</span>
                         {h.criticalNoWhitelist && (
                           <span
@@ -1469,7 +1565,7 @@ export function SafeguardInterceptModal({
                             锁死
                           </span>
                         )}
-                      </span>
+                      </label>
                       <div className="flex items-center gap-1">
                         <span className="rounded bg-white/80 px-1.5 py-0.5 font-mono text-[10px]">
                           {h.matchedText}
@@ -1481,9 +1577,9 @@ export function SafeguardInterceptModal({
                         )}
                       </div>
                     </div>
-                    <div className="mt-1 flex items-end justify-between gap-2">
+                    <div className="mt-1 flex items-end justify-between gap-2 pl-5">
                       <div className="text-[11px] opacity-85">{h.hint}</div>
-                      {canWhitelist && (
+                      {showSingleWhitelist && (
                         <button
                           type="button"
                           onClick={() => onAddWhitelist?.(h.matchedText)}
@@ -1551,10 +1647,11 @@ export function SafeguardInterceptModal({
                 onClick={() => {
                   if (!canBatchWhitelist) return;
                   if (onAddWhitelistBatch) {
-                    onAddWhitelistBatch(whitelistState.words);
+                    onAddWhitelistBatch(selectedWords);
                   } else if (onAddWhitelist) {
-                    whitelistState.words.forEach((w) => onAddWhitelist(w));
+                    selectedWords.forEach((w) => onAddWhitelist(w));
                   }
+                  setSelectedHitKeys(new Set());
                 }}
                 className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11.5px] font-medium transition-colors ${
                   canBatchWhitelist
@@ -1562,8 +1659,16 @@ export function SafeguardInterceptModal({
                     : "pointer-events-none border-slate-200 bg-slate-100 text-slate-400"
                 }`}
               >
-                {!canBatchWhitelist && <Lock className="h-3 w-3 shrink-0" />}
-                <span>{isZh ? "加入合法技术白名单" : "Add to Tech Whitelist"}</span>
+                {showLockedIcon && <Lock className="h-3 w-3 shrink-0" />}
+                <span>
+                  {selectedWords.length > 0
+                    ? isZh
+                      ? `加入合法技术白名单 (${selectedWords.length})`
+                      : `Add to Tech Whitelist (${selectedWords.length})`
+                    : isZh
+                      ? "加入合法技术白名单"
+                      : "Add to Tech Whitelist"}
+                </span>
               </button>
               {!canBatchWhitelist && (
                 <span
