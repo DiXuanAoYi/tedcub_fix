@@ -2401,7 +2401,7 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             if sameSiteStr == "none" || sameSiteStr == "norestriction" {
                 props[.secure] = "TRUE"
                 if #available(macOS 10.15, *) {
-                    props[.sameSitePolicy] = HTTPCookieStringPolicy.sameSiteNone
+                    props[.sameSitePolicy] = HTTPCookieStringPolicy(rawValue: "none")
                 }
             } else if sameSiteStr == "strict" {
                 if #available(macOS 10.15, *) {
@@ -2465,7 +2465,7 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
                 var sameSite = "lax"
                 if #available(macOS 10.15, *) {
                     if let p = c.sameSitePolicy {
-                        if p == .sameSiteNone { sameSite = "none" }
+                        if p.rawValue.lowercased() == "none" { sameSite = "none" }
                         else if p == .sameSiteStrict { sameSite = "strict" }
                     }
                 }
