@@ -21,6 +21,12 @@ import {
   shouldSendBrowserSync,
 } from "../utils/browser-geometry";
 import {
+  buildBrowserSearchUrl,
+  loadBrowserSettings,
+  subscribeBrowserSettings,
+  type BuiltinBrowserSettings,
+} from "../utils/browser-settings";
+import {
   BROWSER_NEW_TAB_URL,
   BROWSER_TABS_STORAGE_KEY,
   applyNativeBrowserEvent,
@@ -35,12 +41,16 @@ import {
   navigateBrowserTab,
   normalizeBrowserInput,
   openOrFocusBrowserTab,
+  reopenLastClosedBrowserTab,
   selectBrowserTab,
+  selectTabsToAutoSleep,
   serializeBrowserTabsState,
   setBrowserTabLoading,
   shouldKeepIframeTabWarm,
+  sleepBrowserTab,
   stepBrowserTabHistory,
   togglePinBrowserTab,
+  wakeBrowserTab,
   type BrowserTabRecord,
   type BrowserTabsState,
 } from "../utils/browser-tabs";
@@ -100,7 +110,7 @@ function loadLayoutMode(): BrowserTabLayoutMode {
   } catch {
     // ignore storage errors
   }
-  return "vertical";
+  return loadBrowserSettings().defaultLayoutMode;
 }
 
 function loadVerticalCollapsed(): boolean {
@@ -123,6 +133,9 @@ export function BrowserPaneTab({
 }: BrowserPaneTabProps) {
   const isNativeEngine = useMemo(() => shellBridge.hasNativeBrowser?.() ?? false, []);
 
+  const [browserSettings, setBrowserSettings] = useState<BuiltinBrowserSettings>(() =>
+    loadBrowserSettings(),
+  );
   const [state, setState] = useState<BrowserTabsState>(() => loadInitialState(initialUrl, isEn));
   const [layoutMode, setLayoutMode] = useState<BrowserTabLayoutMode>(() => loadLayoutMode());
   const [verticalCollapsed, setVerticalCollapsed] = useState<boolean>(() => loadVerticalCollapsed());
@@ -136,7 +149,10 @@ export function BrowserPaneTab({
     isNewTabUrl(activeTab.url) ? "" : activeTab.url,
   );
   const [newTabQuery, setNewTabQuery] = useState("");
-  const [useProxy, setUseProxy] = useState(true);
+  const [useProxy, setUseProxy] = useState(() => loadBrowserSettings().defaultUseProxy);
+  const [zoomLevel, setZoomLevel] = useState(() => loadBrowserSettings().defaultZoom);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
   const [reloadNonces, setReloadNonces] = useState<Record<string, number>>({});
   const [sitePopoverOpen, setSitePopoverOpen] = useState(false);
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
@@ -151,9 +167,13 @@ export function BrowserPaneTab({
     () => typeof document !== "undefined" && document.visibilityState === "hidden",
   );
 
+  const rootContainerRef = useRef<HTMLDivElement | null>(null);
+  const addressInputRef = useRef<HTMLInputElement | null>(null);
+  const findInputRef = useRef<HTMLInputElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const iframeRefs = useRef<Record<string, HTMLIFrameElement | null>>({});
   const ensuredNativeTabsRef = useRef<Set<string>>(new Set());
+  const aiLeasesRef = useRef<Map<string, number>>(new Map());
   const lastHandledReqKeyRef = useRef<string | undefined>(openRequestKey);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const lastSyncPayloadRef = useRef<NativeBrowserSyncStatePayload | null>(null);
@@ -163,6 +183,15 @@ export function BrowserPaneTab({
   activeTabIdRef.current = activeTab.id;
   const stateRef = useRef(state);
   stateRef.current = state;
+  const browserSettingsRef = useRef(browserSettings);
+  browserSettingsRef.current = browserSettings;
+
+  useEffect(() => {
+    return subscribeBrowserSettings((next) => {
+      setBrowserSettings(next);
+      setZoomLevel(next.defaultZoom);
+    });
+  }, []);
 
   useEffect(() => {
     try {
@@ -406,9 +435,26 @@ export function BrowserPaneTab({
     return () => window.removeEventListener("message", onMessage);
   }, [isNativeEngine, isEn]);
 
+  const resolveInputUrl = useCallback((rawInput: string): string => {
+    const trimmed = rawInput.trim();
+    if (!trimmed) return BROWSER_NEW_TAB_URL;
+    if (trimmed === BROWSER_NEW_TAB_URL || trimmed.toLowerCase() === "about:blank") {
+      return BROWSER_NEW_TAB_URL;
+    }
+    const normalized = normalizeBrowserInput(trimmed);
+    // If normalizeBrowserInput fell back to Bing search, honor user's configured search engine.
+    if (
+      normalized.startsWith("https://www.bing.com/search?q=") &&
+      !/^https?:\/\//i.test(trimmed)
+    ) {
+      return buildBrowserSearchUrl(trimmed, browserSettingsRef.current);
+    }
+    return normalized;
+  }, []);
+
   const navigateActiveTab = useCallback(
     (rawUrl: string) => {
-      const normalized = normalizeBrowserInput(rawUrl);
+      const normalized = resolveInputUrl(rawUrl);
       const tabId = activeTab.id;
       setState((prev) => navigateBrowserTab(prev, tabId, normalized, isEn));
       if (isNativeEngine && !isNewTabUrl(normalized)) {
@@ -426,14 +472,162 @@ export function BrowserPaneTab({
         setReloadNonces((prev) => ({ ...prev, [tabId]: (prev[tabId] || 0) + 1 }));
       }
     },
-    [activeTab.id, activeTab.incognito, isEn, isNativeEngine],
+    [activeTab.id, activeTab.incognito, isEn, isNativeEngine, resolveInputUrl],
   );
+
+  const handleSleepTab = useCallback(
+    async (tabId: string, level: "light" | "deep" = "light"): Promise<boolean> => {
+      const target = stateRef.current.tabs.find((t) => t.id === tabId);
+      if (!target || isNewTabUrl(target.url)) return false;
+      if (tabId === stateRef.current.activeTabId) return false;
+      let scrollY: number | undefined;
+      if (isNativeEngine && ensuredNativeTabsRef.current.has(tabId)) {
+        const res = await shellBridge.browserSleepTab?.({ tabId, level });
+        if (res && typeof res.scrollY === "number") {
+          scrollY = res.scrollY;
+        }
+        if (level === "deep") {
+          ensuredNativeTabsRef.current.delete(tabId);
+        }
+      }
+      setState((prev) => sleepBrowserTab(prev, tabId, level, scrollY));
+      return true;
+    },
+    [isNativeEngine],
+  );
+
+  const handleWakeTab = useCallback(
+    async (tabId: string): Promise<boolean> => {
+      const target = stateRef.current.tabs.find((t) => t.id === tabId);
+      if (!target) return false;
+      const prevLevel = target.sleepLevel || "awake";
+      setState((prev) => wakeBrowserTab(prev, tabId));
+      if (isNativeEngine && !isNewTabUrl(target.url) && prevLevel !== "awake") {
+        ensuredNativeTabsRef.current.add(tabId);
+        await shellBridge.browserWakeTab?.({
+          tabId,
+          url: target.url,
+          scrollY: target.scrollY ?? 0,
+          incognito: Boolean(target.incognito),
+        });
+      }
+      return true;
+    },
+    [isNativeEngine],
+  );
+
+  const handleSleepAllBackground = useCallback(() => {
+    const activeId = stateRef.current.activeTabId;
+    const targets = stateRef.current.tabs.filter(
+      (t) => t.id !== activeId && !t.pinned && !isNewTabUrl(t.url) && (t.sleepLevel || "awake") === "awake",
+    );
+    for (const t of targets) {
+      void handleSleepTab(t.id, "light");
+    }
+  }, [handleSleepTab]);
+
+  const handleReloadTabById = useCallback(
+    (tabId: string) => {
+      const target = stateRef.current.tabs.find((t) => t.id === tabId);
+      if (!target || isNewTabUrl(target.url)) return;
+      if ((target.sleepLevel || "awake") !== "awake") {
+        void handleWakeTab(tabId);
+      }
+      if (isNativeEngine) {
+        void shellBridge.browserAction?.({ tabId, action: "reload" });
+      } else {
+        setState((prev) => setBrowserTabLoading(prev, tabId, true));
+        setReloadNonces((prev) => ({ ...prev, [tabId]: (prev[tabId] || 0) + 1 }));
+      }
+    },
+    [isNativeEngine, handleWakeTab],
+  );
+
+  const handleCopyUrl = useCallback((url: string) => {
+    if (!url || isNewTabUrl(url)) return;
+    void navigator.clipboard?.writeText(url).catch(() => {
+      // ignore clipboard errors
+    });
+  }, []);
+
+  const handleTouchAiLease = useCallback((tabId: string, ttlMs = 60_000) => {
+    if (!tabId) return;
+    aiLeasesRef.current.set(tabId, Date.now() + Math.max(5_000, ttlMs));
+  }, []);
+
+  const handleFindInPage = useCallback(
+    async (query: string, forward = true): Promise<boolean> => {
+      const q = query.trim();
+      if (!q) return false;
+      const tabId = activeTabIdRef.current;
+      if (isNativeEngine && shellBridge.browserExecScript) {
+        const script = `Boolean(window.find(${JSON.stringify(q)}, false, ${forward ? "false" : "true"}, true, false, false, false))`;
+        const res = await shellBridge.browserExecScript({ tabId, script });
+        return Boolean(res?.result);
+      }
+      return false;
+    },
+    [isNativeEngine],
+  );
+
+  const handleReopenLastClosed = useCallback(() => {
+    const { state: next, reopenedTabId } = reopenLastClosedBrowserTab(stateRef.current, isEn);
+    if (!reopenedTabId) return;
+    setState(next);
+    const target = next.tabs.find((t) => t.id === reopenedTabId);
+    if (isNativeEngine && target && !isNewTabUrl(target.url)) {
+      ensuredNativeTabsRef.current.add(reopenedTabId);
+      void shellBridge.browserEnsureTab?.({
+        tabId: reopenedTabId,
+        url: target.url,
+        incognito: Boolean(target.incognito),
+      });
+    }
+  }, [isEn, isNativeEngine]);
+
+  // Apply zoom level to native WebView2/WKWebView active tab whenever changed.
+  useEffect(() => {
+    if (!isNativeEngine || isNewTabUrl(activeTab.url)) return;
+    if (!ensuredNativeTabsRef.current.has(activeTab.id)) return;
+    const clamped = Math.max(0.5, Math.min(2.0, zoomLevel));
+    void shellBridge.browserExecScript?.({
+      tabId: activeTab.id,
+      script: `document.documentElement.style.zoom = ${JSON.stringify(clamped === 1 ? "" : String(clamped))};`,
+    });
+  }, [isNativeEngine, activeTab.id, activeTab.url, zoomLevel]);
+
+  // Periodic automatic two-level background tab sleep timer (respects AI leases, pinned, localhost & whitelist).
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const cfg = browserSettingsRef.current;
+      if (!cfg.sleepEnabled) return;
+      const now = Date.now();
+      for (const [id, exp] of aiLeasesRef.current.entries()) {
+        if (exp <= now) aiLeasesRef.current.delete(id);
+      }
+      const { toLightSleep, toDeepUnload } = selectTabsToAutoSleep(
+        stateRef.current,
+        cfg,
+        now,
+        aiLeasesRef.current,
+      );
+      for (const t of toLightSleep) {
+        void handleSleepTab(t.id, "light");
+      }
+      for (const t of toDeepUnload) {
+        void handleSleepTab(t.id, "deep");
+      }
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [handleSleepTab]);
 
   const handleOpenNewTab = useCallback(
     (url?: string, options?: { incognito?: boolean; forceNew?: boolean }) => {
+      const fallbackUrl = browserSettingsRef.current.newTabHomeUrl?.trim() || BROWSER_NEW_TAB_URL;
+      const resolvedUrl = url ? url : fallbackUrl;
       const { state: next, tabId } = openOrFocusBrowserTab(
         stateRef.current,
-        url || BROWSER_NEW_TAB_URL,
+        resolvedUrl,
         options,
         isEn,
       );
@@ -586,6 +780,12 @@ export function BrowserPaneTab({
     activeTabId: activeTab.id,
     ensuredNativeTabsRef,
     onOpenOrNavigateTab: handleBridgeOpenOrNavigate,
+    onCloseTab: handleCloseTab,
+    onSleepTab: handleSleepTab,
+    onWakeTab: handleWakeTab,
+    onFindInPage: handleFindInPage,
+    onTouchAiLease: handleTouchAiLease,
+    getSettings: () => browserSettingsRef.current,
   });
 
   const handleClearDomain = async (domain: string) => {
@@ -857,12 +1057,99 @@ export function BrowserPaneTab({
   }, [nativeShouldShow, sitePopoverOpen, quickSearchOpen, contextMenu, modalOpen, paneAnimating, occluded, isEn]);
 
   const handleSelectTab = useCallback(
-    (tabId: string) => setState((prev) => selectBrowserTab(prev, tabId)),
-    [],
+    (tabId: string) => {
+      const target = stateRef.current.tabs.find((t) => t.id === tabId);
+      const wasSleeping = Boolean(target && (target.sleepLevel || "awake") !== "awake");
+      setState((prev) => selectBrowserTab(prev, tabId));
+      if (wasSleeping && target && isNativeEngine && !isNewTabUrl(target.url)) {
+        ensuredNativeTabsRef.current.add(tabId);
+        void shellBridge.browserWakeTab?.({
+          tabId,
+          url: target.url,
+          scrollY: target.scrollY ?? 0,
+          incognito: Boolean(target.incognito),
+        });
+      }
+    },
+    [isNativeEngine],
   );
 
+  // Scoped browser shortcuts when focus is inside the browser pane (and pane is visible).
+  useEffect(() => {
+    if (occluded) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const root = rootContainerRef.current;
+      if (!root) return;
+      const targetEl = e.target as Node | null;
+      const insideBrowser = Boolean(targetEl && root.contains(targetEl));
+      if (!insideBrowser) return;
+
+      const mod = e.metaKey || e.ctrlKey;
+      if (!mod) {
+        if (e.key === "Escape" && findOpen) {
+          setFindOpen(false);
+        }
+        return;
+      }
+      const key = e.key.toLowerCase();
+      if (key === "t" && e.shiftKey) {
+        e.preventDefault();
+        handleReopenLastClosed();
+      } else if (key === "t" && !e.shiftKey) {
+        e.preventDefault();
+        handleOpenNewTab();
+      } else if (key === "w" && !e.shiftKey) {
+        if (!activeTab.pinned) {
+          e.preventDefault();
+          handleCloseTab(activeTab.id);
+        }
+      } else if (key === "l") {
+        e.preventDefault();
+        addressInputRef.current?.focus();
+        addressInputRef.current?.select();
+      } else if (key === "r" && !e.shiftKey) {
+        if (!isNewTabUrl(activeTab.url)) {
+          e.preventDefault();
+          handleReloadTabById(activeTab.id);
+        }
+      } else if (key === "f" && !e.shiftKey) {
+        if (isNativeEngine && !isNewTabUrl(activeTab.url)) {
+          e.preventDefault();
+          setFindOpen(true);
+          window.setTimeout(() => findInputRef.current?.focus(), 0);
+        }
+      } else if (key === "=" || key === "+") {
+        e.preventDefault();
+        setZoomLevel((z) => Math.min(2.0, Math.round((z + 0.1) * 10) / 10));
+      } else if (key === "-") {
+        e.preventDefault();
+        setZoomLevel((z) => Math.max(0.5, Math.round((z - 0.1) * 10) / 10));
+      } else if (key === "0") {
+        e.preventDefault();
+        setZoomLevel(browserSettingsRef.current.defaultZoom);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    occluded,
+    findOpen,
+    activeTab.id,
+    activeTab.pinned,
+    activeTab.url,
+    isNativeEngine,
+    handleOpenNewTab,
+    handleCloseTab,
+    handleReopenLastClosed,
+    handleReloadTabById,
+  ]);
+
   return (
-    <div className="relative flex h-full w-full flex-col overflow-hidden bg-slate-100/75">
+    <div
+      ref={rootContainerRef}
+      tabIndex={-1}
+      className="relative flex h-full w-full flex-col overflow-hidden bg-slate-100/75 outline-none"
+    >
       {/* Navigation & Address Bar */}
       <div
         className={`relative z-20 flex shrink-0 items-center gap-1.5 border-b px-2.5 py-1.5 text-[11.5px] ${
@@ -963,6 +1250,7 @@ export function BrowserPaneTab({
           }`}
         >
           <input
+            ref={addressInputRef}
             type="text"
             value={inputVal}
             onChange={(e) => setInputVal(e.target.value)}
@@ -1202,15 +1490,63 @@ export function BrowserPaneTab({
         </div>
       </div>
 
+      {findOpen && isNativeEngine && !isBlankTab && (
+        <div className="relative z-20 flex shrink-0 items-center gap-1.5 border-b border-slate-200/80 bg-indigo-50/80 px-2.5 py-1 text-[11px]">
+          <input
+            ref={findInputRef}
+            type="text"
+            value={findQuery}
+            onChange={(e) => setFindQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                void handleFindInPage(findQuery, !e.shiftKey);
+              } else if (e.key === "Escape") {
+                setFindOpen(false);
+              }
+            }}
+            placeholder={isEn ? "Find in page (Enter / Shift+Enter)…" : "页内查找（Enter 下一个 / Shift+Enter 上一个）…"}
+            className="min-w-0 flex-1 rounded border border-indigo-200 bg-white px-2 py-0.5 text-[11px] outline-none focus:border-indigo-400"
+          />
+          <button
+            type="button"
+            onClick={() => void handleFindInPage(findQuery, false)}
+            className="rounded border border-indigo-200 bg-white px-1.5 py-0.5 text-slate-600 hover:bg-indigo-100"
+          >
+            ↑
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleFindInPage(findQuery, true)}
+            className="rounded border border-indigo-200 bg-white px-1.5 py-0.5 text-slate-600 hover:bg-indigo-100"
+          >
+            ↓
+          </button>
+          <button
+            type="button"
+            onClick={() => setFindOpen(false)}
+            className="rounded px-1.5 py-0.5 text-slate-500 hover:bg-indigo-100 hover:text-slate-800"
+          >
+            ×
+          </button>
+        </div>
+      )}
+
       {contextMenu && contextMenuTab && (
         <BrowserTabContextMenu
           x={contextMenu.x}
           y={contextMenu.y}
           tab={contextMenuTab}
+          isActive={contextMenuTab.id === activeTab.id}
           isEn={isEn}
           onCloseMenu={() => setContextMenu(null)}
           onNewTab={() => handleOpenNewTab()}
+          onReloadTab={handleReloadTabById}
+          onCopyUrl={handleCopyUrl}
           onTogglePin={(id) => setState((prev) => togglePinBrowserTab(prev, id))}
+          onSleepTab={(id, level) => void handleSleepTab(id, level)}
+          onSleepAllBackground={handleSleepAllBackground}
+          onWakeTab={(id) => void handleWakeTab(id)}
           onCloseOthers={handleCloseOtherTabs}
           onCloseTab={handleCloseTab}
         />

@@ -82,7 +82,7 @@ const ZH_CN = {
   "settings.group.info": "应用信息",
 
   "settings.nav.general.label": "常规",
-  "settings.nav.general.subtitle": "外观、文字大小、语言与提示音",
+  "settings.nav.general.subtitle": "外观、文字大小、语言、提示音与内置浏览器",
   "settings.nav.permissions.label": "权限与授权",
   "settings.nav.permissions.subtitle": "本机系统权限、AI 默认权限与主管治理",
   "settings.nav.remote.label": "手机与远程访问",
@@ -316,7 +316,7 @@ const EN: Record<I18nKey, string> = {
   "settings.group.info": "Application",
 
   "settings.nav.general.label": "General",
-  "settings.nav.general.subtitle": "Appearance, text size, language & sounds",
+  "settings.nav.general.subtitle": "Appearance, text size, language, sounds & browser",
   "settings.nav.permissions.label": "Permissions",
   "settings.nav.permissions.subtitle": "System permissions, AI defaults & manager governance",
   "settings.nav.remote.label": "Mobile & Remote",

@@ -236,8 +236,19 @@ namespace TedcubWindowsShell
             public Rectangle LastBoundsPx = Rectangle.Empty;
             public string LastUrl = "";
             public string LastTitle = "";
+            public string SleepLevel = "awake"; // "awake" | "light"
+            public double SavedScrollY = 0;
             public readonly object LogLock = new object();
             public readonly List<Dictionary<string, object>> NetworkLogs = new List<Dictionary<string, object>>();
+        }
+
+        private sealed class BrowserSleepingTab
+        {
+            public string TabId;
+            public bool Incognito;
+            public string Url = "";
+            public string Title = "";
+            public double ScrollY = 0;
         }
 
         private const int MaxBrowserNetworkLogs = 120;
@@ -275,6 +286,8 @@ Object.defineProperty(window, '__tedcubGetLogs', {
 
         private CoreWebView2Environment _browserEnv;
         private readonly Dictionary<string, BrowserTabHost> _browserTabs = new Dictionary<string, BrowserTabHost>(StringComparer.Ordinal);
+        private readonly Dictionary<string, BrowserSleepingTab> _sleepingBrowserTabs = new Dictionary<string, BrowserSleepingTab>(StringComparer.Ordinal);
+        private readonly Dictionary<string, double> _pendingBrowserScrollY = new Dictionary<string, double>(StringComparer.Ordinal);
         private readonly SemaphoreSlim _browserEnvLock = new SemaphoreSlim(1, 1);
         private CoreWebView2Profile _persistentBrowserProfile;
         private CoreWebView2Profile _incognitoBrowserProfile;
@@ -1669,6 +1682,23 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                         HandleBrowserListTabs(id);
                         return;
                     }
+                    case "browserSleepTab":
+                    {
+                        string tabId = GetStringArg(args, "tabId");
+                        string level = GetStringArg(args, "level");
+                        if (level != "deep") level = "light";
+                        HandleBrowserSleepTabAsync(id, tabId, level);
+                        return;
+                    }
+                    case "browserWakeTab":
+                    {
+                        string tabId = GetStringArg(args, "tabId");
+                        string url = GetStringArg(args, "url");
+                        double scrollY = GetDoubleArg(args, "scrollY", 0);
+                        bool incognito = GetBoolArg(args, "incognito", false);
+                        HandleBrowserWakeTabAsync(id, tabId, url, scrollY, incognito);
+                        return;
+                    }
                     default:
                     {
                         ResolveBridge(id, false, "Unsupported bridge method: " + method);
@@ -1773,6 +1803,7 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                 BrowserTabHost existing;
                 if (_browserTabs.TryGetValue(tabId, out existing))
                 {
+                    WakeBrowserHostIfSuspended(existing);
                     if (IsAllowedBrowserUrl(url))
                     {
                         existing.Core.Navigate(url.Trim());
@@ -1781,6 +1812,7 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                     ResolveBridge(id, true, true);
                     return;
                 }
+                _sleepingBrowserTabs.Remove(tabId);
 
                 CoreWebView2Environment env = await EnsureBrowserEnvironmentAsync();
                 if (_isClosing)
@@ -1858,6 +1890,23 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                 {
                     tabHost.IsLoading = false;
                     EmitBrowserStateEvent(tabHost);
+                    if (ev.IsSuccess)
+                    {
+                        double restoreY;
+                        if (_pendingBrowserScrollY.TryGetValue(tabHost.TabId, out restoreY))
+                        {
+                            _pendingBrowserScrollY.Remove(tabHost.TabId);
+                            if (restoreY > 0)
+                            {
+                                try
+                                {
+                                    string yStr = Math.Floor(restoreY).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                                    tabHost.Core.ExecuteScriptAsync("try{window.scrollTo(0," + yStr + ");}catch(_){}");
+                                }
+                                catch { }
+                            }
+                        }
+                    }
                     if (!ev.IsSuccess &&
                         ev.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled &&
                         ev.WebErrorStatus != CoreWebView2WebErrorStatus.ConnectionAborted)
@@ -1952,6 +2001,7 @@ Object.defineProperty(window, '__tedcubGetLogs', {
             if (!IsAllowedBrowserUrl(url)) return false;
             try
             {
+                WakeBrowserHostIfSuspended(host);
                 host.LastUrl = url.Trim();
                 host.Core.Navigate(url.Trim());
                 return true;
@@ -2241,6 +2291,7 @@ Object.defineProperty(window, '__tedcubGetLogs', {
             Rectangle childBounds = new Rectangle(0, 0, _lastBrowserBoundsPx.Width, _lastBrowserBoundsPx.Height);
             try
             {
+                WakeBrowserHostIfSuspended(activeHost);
                 if (activeHost.LastBoundsPx != childBounds)
                 {
                     activeHost.LastBoundsPx = childBounds;
@@ -2273,6 +2324,11 @@ Object.defineProperty(window, '__tedcubGetLogs', {
             try
             {
                 BrowserTabHost host;
+                if (!string.IsNullOrEmpty(tabId))
+                {
+                    _sleepingBrowserTabs.Remove(tabId);
+                    _pendingBrowserScrollY.Remove(tabId);
+                }
                 if (!string.IsNullOrEmpty(tabId) && _browserTabs.TryGetValue(tabId, out host))
                 {
                     _browserTabs.Remove(tabId);
@@ -2319,7 +2375,187 @@ Object.defineProperty(window, '__tedcubGetLogs', {
             {
                 if (th.Incognito) return true;
             }
+            foreach (BrowserSleepingTab st in _sleepingBrowserTabs.Values)
+            {
+                if (st.Incognito) return true;
+            }
             return false;
+        }
+
+        private void WakeBrowserHostIfSuspended(BrowserTabHost host)
+        {
+            if (host == null || host.Core == null) return;
+            if (!string.Equals(host.SleepLevel, "light", StringComparison.Ordinal)) return;
+            try
+            {
+                host.Core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal;
+            }
+            catch { }
+            try
+            {
+                host.Core.Resume();
+            }
+            catch { }
+            host.SleepLevel = "awake";
+        }
+
+        private async void HandleBrowserSleepTabAsync(int id, string tabId, string level)
+        {
+            if (string.IsNullOrWhiteSpace(tabId))
+            {
+                Dictionary<string, object> bad = new Dictionary<string, object>();
+                bad["ok"] = false;
+                ResolveBridge(id, true, bad);
+                return;
+            }
+            if (string.Equals(tabId, _activeBrowserTabId, StringComparison.Ordinal))
+            {
+                Dictionary<string, object> activeErr = new Dictionary<string, object>();
+                activeErr["ok"] = false;
+                ResolveBridge(id, true, activeErr);
+                return;
+            }
+            BrowserSleepingTab existingSnap;
+            if (_sleepingBrowserTabs.TryGetValue(tabId, out existingSnap))
+            {
+                Dictionary<string, object> already = new Dictionary<string, object>();
+                already["ok"] = true;
+                already["level"] = "deep";
+                already["scrollY"] = existingSnap.ScrollY;
+                ResolveBridge(id, true, already);
+                return;
+            }
+            BrowserTabHost host;
+            if (!_browserTabs.TryGetValue(tabId, out host) || host.Core == null)
+            {
+                Dictionary<string, object> missing = new Dictionary<string, object>();
+                missing["ok"] = false;
+                ResolveBridge(id, true, missing);
+                return;
+            }
+
+            double scrollY = host.SavedScrollY;
+            try
+            {
+                string rawY = await host.Core.ExecuteScriptAsync("Number(window.scrollY || 0)");
+                double parsedY;
+                if (!string.IsNullOrWhiteSpace(rawY) &&
+                    double.TryParse(rawY.Trim().Trim('"'), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out parsedY) &&
+                    parsedY >= 0)
+                {
+                    scrollY = parsedY;
+                }
+            }
+            catch { }
+
+            string currentUrl = host.LastUrl ?? "";
+            string currentTitle = host.LastTitle ?? "";
+            try { currentUrl = host.Core.Source ?? currentUrl; } catch { }
+            try { currentTitle = host.Core.DocumentTitle ?? currentTitle; } catch { }
+            host.LastUrl = currentUrl;
+            host.LastTitle = currentTitle;
+            host.SavedScrollY = scrollY;
+
+            try { host.Controller.IsVisible = false; } catch { }
+            host.LastVisible = false;
+            if (string.Equals(_lastShownBrowserTabId, tabId, StringComparison.Ordinal))
+            {
+                _lastShownBrowserTabId = null;
+            }
+
+            if (string.Equals(level, "deep", StringComparison.Ordinal))
+            {
+                _browserTabs.Remove(tabId);
+                try { host.Controller.Close(); } catch { }
+                BrowserSleepingTab snap = new BrowserSleepingTab();
+                snap.TabId = tabId;
+                snap.Incognito = host.Incognito;
+                snap.Url = currentUrl;
+                snap.Title = currentTitle;
+                snap.ScrollY = scrollY;
+                _sleepingBrowserTabs[tabId] = snap;
+
+                Dictionary<string, object> resDeep = new Dictionary<string, object>();
+                resDeep["ok"] = true;
+                resDeep["level"] = "deep";
+                resDeep["scrollY"] = scrollY;
+                ResolveBridge(id, true, resDeep);
+                return;
+            }
+
+            // Light sleep: lower memory target + TrySuspendAsync (keeps DOM & scroll state for instant resume)
+            try
+            {
+                host.Core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
+            }
+            catch { }
+            try
+            {
+                await host.Core.TrySuspendAsync();
+            }
+            catch (Exception ex)
+            {
+                LogShell("TrySuspendAsync failed [" + tabId + "]: " + ex.Message);
+            }
+            host.SleepLevel = "light";
+
+            Dictionary<string, object> resLight = new Dictionary<string, object>();
+            resLight["ok"] = true;
+            resLight["level"] = "light";
+            resLight["scrollY"] = scrollY;
+            ResolveBridge(id, true, resLight);
+        }
+
+        private void HandleBrowserWakeTabAsync(int id, string tabId, string url, double scrollY, bool incognito)
+        {
+            if (string.IsNullOrWhiteSpace(tabId))
+            {
+                Dictionary<string, object> bad = new Dictionary<string, object>();
+                bad["ok"] = false;
+                ResolveBridge(id, true, bad);
+                return;
+            }
+            BrowserTabHost host;
+            if (_browserTabs.TryGetValue(tabId, out host) && host.Core != null)
+            {
+                bool wasLight = string.Equals(host.SleepLevel, "light", StringComparison.Ordinal);
+                WakeBrowserHostIfSuspended(host);
+                Dictionary<string, object> okRes = new Dictionary<string, object>();
+                okRes["ok"] = true;
+                okRes["restoredFrom"] = wasLight ? "suspended" : "active";
+                ResolveBridge(id, true, okRes);
+                return;
+            }
+
+            BrowserSleepingTab snap;
+            string targetUrl = url;
+            double restoreY = scrollY;
+            bool targetIncognito = incognito;
+            if (_sleepingBrowserTabs.TryGetValue(tabId, out snap))
+            {
+                _sleepingBrowserTabs.Remove(tabId);
+                if (string.IsNullOrWhiteSpace(targetUrl)) targetUrl = snap.Url;
+                if (restoreY <= 0) restoreY = snap.ScrollY;
+                targetIncognito = snap.Incognito;
+            }
+            if (restoreY > 0)
+            {
+                _pendingBrowserScrollY[tabId] = restoreY;
+            }
+            if (!IsAllowedBrowserUrl(targetUrl))
+            {
+                Dictionary<string, object> resNoUrl = new Dictionary<string, object>();
+                resNoUrl["ok"] = false;
+                ResolveBridge(id, true, resNoUrl);
+                return;
+            }
+
+            // Recreate WebView2 controller (persistent UserDataFolder keeps cookies/logins intact)
+            HandleBrowserEnsureTabAsync(-1, tabId, targetUrl, targetIncognito);
+            Dictionary<string, object> resRecreated = new Dictionary<string, object>();
+            resRecreated["ok"] = true;
+            resRecreated["restoredFrom"] = "recreated";
+            ResolveBridge(id, true, resRecreated);
         }
 
         private void DisposeAllBrowserTabs(bool wipeIncognito)
@@ -2334,6 +2570,8 @@ Object.defineProperty(window, '__tedcubGetLogs', {
             _anchorClientH = 0;
             List<BrowserTabHost> all = new List<BrowserTabHost>(_browserTabs.Values);
             _browserTabs.Clear();
+            _sleepingBrowserTabs.Clear();
+            _pendingBrowserScrollY.Clear();
             foreach (BrowserTabHost th in all)
             {
                 try { th.Controller.IsVisible = false; } catch { }
@@ -2690,6 +2928,25 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                 try { row["canGoBack"] = h.Core.CanGoBack; } catch { row["canGoBack"] = false; }
                 try { row["canGoForward"] = h.Core.CanGoForward; } catch { row["canGoForward"] = false; }
                 row["isLoading"] = h.IsLoading;
+                row["sleepLevel"] = string.IsNullOrEmpty(h.SleepLevel) ? "awake" : h.SleepLevel;
+                row["scrollY"] = h.SavedScrollY;
+                list.Add(row);
+            }
+            foreach (KeyValuePair<string, BrowserSleepingTab> kv in _sleepingBrowserTabs)
+            {
+                BrowserSleepingTab st = kv.Value;
+                if (st == null) continue;
+                Dictionary<string, object> row = new Dictionary<string, object>();
+                row["tabId"] = st.TabId;
+                row["incognito"] = st.Incognito;
+                row["isActive"] = false;
+                row["url"] = st.Url ?? "";
+                row["title"] = st.Title ?? "";
+                row["canGoBack"] = false;
+                row["canGoForward"] = false;
+                row["isLoading"] = false;
+                row["sleepLevel"] = "deep";
+                row["scrollY"] = st.ScrollY;
                 list.Add(row);
             }
             ResolveBridge(id, true, list);

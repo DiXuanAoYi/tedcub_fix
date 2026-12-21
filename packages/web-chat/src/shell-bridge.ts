@@ -157,6 +157,29 @@ export interface NativeBrowserImportCookiesResult {
   errors?: string[];
 }
 
+export interface NativeBrowserSleepTabPayload {
+  tabId: string;
+  level?: "light" | "deep";
+}
+
+export interface NativeBrowserSleepTabResult {
+  ok: boolean;
+  level?: "light" | "deep";
+  scrollY?: number;
+}
+
+export interface NativeBrowserWakeTabPayload {
+  tabId: string;
+  url?: string;
+  scrollY?: number;
+  incognito?: boolean;
+}
+
+export interface NativeBrowserWakeTabResult {
+  ok: boolean;
+  restoredFrom?: "suspended" | "recreated" | "active";
+}
+
 export interface NativeBrowserEventDetail {
   type: "state" | "new-tab" | "error";
   tabId: string;
@@ -199,6 +222,8 @@ export interface DesktopShellBridge {
   browserSetVisible?(visible: boolean): Promise<boolean>;
   browserCloseTab?(tabId: string): Promise<boolean>;
   browserCloseAllTabs?(): Promise<boolean>;
+  browserSleepTab?(payload: NativeBrowserSleepTabPayload): Promise<NativeBrowserSleepTabResult>;
+  browserWakeTab?(payload: NativeBrowserWakeTabPayload): Promise<NativeBrowserWakeTabResult>;
   browserListCookieDomains?(payload?: { incognito?: boolean }): Promise<NativeBrowserCookieDomainItem[]>;
   browserClearDomainData?(payload: { domain: string; incognito?: boolean }): Promise<number>;
   browserClearAllData?(payload?: { incognito?: boolean }): Promise<boolean>;
@@ -219,6 +244,8 @@ export interface DesktopShellBridge {
     incognito?: boolean;
     isActive?: boolean;
     isLoading?: boolean;
+    sleepLevel?: "awake" | "light" | "deep";
+    scrollY?: number;
   }>>;
 }
 
@@ -555,6 +582,43 @@ export const shellBridge: DesktopShellBridge = {
     return false;
   },
 
+  async browserSleepTab(payload: NativeBrowserSleepTabPayload): Promise<NativeBrowserSleepTabResult> {
+    if (window.TedcubNativeShell?.browserSleepTab) {
+      try {
+        const res = await window.TedcubNativeShell.browserSleepTab(payload);
+        if (res && typeof res === "object") {
+          return {
+            ok: Boolean(res.ok),
+            level: res.level === "deep" ? "deep" : "light",
+            scrollY: typeof res.scrollY === "number" ? res.scrollY : undefined,
+          };
+        }
+        return { ok: Boolean(res), level: payload.level || "light" };
+      } catch {
+        return { ok: false };
+      }
+    }
+    return { ok: false };
+  },
+
+  async browserWakeTab(payload: NativeBrowserWakeTabPayload): Promise<NativeBrowserWakeTabResult> {
+    if (window.TedcubNativeShell?.browserWakeTab) {
+      try {
+        const res = await window.TedcubNativeShell.browserWakeTab(payload);
+        if (res && typeof res === "object") {
+          return {
+            ok: Boolean(res.ok),
+            restoredFrom: res.restoredFrom,
+          };
+        }
+        return { ok: Boolean(res) };
+      } catch {
+        return { ok: false };
+      }
+    }
+    return { ok: false };
+  },
+
   async browserListCookieDomains(payload?: { incognito?: boolean }): Promise<NativeBrowserCookieDomainItem[]> {
     if (window.TedcubNativeShell?.browserListCookieDomains) {
       try {
@@ -597,6 +661,8 @@ export const shellBridge: DesktopShellBridge = {
     incognito?: boolean;
     isActive?: boolean;
     isLoading?: boolean;
+    sleepLevel?: "awake" | "light" | "deep";
+    scrollY?: number;
   }>> {
     if (!window.TedcubNativeShell?.browserListTabs) return [];
     try {

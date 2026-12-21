@@ -67,6 +67,8 @@ namespace TedcubWindowsShell
       browserSetVisible: (visible) => invoke('browserSetVisible', { visible: Boolean(visible) }),
       browserCloseTab: (tabId) => invoke('browserCloseTab', { tabId: String(tabId || '') }),
       browserCloseAllTabs: () => invoke('browserCloseAllTabs'),
+      browserSleepTab: (payload) => invoke('browserSleepTab', payload || {}),
+      browserWakeTab: (payload) => invoke('browserWakeTab', payload || {}),
       browserListCookieDomains: (payload) => invoke('browserListCookieDomains', payload || {}),
       browserClearDomainData: (payload) => invoke('browserClearDomainData', payload || {}),
       browserClearAllData: (payload) => invoke('browserClearAllData', payload || {}),

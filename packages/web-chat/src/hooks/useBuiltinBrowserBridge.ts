@@ -2,6 +2,8 @@ import { useEffect, useRef } from "react";
 import { shellBridge } from "../shell-bridge";
 import type { BrowserTabRecord } from "../utils/browser-tabs";
 
+import type { BuiltinBrowserSettings } from "../utils/browser-settings";
+
 interface BridgeCommand {
   id: string;
   method: string;
@@ -21,6 +23,12 @@ interface UseBuiltinBrowserBridgeOptions {
     createNew?: boolean;
     background?: boolean;
   }) => string;
+  onCloseTab?: (tabId: string) => void;
+  onSleepTab?: (tabId: string, level?: "light" | "deep") => Promise<boolean>;
+  onWakeTab?: (tabId: string) => Promise<boolean>;
+  onFindInPage?: (query: string, forward?: boolean) => Promise<boolean>;
+  onTouchAiLease?: (tabId: string, ttlMs?: number) => void;
+  getSettings?: () => BuiltinBrowserSettings;
 }
 
 /**
@@ -34,14 +42,32 @@ export function useBuiltinBrowserBridge({
   activeTabId,
   ensuredNativeTabsRef,
   onOpenOrNavigateTab,
+  onCloseTab,
+  onSleepTab,
+  onWakeTab,
+  onFindInPage,
+  onTouchAiLease,
+  getSettings,
 }: UseBuiltinBrowserBridgeOptions): void {
   const tabsRef = useRef(tabs);
   const activeTabIdRef = useRef(activeTabId);
   const openTabRef = useRef(onOpenOrNavigateTab);
+  const closeTabRef = useRef(onCloseTab);
+  const sleepTabRef = useRef(onSleepTab);
+  const wakeTabRef = useRef(onWakeTab);
+  const findInPageRef = useRef(onFindInPage);
+  const touchLeaseRef = useRef(onTouchAiLease);
+  const getSettingsRef = useRef(getSettings);
 
   tabsRef.current = tabs;
   activeTabIdRef.current = activeTabId;
   openTabRef.current = onOpenOrNavigateTab;
+  closeTabRef.current = onCloseTab;
+  sleepTabRef.current = onSleepTab;
+  wakeTabRef.current = onWakeTab;
+  findInPageRef.current = onFindInPage;
+  touchLeaseRef.current = onTouchAiLease;
+  getSettingsRef.current = getSettings;
 
   useEffect(() => {
     if (!enabled) return;
@@ -57,6 +83,15 @@ export function useBuiltinBrowserBridge({
         });
       } catch {
         // Ignore transient network hiccups during shutdown/reload
+      }
+    };
+
+    const ensureAwakeAndLease = async (tabId: string) => {
+      if (!tabId) return;
+      touchLeaseRef.current?.(tabId, 60_000);
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (tab && (tab.sleepLevel || "awake") !== "awake" && wakeTabRef.current) {
+        await wakeTabRef.current(tabId);
       }
     };
 
@@ -83,6 +118,9 @@ export function useBuiltinBrowserBridge({
                 canGoBack: Boolean(t.canGoBack),
                 canGoForward: Boolean(t.canGoForward),
                 isLoading: nt?.isLoading ?? Boolean(t.isLoading),
+                sleepLevel: t.sleepLevel || nt?.sleepLevel || "awake",
+                scrollY: typeof t.scrollY === "number" ? t.scrollY : nt?.scrollY,
+                lastActiveAt: t.lastActiveAt,
               };
             });
             await postResult(cmd.id, true, merged);
@@ -93,7 +131,10 @@ export function useBuiltinBrowserBridge({
             const url = typeof params.url === "string" ? params.url.trim() : "";
             const incognito = Boolean(params.incognito);
             const createNew = Boolean(params.createNew);
-            const background = Boolean(params.background);
+            const background =
+              typeof params.background === "boolean"
+                ? params.background
+                : Boolean(getSettingsRef.current?.().aiOpenInBackground);
             if (!url) {
               await postResult(cmd.id, false, undefined, "Missing url");
               return;
@@ -105,6 +146,7 @@ export function useBuiltinBrowserBridge({
               createNew,
               background,
             });
+            touchLeaseRef.current?.(targetId, 60_000);
             ensuredNativeTabsRef.current.add(targetId);
             if (isNativeEngine) {
               await shellBridge.browserEnsureTab?.({ tabId: targetId, url, incognito });
@@ -120,11 +162,62 @@ export function useBuiltinBrowserBridge({
               await postResult(cmd.id, false, undefined, "Missing url");
               return;
             }
+            await ensureAwakeAndLease(requestedTabId);
             const targetId = openTabRef.current({ tabId: requestedTabId, url });
+            touchLeaseRef.current?.(targetId, 60_000);
             if (isNativeEngine) {
               await shellBridge.browserNavigate?.({ tabId: targetId, url });
             }
             await postResult(cmd.id, true, { tabId: targetId, url });
+            return;
+          }
+
+          case "closeTab": {
+            if (!requestedTabId) {
+              await postResult(cmd.id, false, undefined, "Missing tabId");
+              return;
+            }
+            if (!closeTabRef.current) {
+              await postResult(cmd.id, false, undefined, "closeTab handler unavailable");
+              return;
+            }
+            closeTabRef.current(requestedTabId);
+            await postResult(cmd.id, true, { tabId: requestedTabId });
+            return;
+          }
+
+          case "sleepTab": {
+            if (!requestedTabId || !sleepTabRef.current) {
+              await postResult(cmd.id, false, undefined, "sleepTab handler unavailable");
+              return;
+            }
+            const level = params.level === "deep" ? "deep" : "light";
+            const ok = await sleepTabRef.current(requestedTabId, level);
+            await postResult(cmd.id, ok, { tabId: requestedTabId, level }, ok ? undefined : "Tab cannot be slept (active or new tab)");
+            return;
+          }
+
+          case "wakeTab": {
+            if (!requestedTabId || !wakeTabRef.current) {
+              await postResult(cmd.id, false, undefined, "wakeTab handler unavailable");
+              return;
+            }
+            touchLeaseRef.current?.(requestedTabId, 60_000);
+            const ok = await wakeTabRef.current(requestedTabId);
+            await postResult(cmd.id, ok, { tabId: requestedTabId });
+            return;
+          }
+
+          case "findInPage": {
+            const query = typeof params.query === "string" ? params.query : "";
+            const forward = params.forward !== false;
+            if (!findInPageRef.current) {
+              await postResult(cmd.id, false, undefined, "findInPage handler unavailable");
+              return;
+            }
+            await ensureAwakeAndLease(requestedTabId);
+            const found = await findInPageRef.current(query, forward);
+            await postResult(cmd.id, true, { tabId: requestedTabId, query, found });
             return;
           }
 
@@ -139,6 +232,7 @@ export function useBuiltinBrowserBridge({
               await postResult(cmd.id, false, undefined, "Native WebView required");
               return;
             }
+            await ensureAwakeAndLease(requestedTabId);
             const ok = Boolean(
               await shellBridge.browserAction?.({ tabId: requestedTabId, action }),
             );
@@ -152,6 +246,7 @@ export function useBuiltinBrowserBridge({
               await postResult(cmd.id, false, undefined, "Native browserExecScript unavailable");
               return;
             }
+            await ensureAwakeAndLease(requestedTabId);
             const res = await shellBridge.browserExecScript({ tabId: requestedTabId, script });
             if (!res) {
               await postResult(cmd.id, false, undefined, "execScript returned empty response");
@@ -171,6 +266,7 @@ export function useBuiltinBrowserBridge({
               );
               return;
             }
+            await ensureAwakeAndLease(requestedTabId);
             const res = await shellBridge.browserCaptureScreenshot({ tabId: requestedTabId });
             if (!res?.dataUrl) {
               await postResult(cmd.id, false, undefined, "No screenshot data captured");
@@ -185,6 +281,7 @@ export function useBuiltinBrowserBridge({
               await postResult(cmd.id, false, undefined, "Native browserGetLogs unavailable");
               return;
             }
+            await ensureAwakeAndLease(requestedTabId);
             const res = await shellBridge.browserGetLogs({
               tabId: requestedTabId,
               clear: Boolean(params.clear),

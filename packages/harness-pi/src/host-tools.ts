@@ -86,7 +86,7 @@ const builtinBrowserTool: HostToolSpec = {
   name: "tedcub_builtin_browser",
   label: "内置浏览器操控",
   description:
-    "Control Tedcub's built-in native browser (isolated WebView2/WKWebView profile with persistent cookies for X/Twitter, GitHub, etc. — zero external Chrome extension required). Actions: status, tabs, open, navigate, search_x, extract_content (returns Markdown + [ref=N] interactive elements), eval_js, click (ref/selector/x,y), type (ref/selector, text, submit), scroll (direction/amount/expandMore), wait (ms/selector/text), screenshot (saves PNG and returns path for read_file), get_logs (console errors/warnings + failed HTTP >=400 network requests), cookies_status (cookie counts per domain, never exposes raw values).",
+    "Control Tedcub's built-in native browser (isolated WebView2/WKWebView profile with persistent cookies for X/Twitter, GitHub, etc. — zero external Chrome extension required). Actions: status, tabs, open, navigate, close_tab, sleep_tab (light/deep to free memory), wake_tab, back, forward, reload, find_in_page, search_x, extract_content (returns Markdown + [ref=N] interactive elements), eval_js, click (ref/selector/x,y), type (ref/selector, text, submit), scroll (direction/amount/expandMore), wait (ms/selector/text), screenshot (saves PNG and returns path for read_file), get_logs (console errors/warnings + failed HTTP >=400 network requests), cookies_status (cookie counts per domain, never exposes raw values).",
   inputSchema: {
     type: "object",
     properties: {
@@ -97,6 +97,13 @@ const builtinBrowserTool: HostToolSpec = {
           "tabs",
           "open",
           "navigate",
+          "close_tab",
+          "sleep_tab",
+          "wake_tab",
+          "back",
+          "forward",
+          "reload",
+          "find_in_page",
           "search_x",
           "extract_content",
           "eval_js",
@@ -114,7 +121,13 @@ const builtinBrowserTool: HostToolSpec = {
       url: { type: "string", description: "Target URL for open/navigate" },
       incognito: { type: "boolean", description: "Use incognito isolated profile when opening a tab" },
       background: { type: "boolean", description: "Open tab without stealing focus" },
-      query: { type: "string", description: "Search query for search_x" },
+      level: {
+        type: "string",
+        enum: ["light", "deep"],
+        description: "Sleep level for sleep_tab (light suspends renderer, deep closes controller to free max memory)",
+      },
+      forward: { type: "boolean", description: "Search direction for find_in_page (default true)" },
+      query: { type: "string", description: "Search query for search_x or find_in_page" },
       mode: {
         type: "string",
         enum: ["live", "top"],

@@ -1,10 +1,13 @@
 import type { NativeBrowserEventDetail } from "../shell-bridge";
+import { matchesDomainRule, type BuiltinBrowserSettings } from "./browser-settings";
 
 export const BROWSER_NEW_TAB_URL = "tedcub://newtab";
 export const DEFAULT_BROWSER_HOME_URL = "https://developer.mozilla.org";
 export const BROWSER_TABS_STORAGE_KEY = "tedcub.builtinBrowser.tabs.v1";
 export const MAX_RECENTLY_CLOSED_TABS = 10;
 export const MAX_WARM_IFRAME_TABS = 4;
+
+export type BrowserTabSleepLevel = "awake" | "light" | "deep";
 
 export interface BrowserTabRecord {
   id: string;
@@ -18,6 +21,9 @@ export interface BrowserTabRecord {
   canGoForward?: boolean;
   isLoading?: boolean;
   error?: string | null;
+  sleepLevel?: BrowserTabSleepLevel;
+  sleptAt?: number | null;
+  scrollY?: number;
   createdAt: number;
   lastActiveAt: number;
 }
@@ -144,6 +150,9 @@ export function createBrowserTabRecord(
     canGoForward: false,
     isLoading: !isNewTab,
     error: null,
+    sleepLevel: "awake",
+    sleptAt: null,
+    scrollY: 0,
     createdAt: now,
     lastActiveAt: now,
   };
@@ -186,7 +195,15 @@ export function openOrFocusBrowserTab(
     const existing = state.tabs.find((t) => !t.incognito && t.url === normalized);
     if (existing) {
       const nextTabs = state.tabs.map((t) =>
-        t.id === existing.id ? { ...t, lastActiveAt: now } : t,
+        t.id === existing.id
+          ? {
+              ...t,
+              lastActiveAt: now,
+              ...(options?.background
+                ? {}
+                : { sleepLevel: "awake" as const, sleptAt: null }),
+            }
+          : t,
       );
       return {
         state: {
@@ -214,13 +231,18 @@ export function openOrFocusBrowserTab(
 }
 
 export function selectBrowserTab(state: BrowserTabsState, tabId: string): BrowserTabsState {
-  if (state.activeTabId === tabId) return state;
-  if (!state.tabs.some((t) => t.id === tabId)) return state;
+  const target = state.tabs.find((t) => t.id === tabId);
+  if (!target) return state;
+  if (state.activeTabId === tabId && (target.sleepLevel || "awake") === "awake") return state;
   const now = Date.now();
   return {
     ...state,
     activeTabId: tabId,
-    tabs: state.tabs.map((t) => (t.id === tabId ? { ...t, lastActiveAt: now } : t)),
+    tabs: state.tabs.map((t) =>
+      t.id === tabId
+        ? { ...t, lastActiveAt: now, sleepLevel: "awake", sleptAt: null }
+        : t,
+    ),
   };
 }
 
@@ -329,6 +351,9 @@ export function navigateBrowserTab(
         canGoForward: false,
         isLoading: !isBlank,
         error: null,
+        sleepLevel: "awake",
+        sleptAt: null,
+        scrollY: 0,
         lastActiveAt: Date.now(),
       };
     }),
@@ -357,6 +382,8 @@ export function stepBrowserTabHistory(
       canGoForward: nextIdx < t.history.length - 1,
       isLoading: !isNewTabUrl(nextUrl),
       error: null,
+      sleepLevel: "awake" as const,
+      sleptAt: null,
       lastActiveAt: Date.now(),
     };
   });
@@ -448,6 +475,187 @@ export function shouldKeepIframeTabWarm(
   return keepIdx >= 0 && keepIdx < budget;
 }
 
+export function sleepBrowserTab(
+  state: BrowserTabsState,
+  tabId: string,
+  level: "light" | "deep" = "light",
+  scrollY?: number,
+): BrowserTabsState {
+  const target = state.tabs.find((t) => t.id === tabId);
+  if (!target || isNewTabUrl(target.url)) return state;
+  const now = Date.now();
+  const prevLevel = target.sleepLevel || "awake";
+  const nextLevel: BrowserTabSleepLevel =
+    prevLevel === "deep" && level === "light" ? "deep" : level;
+  return {
+    ...state,
+    tabs: state.tabs.map((t) =>
+      t.id === tabId
+        ? {
+            ...t,
+            sleepLevel: nextLevel,
+            sleptAt: t.sleptAt ?? now,
+            isLoading: false,
+            scrollY:
+              typeof scrollY === "number" && Number.isFinite(scrollY)
+                ? Math.max(0, Math.round(scrollY))
+                : t.scrollY ?? 0,
+          }
+        : t,
+    ),
+  };
+}
+
+export function wakeBrowserTab(
+  state: BrowserTabsState,
+  tabId: string,
+): BrowserTabsState {
+  const target = state.tabs.find((t) => t.id === tabId);
+  if (!target) return state;
+  if ((target.sleepLevel || "awake") === "awake") return state;
+  return {
+    ...state,
+    tabs: state.tabs.map((t) =>
+      t.id === tabId
+        ? {
+            ...t,
+            sleepLevel: "awake",
+            sleptAt: null,
+            lastActiveAt: Date.now(),
+          }
+        : t,
+    ),
+  };
+}
+
+export function reopenLastClosedBrowserTab(
+  state: BrowserTabsState,
+  isEn = false,
+): { state: BrowserTabsState; reopenedTabId: string | null } {
+  if (state.recentlyClosed.length === 0) {
+    return { state, reopenedTabId: null };
+  }
+  const [latest, ...rest] = state.recentlyClosed;
+  const { state: opened, tabId } = openOrFocusBrowserTab(
+    { ...state, recentlyClosed: rest },
+    latest.url,
+    { forceNew: true, title: latest.title },
+    isEn,
+  );
+  return { state: opened, reopenedTabId: tabId };
+}
+
+export interface BrowserTabSleepStats {
+  total: number;
+  awake: number;
+  light: number;
+  deep: number;
+  sleeping: number;
+}
+
+export function getBrowserTabSleepStats(tabs: BrowserTabRecord[]): BrowserTabSleepStats {
+  let awake = 0;
+  let light = 0;
+  let deep = 0;
+  for (const t of tabs) {
+    const level = t.sleepLevel || "awake";
+    if (level === "deep") deep += 1;
+    else if (level === "light") light += 1;
+    else awake += 1;
+  }
+  return { total: tabs.length, awake, light, deep, sleeping: light + deep };
+}
+
+export function isBrowserTabExemptFromSleep(
+  tab: BrowserTabRecord,
+  activeTabId: string,
+  settings: Pick<
+    BuiltinBrowserSettings,
+    "exemptPinned" | "exemptLocalhost" | "neverSleepDomains"
+  >,
+  aiLeases?: ReadonlyMap<string, number>,
+  now = Date.now(),
+): boolean {
+  if (isNewTabUrl(tab.url)) return true;
+  if (tab.id === activeTabId) return true;
+  if (tab.isLoading) return true;
+  if (settings.exemptPinned && tab.pinned) return true;
+  if (settings.exemptLocalhost && isLocalOriginUrl(tab.url)) return true;
+  if (matchesDomainRule(tab.url, settings.neverSleepDomains)) return true;
+  if (aiLeases) {
+    const leaseUntil = aiLeases.get(tab.id);
+    if (typeof leaseUntil === "number" && leaseUntil > now) return true;
+  }
+  return false;
+}
+
+export function selectTabsToAutoSleep(
+  state: BrowserTabsState,
+  settings: Pick<
+    BuiltinBrowserSettings,
+    | "sleepEnabled"
+    | "sleepTimeoutMinutes"
+    | "deepUnloadAfterMinutes"
+    | "maxWarmTabs"
+    | "exemptPinned"
+    | "exemptLocalhost"
+    | "neverSleepDomains"
+  >,
+  now = Date.now(),
+  aiLeases?: ReadonlyMap<string, number>,
+): { toLightSleep: BrowserTabRecord[]; toDeepUnload: BrowserTabRecord[] } {
+  if (!settings.sleepEnabled) {
+    return { toLightSleep: [], toDeepUnload: [] };
+  }
+  const lightThresholdMs = Math.max(1, settings.sleepTimeoutMinutes) * 60_000;
+  const deepThresholdMs =
+    Math.max(settings.sleepTimeoutMinutes + 1, settings.deepUnloadAfterMinutes) * 60_000;
+
+  const toLightSleep: BrowserTabRecord[] = [];
+  const toDeepUnload: BrowserTabRecord[] = [];
+  const lightIds = new Set<string>();
+  const deepIds = new Set<string>();
+
+  for (const tab of state.tabs) {
+    if (isBrowserTabExemptFromSleep(tab, state.activeTabId, settings, aiLeases, now)) {
+      continue;
+    }
+    const level = tab.sleepLevel || "awake";
+    const idleMs = Math.max(0, now - tab.lastActiveAt);
+    if (level !== "deep" && idleMs >= deepThresholdMs) {
+      toDeepUnload.push(tab);
+      deepIds.add(tab.id);
+    } else if (level === "awake" && idleMs >= lightThresholdMs) {
+      toLightSleep.push(tab);
+      lightIds.add(tab.id);
+    }
+  }
+
+  // Also enforce maxWarmTabs cap (LRU order among remaining awake non-newtab pages)
+  const awakeNonBlank = state.tabs
+    .filter(
+      (t) =>
+        !isNewTabUrl(t.url) &&
+        (t.sleepLevel || "awake") === "awake" &&
+        !lightIds.has(t.id) &&
+        !deepIds.has(t.id),
+    )
+    .sort((a, b) => b.lastActiveAt - a.lastActiveAt);
+
+  if (awakeNonBlank.length > settings.maxWarmTabs) {
+    const excess = awakeNonBlank.slice(settings.maxWarmTabs);
+    for (const tab of excess) {
+      if (isBrowserTabExemptFromSleep(tab, state.activeTabId, settings, aiLeases, now)) {
+        continue;
+      }
+      toLightSleep.push(tab);
+      lightIds.add(tab.id);
+    }
+  }
+
+  return { toLightSleep, toDeepUnload };
+}
+
 export function serializeBrowserTabsState(state: BrowserTabsState): string {
   const persistedTabs = state.tabs
     .filter((t) => !t.incognito)
@@ -456,6 +664,9 @@ export function serializeBrowserTabsState(state: BrowserTabsState): string {
       url: t.url,
       title: t.title,
       pinned: Boolean(t.pinned),
+      sleepLevel: t.sleepLevel || "awake",
+      sleptAt: t.sleptAt ?? null,
+      scrollY: typeof t.scrollY === "number" ? t.scrollY : 0,
       createdAt: t.createdAt,
       lastActiveAt: t.lastActiveAt,
     }));
@@ -482,6 +693,9 @@ export function deserializeBrowserTabsState(
         url?: string;
         title?: string;
         pinned?: boolean;
+        sleepLevel?: BrowserTabSleepLevel;
+        sleptAt?: number | null;
+        scrollY?: number;
         createdAt?: number;
         lastActiveAt?: number;
       }>;
@@ -495,7 +709,9 @@ export function deserializeBrowserTabsState(
       .map((t) => {
         const normalized = normalizeBrowserInput(t.url!);
         const isBlank = isNewTabUrl(normalized);
-        return {
+          const restoredSleep: BrowserTabSleepLevel =
+            t.sleepLevel === "light" || t.sleepLevel === "deep" ? t.sleepLevel : "awake";
+          return {
           id: t.id!,
           url: normalized,
           title: t.title || extractBrowserHostLabel(normalized, isEn),
@@ -505,8 +721,11 @@ export function deserializeBrowserTabsState(
           pinned: Boolean(t.pinned),
           canGoBack: false,
           canGoForward: false,
-          isLoading: !isBlank,
+          isLoading: !isBlank && restoredSleep === "awake",
           error: null,
+          sleepLevel: isBlank ? "awake" : restoredSleep,
+          sleptAt: isBlank || restoredSleep === "awake" ? null : t.sleptAt ?? now,
+          scrollY: typeof t.scrollY === "number" && Number.isFinite(t.scrollY) ? t.scrollY : 0,
           createdAt: typeof t.createdAt === "number" ? t.createdAt : now,
           lastActiveAt: typeof t.lastActiveAt === "number" ? t.lastActiveAt : now,
         };

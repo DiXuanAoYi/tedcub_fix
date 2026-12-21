@@ -209,6 +209,7 @@ final class BrowserTabDelegate: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        owner?.restorePendingBrowserScrollY(tabId: tabId, webView: webView)
         owner?.emitNativeBrowserState(tabId: tabId, webView: webView, isLoading: false)
     }
 
@@ -249,9 +250,19 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         let delegate: BrowserTabDelegate
     }
 
+    private struct BrowserSleepingTab {
+        let tabId: String
+        let incognito: Bool
+        let url: String
+        let title: String
+        let scrollY: Double
+    }
+
     private var window: NSWindow!
     private var webView: WKWebView!
     private var browserTabs: [String: BrowserTabEntry] = [:]
+    private var sleepingBrowserTabs: [String: BrowserSleepingTab] = [:]
+    private var pendingBrowserScrollY: [String: Double] = [:]
     private var activeBrowserTabId: String? = nil
     private var browserVisible = false
     private var lastBrowserBoundsCss: NSRect = .zero
@@ -2080,6 +2091,26 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
                 self.resolveBridge(id: id, ok: true, payload: true)
             }
 
+        case "browserSleepTab":
+            let tabId = (args["tabId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                self.sleepBrowserTab(tabId: tabId) { payload in
+                    self.resolveBridge(id: id, ok: true, payload: payload)
+                }
+            }
+
+        case "browserWakeTab":
+            let tabId = (args["tabId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let urlStr = (args["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let scrollY = (args["scrollY"] as? NSNumber)?.doubleValue ?? 0
+            let incognito = args["incognito"] as? Bool ?? false
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                let payload = self.wakeBrowserTab(tabId: tabId, urlString: urlStr, scrollY: scrollY, incognito: incognito)
+                self.resolveBridge(id: id, ok: true, payload: payload)
+            }
+
         case "browserListCookieDomains":
             let incognito = args["incognito"] as? Bool ?? false
             DispatchQueue.main.async { [weak self] in
@@ -2396,14 +2427,91 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         }
     }
 
+    func restorePendingBrowserScrollY(tabId: String, webView: WKWebView) {
+        guard let y = pendingBrowserScrollY.removeValue(forKey: tabId), y > 0 else { return }
+        let script = "window.scrollTo(0, \(Int(y.rounded())));"
+        webView.evaluateJavaScript(script, completionHandler: nil)
+    }
+
+    private func sleepBrowserTab(tabId: String, completion: @escaping ([String: Any]) -> Void) {
+        guard !tabId.isEmpty else {
+            completion(["ok": false])
+            return
+        }
+        if tabId == activeBrowserTabId {
+            completion(["ok": false])
+            return
+        }
+        if let existingSnap = sleepingBrowserTabs[tabId] {
+            completion(["ok": true, "level": "deep", "scrollY": existingSnap.scrollY])
+            return
+        }
+        guard let entry = browserTabs[tabId] else {
+            completion(["ok": false])
+            return
+        }
+        let currentUrl = entry.webView.url?.absoluteString ?? ""
+        let currentTitle = entry.webView.title ?? ""
+        entry.webView.evaluateJavaScript("Number(window.scrollY || 0)") { [weak self] value, _ in
+            guard let self = self else { return }
+            let scrollY = max(0, (value as? NSNumber)?.doubleValue ?? 0)
+            guard let removed = self.browserTabs.removeValue(forKey: tabId) else {
+                completion(["ok": false])
+                return
+            }
+            removed.webView.stopLoading()
+            removed.webView.removeFromSuperview()
+            // WKWebView has no public TrySuspend API; snapshot state and release the view.
+            // Persistent WKWebsiteDataStore keeps cookies and logins intact for wake/recreate.
+            self.sleepingBrowserTabs[tabId] = BrowserSleepingTab(
+                tabId: tabId,
+                incognito: removed.incognito,
+                url: currentUrl,
+                title: currentTitle,
+                scrollY: scrollY
+            )
+            self.applyBrowserLayout()
+            completion(["ok": true, "level": "deep", "scrollY": scrollY])
+        }
+    }
+
+    private func wakeBrowserTab(tabId: String, urlString: String, scrollY: Double, incognito: Bool) -> [String: Any] {
+        guard !tabId.isEmpty else {
+            return ["ok": false]
+        }
+        if browserTabs[tabId] != nil {
+            return ["ok": true, "restoredFrom": "active"]
+        }
+        var targetUrl = urlString
+        var restoreY = scrollY
+        var targetIncognito = incognito
+        if let snap = sleepingBrowserTabs.removeValue(forKey: tabId) {
+            if targetUrl.isEmpty { targetUrl = snap.url }
+            if restoreY <= 0 { restoreY = snap.scrollY }
+            targetIncognito = snap.incognito
+        }
+        guard isAllowedBrowserURL(targetUrl) != nil else {
+            return ["ok": false]
+        }
+        if restoreY > 0 {
+            pendingBrowserScrollY[tabId] = restoreY
+        }
+        ensureBrowserTab(tabId: tabId, urlString: targetUrl, incognito: targetIncognito)
+        return ["ok": true, "restoredFrom": "recreated"]
+    }
+
     private func closeBrowserTab(tabId: String) {
+        sleepingBrowserTabs.removeValue(forKey: tabId)
+        pendingBrowserScrollY.removeValue(forKey: tabId)
         guard let entry = browserTabs.removeValue(forKey: tabId) else { return }
         entry.webView.stopLoading()
         entry.webView.removeFromSuperview()
         if activeBrowserTabId == tabId {
             activeBrowserTabId = nil
         }
-        if entry.incognito && !browserTabs.values.contains(where: { $0.incognito }) {
+        let hasOtherIncognito = browserTabs.values.contains(where: { $0.incognito })
+            || sleepingBrowserTabs.values.contains(where: { $0.incognito })
+        if entry.incognito && !hasOtherIncognito {
             if let store = incognitoBrowserDataStore {
                 store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
                 incognitoBrowserDataStore = nil
@@ -2420,6 +2528,8 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             entry.webView.removeFromSuperview()
         }
         browserTabs.removeAll()
+        sleepingBrowserTabs.removeAll()
+        pendingBrowserScrollY.removeAll()
         if wipeIncognito, let store = incognitoBrowserDataStore {
             store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
             incognitoBrowserDataStore = nil

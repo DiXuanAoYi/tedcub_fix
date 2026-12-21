@@ -2,6 +2,7 @@ import React from "react";
 import {
   EyeOff,
   Globe,
+  Moon,
   PanelLeftClose,
   PanelLeftOpen,
   PanelTop,
@@ -13,6 +14,7 @@ import {
 import {
   BROWSER_NEW_TAB_URL,
   extractBrowserHostLabel,
+  getBrowserTabSleepStats,
   isNewTabUrl,
   type BrowserTabRecord,
 } from "../../utils/browser-tabs";
@@ -38,6 +40,16 @@ interface SharedTabBarProps {
 
 function BrowserTabIcon({ tab, isActive }: { tab: BrowserTabRecord; isActive: boolean }) {
   const isIncog = Boolean(tab.incognito);
+  const sleepLevel = tab.sleepLevel || "awake";
+  if (sleepLevel !== "awake" && !isActive && !isNewTabUrl(tab.url)) {
+    return (
+      <Moon
+        className={`h-3.5 w-3.5 shrink-0 ${
+          sleepLevel === "deep" ? "text-indigo-500" : "text-indigo-400"
+        }`}
+      />
+    );
+  }
   if (tab.isLoading && !isNewTabUrl(tab.url)) {
     return (
       <RefreshCw
@@ -59,6 +71,18 @@ function BrowserTabIcon({ tab, isActive }: { tab: BrowserTabRecord; isActive: bo
       className={`h-3.5 w-3.5 shrink-0 ${isActive ? "text-blue-600" : "text-slate-400"}`}
     />
   );
+}
+
+function buildTabTooltip(tab: BrowserTabRecord, label: string, isEn: boolean): string {
+  const base = isNewTabUrl(tab.url) ? label : `${label}\n${tab.url}`;
+  const sleepLevel = tab.sleepLevel || "awake";
+  if (sleepLevel === "deep") {
+    return `${base}\n${isEn ? "Deep unloaded (RAM released)" : "已深度卸载（内存已释放）"}`;
+  }
+  if (sleepLevel === "light") {
+    return `${base}\n${isEn ? "Sleeping (suspended)" : "已轻休眠（已挂起）"}`;
+  }
+  return base;
 }
 
 export function BrowserHorizontalTabStrip({
@@ -87,13 +111,14 @@ export function BrowserHorizontalTabStrip({
           const isActive = tab.id === activeTabId;
           const isPinned = Boolean(tab.pinned);
           const isIncog = Boolean(tab.incognito);
+          const isSleeping = (tab.sleepLevel || "awake") !== "awake" && !isActive;
           const label = tab.title || extractBrowserHostLabel(tab.url, isEn);
           return (
             <div
               key={tab.id}
               role="tab"
               aria-selected={isActive}
-              title={isNewTabUrl(tab.url) ? label : `${label}\n${tab.url}`}
+              title={buildTabTooltip(tab, label, isEn)}
               onClick={() => onSelectTab(tab.id)}
               onMouseDown={(e) => {
                 if (e.button === 1 && !isPinned) {
@@ -109,7 +134,7 @@ export function BrowserHorizontalTabStrip({
               }}
               className={`group flex h-[28px] shrink-0 cursor-pointer items-center gap-1.5 rounded-t-lg border-x border-t px-2 text-[11px] transition select-none ${
                 isPinned ? "max-w-[110px]" : "min-w-[82px] max-w-[168px]"
-              } ${
+              } ${isSleeping ? "opacity-65 hover:opacity-95" : ""} ${
                 isActive
                   ? isIncog
                     ? "border-slate-700 bg-slate-800 font-medium text-slate-100"
@@ -286,6 +311,7 @@ export function BrowserVerticalTabSidebar({
             {pinnedTabs.map((tab) => {
               const isActive = tab.id === activeTabId;
               const isIncog = Boolean(tab.incognito);
+              const isSleeping = (tab.sleepLevel || "awake") !== "awake" && !isActive;
               const label = tab.title || extractBrowserHostLabel(tab.url, isEn);
               return (
                 <button
@@ -293,7 +319,7 @@ export function BrowserVerticalTabSidebar({
                   type="button"
                   role="tab"
                   aria-selected={isActive}
-                  title={isNewTabUrl(tab.url) ? label : `${label}\n${tab.url}`}
+                  title={buildTabTooltip(tab, label, isEn)}
                   onClick={() => onSelectTab(tab.id)}
                   onContextMenu={(e) => {
                     e.preventDefault();
@@ -302,7 +328,7 @@ export function BrowserVerticalTabSidebar({
                   }}
                   className={`flex items-center justify-center gap-1 rounded-lg border px-1.5 text-[10.5px] transition ${
                     collapsed ? "h-7 w-7" : "h-8 min-w-0"
-                  } ${
+                  } ${isSleeping ? "opacity-65 hover:opacity-95" : ""} ${
                     isActive
                       ? isIncog
                         ? "border-amber-400/50 bg-slate-800 font-medium text-slate-100 shadow-2xs"
@@ -321,6 +347,7 @@ export function BrowserVerticalTabSidebar({
         {regularTabs.map((tab) => {
           const isActive = tab.id === activeTabId;
           const isIncog = Boolean(tab.incognito);
+          const isSleeping = (tab.sleepLevel || "awake") !== "awake" && !isActive;
           const label = tab.title || extractBrowserHostLabel(tab.url, isEn);
           const hostSub = isNewTabUrl(tab.url) ? "" : extractBrowserHostLabel(tab.url, isEn);
           return (
@@ -328,7 +355,7 @@ export function BrowserVerticalTabSidebar({
               key={tab.id}
               role="tab"
               aria-selected={isActive}
-              title={isNewTabUrl(tab.url) ? label : `${label}\n${tab.url}`}
+              title={buildTabTooltip(tab, label, isEn)}
               onClick={() => onSelectTab(tab.id)}
               onMouseDown={(e) => {
                 if (e.button === 1) {
@@ -344,7 +371,7 @@ export function BrowserVerticalTabSidebar({
               }}
               className={`group relative flex cursor-pointer items-center rounded-lg border transition ${
                 collapsed ? "mx-auto h-8 w-8 justify-center" : "gap-2 px-2 py-1.5"
-              } ${
+              } ${isSleeping ? "opacity-65 hover:opacity-95" : ""} ${
                 isActive
                   ? isIncog
                     ? "border-slate-700 bg-slate-800 text-slate-100 shadow-2xs"
@@ -405,12 +432,19 @@ export function BrowserVerticalTabSidebar({
           collapsed ? "justify-center" : "justify-between"
         }`}
       >
-        {!collapsed && (
-          <span className="truncate">
-            {tabs.length} {isEn ? "tabs" : "个标签"} ·{" "}
-            {isNativeEngine ? (isEn ? "Native" : "原生") : isEn ? "Proxy" : "代理"}
-          </span>
-        )}
+        {!collapsed && (() => {
+          const stats = getBrowserTabSleepStats(tabs);
+          return (
+            <span className="truncate">
+              {stats.sleeping > 0
+                ? isEn
+                  ? `${stats.awake} active · ${stats.sleeping} slept`
+                  : `活跃 ${stats.awake} · 休眠 ${stats.sleeping}`
+                : `${tabs.length} ${isEn ? "tabs" : "个标签"}`}{" "}
+              · {isNativeEngine ? (isEn ? "Native" : "原生") : isEn ? "Proxy" : "代理"}
+            </span>
+          );
+        })()}
         <button
           type="button"
           onClick={() => onChangeLayout("horizontal")}

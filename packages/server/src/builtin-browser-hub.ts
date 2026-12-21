@@ -11,6 +11,9 @@ export interface BuiltinBrowserBridgeTab {
   canGoBack?: boolean;
   canGoForward?: boolean;
   isLoading?: boolean;
+  sleepLevel?: "awake" | "light" | "deep";
+  scrollY?: number;
+  lastActiveAt?: number;
 }
 
 export interface BuiltinBrowserBridgeStatus {
@@ -28,6 +31,10 @@ export interface BuiltinBrowserBridgeCommand {
     | "listTabs"
     | "ensureTab"
     | "navigate"
+    | "closeTab"
+    | "sleepTab"
+    | "wakeTab"
+    | "findInPage"
     | "action"
     | "execScript"
     | "captureScreenshot"
@@ -213,8 +220,18 @@ export class BuiltinBrowserHub {
         `内置浏览器状态：已连接（原生内核：${st.nativeEngine ? "是" : "否/降级模式"}，打开标签页：${tabs.length}）`,
       ];
       for (const t of tabs) {
+        const sleepTag =
+          t.sleepLevel === "deep"
+            ? " [深度休眠]"
+            : t.sleepLevel === "light"
+              ? " [轻休眠]"
+              : "";
+        const activeAge =
+          typeof t.lastActiveAt === "number" && t.lastActiveAt > 0
+            ? ` | 上次活跃 ${Math.max(0, Math.round((Date.now() - t.lastActiveAt) / 60000))}m 前`
+            : "";
         lines.push(
-          `- [${t.isActive ? "当前" : "后台"}] tabId=\`${t.tabId}\`${t.incognito ? " (无痕)" : ""} | ${t.title || "(无标题)"} | ${t.url || "about:blank"}${t.isLoading ? " [加载中]" : ""}`,
+          `- [${t.isActive ? "当前" : "后台"}] tabId=\`${t.tabId}\`${t.incognito ? " (无痕)" : ""}${sleepTag} | ${t.title || "(无标题)"} | ${t.url || "about:blank"}${t.isLoading ? " [加载中]" : ""}${activeAge}`,
         );
       }
       return { ok: true, text: lines.join("\n") };
@@ -228,10 +245,15 @@ export class BuiltinBrowserHub {
       return {
         ok: true,
         text: tabs
-          .map(
-            (t, i) =>
-              `${i + 1}. \`${t.tabId}\`${t.isActive ? " [active]" : ""}${t.incognito ? " [incognito]" : ""} — ${t.title || "(无标题)"} (${t.url || "about:blank"})`,
-          )
+          .map((t, i) => {
+            const sleepTag =
+              t.sleepLevel === "deep"
+                ? " [sleep:deep]"
+                : t.sleepLevel === "light"
+                  ? " [sleep:light]"
+                  : "";
+            return `${i + 1}. \`${t.tabId}\`${t.isActive ? " [active]" : ""}${t.incognito ? " [incognito]" : ""}${sleepTag} — ${t.title || "(无标题)"} (${t.url || "about:blank"})`;
+          })
           .join("\n"),
       };
     }
@@ -593,6 +615,55 @@ export class BuiltinBrowserHub {
             .slice(0, 50)
             .map((d) => `- \`${d.domain}\`: ${d.cookieCount} 条${d.hasSessionCookie ? " (含会话)" : ""}`),
         ].join("\n"),
+      };
+    }
+
+    if (action === "close_tab") {
+      const res = await this.sendCommand("closeTab", { tabId }, 10_000);
+      if (!res.ok) return { ok: false, text: res.error || "关闭标签页失败" };
+      const closedId = ((res.data || {}) as { tabId?: string }).tabId || tabId || "";
+      return { ok: true, text: `已关闭标签页：\`${closedId}\`` };
+    }
+
+    if (action === "sleep_tab") {
+      const level = args.level === "deep" ? "deep" : "light";
+      const res = await this.sendCommand("sleepTab", { tabId, level }, 12_000);
+      if (!res.ok) return { ok: false, text: res.error || "休眠标签页失败（当前活跃标签或新标签页不支持休眠）" };
+      const data = (res.data || {}) as { tabId?: string; level?: string };
+      return {
+        ok: true,
+        text: `已${data.level === "deep" ? "深度卸载" : "轻休眠"}标签页：\`${data.tabId || tabId || ""}\``,
+      };
+    }
+
+    if (action === "wake_tab") {
+      const res = await this.sendCommand("wakeTab", { tabId }, 15_000);
+      if (!res.ok) return { ok: false, text: res.error || "唤醒标签页失败" };
+      const data = (res.data || {}) as { tabId?: string };
+      return { ok: true, text: `已唤醒标签页：\`${data.tabId || tabId || ""}\`` };
+    }
+
+    if (action === "back" || action === "forward" || action === "reload") {
+      const res = await this.sendCommand("action", { tabId, action }, 10_000);
+      if (!res.ok) return { ok: false, text: res.error || `执行 ${action} 失败` };
+      if (action === "reload") {
+        await sleep(800);
+        await waitForDocReady(this, tabId, 6000);
+      }
+      const label = action === "back" ? "后退" : action === "forward" ? "前进" : "刷新";
+      return { ok: true, text: `已在标签页 \`${tabId || "active"}\` 执行${label}。` };
+    }
+
+    if (action === "find_in_page") {
+      const query = String(args.query || args.text || "").trim();
+      if (!query) return { ok: false, text: "find_in_page 需要提供 query 参数。" };
+      const forward = args.forward !== false;
+      const res = await this.sendCommand("findInPage", { tabId, query, forward }, 10_000);
+      if (!res.ok) return { ok: false, text: res.error || "页内查找失败" };
+      const found = Boolean(((res.data || {}) as { found?: boolean }).found);
+      return {
+        ok: true,
+        text: found ? `页内查找命中：\`${query}\`` : `当前页面未找到：\`${query}\``,
       };
     }
 
