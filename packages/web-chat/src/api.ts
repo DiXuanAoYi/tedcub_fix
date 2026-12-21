@@ -34,6 +34,8 @@ import type {
   RoomAuthCapability,
   RoomAuthPreset,
   RoomAuthState,
+  RoomGoalState,
+  RoomGoalStatus,
   RoomSquadState,
   ScheduledTask,
   ScheduledTaskKind,
@@ -126,6 +128,8 @@ export type {
   RoomAuthCapability,
   RoomAuthPreset,
   RoomAuthState,
+  RoomGoalState,
+  RoomGoalStatus,
   RoomSquadState,
   ScheduledTask,
   ScheduledTaskKind,
@@ -1397,6 +1401,27 @@ export const api = {
     },
   ) =>
     jsonFetch<{ room: VirtualRoom; rooms: VirtualRoom[]; personas: Persona[] }>(`/api/rooms/${roomId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  updateRoomGoal: (
+    roomId: string,
+    payload: {
+      autoContinue?: boolean;
+      maxHops?: number;
+      status?: RoomGoalStatus;
+      objective?: string;
+      pauseReason?: string;
+      reset?: boolean;
+    },
+  ) =>
+    jsonFetch<{
+      room: VirtualRoom;
+      goalState?: RoomGoalState;
+      rooms: VirtualRoom[];
+      personas: Persona[];
+    }>(`/api/rooms/${roomId}/goal`, {
       method: "PATCH",
       body: JSON.stringify(payload),
     }),

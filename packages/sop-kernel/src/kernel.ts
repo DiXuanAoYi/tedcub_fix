@@ -94,6 +94,7 @@ import type {
   RewindResult,
   RolloverEvent,
   RoomAuthState,
+  RoomGoalState,
   RoomSquadState,
   ScheduledTask,
   ScheduledTaskPurpose,
@@ -2634,6 +2635,7 @@ export class SopKernel {
       squadState?: RoomSquadState | null;
       preferredLlm?: { mode: string; model: string } | null;
       authState?: RoomAuthState | null;
+      goalState?: RoomGoalState | null;
       supervisorRoomId?: string | null;
       supervisorAssignedAt?: string | null;
       pendingDispatchReport?: PendingDispatchReport | null;
@@ -2738,6 +2740,9 @@ export class SopKernel {
     }
     if (patch.authState !== undefined) {
       room.authState = patch.authState === null ? undefined : structuredClone(patch.authState);
+    }
+    if (patch.goalState !== undefined) {
+      room.goalState = patch.goalState === null ? undefined : structuredClone(patch.goalState);
     }
     if (patch.supervisorRoomId !== undefined) {
       room.supervisorRoomId =
@@ -5375,6 +5380,7 @@ export class SopKernel {
       raw.recoveryKind === "unexpected_error"
         ? raw.recoveryKind
         : undefined;
+    const goalContinuation = raw.goalContinuation === true ? true : undefined;
     const originObjective =
       typeof raw.originObjective === "string" && raw.originObjective.trim()
         ? raw.originObjective.trim().slice(0, 260)
@@ -5392,6 +5398,7 @@ export class SopKernel {
       ...(estimatedSeconds !== undefined ? { estimatedSeconds } : {}),
       ...(waitForResource ? { waitForResource } : {}),
       ...(recoveryKind ? { recoveryKind } : {}),
+      ...(goalContinuation ? { goalContinuation } : {}),
       ...(originObjective ? { originObjective } : {}),
       ...(lastFailureReason ? { lastFailureReason } : {}),
     };
@@ -5446,13 +5453,17 @@ export class SopKernel {
         const sameRecoveryChain =
           selfCheckMeta?.recoveryKind !== undefined &&
           prev.selfCheckMeta?.recoveryKind !== undefined;
+        const sameGoalChain =
+          selfCheckMeta?.goalContinuation === true &&
+          prev.selfCheckMeta?.goalContinuation === true;
         const noAnchorMatch =
           selfCheckMeta?.pid === undefined &&
           selfCheckMeta?.logPath === undefined &&
           selfCheckMeta?.waitForResource === undefined &&
           selfCheckMeta?.recoveryKind === undefined &&
+          selfCheckMeta?.goalContinuation !== true &&
           prev.title === cleanTitle;
-        if (samePid || sameLog || sameResourceWait || sameRecoveryChain || noAnchorMatch) {
+        if (samePid || sameLog || sameResourceWait || sameRecoveryChain || sameGoalChain || noAnchorMatch) {
           this.storage.deleteScheduledTask(prev.id);
         }
       }

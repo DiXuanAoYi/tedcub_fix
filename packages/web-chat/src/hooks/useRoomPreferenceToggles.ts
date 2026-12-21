@@ -1,5 +1,5 @@
 import { useCallback, type Dispatch, type RefObject, type SetStateAction } from "react";
-import { api, type VirtualRoom } from "../api";
+import { api, type RoomGoalStatus, type VirtualRoom } from "../api";
 
 export interface UseRoomPreferenceTogglesOptions {
   appendSystemNotice: (content: string, roomId?: string, dedupKey?: string) => void;
@@ -67,5 +67,26 @@ export function useRoomPreferenceToggles(options: UseRoomPreferenceTogglesOption
     [],
   );
 
-  return { handleTogglePin, handleTogglePreventSleep };
+  const handleUpdateGoalState = useCallback(
+    async (
+      roomId: string,
+      patch: {
+        autoContinue?: boolean;
+        maxHops?: number;
+        status?: RoomGoalStatus;
+        pauseReason?: string;
+        reset?: boolean;
+      },
+    ) => {
+      try {
+        const res = await api.updateRoomGoal(roomId, patch);
+        reconcileFreshRoomList(res.rooms);
+      } catch (err) {
+        appendSystemNotice(`长程自主续跑设置失败：${(err as Error).message}`, roomId);
+      }
+    },
+    [],
+  );
+
+  return { handleTogglePin, handleTogglePreventSleep, handleUpdateGoalState };
 }

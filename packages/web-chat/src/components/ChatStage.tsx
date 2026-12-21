@@ -43,6 +43,7 @@ import {
   type PendingApprovalRequest,
   type PermissionProfilePreset,
   type Persona,
+  type RoomGoalStatus,
   type SopHubSnapshot,
   type VirtualRoom,
 } from "../api";
@@ -241,6 +242,16 @@ interface ChatStageProps {
   onSelectAuthPreset?: (preset: PermissionProfilePreset) => Promise<void> | void;
   onOpenAuthSettings?: () => void;
   onTogglePreventSleep?: (roomId: string, nextValue: boolean) => Promise<void> | void;
+  onUpdateGoalState?: (
+    roomId: string,
+    patch: {
+      autoContinue?: boolean;
+      maxHops?: number;
+      status?: RoomGoalStatus;
+      pauseReason?: string;
+      reset?: boolean;
+    },
+  ) => Promise<void> | void;
   waitingSchedule?: RoomWaitingScheduleSummary | null;
   roomResourceActivity?: RoomResourceActivity | null;
   onOpenScheduler?: (opts?: {
@@ -1453,6 +1464,7 @@ export function ChatStage({
   onSelectAuthPreset,
   onOpenAuthSettings,
   onTogglePreventSleep,
+  onUpdateGoalState,
   waitingSchedule = null,
   roomResourceActivity = null,
   onOpenScheduler,
@@ -3551,6 +3563,12 @@ export function ChatStage({
               health={health}
               roomPreferredLlm={room.preferredLlm}
               roomAuthState={room.authState}
+              roomGoalState={room.goalState}
+              onUpdateGoalState={
+                onUpdateGoalState
+                  ? (patch) => onUpdateGoalState(room.id, patch)
+                  : undefined
+              }
               enableMentions={enableMentions}
               placeholder={
                 sending || reviewRunning

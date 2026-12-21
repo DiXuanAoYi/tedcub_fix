@@ -113,8 +113,12 @@ export function planSignature(steps: TaskPlanStep[]): string {
 export function finalizePlanOnTurnComplete(
   steps: TaskPlanStep[],
   outcome: "done" | "aborted" | "error",
+  options?: { preserveInProgress?: boolean },
 ): TaskPlanStep[] {
   if (outcome === "done") {
+    if (options?.preserveInProgress) {
+      return steps.map((s) => ({ ...s }));
+    }
     return steps.map((s) =>
       s.status === "in_progress" ? { ...s, status: "done" } : s,
     );

@@ -2537,7 +2537,7 @@ export default function App() {
     handleSelectRoomRef.current = handleSelectRoom;
   });
 
-  const { handleTogglePin, handleTogglePreventSleep } = useRoomPreferenceToggles({
+  const { handleTogglePin, handleTogglePreventSleep, handleUpdateGoalState } = useRoomPreferenceToggles({
     appendSystemNotice,
     pendingPinByRoomRef,
     pinMutationSeqRef,
@@ -4046,6 +4046,7 @@ export default function App() {
               handleToggleChatInfo={handleToggleChatInfo}
               handleTogglePersonaContacts={handleTogglePersonaContacts}
               handleTogglePreventSleep={handleTogglePreventSleep}
+              handleUpdateGoalState={handleUpdateGoalState}
               handleUnfollowPersona={handleUnfollowPersona}
               hasDesktopLeft={hasDesktopLeft}
               hasMoreOlderMessages={hasMoreOlderMessages}

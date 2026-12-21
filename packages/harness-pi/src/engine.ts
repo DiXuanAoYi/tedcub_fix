@@ -141,6 +141,15 @@ import {
   planSignature,
 } from "./plan-parser.js";
 import {
+  AUTONOMOUS_EXECUTION_POLICY_EN,
+  AUTONOMOUS_EXECUTION_POLICY_ZH,
+  buildGoalContinuationNotice,
+  buildGoalContinuationPrompt,
+  buildGoalPausedNotice,
+  countRemainingPlanSteps,
+  evaluateTurnContinuation,
+} from "./turn-continuation.js";
+import {
   ConversationSummaryService,
   type EnhancedSummaryBaton,
   type GenerateSummaryOptions,
@@ -4107,6 +4116,8 @@ export class ChatSopEngine {
       isScheduledTurn?: boolean;
       /** Structured metadata carried across bounded auto-recovery timer hops. */
       recoveryMeta?: ScheduledTaskSelfCheckMeta;
+      /** Structured metadata carried across autonomous goal-continuation timer hops. */
+      goalContinuationMeta?: ScheduledTaskSelfCheckMeta;
       /** Extra meta persisted on the user message (e.g. dispatch badge: source/fromRoomId/fromPersonaName/reason). */
       userMessageMeta?: Record<string, unknown>;
     },
@@ -4117,14 +4128,18 @@ export class ChatSopEngine {
     const traceId = `tr_${crypto.randomBytes(4).toString("hex")}`;
     // Clear any stale abort option before binding the new turn controller
     this.abortOptionsByRoom.delete(roomId);
-    // If a human (or non-scheduled caller) takes over this room while an auto-recovery timer
-    // is pending, cancel that stale auto-recovery timer so it never fires late on top of new work.
-    if (!options?.isScheduledTurn && !options?.recoveryMeta) {
+    // If a human (or non-scheduled caller) takes over this room while an auto-recovery or
+    // goal-continuation timer is pending, cancel those stale timers so they never fire late on top of new work.
+    if (!options?.isScheduledTurn && !options?.recoveryMeta && !options?.goalContinuationMeta) {
       try {
-        const pendingRecovery = this.kernel
+        const pendingTimers = this.kernel
           .listScheduledTasks({ roomId, status: "active" })
-          .filter((t) => t.purpose === "self_check" && Boolean(t.selfCheckMeta?.recoveryKind));
-        for (const stale of pendingRecovery) {
+          .filter(
+            (t) =>
+              t.purpose === "self_check" &&
+              (Boolean(t.selfCheckMeta?.recoveryKind) || t.selfCheckMeta?.goalContinuation === true),
+          );
+        for (const stale of pendingTimers) {
           this.kernel.deleteScheduledTask(stale.id);
         }
       } catch {
@@ -5694,6 +5709,9 @@ export class ChatSopEngine {
         turnResourceDeferred = Boolean(cliRes.resourceDeferred);
         turnResourceDeferredKind = cliRes.resourceDeferredKind;
         turnAbortedMidTask = Boolean(cliRes.abortedMidTask);
+        if (cliRes.outputTruncated) {
+          outputTruncated = true;
+        }
         if (cliRes.timedOut) {
           turnTimedOut = true;
           turnTimeoutReason = cliRes.timeoutReason || "idle";
@@ -5717,6 +5735,7 @@ export class ChatSopEngine {
             "【输出与排版规范】保留自然、直接的协作语气；长篇创作、深度方案与写入本地文件的完整交付物自动豁免篇幅压缩。其余对话严格遵循：1) 结论先行与防粘连：首句直出核心结论，省去开场铺垫、过程旁白与结尾复述；单段不超过 3 行；短要点（单条≤2行）用紧凑列表，长要点改用空行短段或小标题；超过 3 列或单元格较长的表格改用「**加粗标签**：一句话说明」的空行短段。2) 绘画与可视化创作先规划：当用户要求画图、设计海报、绘制 SVG 或制作 HTML 可视化时，必须先简述构图层次、色彩光影与提示词设计规划，再生成成品（优先落盘 .svg / .html 或输出带文件名的标准代码块），严禁无规划直接甩大段裸代码。3) 链接与文件归集（同一份清单只出现一次）：严禁输出 vertexaisearch、t.co、google.com/url 等重定向长链；**正文禁止把文件名排成一行文件名串**（不要把改动过的文件名罗列出来）——需要提某个文件时，只在句子里写 1~3 个行内短路径引用（如 `src/foo.ts:42`、`styles.css`），系统会自动渲染成可点击的文件引用 chip 并在右栏「文件树 › 本轮」定位到该行；只引用本轮确实改动或已存在的文件，不要编造路径；**不要输出 `### 相关文件` 清单**——改动/涉及的文件由系统自动汇总到右栏「文件树 › 本轮」，再列一遍就是重复；**不要在正文里手写 `### 交付成果` 清单**——本轮产出的图片/SVG/HTML/PDF 等成品由系统按文件自动汇总成消息底部的交付成果条（带缩略图、可点击预览），再写一遍就是重复；文末按需只保留一块：`### 参考来源`（仅当引用了外部网页，最多 3 条 `- [1] https://...` 裸规范直链）。",
             "【交互确认工具】当需求存在关键分叉需要用户从 2–4 个选项中选择、需要「是/否」执行前确认、或在计划模式下需要分步收集多个确认项时，优先调用 `ask_user_question` 工具，调用后简洁说明即可结束本轮等待用户选择。",
             "【算力与检索纪律】搜索代码优先用 `rg` 或窄子目录，禁止对宽父目录跑裸 `grep -rn`/`find`；严禁在同一对话或跨房并发拉起多个重视频渲染/编译任务（后端算力红绿灯会自动排队，忙时会在尾部播报占用实况）。",
+            AUTONOMOUS_EXECUTION_POLICY_ZH,
             ...(schedulerEnabled
               ? [
                   '【定时提醒与后台复查工具】1) 用户明确提出提醒/备忘或定时任务时调用 `tedcub_schedule`（`purpose="user_task"`，纯提醒用 `mode="notify"`，要干活用 `mode="execute"`）；2) 若有预计超过 2 分钟的后台渲染/构建/脚本，必须用 `node "$TEDCUB_DETACH_SCRIPT" --log <日志绝对路径> -- <命令>` 脱离启动（勿用裸 `nohup … &`，会随本轮命令结束被整组回收），拿到 pid/logPath 后调用 `tedcub_schedule(purpose="self_check", mode="execute", kind="once", pid=..., logPath=..., delaySeconds=...)` 给自己设复查闹钟（首检 60–180s 抓早崩并测速，后续按进度外推 ETA×0.65 上限 600s）并立即结束本轮；日常对话无需调用。',
@@ -5726,6 +5745,7 @@ export class ChatSopEngine {
         : [
             "[Interactive Prompt Tool] When a task has key ambiguities requiring 2-4 choices, a Yes/No confirmation before execution, or multi-step plan clarifications, prefer calling `ask_user_question`, then conclude concisely and wait for the user's answer.",
             "[Host Resource & Search Hygiene] Prefer `rg` or targeted subdirectories over broad recursive `grep -rn`/`find`; never launch concurrent heavy video renders or native builds beyond host capacity (Tedcub's backend traffic-light gate serializes heavy slots and injects live tail alerts when busy).",
+            AUTONOMOUS_EXECUTION_POLICY_EN,
             ...(schedulerEnabled
               ? [
                   '[Scheduled Tasks & Self-Check Timers] (1) Call `tedcub_schedule(purpose="user_task")` when the user asks for a reminder, memo, or scheduled job (`mode="notify"` for 0-token alerts, `mode="execute"` to act); (2) For >2 min background renders/builds/scripts, run detached with PID+log and call `tedcub_schedule(purpose="self_check", mode="execute", kind="once")` (60–180s first check, then clamp(ETA*0.65, 60, 600)) and end the turn cleanly; never call in casual chat.',
@@ -7326,6 +7346,30 @@ export class ChatSopEngine {
       if (latestPlan.length > 0) {
         emitPlan(finalizePlanOnTurnComplete(latestPlan, "aborted"));
       }
+      // Manual stop (not mid-flight steer) pauses/stops any active autonomous goal run
+      if (!keepUserOnAbort) {
+        try {
+          const roomNow = this.kernel.getRoom(roomId);
+          if (roomNow?.goalState?.autoContinue && roomNow.goalState.status === "active") {
+            this.kernel.updateRoom(roomId, {
+              goalState: {
+                ...roomNow.goalState,
+                status: "stopped",
+                pauseReason: isZhUi ? "已手动停止" : "Stopped by user",
+                updatedAt: new Date().toISOString(),
+              },
+            });
+          }
+          const pendingGoalTasks = this.kernel
+            .listScheduledTasks({ roomId, status: "active" })
+            .filter((t) => t.purpose === "self_check" && t.selfCheckMeta?.goalContinuation === true);
+          for (const t of pendingGoalTasks) {
+            this.kernel.deleteScheduledTask(t.id);
+          }
+        } catch {
+          // non-fatal
+        }
+      }
       for (const step of stepsMap.values()) {
         if (step.state === "active") {
           emitStep({
@@ -7754,9 +7798,154 @@ export class ChatSopEngine {
       }
     }
 
+    // Collect turn file mutations once (reused by continuation stall guard & postTurn audit)
+    const turnMutationsFinal = collectTurnFileMutations(
+      isExternalCliMode(turnModelInfo.provider)
+        ? turnModelInfo.provider === "gemini-cli"
+          ? "agy-acp"
+          : "external-cli"
+        : undefined,
+    );
+
+    // Unified Engine-Agnostic Autonomous Goal Continuation (P0 + P1 + P2):
+    // Works identically for Pi native models, AGY/ACP, and external CLIs.
+    // When `goalState.autoContinue` is enabled and the turn stopped cleanly with unfinished
+    // plan steps (or a timid "should I continue?" prompt), automatically schedule the next
+    // bounded continuation hop instead of making the user manually type "continue".
+    let goalContinuationScheduled = false;
+    let goalPausedWithUnfinishedPlan = false;
+    const activeGoalRoom = this.kernel.getRoom(roomId);
+    if (activeGoalRoom?.goalState?.autoContinue) {
+      const completedToolsForGoal = Array.from(stepsMap.values()).filter(
+        (s) => s.kind === "tool" && s.state === "done",
+      ).length;
+      const alreadyHasActiveGoalSchedule = (() => {
+        try {
+          return this.kernel
+            .listScheduledTasks({ roomId, status: "active" })
+            .some(
+              (t) =>
+                t.purpose === "self_check" &&
+                t.selfCheckMeta?.goalContinuation === true,
+            );
+        } catch {
+          return false;
+        }
+      })();
+      const goalDecision = evaluateTurnContinuation({
+        goalState: activeGoalRoom.goalState,
+        plan: latestPlan,
+        assistantText,
+        userText,
+        completedToolsCount: Math.max(toolLedger.traces.length, completedToolsForGoal),
+        fileMutationsCount: turnMutationsFinal.length,
+        hasInteractivePrompt: Boolean(latestInteractivePrompt),
+        wasAborted,
+        signalAborted: turnSignal.aborted,
+        hasError: Boolean(runError),
+        outputTruncated,
+        isDemoMode: turnModelInfo.provider === "demo",
+        alreadyHasActiveGoalSchedule,
+        isContinuationHop: Boolean(options?.goalContinuationMeta),
+        objectiveHint: options?.goalContinuationMeta?.originObjective,
+      });
+
+      if (goalDecision.action === "continue") {
+        try {
+          const contPrompt = buildGoalContinuationPrompt({
+            objective: goalDecision.objective,
+            plan: latestPlan,
+            nextHop: goalDecision.nextHop,
+            maxHops: goalDecision.maxHops,
+            locale: turnLocale,
+          });
+          this.kernel.createScheduledTask({
+            roomId,
+            personaId: effectivePersona.id,
+            personaName: effectivePersona.name,
+            personaAvatar: effectivePersona.avatar,
+            purpose: "self_check",
+            mode: "execute",
+            kind: "once",
+            delaySeconds: goalDecision.delaySeconds,
+            title: isZhUi
+              ? `长程目标续跑 (${goalDecision.nextHop}/${goalDecision.maxHops})`
+              : `Goal Auto-Continue (${goalDecision.nextHop}/${goalDecision.maxHops})`,
+            prompt: contPrompt,
+            selfCheckMeta: {
+              attempt: goalDecision.nextHop,
+              maxAttempts: goalDecision.maxHops,
+              jobStartedAt:
+                options?.goalContinuationMeta?.jobStartedAt || new Date().toISOString(),
+              estimatedSeconds: goalDecision.delaySeconds,
+              goalContinuation: true,
+              originObjective: goalDecision.objective,
+            },
+            createdBy: "ai",
+          });
+          this.kernel.updateRoom(roomId, { goalState: goalDecision.nextGoalState });
+          goalContinuationScheduled = true;
+          emitStep({
+            id: `goal_continue_${goalDecision.nextHop}`,
+            kind: "sop",
+            title: isZhUi
+              ? `长程目标自动续跑 (${goalDecision.nextHop}/${goalDecision.maxHops})`
+              : `Goal auto-continuing (${goalDecision.nextHop}/${goalDecision.maxHops})`,
+            detail: isZhUi
+              ? `约 ${goalDecision.delaySeconds}s 后推进下一轮${goalDecision.remainingSteps > 0 ? `（剩余 ${goalDecision.remainingSteps} 步）` : ""}`
+              : `Next hop in ~${goalDecision.delaySeconds}s${goalDecision.remainingSteps > 0 ? ` (${goalDecision.remainingSteps} step(s) left)` : ""}`,
+            state: "done",
+          });
+          const notice = buildGoalContinuationNotice({
+            nextHop: goalDecision.nextHop,
+            maxHops: goalDecision.maxHops,
+            remainingSteps: goalDecision.remainingSteps,
+            delaySeconds: goalDecision.delaySeconds,
+            locale: turnLocale,
+          });
+          assistantText = assistantText ? `${assistantText}\n\n${notice}` : notice;
+        } catch (goalErr) {
+          console.warn("[Engine] goal continuation schedule failed:", (goalErr as Error).message);
+        }
+      } else if (goalDecision.action === "pause") {
+        goalPausedWithUnfinishedPlan = countRemainingPlanSteps(latestPlan) > 0;
+        try {
+          this.kernel.updateRoom(roomId, { goalState: goalDecision.nextGoalState });
+          emitStep({
+            id: "goal_paused",
+            kind: "sop",
+            title: isZhUi
+              ? `长程自主续跑已暂停`
+              : `Goal auto-continue paused`,
+            detail: goalDecision.pauseReasonLabel,
+            state: "done",
+          });
+          const notice = buildGoalPausedNotice({
+            reasonLabel: goalDecision.pauseReasonLabel,
+            hopsUsed: goalDecision.nextGoalState.hopsUsed,
+            maxHops: goalDecision.nextGoalState.maxHops,
+            locale: turnLocale,
+          });
+          assistantText = assistantText ? `${assistantText}\n\n${notice}` : notice;
+        } catch {
+          // non-fatal
+        }
+      } else if (goalDecision.action === "complete") {
+        try {
+          this.kernel.updateRoom(roomId, { goalState: goalDecision.nextGoalState });
+        } catch {
+          // non-fatal
+        }
+      }
+    }
+
     const finalSteps = Array.from(stepsMap.values());
     if (latestPlan.length > 0) {
-      emitPlan(finalizePlanOnTurnComplete(latestPlan, runError ? "error" : "done"));
+      emitPlan(
+        finalizePlanOnTurnComplete(latestPlan, runError ? "error" : "done", {
+          preserveInProgress: goalContinuationScheduled || goalPausedWithUnfinishedPlan,
+        }),
+      );
     }
     const finalPlan = latestPlan.length > 0 ? latestPlan : undefined;
 
@@ -7773,13 +7962,6 @@ export class ChatSopEngine {
       uniqueRawToolCount,
     );
     const usePerStepWatermark = providerUsageSemantics === "per-step";
-    const turnMutationsFinal = collectTurnFileMutations(
-      isExternalCliMode(turnModelInfo.provider)
-        ? turnModelInfo.provider === "gemini-cli"
-          ? "agy-acp"
-          : "external-cli"
-        : undefined,
-    );
     // Fallback token estimation when a provider/gateway omits usage metadata on a completed turn
     // (e.g. Ollama, custom OpenAI-compatible relays, or external CLIs without final usage frames).
     if (

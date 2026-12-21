@@ -162,6 +162,11 @@ export function buildScheduledExecuteTriggerText(
     ? '`tasklist /FI "PID eq <pid>"` + `powershell -NoProfile -Command "Get-Content -Tail 40 \'<logPath>\'"`'
     : '`ps -p <pid>` + `tail -n 40 <logPath>`';
 
+  if (meta?.goalContinuation) {
+    const originLine = meta.originObjective ? `\n原定总目标：${meta.originObjective}` : "";
+    return `[长程目标自动续跑 #${attempt}/${maxAttempts} · ${task.title}]\n${task.prompt}${originLine}`;
+  }
+
   if (meta?.recoveryKind) {
     const originLine = meta.originObjective ? `\n原定任务目标：${meta.originObjective}` : "";
     const reasonLine = meta.lastFailureReason ? `\n上轮中断原因：${meta.lastFailureReason}` : "";
@@ -606,6 +611,7 @@ export class SchedulerRunner {
           signal: run.abortController.signal,
           isScheduledTurn: true,
           ...(task.selfCheckMeta?.recoveryKind ? { recoveryMeta: task.selfCheckMeta } : {}),
+          ...(task.selfCheckMeta?.goalContinuation ? { goalContinuationMeta: task.selfCheckMeta } : {}),
         },
       );
       if (!isStillValid()) return;

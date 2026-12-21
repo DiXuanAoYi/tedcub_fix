@@ -406,6 +406,29 @@ export interface PendingSupervisorHandoffNotice {
   at: string;
 }
 
+export type RoomGoalStatus = "idle" | "active" | "paused" | "completed" | "stopped";
+
+export interface RoomGoalState {
+  /** User opt-in per-room autonomous multi-hop continuation mode. */
+  autoContinue: boolean;
+  /** Current lifecycle status of the room's autonomous goal run. */
+  status: RoomGoalStatus;
+  /** Concise original objective being driven across hops. */
+  objective?: string;
+  /** Max consecutive automatic continuation hops allowed before pausing (default 6, range 1..20). */
+  maxHops: number;
+  /** Completed auto-continuation hops in the current run. */
+  hopsUsed: number;
+  /** Consecutive hops that made no detectable forward progress (stall breaker). */
+  stagnantHops: number;
+  /** Progress fingerprint from the latest hop for stall detection. */
+  lastProgressSignature?: string;
+  /** Human-readable reason why the goal last paused or stopped. */
+  pauseReason?: string;
+  /** ISO timestamp of the latest goal state update. */
+  updatedAt: string;
+}
+
 export interface VirtualRoom {
   id: string;
   kind?: ChatRoomKind;
@@ -447,6 +470,8 @@ export interface VirtualRoom {
   };
   /** Per-room persisted authorization policy & state-linked grants (overrides global new-chat default). */
   authState?: RoomAuthState;
+  /** Per-room persisted long-horizon autonomous goal & continuation state. */
+  goalState?: RoomGoalState;
   name: string;
   description: string;
   icon: string;
@@ -901,6 +926,8 @@ export interface ScheduledTaskSelfCheckMeta {
   waitForResource?: "heavy" | "scan";
   /** Optional auto-recovery category when created by Tedcub's turn resilience fallback. */
   recoveryKind?: ScheduledTaskRecoveryKind;
+  /** True when created by Tedcub's autonomous multi-hop goal continuation loop. */
+  goalContinuation?: boolean;
   /** Concise excerpt of the original user objective preserved across multi-hop recovery. */
   originObjective?: string;
   /** Concise interruption/failure reason from the previous attempt. */

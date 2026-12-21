@@ -134,6 +134,8 @@ export interface AgyCliRunResult {
   policyGuardReason?: string;
   /** True when ACP terminated mid-task with zero closing text after a denial or terminal tool error. */
   abortedMidTask?: boolean;
+  /** True when the ACP model stopped due to max_tokens output limit (aligned with Pi engine). */
+  outputTruncated?: boolean;
   text: string;
   sessionId: string;
   resumed: boolean;

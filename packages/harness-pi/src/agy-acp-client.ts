@@ -26,6 +26,7 @@ import {
 } from "./interactive-prompt-parser.js";
 import { isPlanToolName, normalizePlanPayload, planSignature } from "./plan-parser.js";
 import { TurnProgressMonitor } from "./turn-progress-monitor.js";
+import { AUTONOMOUS_EXECUTION_POLICY_EN } from "./turn-continuation.js";
 import { InTurnWatermark, payloadChars } from "./turn-watermark.js";
 import { extractCacheWriteTokens } from "./usage-accounting.js";
 
@@ -61,6 +62,7 @@ const TEDCUB_ISOLATED_GEMINI_MD = [
   "- Exact MCP Invocation Discipline: Every `tedcub-memory` tool (`tedcub_get_hot_context`, `tedcub_query_chat_dataset`, `tedcub_search_chat_history`, `tedcub_register_asset`, `tedcub_append_trail`, `tedcub_sop_backprop`, `tedcub_update_sop_state`, `tedcub_schedule`) MUST be invoked via `call_mcp_tool` with `ServerName: \"tedcub-memory\"` and `ToolName: \"...\"` — NEVER call them as bare top-level tool names. For `agentlimb` browser automation: there is NO `click`, `type`, `scroll`, or `screenshot` tool — ALWAYS use `computer` (with `action` + `ref`/`selector`/`coordinate`, passing numeric `ref` like `109` rather than `\"ref=109\"`), `form_input`, or `browser_batch`, ALWAYS call `tabs_context` with NO browser filter first to inspect connected authorized browsers instead of guessing old browser names, keep `javascript_eval` scripts short and non-blocking (never put long polling/sleep loops inside `javascript_eval`), and verify DOM readiness before `upload_file`. For `cua-driver` GUI automation: `get_accessibility_tree` is DEPRECATED — start with `list_windows` -> `get_window_state({ pid, window_id })` to obtain `element_token` (`\"<snapshot_id>:<row>\"`), pass `element_token` (NEVER `element`) to `click`/`set_value`/`type_text`, pass `amount` (NEVER `distance`) to `scroll`, keep default `action: \"press\"` (avoid `\"open\"` unless listed), read `<appDataDir>/mcp/cua-driver/<tool>.json` or call `cua-driver:get_guide` instead of `read_file` on `cua-driver/SKILL.md`, and NEVER fall back to `cua-driver:set_value` for Chrome web forms (use `agentlimb`). If `edit_file` fails to match twice on the same file, re-read the target lines before editing again.",
   "- Trails [x] Skip-Not-Abort Discipline: A `[x]` entry in `trails.log` is a per-item guardrail telling you NOT to touch that specific forbidden platform/target automatically (and often gives a workaround in its note). If one subtask hits a `[x]` guardrail or a single tool call is denied, simply **skip that item or apply the documented workaround** and continue finishing all remaining tasks — NEVER abort the whole mission.",
   "- Complete Tool Loops: When navigating or opening any web page, complete the read/inspect step (`read_page` / extract content) before answering; never stop after only opening a tab.",
+  AUTONOMOUS_EXECUTION_POLICY_EN,
   "- Native Collaboration Hygiene: Inside Tedcub chats, never spawn rogue hidden `define_subagent` loops; collaborate cleanly within Tedcub's own conversation and squad flow.",
   process.platform === "win32"
     ? "- Long-Running Background Handoff & Self-Check Timer: For heavy renders, builds, or batch jobs likely to exceed ~2 min (e.g. 5 min to 4 hours), NEVER block a single turn in foreground wait, `sleep`, `javascript_eval`/`wait` polling loops, or `agy`'s internal `schedule` tool (which stalls ACP and triggers the idle timeout). Instead: (1) launch it truly detached with `node \"%TEDCUB_DETACH_SCRIPT%\" --log <abs-log> --cwd <abs-dir> -- <cmd> [args...]` (or `$env:TEDCUB_DETACH_SCRIPT` in PowerShell; prints `{pid, logPath}` and appends the `__TEDCUB_EXIT:<code>__` sentinel when done). NEVER use POSIX `nohup <cmd> &` / `setsid` / `ps -p` / `tail` on Windows; (2) call `call_mcp_tool(ServerName=\"tedcub-memory\", ToolName=\"tedcub_schedule\")` with `purpose=\"self_check\"`, `mode=\"execute\"`, `kind=\"once\"`, `pid`, `logPath`, `attempt=1` and smart ETA delay (`60–180s` on attempt 1 to catch early crashes & measure speed; on follow-up hops inspect `tasklist /FI \"PID eq <pid>\"` + `powershell -NoProfile -Command \"Get-Content -Tail 40 '<log>'\"`, report immediately if done/failed, or re-schedule with `clamp(ETA*0.65, 60, 600)` and `attempt+1`, default up to 24 hops covering ~4h); when deferred by the host traffic light (busy heavy/scan slot), pass `waitForResource=\"heavy\"` (or `\"scan\"`) with `delaySeconds=120` so you wake up immediately as soon as the slot frees; (3) briefly inform the user and end the turn cleanly so the room stays responsive."
@@ -2135,6 +2137,8 @@ export async function runAgyAcpTurn(
     }
 
     const isCancelledStop = res.stopReason === "cancelled";
+    const isOutputTruncated =
+      res.stopReason === "max_tokens" || res.stopReason === "length";
     // Crucial: even if earlier mid-turn progress text exists in `fullText`, zero closing text
     // AFTER the latest permission/resource denial means ACP aborted mid-task and MUST NOT be
     // treated as a normal completed turn (`ok: true`).
@@ -2226,6 +2230,7 @@ export async function runAgyAcpTurn(
         policyGuardBlocked: wasBlockedByPolicyGuardAbort || undefined,
         policyGuardReason: wasBlockedByPolicyGuardAbort ? lastDeniedReason : undefined,
         abortedMidTask: (hadMidTaskDrop && !isUserCancelledStop) || undefined,
+        outputTruncated: isOutputTruncated || undefined,
         text: effectiveText,
         sessionId: conversationId,
         resumed,

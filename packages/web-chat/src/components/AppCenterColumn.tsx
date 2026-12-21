@@ -10,6 +10,7 @@ import type {
   PendingApprovalRequest,
   PermissionProfilePreset,
   Persona,
+  RoomGoalStatus,
   ScheduledTaskMode,
   SopHubSnapshot,
   VirtualRoom,
@@ -88,6 +89,16 @@ export interface AppCenterColumnProps {
   handleToggleChatInfo: () => void;
   handleTogglePersonaContacts: (persona: Persona, nextInContacts: boolean) => Promise<void>;
   handleTogglePreventSleep: (roomId: string, nextValue: boolean) => Promise<void>;
+  handleUpdateGoalState?: (
+    roomId: string,
+    patch: {
+      autoContinue?: boolean;
+      maxHops?: number;
+      status?: RoomGoalStatus;
+      pauseReason?: string;
+      reset?: boolean;
+    },
+  ) => Promise<void>;
   handleUnfollowPersona: (persona: Persona) => Promise<void>;
   hasDesktopLeft: boolean;
   hasMoreOlderMessages: boolean;
@@ -191,6 +202,7 @@ export function AppCenterColumn({
   handleToggleChatInfo,
   handleTogglePersonaContacts,
   handleTogglePreventSleep,
+  handleUpdateGoalState,
   handleUnfollowPersona,
   hasDesktopLeft,
   hasMoreOlderMessages,
@@ -418,6 +430,7 @@ export function AppCenterColumn({
               onSelectAuthPreset={handleQuickSelectAuthPreset}
               onOpenAuthSettings={() => setShowRoomAuthModal(true)}
               onTogglePreventSleep={handleTogglePreventSleep}
+              onUpdateGoalState={handleUpdateGoalState}
               waitingSchedule={waitingScheduleByRoom[selectedRoom.id] ?? null}
               roomResourceActivity={roomResourceActivityByRoom[selectedRoom.id] ?? null}
               onOpenScheduler={uiPlugins.scheduler ? handleOpenScheduler : undefined}

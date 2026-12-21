@@ -13,7 +13,10 @@ import {
   Loader2,
   Mic,
   MicOff,
+  Pause,
   Plus,
+  Repeat,
+  RotateCcw,
   Settings2,
   Shield,
   ShieldAlert,
@@ -31,6 +34,8 @@ import {
   type Persona,
   type ProviderModulePublicState,
   type RoomAuthState,
+  type RoomGoalState,
+  type RoomGoalStatus,
   type SopHubSnapshot,
   type VirtualRoom,
 } from "../api";
@@ -104,6 +109,7 @@ export function ChatComposer({
   health = null,
   roomPreferredLlm = null,
   roomAuthState = null,
+  roomGoalState = null,
   draftAuthPreset = null,
   pluginRegistry = defaultComposerPluginRegistry,
   enableMentions = true,
@@ -118,6 +124,7 @@ export function ChatComposer({
   onOpenModelSettings,
   onSelectAuthPreset,
   onOpenAuthSettings,
+  onUpdateGoalState,
   onOpenArtifact,
   onNotice,
   inputRefExternal,
@@ -139,6 +146,7 @@ export function ChatComposer({
   health?: HealthInfo | null;
   roomPreferredLlm?: { mode: string; model: string } | null;
   roomAuthState?: RoomAuthState | null;
+  roomGoalState?: RoomGoalState | null;
   draftAuthPreset?: PermissionProfilePreset | null;
   pluginRegistry?: ComposerPluginRegistry;
   enableMentions?: boolean;
@@ -156,6 +164,13 @@ export function ChatComposer({
   onOpenModelSettings?: () => void;
   onSelectAuthPreset?: (preset: PermissionProfilePreset) => Promise<void> | void;
   onOpenAuthSettings?: () => void;
+  onUpdateGoalState?: (patch: {
+    autoContinue?: boolean;
+    maxHops?: number;
+    status?: RoomGoalStatus;
+    pauseReason?: string;
+    reset?: boolean;
+  }) => Promise<void> | void;
   onOpenArtifact?: (path: string, label?: string) => void;
   onNotice?: (message: string) => void;
   inputRefExternal?: React.RefObject<HTMLTextAreaElement | null>;
@@ -184,6 +199,8 @@ export function ChatComposer({
   const [switchingModel, setSwitchingModel] = useState(false);
   const [authPickerOpen, setAuthPickerOpen] = useState(false);
   const [switchingAuth, setSwitchingAuth] = useState(false);
+  const [goalPickerOpen, setGoalPickerOpen] = useState(false);
+  const [updatingGoal, setUpdatingGoal] = useState(false);
   const [pickerModuleId, setPickerModuleId] = useState<LlmProviderMode | null>(null);
   const [standalonePickerList, setStandalonePickerList] = useState<
     Array<{
@@ -2922,6 +2939,168 @@ ${text}` : text);
                 </Popover.Portal>
               </Popover.Root>
             )}
+
+            {/* Inline Long-Horizon Auto-Continue Toggle & Budget Popover */}
+            {currentRoomId && onUpdateGoalState && (() => {
+              const goalEnabled = Boolean(roomGoalState?.autoContinue);
+              const goalStatus = roomGoalState?.status || "idle";
+              const goalHopsUsed = roomGoalState?.hopsUsed ?? 0;
+              const goalMaxHops = roomGoalState?.maxHops ?? 6;
+              const goalPaused = goalEnabled && (goalStatus === "paused" || goalStatus === "stopped");
+              const goalRunning = goalEnabled && goalStatus === "active";
+              const runGoalPatch = async (patch: {
+                autoContinue?: boolean;
+                maxHops?: number;
+                status?: RoomGoalStatus;
+                pauseReason?: string;
+                reset?: boolean;
+              }) => {
+                setUpdatingGoal(true);
+                try {
+                  await onUpdateGoalState(patch);
+                } finally {
+                  setUpdatingGoal(false);
+                }
+              };
+              const pillLabel = !goalEnabled
+                ? isZh
+                  ? "自主续跑"
+                  : "Auto"
+                : goalPaused
+                  ? isZh
+                    ? `续跑已停 ${goalHopsUsed}/${goalMaxHops}`
+                    : `Paused ${goalHopsUsed}/${goalMaxHops}`
+                  : goalRunning || goalHopsUsed > 0
+                    ? isZh
+                      ? `续跑 ${goalHopsUsed}/${goalMaxHops}`
+                      : `Auto ${goalHopsUsed}/${goalMaxHops}`
+                    : isZh
+                      ? `自主 ≤${goalMaxHops}`
+                      : `Auto ≤${goalMaxHops}`;
+              return (
+                <Popover.Root open={goalPickerOpen} onOpenChange={setGoalPickerOpen}>
+                  <Popover.Trigger asChild>
+                    <button
+                      type="button"
+                      disabled={updatingGoal}
+                      title={
+                        isZh
+                          ? "长程目标自动续跑：开启后检测到未完成的计划步骤会自动推进下一轮，只在关键决策、高风险操作或无进展时暂停"
+                          : "Long-horizon auto-continue: automatically runs next hops while plan steps remain unfinished; pauses on real decisions, high-risk actions, or stagnation"
+                      }
+                      className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-2.5 text-[12px] font-medium transition disabled:opacity-50 ${
+                        goalPaused
+                          ? "bg-amber-50/90 text-amber-700 hover:bg-amber-100/80"
+                          : goalEnabled
+                            ? "bg-sky-50 text-sky-700 hover:bg-sky-100/80"
+                            : "text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                      }`}
+                    >
+                      {updatingGoal ? (
+                        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                      ) : goalPaused ? (
+                        <Pause className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                      ) : (
+                        <Repeat className={`h-3.5 w-3.5 shrink-0 ${goalEnabled ? "text-sky-600" : "text-slate-400"}`} />
+                      )}
+                      <span className="whitespace-nowrap">{pillLabel}</span>
+                    </button>
+                  </Popover.Trigger>
+                  <Popover.Portal>
+                    <Popover.Content
+                      side="top"
+                      align="start"
+                      sideOffset={8}
+                      className="z-50 w-72 rounded-2xl border border-slate-200/90 bg-white p-2.5 text-xs text-slate-700 shadow-2xl"
+                    >
+                      <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                        <div>
+                          <div className="font-semibold text-slate-800">
+                            {isZh ? "长程自主续跑" : "Long-Horizon Auto-Continue"}
+                          </div>
+                          <div className="mt-0.5 text-[10.5px] text-slate-400">
+                            {isZh
+                              ? "有未完成计划步骤时自动推进，遇决策/高风险停下"
+                              : "Auto-runs remaining plan steps; pauses on key decisions"}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void runGoalPatch({
+                              autoContinue: !goalEnabled,
+                              status: !goalEnabled ? "idle" : "idle",
+                              reset: !goalEnabled ? true : undefined,
+                            })
+                          }
+                          className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
+                            goalEnabled
+                              ? "bg-sky-600 text-white hover:bg-sky-700"
+                              : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                          }`}
+                        >
+                          {goalEnabled ? (isZh ? "已开启" : "On") : isZh ? "开启" : "Off"}
+                        </button>
+                      </div>
+
+                      <div className="mt-2.5">
+                        <div className="mb-1.5 flex items-center justify-between text-[11px] text-slate-500">
+                          <span>{isZh ? "单次最大续跑轮数" : "Max auto-continue hops"}</span>
+                          <span className="font-mono font-medium text-slate-700">
+                            {goalHopsUsed}/{goalMaxHops}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-4 gap-1">
+                          {[3, 6, 10, 15].map((n) => (
+                            <button
+                              key={n}
+                              type="button"
+                              onClick={() => void runGoalPatch({ maxHops: n })}
+                              className={`rounded-lg py-1 text-[11px] font-medium transition ${
+                                goalMaxHops === n
+                                  ? "bg-slate-900 text-white"
+                                  : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                              }`}
+                            >
+                              {n}{isZh ? " 轮" : ""}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {roomGoalState?.pauseReason && (
+                        <div className="mt-2 rounded-lg bg-amber-50 px-2 py-1.5 text-[10.5px] leading-snug text-amber-800">
+                          {roomGoalState.pauseReason}
+                        </div>
+                      )}
+
+                      {goalEnabled && (goalPaused || goalRunning || goalHopsUsed > 0) && (
+                        <div className="mt-2 flex items-center gap-1.5 border-t border-slate-100 pt-2">
+                          {goalRunning ? (
+                            <button
+                              type="button"
+                              onClick={() => void runGoalPatch({ status: "paused", pauseReason: isZh ? "已手动暂停" : "Paused by user" })}
+                              className="flex flex-1 items-center justify-center gap-1 rounded-lg bg-amber-50 py-1.5 text-[11px] font-medium text-amber-700 hover:bg-amber-100"
+                            >
+                              <Pause className="h-3 w-3" />
+                              {isZh ? "暂停续跑" : "Pause"}
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            onClick={() => void runGoalPatch({ status: "idle", reset: true })}
+                            className="flex flex-1 items-center justify-center gap-1 rounded-lg bg-slate-100 py-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-200"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            {isZh ? "重置计数" : "Reset"}
+                          </button>
+                        </div>
+                      )}
+                    </Popover.Content>
+                  </Popover.Portal>
+                </Popover.Root>
+              );
+            })()}
 
             {/* Background Ollama download mini status pill when popover is closed */}
             {ollamaPullState && !ollamaPullState.error && !modelPickerOpen && (

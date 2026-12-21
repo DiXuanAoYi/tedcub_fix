@@ -2,6 +2,8 @@ import type { Context, Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { normalizeAppLocale, type SopKernel, type VirtualRoom } from "@chat-sop/sop-kernel";
 import {
+  clampGoalMaxHops,
+  normalizeRoomGoalState,
   resourceGate,
   type ChatSopEngine,
   type EngineMode,
@@ -420,6 +422,85 @@ app.patch("/api/rooms/:id", async (c) => {
   } catch (err) {
     return c.json({ error: (err as Error).message }, 404);
   }
+});
+
+app.patch("/api/rooms/:id/goal", async (c) => {
+  const roomId = c.req.param("id");
+  let body: Record<string, unknown>;
+  try {
+    const parsed = await c.req.json();
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return c.json({ error: "Invalid JSON object payload" }, 400);
+    }
+    body = parsed as Record<string, unknown>;
+  } catch {
+    return c.json({ error: "Invalid JSON payload" }, 400);
+  }
+  const existing = kernel.getRoom(roomId);
+  if (!existing) {
+    return c.json({ error: "Room not found" }, 404);
+  }
+  const nowIso = new Date().toISOString();
+  const prev = normalizeRoomGoalState(existing.goalState, nowIso);
+  const nextAutoContinue =
+    typeof body.autoContinue === "boolean" ? body.autoContinue : prev.autoContinue;
+  const nextMaxHops =
+    body.maxHops !== undefined ? clampGoalMaxHops(body.maxHops) : prev.maxHops;
+  const explicitReset = body.reset === true;
+  const nextStatus =
+    body.status === "idle" ||
+    body.status === "active" ||
+    body.status === "paused" ||
+    body.status === "completed" ||
+    body.status === "stopped"
+      ? body.status
+      : !nextAutoContinue
+        ? "idle"
+        : prev.status;
+
+  const nextGoalState = normalizeRoomGoalState(
+    {
+      ...prev,
+      autoContinue: nextAutoContinue,
+      maxHops: nextMaxHops,
+      status: nextStatus,
+      hopsUsed: explicitReset ? 0 : prev.hopsUsed,
+      stagnantHops: explicitReset ? 0 : prev.stagnantHops,
+      objective:
+        typeof body.objective === "string"
+          ? body.objective.trim() || undefined
+          : explicitReset
+            ? undefined
+            : prev.objective,
+      lastProgressSignature: explicitReset ? undefined : prev.lastProgressSignature,
+      pauseReason:
+        explicitReset || !nextAutoContinue || nextStatus === "active" || nextStatus === "idle"
+          ? undefined
+          : typeof body.pauseReason === "string"
+            ? body.pauseReason
+            : prev.pauseReason,
+      updatedAt: nowIso,
+    },
+    nowIso,
+  );
+
+  // Cancel any pending goal-continuation timer when disabling, pausing, stopping, or resetting
+  if (!nextAutoContinue || nextStatus === "paused" || nextStatus === "stopped" || explicitReset) {
+    try {
+      const pendingGoalTasks = kernel
+        .listScheduledTasks({ roomId, status: "active" })
+        .filter((t) => t.purpose === "self_check" && t.selfCheckMeta?.goalContinuation === true);
+      for (const t of pendingGoalTasks) {
+        kernel.deleteScheduledTask(t.id);
+      }
+    } catch {
+      // non-fatal
+    }
+  }
+
+  const room = kernel.updateRoom(roomId, { goalState: nextGoalState });
+  emitRoomUpdated(room);
+  return c.json({ room, goalState: room.goalState, rooms: kernel.listRooms(), personas: kernel.listPersonas() });
 });
 
 app.post("/api/rooms/:id/clear-chat", (c) => {
