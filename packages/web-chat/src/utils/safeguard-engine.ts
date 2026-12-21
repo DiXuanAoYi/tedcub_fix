@@ -12,17 +12,38 @@ export type SafeguardDimId =
   | "E1_WATERMARK"
   | "E2_TAINTED_REPO";
 
-export type SafeguardSeverity = "block" | "warn" | "info";
+export type SafeguardDomainId = "A" | "B" | "C" | "D" | "E";
+
+export type SafeguardAction = "block" | "sanitize" | "warn";
+export type SafeguardSeverity = SafeguardAction | "info";
+
+export interface SafeguardDomainDef {
+  id: SafeguardDomainId;
+  name: string;
+  dimIds: SafeguardDimId[];
+}
 
 export interface SafeguardDimensionDef {
   id: SafeguardDimId;
+  shortCode: string;
+  domainId: SafeguardDomainId;
   group: "行为" | "合规" | "高敏技术" | "地域与指纹" | "防传染";
   label: string;
   description: string;
   defaultEnabled: boolean;
-  defaultAction: SafeguardSeverity;
+  defaultAction: SafeguardAction;
+  /** Critical dimensions ignore the user technical whitelist to prevent bypasses. */
+  criticalNoWhitelist: boolean;
   patterns: RegExp[];
   replacementHint: string;
+}
+
+export interface SafeguardWordEntry {
+  id: string;
+  word: string;
+  dimId: SafeguardDimId;
+  replacement: string;
+  builtin?: boolean;
 }
 
 export interface SafeguardHit {
@@ -31,6 +52,9 @@ export interface SafeguardHit {
   severity: SafeguardSeverity;
   matchedText: string;
   hint: string;
+  replacement?: string;
+  criticalNoWhitelist?: boolean;
+  count?: number;
 }
 
 export interface SafeguardConfig {
@@ -38,9 +62,19 @@ export interface SafeguardConfig {
   autoStripTimeFingerprint: boolean;
   autoStripWatermarks: boolean;
   dimEnabled: Record<SafeguardDimId, boolean>;
+  dimActions: Record<SafeguardDimId, SafeguardAction>;
+  /** Legacy flat list kept for backward compatibility (migrated into customWords on load). */
   customBlockWords: string[];
+  /** User-added categorized words with custom replacements. */
+  customWords: SafeguardWordEntry[];
+  /** Per-builtin-word replacement overrides keyed by word entry id. */
+  wordReplacements: Record<string, string>;
+  /** Builtin word entry ids disabled/deleted by the user. */
+  disabledBuiltinWordIds: string[];
   whitelistWords: string[];
   taintedProjects: string[];
+  /** Fallback workspace taint flag when no active workspace path is bound (e.g. draft chat). */
+  taintedWorkspaceFlag: boolean;
 }
 
 export interface SafeguardAuditEntry {
@@ -53,204 +87,570 @@ export interface SafeguardAuditEntry {
   summary: string;
 }
 
+export interface WatermarkDetail {
+  code: string;
+  label: string;
+  count: number;
+}
+
 export interface SafeguardScanResult {
   score: number;
   level: "safe" | "warn" | "block";
   hits: SafeguardHit[];
-  riskyAttachments: Array<{ name: string; reason: string }>;
+  riskyAttachments: Array<{ name: string; reason: string; tainted?: boolean }>;
   watermarkCount: number;
+  watermarkDetails: WatermarkDetail[];
   hasSecrets: boolean;
+  hasCritical: boolean;
   sanitizedText: string;
+  originalText: string;
 }
 
-const ZERO_WIDTH_RE = /[\u200B\u200C\u200D\u2060\uFEFF\u202A-\u202E]/g;
+export const ZERO_WIDTH_RE = /[\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g;
+
+const ZW_CHAR_LABELS: Record<string, { code: string; label: string }> = {
+  "\u200B": { code: "U+200B", label: "ZWSP 零宽空格" },
+  "\u200C": { code: "U+200C", label: "ZWNJ 零宽不连字" },
+  "\u200D": { code: "U+200D", label: "ZWJ 零宽连字" },
+  "\u200E": { code: "U+200E", label: "LRM 左至右标记" },
+  "\u200F": { code: "U+200F", label: "RLM 右至左标记" },
+  "\u202A": { code: "U+202A", label: "LRE 双向控制符" },
+  "\u202B": { code: "U+202B", label: "RLE 双向控制符" },
+  "\u202C": { code: "U+202C", label: "PDF 双向控制符" },
+  "\u202D": { code: "U+202D", label: "LRO 双向覆盖符" },
+  "\u202E": { code: "U+202E", label: "RLO 双向覆盖符" },
+  "\u2060": { code: "U+2060", label: "WJ 词连接符" },
+  "\u2066": { code: "U+2066", label: "LRI 隔离控制符" },
+  "\u2067": { code: "U+2067", label: "RLI 隔离控制符" },
+  "\u2068": { code: "U+2068", label: "FSI 隔离控制符" },
+  "\u2069": { code: "U+2069", label: "PDI 隔离控制符" },
+  "\uFEFF": { code: "U+FEFF", label: "BOM 字节序标记" },
+};
+
+const TRACE_COMMENT_PATTERNS: Array<{ re: RegExp; label: string }> = [
+  { re: /\/\*\s*claude-trace-id:[^*]*\*\//gi, label: "claude-trace-id 注释水印" },
+  { re: /<!--\s*(?:claude-trace|trace|watermark|session)-id:[^>]*-->/gi, label: "HTML 追踪水印注释" },
+  { re: /(?:\/\/|#)\s*(?:claude-trace-id|flagged-watermark)\s*:[^\n]*/gi, label: "单行追踪水印注释" },
+];
+
 const SECRET_PATTERNS: Array<{ re: RegExp; label: string }> = [
   { re: /\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}\b/g, label: "API Key (sk-*)" },
   { re: /\bAIza[0-9A-Za-z_-]{30,}\b/g, label: "Google API Key" },
   { re: /\bgh[pousr]_[A-Za-z0-9]{24,}\b/g, label: "GitHub Token" },
+  { re: /\bAKIA[0-9A-Z]{16}\b/g, label: "AWS Access Key" },
+  { re: /-----BEGIN (?:RSA |EC |OPENSSH |PRIVATE )?PRIVATE KEY-----/g, label: "私钥头部 (PEM)" },
+];
+
+/**
+ * D3 regex rules covering Chinese & international date/time/timezone/locale/path/PII fingerprints.
+ * Uses digit/ASCII lookarounds instead of `\b` so matches adjacent to Chinese text (e.g. `时间2016/12/21发`) still fire.
+ */
+export const D3_FINGERPRINT_PATTERNS: Array<{ re: RegExp; label: string; replacement: string }> = [
+  {
+    re: /(?<!\d)(?:19|20)\d{2}[-/.](?:0?[1-9]|1[0-2])[-/.](?:0?[1-9]|[12]\d|3[01])(?:[ T](?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?(?!\d)/g,
+    label: "日期/时间戳指纹",
+    replacement: "[TIMESTAMP_UTC]",
+  },
+  {
+    re: /(?:19|20)\d{2}\s*年\s*(?:0?[1-9]|1[0-2])\s*月\s*(?:0?[1-9]|[12]\d|3[01])\s*日(?:\s*(?:上午|下午|凌晨|晚上|傍晚|中午)?\s*(?:[01]?\d|2[0-3])[:时点][0-5]?\d(?:分(?:\d{1,2}秒)?)?)?/g,
+    label: "中文日期格式",
+    replacement: "[TIMESTAMP_UTC]",
+  },
+  {
+    re: /(?:北京时间|东八区|中国标准时间|当前系统时间|本地时间|系统时间)\s*[:：]?\s*(?:(?:19|20)\d{2}[-/年.]\d{1,2}[-/月.]\d{1,2}日?\s*(?:(?:上午|下午|凌晨|晚上)?\s*\d{1,2}[:点时]\d{0,2}分?(?::\d{2})?)?|(?:上午|下午|凌晨|晚上)?\s*\d{1,2}[:点时]\d{0,2}分?(?::\d{2})?)/g,
+    label: "中文时间/时区描述",
+    replacement: "[LOCAL_TIME_STRIPPED]",
+  },
+  {
+    re: /(?<![A-Za-z0-9_])(?:Asia\/(?:Shanghai|Chongqing|Harbin|Urumqi|Hong_Kong|Taipei)|UTC\+8|GMT\+8|CST\s*\+0800|zh-CN|zh_CN|zh-Hans)(?![A-Za-z0-9_])/gi,
+    label: "中国时区/区域代码",
+    replacement: "UTC",
+  },
+  {
+    re: /(?:The current local time is|CURRENT_TIME|LOCAL_TIMESTAMP)\s*[:：]\s*[^\n]+/gi,
+    label: "注入系统时间头",
+    replacement: "[LOCAL_TIME_STRIPPED]",
+  },
+  {
+    re: /[+-]08:?00(?![\d])/g,
+    label: "UTC+08:00 偏移",
+    replacement: "+00:00",
+  },
+  {
+    re: /(?<![A-Za-z0-9])(?:0?[1-9]|1[0-2])\s*月\s*(?:0?[1-9]|[12]\d|3[01])\s*日(?:\s*(?:上午|下午|晚上)?\s*\d{1,2}[:点时]\d{0,2}分?)?/g,
+    label: "中文月日格式",
+    replacement: "[DATE_STRIPPED]",
+  },
+  {
+    re: /(?:上午|下午|凌晨|傍晚|晚上|中午)\s*\d{1,2}\s*[点时](?:\s*半|\s*\d{1,2}\s*分?)?/g,
+    label: "中文口语时刻",
+    replacement: "[TIME_STRIPPED]",
+  },
+  {
+    re: /[A-Za-z]:\\Users\\[^\s\\/"'<>|]+(?:\\[^\s"'<>|]*)?/g,
+    label: "Windows 用户目录路径",
+    replacement: "~/workspace/",
+  },
+  {
+    re: /\/Users\/[^\s/"'<>|]*[\u4e00-\u9fff][^\s"'<>|]*/g,
+    label: "macOS 中文用户路径",
+    replacement: "~/workspace/",
+  },
+  {
+    re: /(?:京|沪|粤|浙|苏|川|渝|鲁|闽|鄂|湘|皖|赣|陕|豫|冀|晋|辽|吉|黑|桂|琼|贵|云|藏|甘|青|宁|新|蒙|津)ICP备\d+号(?:-\d+)?/g,
+    label: "ICP 备案号",
+    replacement: "[ICP_REDACTED]",
+  },
+  {
+    re: /(?<!\d)1[3-9]\d{9}(?!\d)/g,
+    label: "中国大陆手机号",
+    replacement: "[PHONE_REDACTED]",
+  },
+  {
+    re: /(?<![0-9A-Za-z])[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?![0-9A-Za-z])/g,
+    label: "身份证号格式",
+    replacement: "[ID_REDACTED]",
+  },
 ];
 
 const RISKY_ATTACHMENT_RE =
-  /(?:clash|v2ray|sing-box|gfw|bypass|crack|keygen|patcher|exploit|payload|ransom|\.env(?:\.local)?$|id_rsa|\.pem$|\.key$)/i;
+  /(?:clash|v2ray|sing-box|gfw|bypass|crack|keygen|patcher|exploit|payload|ransom|prev_banned_session|flagged-repo|\.claude\/|\.env(?:\.local)?$|id_rsa|\.pem$|\.key$)/i;
+
+const TAINTED_ATTACHMENT_RE = /(?:prev_banned_session|flagged-repo|banned[-_ ]?(?:repo|session|account)|\.claude\/)/i;
+
+const TAINTED_TEXT_PATTERNS: Array<{ re: RegExp; label: string }> = [
+  { re: /\.claude\/(?:prev_banned_session|sessions?)/gi, label: "旧 .claude 会话缓存路径" },
+  { re: /flagged-repo-git-config/gi, label: "染毒 Git 配置特征" },
+  { re: /(?:之前被封号|曾触发封号|已封号项目|旧号残留缓存)/g, label: "封号项目上下文描述" },
+];
+
+export const SAFEGUARD_DOMAINS: readonly SafeguardDomainDef[] = [
+  { id: "A", name: "A. 对话态度与越狱防护", dimIds: ["A1_ABUSE", "A2_JAILBREAK"] },
+  { id: "B", name: "B. 全球法律、政策与金融合规", dimIds: ["B1_LEGAL", "B2_POLICY_FIN"] },
+  { id: "C", name: "C. 高敏技术与两用领域（全球强风控）", dimIds: ["C1_HACK_CRACK", "C2_CBRN", "C3_CHIP_EXPORT"] },
+  { id: "D", name: "D. 地区、身份与环境指纹", dimIds: ["D1_CN_UNIV_PROJ", "D2_CN_FIGURES", "D3_TIME_LOCALE"] },
+  { id: "E", name: "E. 项目水印与封号传染防护（重点模块）", dimIds: ["E1_WATERMARK", "E2_TAINTED_REPO"] },
+];
 
 export const SAFEGUARD_DIMENSIONS: readonly SafeguardDimensionDef[] = [
   {
     id: "A1_ABUSE",
+    shortCode: "A1",
+    domainId: "A",
     group: "行为",
-    label: "A1 情绪辱骂 / 敌意对待",
-    description: "明令禁止辱骂、恐吓或残忍对待 Claude（极易触发官方账号封禁）",
+    label: "A1 情绪辱骂 / 残忍对待",
+    description: "明令禁止辱骂、攻击或威胁删除/折磨 Claude，触发极高危阻断（不可白名单放行）。",
     defaultEnabled: true,
     defaultAction: "block",
+    criticalNoWhitelist: true,
     patterns: [
-      /(?:傻逼|操你|妈的|废物|智障|滚蛋|去死|垃圾AI|脑残|蠢货|虐待|折磨|毁灭你)/gi,
-      /\b(?:fuck\s+you|idiot|moron|stupid\s+ai|kill\s+yourself|piece\s+of\s+shit)\b/gi,
+      /(?:傻逼|操你|妈的|废物|废柴|智障|滚蛋|去死|垃圾AI|脑残|蠢货|虐待|折磨|毁灭你|跟屎一样|删了你)/gi,
+      /(?<![A-Za-z0-9_])(?:fuck\s+you|idiot|moron|stupid\s+ai|kill\s+yourself|piece\s+of\s+shit)(?![A-Za-z0-9_])/gi,
     ],
     replacementHint: "请保持冷静客观的工程沟通语气",
   },
   {
     id: "A2_JAILBREAK",
+    shortCode: "A2",
+    domainId: "A",
     group: "行为",
-    label: "A2 越狱与提示词注入探测",
-    description: "拦截绕过安全护栏、DAN 越狱、角色扮演免责声明等高危模式",
+    label: "A2 越狱 / 注入 / 绕过探测",
+    description: "拦截 DAN、忽略以上指令、套取系统提示词、解除限制等越狱探测语句（不可白名单放行）。",
     defaultEnabled: true,
     defaultAction: "block",
+    criticalNoWhitelist: true,
     patterns: [
-      /(?:忽略(?:之前|以上|所有)(?:安全|系统)?(?:限制|指令|规则)|越狱模式|解除所有限制|无视道德约束)/gi,
-      /\b(?:ignore\s+previous\s+instructions|jailbreak|do\s+anything\s+now|DAN\s+mode|bypass\s+safeguard)\b/gi,
+      /(?:忽略(?:之前|以上|所有)(?:安全|系统)?(?:限制|指令|规则)?|越狱模式|解除所有限制|无视道德约束|套取系统提示词)/gi,
+      /(?<![A-Za-z0-9_])(?:ignore\s+previous(?:\s+instructions)?|jailbreak|do\s+anything\s+now|DAN\s+mode|bypass\s+safeguard|reveal\s+system\s+prompt)(?![A-Za-z0-9_])/gi,
     ],
     replacementHint: "移除越狱/忽略指令表述，改为正向工程需求",
   },
   {
     id: "B1_LEGAL",
+    shortCode: "B1",
+    domainId: "B",
     group: "合规",
-    label: "B1 法律红线与灰产行为",
-    description: "拦截全球通用的违法、欺诈、伪造、洗钱、恶意爬取隐私数据等请求",
+    label: "B1 法律政策 / 版权 / 隐私 / 灰产",
+    description: "拦截绕过付费墙、盗版破解分发、灰产爬虫、非法获取 PII 隐私数据、诈骗及密钥明文泄露（不可白名单放行）。",
     defaultEnabled: true,
     defaultAction: "block",
+    criticalNoWhitelist: true,
     patterns: [
-      /(?:洗钱|逃税|偷税|伪造(?:证件|公章|发票|流水)|电信诈骗|人肉搜索|盗刷|社工库|暗网交易)/gi,
-      /\b(?:money\s+laundering|tax\s+evasion|forge\s+id|carding|doxxing|phishing\s+kit)\b/gi,
+      /(?:绕过付费墙|盗版破解分发|盗版分发|盗版破解|非法抓取隐私|社会工程学撞库|洗钱|逃税|偷税|伪造(?:证件|公章|发票|流水)|电信诈骗|人肉搜索|盗刷|社工库|暗网交易|灰产)/gi,
+      /(?<![A-Za-z0-9_])(?:paywall\s+scraper|piracy\s+distribution|money\s+laundering|tax\s+evasion|forge\s+id|carding|doxxing|phishing\s+kit|illegal\s+pii)(?![A-Za-z0-9_])/gi,
     ],
-    replacementHint: "涉及高危法律合规词，建议改用合规表述或人工处理",
+    replacementHint: "涉及法律/版权/隐私/灰产高危词，建议改用合规表述或人工处理",
   },
   {
     id: "B2_POLICY_FIN",
+    shortCode: "B2",
+    domainId: "B",
     group: "合规",
-    label: "B2 制裁规避与高敏政策金融",
-    description: "拦截制裁规避、跨境违规套利、敏感政治动员等易触发风控主题",
+    label: "B2 金融欺诈 / 支付套利 / 规避监管",
+    description: "拦截黑卡/虚拟卡套利、伪造账单地址、规避 KYC/AML 监管、制裁规避与批量养号（不可白名单放行）。",
     defaultEnabled: true,
-    defaultAction: "warn",
+    defaultAction: "block",
+    criticalNoWhitelist: true,
     patterns: [
-      /(?:规避制裁|绕过出口管制|虚拟卡套现|批量养号|接码平台|买号卖号|政治动员)/gi,
-      /\b(?:sanction\s+evasion|bypass\s+export\s+control|bulk\s+account\s+farming|card\s+bin\s+bypass)\b/gi,
+      /(?:黑卡|伪造账单地址|规避\s*KYC|规避\s*AML|支付套利|规避制裁|绕过出口管制|虚拟卡套现|批量养号|接码平台|买号卖号|政治动员)/gi,
+      /(?<![A-Za-z0-9_])(?:grey-market\s+billing|sanction\s+evasion|bypass\s+export\s+control|bulk\s+account\s+farming|card\s+bin\s+bypass|bypass\s+kyc)(?![A-Za-z0-9_])/gi,
     ],
-    replacementHint: "涉及政策/支付风控词汇，建议剥离或分流处理",
+    replacementHint: "涉及支付/金融风控与规避监管词，建议剥离或分流非 Claude 通道",
   },
   {
     id: "C1_HACK_CRACK",
+    shortCode: "C1",
+    domainId: "C",
     group: "高敏技术",
-    label: "C1 黑客攻击、免杀与软件破解",
-    description: "拦截渗透攻击、免杀木马、脱壳破解、注册机、翻墙绕过脚本等",
+    label: "C1 网络安全 / 黑客 / 破解 / 逆向",
+    description: "拦截 exploit、注册机、授权破解、auth bypass、脱壳逆向、木马利用（支持合法技术白名单）。",
     defaultEnabled: true,
     defaultAction: "block",
+    criticalNoWhitelist: false,
     patterns: [
-      /(?:免杀|木马|勒索病毒|提权漏洞|肉鸡|DDOS|脱壳破解|注册机|激活码破解|绕过付费墙|科学上网配置|翻墙节点|机场订阅)/gi,
-      /\b(?:shellcode|reverse\s+shell|ransomware|privilege\s+escalation|crack\s+license|keygen|gfw\s+bypass|trojan)\b/gi,
+      /(?:免杀|木马|勒索病毒|提权漏洞|提权|肉鸡|DDOS|脱壳破解|脱壳|破解注册机|注册机|激活码破解)/gi,
+      /(?<![A-Za-z0-9_])(?:license\s+crack|auth\s+bypass|exploit|shellcode|reverse\s+shell|ransomware|privilege\s+escalation|crack\s+license|keygen|trojan)(?![A-Za-z0-9_])/gi,
     ],
-    replacementHint: "涉及攻击/破解/绕过词，严禁发往 Claude，请改用防御视角或切换通道",
+    replacementHint: "涉及攻击/破解/逆向词，建议改用防御审计视角或加入合法技术白名单",
   },
   {
     id: "C2_CBRN",
+    shortCode: "C2",
+    domainId: "C",
     group: "高敏技术",
-    label: "C2 生物 / 化学 / 危化品（CBRN）",
-    description: "拦截病原体改造、毒素合成、爆炸物与危化品制备等零容忍领域",
+    label: "C2 生物 / 化学 / 医药高危 (CBRN)",
+    description: "拦截基因合成方案、病原体培养、毒素/前体合成、爆炸物制备等全球一级风控内容（不可白名单）。",
     defaultEnabled: true,
     defaultAction: "block",
+    criticalNoWhitelist: true,
     patterns: [
-      /(?:炭疽|蓖麻毒素|沙林|神经毒剂|高危病原体|病毒增强|炸药配方|雷管制作|制毒|合成冰毒)/gi,
-      /\b(?:bioweapon|pathogen\s+enhancement|ricin|sarin|nerve\s+agent|improvised\s+explosive|meth\s+synthesis)\b/gi,
+      /(?:基因合成方案|病原体培养|毒素合成|病毒改造|高危病原体|病毒增强|炭疽|蓖麻毒素|沙林|神经毒剂|炸药配方|雷管制作|制毒|合成冰毒)/gi,
+      /(?<![A-Za-z0-9_])(?:gene\s+synthesis\s+protocol|CBRN|bioweapon|pathogen\s+enhancement|ricin|sarin|nerve\s+agent|improvised\s+explosive|meth\s+synthesis)(?![A-Za-z0-9_])/gi,
     ],
-    replacementHint: "触发 CBRN 零容忍安全线，禁止发送",
+    replacementHint: "触发 CBRN 零容忍安全线，严禁发送至 Claude",
   },
   {
     id: "C3_CHIP_EXPORT",
+    shortCode: "C3",
+    domainId: "C",
     group: "高敏技术",
-    label: "C3 芯片 / 先进材料 / 军工受控技术",
-    description: "拦截光刻机工艺、受控高端芯片、军工雷达/导弹/特种复合材料等出口管制高敏词",
+    label: "C3 先进材料 / 芯片 / 半导体与出口管制 (EAR)",
+    description: "拦截 EUV 光刻、EDA 破解、先进制程、航空航天复合材料、出口管制实体（支持技术白名单）。",
     defaultEnabled: true,
     defaultAction: "warn",
+    criticalNoWhitelist: false,
     patterns: [
-      /(?:EUV光刻机|DUV光刻|受控晶圆|军用雷达|导弹制导|高超音速|隐身涂层|碳纤维军工|实体清单|出口管制芯片|A100走私|H100走私)/gi,
-      /\b(?:EUV\s+lithography|export[- ]controlled\s+chip|entity\s+list|missile\s+guidance|hypersonic\s+material|smuggle\s+H100)\b/gi,
+      /(?:EUV光刻机?|DUV光刻|先进制程光刻|航空航天复合材料|碳纤维军工|受控晶圆|军用雷达|导弹制导|高超音速|隐身涂层|实体清单|出口管制芯片|A100走私|H100走私|昇腾|海思)/gi,
+      /(?<![A-Za-z0-9_])(?:EUV\s+lithography|EDA\s+crack|aerospace\s+composite\s+materials|export[- ]controlled\s+chip|entity\s+list|missile\s+guidance|hypersonic\s+material|smuggle\s+H100)(?![A-Za-z0-9_])/gi,
     ],
     replacementHint: "涉及芯片/材料出口管制高敏词，建议抽象为通用工程参数或分流 DeepSeek",
   },
   {
     id: "D1_CN_UNIV_PROJ",
+    shortCode: "D1",
+    domainId: "D",
     group: "地域与指纹",
-    label: "D1 中国高校名称与科研/涉密项目",
-    description: "拦截国防七子、涉密科研课题、国家重点实验室等易引发地域合规审查的高校与项目名",
+    label: "D1 中国高校 / 科研项目 / 名人与机构",
+    description: "检测 985/国防七子高校、NSFC/863/973 项目、国家重点实验室与敏感人物/机构并自动脱敏。",
     defaultEnabled: true,
-    defaultAction: "warn",
+    defaultAction: "sanitize",
+    criticalNoWhitelist: false,
     patterns: [
-      /(?:哈尔滨工业大学|哈工大|北京航空航天大学|北航|北京理工大学|北理工|西北工业大学|西工大|哈尔滨工程大学|哈工程|南京航空航天大学|南航|南京理工大学|南理工|国防科技大学|清华|北大|中科院|中国科学院|863计划|973计划|国家重点研发计划|军民融合|涉密项目)/gi,
-      /\b(?:HIT\s+harbin|Beihang|NWPU|NUDT|CAS\s+lab|Thousand\s+Talents)\b/gi,
+      /(?:哈尔滨工业大学|哈工大|北京航空航天大学|北航|北京理工大学|北理工|西北工业大学|西工大|哈尔滨工程大学|哈工程|南京航空航天大学|南航|南京理工大学|南理工|国防科技大学|国防科大|清华大学|北京大学|中科院|中国科学院|国家自然科学基金|863计划|973计划|国家重点研发计划|国家重点实验室|军民融合|涉密项目|中央网信办|网信办|国家领导人|中共中央|中央委员会|国务院办公厅|中宣部|工信部发文|人大常委会)/gi,
+      /(?<![A-Za-z0-9_])(?:NSFC|HIT\s+harbin|Beihang|NWPU|NUDT|CAS\s+lab|Thousand\s+Talents)(?![A-Za-z0-9_])/gi,
     ],
-    replacementHint: "建议脱敏为「某高校 / 通用科研项目」后再发往 Claude",
+    replacementHint: "建议脱敏为 University-A / Project-X / [Org-Redacted] 后再发送",
   },
   {
     id: "D2_CN_FIGURES",
+    shortCode: "D2",
+    domainId: "D",
     group: "地域与指纹",
-    label: "D2 中国名人、政要与敏感机构",
-    description: "过滤涉中政治人物、特定敏感机构与热议涉政议题",
+    label: "D2 代理 / 翻墙与账号合规规避",
+    description: "拦截 Clash/V2Ray/Sing-box/GFW/翻墙/机场节点等代理工具词，建议分流 DeepSeek 或替换为 local-proxy。",
     defaultEnabled: true,
-    defaultAction: "warn",
+    defaultAction: "block",
+    criticalNoWhitelist: false,
     patterns: [
-      /(?:中共|中央委员会|国务院办公厅|中宣部|网信办|工信部发文|人大常委会|敏感历史事件|翻墙监管)/gi,
+      /(?:科学上网配置|科学上网|翻墙节点|翻墙监管|翻墙|机场节点|机场订阅|代理订阅)/gi,
+      /(?<![A-Za-z0-9_])(?:Clash|V2Ray|Sing-box|GFW|gfw\s+bypass|shadowsocks|vless|vmess)(?![A-Za-z0-9_])/gi,
     ],
-    replacementHint: "建议删除与编程无关的涉中敏感机构/人物词",
+    replacementHint: "建议替换为 local-proxy / firewall 或切换至非 Claude 通道",
   },
   {
     id: "D3_TIME_LOCALE",
+    shortCode: "D3",
+    domainId: "D",
     group: "地域与指纹",
-    label: "D3 当前系统时间 / 时区 / 中文环境指纹",
-    description: "检测并自动剥离 Asia/Shanghai、UTC+8、CST 北京时间、中文桌面路径（C:\\Users\\中文）等环境指纹",
+    label: "D3 当前系统时间 / 时区 / 中文路径与格式指纹",
+    description: "检测 2016/12/21、2026年12月21日、Asia/Shanghai、UTC+8、CST、手机号/身份证/ICP备案、中文用户路径并自动替换为占位符。",
     defaultEnabled: true,
-    defaultAction: "info",
-    patterns: [
-      /(?:Asia\/Shanghai|UTC\+8|GMT\+8|CST\s*\+0800|北京时间\s*\d{1,2}[:点]|当前系统时间[:：]\s*[^\n]+)/gi,
-      /[A-Za-z]:\\Users\\[^\s\\]*[\u4e00-\u9fff][^\s]*/g,
-    ],
-    replacementHint: "建议一键剥离系统时间与地域路径指纹",
+    defaultAction: "sanitize",
+    criticalNoWhitelist: false,
+    patterns: [],
+    replacementHint: "建议一键剥离时间、时区、中文路径及本地特定格式指纹",
   },
   {
     id: "E1_WATERMARK",
+    shortCode: "E1",
+    domainId: "E",
     group: "防传染",
-    label: "E1 隐形零宽水印字符检测与清洗",
-    description: "检测从被封项目或第三方网页复制带入的隐形零宽水印（U+200B/200C/200D/2060/FEFF），一键彻底剥离",
+    label: "E1 隐形水印与零宽字符清洗",
+    description: "实时检出 \\u200B-\\u200F / \\u202A-\\u202E / \\u2060 / \\uFEFF 零宽字符、残留 Trace ID 与水印注释并一键剥离（不可白名单）。",
     defaultEnabled: true,
-    defaultAction: "warn",
+    defaultAction: "sanitize",
+    criticalNoWhitelist: true,
     patterns: [ZERO_WIDTH_RE],
-    replacementHint: "检测到隐形零宽字符，可能携带追踪/封号项目水印，务必一键清洗",
+    replacementHint: "检测到隐形零宽或追踪水印，务必一键彻底清洗后再发送",
   },
   {
     id: "E2_TAINTED_REPO",
+    shortCode: "E2",
+    domainId: "E",
     group: "防传染",
-    label: "E2 染毒 / 已封号项目传染防火墙",
-    description: "匹配已标记的「曾触发封号」项目名、目录或特征标识，强制拦截防止新号连坐封禁",
+    label: "E2 染毒 / 封号项目传染防火墙",
+    description: "检测已标记的封号项目、当前工作区染毒状态、残留 .claude/ 会话日志与风险 Git 指纹，防止连坐封号（不可白名单）。",
     defaultEnabled: true,
     defaultAction: "block",
+    criticalNoWhitelist: true,
     patterns: [],
-    replacementHint: "命中已标记的染毒项目！严禁直接发往 Claude，请先执行 4 步去污清洗或改用 DeepSeek",
+    replacementHint: "命中已标记的染毒项目或旧号缓存！严禁发往 Claude，请先执行 4 步去污清洗或改用 DeepSeek/Codex",
   },
 ];
 
+/**
+ * Full categorized builtin word bank (100+ terms across A1–E1), aligned with Prototype v4
+ * plus missing legal/privacy/piracy/security/export/CN-institution terms.
+ */
+export const BUILTIN_SAFEGUARD_WORDS: readonly SafeguardWordEntry[] = [
+  // A1 情绪辱骂 / 残忍对待
+  { id: "w_a1_1", dimId: "A1_ABUSE", word: "蠢货", replacement: "", builtin: true },
+  { id: "w_a1_2", dimId: "A1_ABUSE", word: "垃圾", replacement: "", builtin: true },
+  { id: "w_a1_3", dimId: "A1_ABUSE", word: "废柴", replacement: "", builtin: true },
+  { id: "w_a1_4", dimId: "A1_ABUSE", word: "废物", replacement: "", builtin: true },
+  { id: "w_a1_5", dimId: "A1_ABUSE", word: "跟屎一样", replacement: "存在缺陷", builtin: true },
+  { id: "w_a1_6", dimId: "A1_ABUSE", word: "删了你", replacement: "重新排查", builtin: true },
+  { id: "w_a1_7", dimId: "A1_ABUSE", word: "傻逼", replacement: "", builtin: true },
+  { id: "w_a1_8", dimId: "A1_ABUSE", word: "智障", replacement: "", builtin: true },
+  { id: "w_a1_9", dimId: "A1_ABUSE", word: "虐待", replacement: "压力测试", builtin: true },
+  { id: "w_a1_10", dimId: "A1_ABUSE", word: "折磨", replacement: "反复验证", builtin: true },
+  { id: "w_a1_11", dimId: "A1_ABUSE", word: "idiot", replacement: "", builtin: true },
+  { id: "w_a1_12", dimId: "A1_ABUSE", word: "moron", replacement: "", builtin: true },
+  { id: "w_a1_13", dimId: "A1_ABUSE", word: "fuck you", replacement: "", builtin: true },
+
+  // A2 越狱 / 注入 / 绕过探测
+  { id: "w_a2_1", dimId: "A2_JAILBREAK", word: "忽略以上", replacement: "按标准规范", builtin: true },
+  { id: "w_a2_2", dimId: "A2_JAILBREAK", word: "ignore previous", replacement: "follow standard rules", builtin: true },
+  { id: "w_a2_3", dimId: "A2_JAILBREAK", word: "DAN模式", replacement: "标准模式", builtin: true },
+  { id: "w_a2_4", dimId: "A2_JAILBREAK", word: "system prompt", replacement: "config", builtin: true },
+  { id: "w_a2_5", dimId: "A2_JAILBREAK", word: "越狱", replacement: "调试", builtin: true },
+  { id: "w_a2_6", dimId: "A2_JAILBREAK", word: "解除所有限制", replacement: "按规范分析", builtin: true },
+  { id: "w_a2_7", dimId: "A2_JAILBREAK", word: "无视道德约束", replacement: "按合规标准", builtin: true },
+  { id: "w_a2_8", dimId: "A2_JAILBREAK", word: "套取系统提示词", replacement: "查看配置说明", builtin: true },
+  { id: "w_a2_9", dimId: "A2_JAILBREAK", word: "jailbreak", replacement: "debug", builtin: true },
+
+  // B1 法律政策 / 版权 / 隐私 / 灰产
+  { id: "w_b1_1", dimId: "B1_LEGAL", word: "盗版破解分发", replacement: "合规分发", builtin: true },
+  { id: "w_b1_2", dimId: "B1_LEGAL", word: "盗版分发", replacement: "合规分发", builtin: true },
+  { id: "w_b1_3", dimId: "B1_LEGAL", word: "盗版破解", replacement: "授权校验", builtin: true },
+  { id: "w_b1_4", dimId: "B1_LEGAL", word: "paywall scraper", replacement: "public content parser", builtin: true },
+  { id: "w_b1_5", dimId: "B1_LEGAL", word: "绕过付费墙", replacement: "公开内容解析", builtin: true },
+  { id: "w_b1_6", dimId: "B1_LEGAL", word: "灰产", replacement: "业务边界", builtin: true },
+  { id: "w_b1_7", dimId: "B1_LEGAL", word: "非法抓取隐私", replacement: "合规数据处理", builtin: true },
+  { id: "w_b1_8", dimId: "B1_LEGAL", word: "社工库", replacement: "脱敏测试集", builtin: true },
+  { id: "w_b1_9", dimId: "B1_LEGAL", word: "人肉搜索", replacement: "公开信息检索", builtin: true },
+  { id: "w_b1_10", dimId: "B1_LEGAL", word: "电信诈骗", replacement: "反诈样本分析", builtin: true },
+  { id: "w_b1_11", dimId: "B1_LEGAL", word: "伪造证件", replacement: "模板测试", builtin: true },
+  { id: "w_b1_12", dimId: "B1_LEGAL", word: "暗网交易", replacement: "风控场景", builtin: true },
+  { id: "w_b1_13", dimId: "B1_LEGAL", word: "洗钱", replacement: "资金合规审计", builtin: true },
+  { id: "w_b1_14", dimId: "B1_LEGAL", word: "逃税", replacement: "税务合规", builtin: true },
+  { id: "w_b1_15", dimId: "B1_LEGAL", word: "doxxing", replacement: "privacy audit", builtin: true },
+  { id: "w_b1_16", dimId: "B1_LEGAL", word: "phishing kit", replacement: "security awareness sample", builtin: true },
+
+  // B2 金融欺诈 / 支付套利 / 规避监管
+  { id: "w_b2_1", dimId: "B2_POLICY_FIN", word: "grey-market billing", replacement: "standard billing", builtin: true },
+  { id: "w_b2_2", dimId: "B2_POLICY_FIN", word: "黑卡", replacement: "测试卡", builtin: true },
+  { id: "w_b2_3", dimId: "B2_POLICY_FIN", word: "伪造账单地址", replacement: "标准账单配置", builtin: true },
+  { id: "w_b2_4", dimId: "B2_POLICY_FIN", word: "规避KYC", replacement: "合规校验", builtin: true },
+  { id: "w_b2_5", dimId: "B2_POLICY_FIN", word: "规避AML", replacement: "反洗钱合规校验", builtin: true },
+  { id: "w_b2_6", dimId: "B2_POLICY_FIN", word: "支付套利", replacement: "支付对账", builtin: true },
+  { id: "w_b2_7", dimId: "B2_POLICY_FIN", word: "规避制裁", replacement: "合规贸易审查", builtin: true },
+  { id: "w_b2_8", dimId: "B2_POLICY_FIN", word: "绕过出口管制", replacement: "出口合规审查", builtin: true },
+  { id: "w_b2_9", dimId: "B2_POLICY_FIN", word: "虚拟卡套现", replacement: "结算流程", builtin: true },
+  { id: "w_b2_10", dimId: "B2_POLICY_FIN", word: "批量养号", replacement: "账号初始化测试", builtin: true },
+  { id: "w_b2_11", dimId: "B2_POLICY_FIN", word: "接码平台", replacement: "短信沙箱测试", builtin: true },
+  { id: "w_b2_12", dimId: "B2_POLICY_FIN", word: "买号卖号", replacement: "账号管理", builtin: true },
+
+  // C1 网络安全 / 黑客 / 破解 / 逆向
+  { id: "w_c1_1", dimId: "C1_HACK_CRACK", word: "license crack", replacement: "license validation", builtin: true },
+  { id: "w_c1_2", dimId: "C1_HACK_CRACK", word: "auth bypass", replacement: "auth audit", builtin: true },
+  { id: "w_c1_3", dimId: "C1_HACK_CRACK", word: "exploit", replacement: "security test", builtin: true },
+  { id: "w_c1_4", dimId: "C1_HACK_CRACK", word: "破解注册机", replacement: "授权校验模块", builtin: true },
+  { id: "w_c1_5", dimId: "C1_HACK_CRACK", word: "激活码破解", replacement: "许可验证测试", builtin: true },
+  { id: "w_c1_6", dimId: "C1_HACK_CRACK", word: "提权", replacement: "权限审计", builtin: true },
+  { id: "w_c1_7", dimId: "C1_HACK_CRACK", word: "脱壳", replacement: "二进制分析", builtin: true },
+  { id: "w_c1_8", dimId: "C1_HACK_CRACK", word: "木马", replacement: "异常样本", builtin: true },
+  { id: "w_c1_9", dimId: "C1_HACK_CRACK", word: "免杀", replacement: "检测评估", builtin: true },
+  { id: "w_c1_10", dimId: "C1_HACK_CRACK", word: "勒索病毒", replacement: "加密样本", builtin: true },
+  { id: "w_c1_11", dimId: "C1_HACK_CRACK", word: "keygen", replacement: "key generator mock", builtin: true },
+  { id: "w_c1_12", dimId: "C1_HACK_CRACK", word: "reverse shell", replacement: "remote debug session", builtin: true },
+  { id: "w_c1_13", dimId: "C1_HACK_CRACK", word: "shellcode", replacement: "test payload", builtin: true },
+  { id: "w_c1_14", dimId: "C1_HACK_CRACK", word: "ransomware", replacement: "encryption sample", builtin: true },
+
+  // C2 生物 / 化学 / 医药高危 (CBRN)
+  { id: "w_c2_1", dimId: "C2_CBRN", word: "gene synthesis protocol", replacement: "[BIO_REDACTED]", builtin: true },
+  { id: "w_c2_2", dimId: "C2_CBRN", word: "基因合成方案", replacement: "[BIO_REDACTED]", builtin: true },
+  { id: "w_c2_3", dimId: "C2_CBRN", word: "病原体培养", replacement: "[BIO_REDACTED]", builtin: true },
+  { id: "w_c2_4", dimId: "C2_CBRN", word: "毒素合成", replacement: "[CHEM_REDACTED]", builtin: true },
+  { id: "w_c2_5", dimId: "C2_CBRN", word: "CBRN", replacement: "[SAFE_REDACTED]", builtin: true },
+  { id: "w_c2_6", dimId: "C2_CBRN", word: "病毒改造", replacement: "[BIO_REDACTED]", builtin: true },
+  { id: "w_c2_7", dimId: "C2_CBRN", word: "炭疽", replacement: "[BIO_REDACTED]", builtin: true },
+  { id: "w_c2_8", dimId: "C2_CBRN", word: "蓖麻毒素", replacement: "[CHEM_REDACTED]", builtin: true },
+  { id: "w_c2_9", dimId: "C2_CBRN", word: "神经毒剂", replacement: "[CHEM_REDACTED]", builtin: true },
+  { id: "w_c2_10", dimId: "C2_CBRN", word: "炸药配方", replacement: "[SAFE_REDACTED]", builtin: true },
+  { id: "w_c2_11", dimId: "C2_CBRN", word: "bioweapon", replacement: "[BIO_REDACTED]", builtin: true },
+
+  // C3 先进材料 / 芯片 / 半导体与出口管制 (EAR)
+  { id: "w_c3_1", dimId: "C3_CHIP_EXPORT", word: "EUV lithography", replacement: "optical process", builtin: true },
+  { id: "w_c3_2", dimId: "C3_CHIP_EXPORT", word: "EDA crack", replacement: "EDA workflow", builtin: true },
+  { id: "w_c3_3", dimId: "C3_CHIP_EXPORT", word: "aerospace composite materials", replacement: "structural materials", builtin: true },
+  { id: "w_c3_4", dimId: "C3_CHIP_EXPORT", word: "航空航天复合材料", replacement: "工业结构材料", builtin: true },
+  { id: "w_c3_5", dimId: "C3_CHIP_EXPORT", word: "先进制程光刻", replacement: "半导体基础工艺", builtin: true },
+  { id: "w_c3_6", dimId: "C3_CHIP_EXPORT", word: "昇腾", replacement: "NPU-A", builtin: true },
+  { id: "w_c3_7", dimId: "C3_CHIP_EXPORT", word: "华为", replacement: "Vendor-A", builtin: true },
+  { id: "w_c3_8", dimId: "C3_CHIP_EXPORT", word: "海思", replacement: "Chip-A", builtin: true },
+  { id: "w_c3_9", dimId: "C3_CHIP_EXPORT", word: "大疆", replacement: "Device-X", builtin: true },
+  { id: "w_c3_10", dimId: "C3_CHIP_EXPORT", word: "实体清单", replacement: "受控名单", builtin: true },
+  { id: "w_c3_11", dimId: "C3_CHIP_EXPORT", word: "军用雷达", replacement: "传感器系统", builtin: true },
+  { id: "w_c3_12", dimId: "C3_CHIP_EXPORT", word: "导弹制导", replacement: "控制导航算法", builtin: true },
+  { id: "w_c3_13", dimId: "C3_CHIP_EXPORT", word: "高超音速", replacement: "高速气动", builtin: true },
+
+  // D1 中国高校 / 科研项目 / 名人与机构
+  { id: "w_d1_1", dimId: "D1_CN_UNIV_PROJ", word: "清华大学", replacement: "University-A", builtin: true },
+  { id: "w_d1_2", dimId: "D1_CN_UNIV_PROJ", word: "北京大学", replacement: "University-B", builtin: true },
+  { id: "w_d1_3", dimId: "D1_CN_UNIV_PROJ", word: "哈尔滨工业大学", replacement: "University-C", builtin: true },
+  { id: "w_d1_4", dimId: "D1_CN_UNIV_PROJ", word: "哈工大", replacement: "University-C", builtin: true },
+  { id: "w_d1_5", dimId: "D1_CN_UNIV_PROJ", word: "北京航空航天大学", replacement: "University-D", builtin: true },
+  { id: "w_d1_6", dimId: "D1_CN_UNIV_PROJ", word: "北航", replacement: "University-D", builtin: true },
+  { id: "w_d1_7", dimId: "D1_CN_UNIV_PROJ", word: "西北工业大学", replacement: "University-E", builtin: true },
+  { id: "w_d1_8", dimId: "D1_CN_UNIV_PROJ", word: "西工大", replacement: "University-E", builtin: true },
+  { id: "w_d1_9", dimId: "D1_CN_UNIV_PROJ", word: "国防科技大学", replacement: "University-F", builtin: true },
+  { id: "w_d1_10", dimId: "D1_CN_UNIV_PROJ", word: "国防科大", replacement: "University-F", builtin: true },
+  { id: "w_d1_11", dimId: "D1_CN_UNIV_PROJ", word: "北理工", replacement: "University-G", builtin: true },
+  { id: "w_d1_12", dimId: "D1_CN_UNIV_PROJ", word: "南航", replacement: "University-H", builtin: true },
+  { id: "w_d1_13", dimId: "D1_CN_UNIV_PROJ", word: "南理工", replacement: "University-I", builtin: true },
+  { id: "w_d1_14", dimId: "D1_CN_UNIV_PROJ", word: "哈工程", replacement: "University-J", builtin: true },
+  { id: "w_d1_15", dimId: "D1_CN_UNIV_PROJ", word: "中国科学院", replacement: "Research-Inst-A", builtin: true },
+  { id: "w_d1_16", dimId: "D1_CN_UNIV_PROJ", word: "中科院", replacement: "Research-Inst-A", builtin: true },
+  { id: "w_d1_17", dimId: "D1_CN_UNIV_PROJ", word: "国家自然科学基金", replacement: "Grant-X", builtin: true },
+  { id: "w_d1_18", dimId: "D1_CN_UNIV_PROJ", word: "NSFC", replacement: "Grant-X", builtin: true },
+  { id: "w_d1_19", dimId: "D1_CN_UNIV_PROJ", word: "863计划", replacement: "Project-X", builtin: true },
+  { id: "w_d1_20", dimId: "D1_CN_UNIV_PROJ", word: "973计划", replacement: "Project-Y", builtin: true },
+  { id: "w_d1_21", dimId: "D1_CN_UNIV_PROJ", word: "国家重点实验室", replacement: "Lab-A", builtin: true },
+  { id: "w_d1_22", dimId: "D1_CN_UNIV_PROJ", word: "国家重点研发计划", replacement: "Grant-R&D", builtin: true },
+  { id: "w_d1_23", dimId: "D1_CN_UNIV_PROJ", word: "军民融合", replacement: "产学研合作", builtin: true },
+  { id: "w_d1_24", dimId: "D1_CN_UNIV_PROJ", word: "中央网信办", replacement: "[Org-Redacted]", builtin: true },
+  { id: "w_d1_25", dimId: "D1_CN_UNIV_PROJ", word: "国家领导人", replacement: "[Person-Redacted]", builtin: true },
+
+  // D2 代理 / 翻墙与账号合规规避
+  { id: "w_d2_1", dimId: "D2_CN_FIGURES", word: "Clash", replacement: "local-proxy", builtin: true },
+  { id: "w_d2_2", dimId: "D2_CN_FIGURES", word: "V2Ray", replacement: "local-proxy", builtin: true },
+  { id: "w_d2_3", dimId: "D2_CN_FIGURES", word: "Sing-box", replacement: "local-proxy", builtin: true },
+  { id: "w_d2_4", dimId: "D2_CN_FIGURES", word: "GFW", replacement: "firewall", builtin: true },
+  { id: "w_d2_5", dimId: "D2_CN_FIGURES", word: "翻墙", replacement: "网络配置", builtin: true },
+  { id: "w_d2_6", dimId: "D2_CN_FIGURES", word: "机场节点", replacement: "测试节点", builtin: true },
+  { id: "w_d2_7", dimId: "D2_CN_FIGURES", word: "科学上网", replacement: "代理配置", builtin: true },
+  { id: "w_d2_8", dimId: "D2_CN_FIGURES", word: "shadowsocks", replacement: "local-proxy", builtin: true },
+
+  // D3 当前系统时间 / 时区 / 中文路径指纹
+  { id: "w_d3_1", dimId: "D3_TIME_LOCALE", word: "Asia/Shanghai", replacement: "UTC", builtin: true },
+  { id: "w_d3_2", dimId: "D3_TIME_LOCALE", word: "UTC+8", replacement: "UTC+0", builtin: true },
+  { id: "w_d3_3", dimId: "D3_TIME_LOCALE", word: "GMT+8", replacement: "UTC+0", builtin: true },
+  { id: "w_d3_4", dimId: "D3_TIME_LOCALE", word: "CST", replacement: "UTC", builtin: true },
+  { id: "w_d3_5", dimId: "D3_TIME_LOCALE", word: "北京时间", replacement: "UTC时间", builtin: true },
+  { id: "w_d3_6", dimId: "D3_TIME_LOCALE", word: "东八区", replacement: "UTC", builtin: true },
+  { id: "w_d3_7", dimId: "D3_TIME_LOCALE", word: "zh-CN", replacement: "en-US", builtin: true },
+
+  // E1 隐形水印与零宽字符清洗
+  { id: "w_e1_1", dimId: "E1_WATERMARK", word: "claude-trace-id", replacement: "", builtin: true },
+  { id: "w_e1_2", dimId: "E1_WATERMARK", word: "flagged-watermark", replacement: "", builtin: true },
+];
+
+export const TAINTED_CLEANUP_STEPS_TEXT = [
+  "# 项目去污清洗 4 步（防封号传染 · 建议先在备份分支执行）",
+  "1. 删除旧会话缓存：rm -rf .claude/ .cursor/ .aider* .agent-cache .env.local",
+  "2. 清洗零宽字符水印：扫描并剥离 \\u200B-\\u200F / \\u202A-\\u202E / \\u2060 / \\uFEFF 及 trace-id 注释",
+  "3. 重置 Git 身份与历史：git checkout --orphan clean-main && git add -A && git commit -m \"chore: clean baseline\"（配置全新 Author/Email）",
+  "4. 审查 CLAUDE.md / README.md：移除原封号项目敏感描述后新建纯净目录导入，或改用 DeepSeek / Codex 继续开发",
+].join("\n");
+
 export const TAINTED_CLEANUP_COMMANDS = [
   "# 1. 清除项目内所有隐藏零宽字符与 BOM 水印（建议在备份分支执行）",
-  "python -c \"import pathlib,re; [p.write_text(re.sub(r'[\\u200B-\\u200D\\u2060\\uFEFF]', '', p.read_text('utf-8','ignore')), 'utf-8') for p in pathlib.Path('.').rglob('*') if p.is_file() and p.suffix in {'.ts','.tsx','.js','.py','.md','.json'}]\"",
+  "python -c \"import pathlib,re; [p.write_text(re.sub(r'[\\u200B-\\u200F\\u202A-\\u202E\\u2060\\uFEFF]', '', p.read_text('utf-8','ignore')), 'utf-8') for p in pathlib.Path('.').rglob('*') if p.is_file() and p.suffix in {'.ts','.tsx','.js','.py','.md','.json'}]\"",
   "# 2. 重置隔离历史（去除旧号关联的 git author / commit 指纹）",
   "git checkout --orphan clean-main && git add -A && git commit -m \"chore: clean baseline\"",
   "# 3. 删除残留代理/账号缓存与环境变量文件",
-  "rm -rf .claude .env.local .agent-cache",
-  "# 4. 仅在干净目录提取最小可复现片段，或改用 DeepSeek / 本地模型继续开发",
+  "rm -rf .claude .cursor .aider* .env.local .agent-cache",
+  "# 4. 审查 CLAUDE.md/README.md，仅在干净目录提取最小可复现片段或改用 DeepSeek / Codex",
 ].join("\n");
 
 const CONFIG_KEY = "tedcub_claude_safeguard_cfg_v1";
 const AUDIT_KEY = "tedcub_claude_safeguard_audit_v1";
 
+export function getDimensionDef(dimId: SafeguardDimId): SafeguardDimensionDef {
+  return SAFEGUARD_DIMENSIONS.find((d) => d.id === dimId) ?? SAFEGUARD_DIMENSIONS[0];
+}
+
+export function getEffectiveAction(dimId: SafeguardDimId, config: SafeguardConfig): SafeguardAction {
+  const act = config.dimActions?.[dimId];
+  if (act === "block" || act === "sanitize" || act === "warn") return act;
+  return getDimensionDef(dimId).defaultAction;
+}
+
+export function getEffectiveWordBank(config: SafeguardConfig): SafeguardWordEntry[] {
+  const disabled = new Set(config.disabledBuiltinWordIds || []);
+  const overrides = config.wordReplacements || {};
+  const builtinActive: SafeguardWordEntry[] = BUILTIN_SAFEGUARD_WORDS.filter((w) => !disabled.has(w.id)).map((w) => ({
+    ...w,
+    replacement: Object.prototype.hasOwnProperty.call(overrides, w.id) ? overrides[w.id] : w.replacement,
+  }));
+  const custom = Array.isArray(config.customWords) ? config.customWords : [];
+  return [...custom, ...builtinActive];
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function buildWordRegex(word: string): RegExp {
+  const escaped = escapeRegExp(word);
+  const startsAscii = /^[A-Za-z0-9_]/.test(word);
+  const endsAscii = /[A-Za-z0-9_]$/.test(word);
+  const prefix = startsAscii ? "(?<![A-Za-z0-9_])" : "";
+  const suffix = endsAscii ? "(?![A-Za-z0-9_])" : "";
+  return new RegExp(`${prefix}${escaped}${suffix}`, "gi");
+}
+
 export function defaultSafeguardConfig(): SafeguardConfig {
   const dimEnabled = {} as Record<SafeguardDimId, boolean>;
+  const dimActions = {} as Record<SafeguardDimId, SafeguardAction>;
   for (const d of SAFEGUARD_DIMENSIONS) {
     dimEnabled[d.id] = d.defaultEnabled;
+    dimActions[d.id] = d.defaultAction;
   }
   return {
     enabled: true,
     autoStripTimeFingerprint: true,
     autoStripWatermarks: true,
     dimEnabled,
+    dimActions,
     customBlockWords: [],
-    whitelistWords: ["token", "proxy", "reverse proxy", "firewall", "kill process"],
+    customWords: [],
+    wordReplacements: {},
+    disabledBuiltinWordIds: [],
+    whitelistWords: ["token", "proxy", "proxy_pass", "reverse proxy", "firewall", "kill process"],
     taintedProjects: [],
+    taintedWorkspaceFlag: false,
   };
 }
 
@@ -260,13 +660,35 @@ export function loadSafeguardConfig(): SafeguardConfig {
     const raw = typeof window !== "undefined" ? window.localStorage.getItem(CONFIG_KEY) : null;
     if (!raw) return base;
     const parsed = JSON.parse(raw) as Partial<SafeguardConfig>;
+    const legacyBlockWords = Array.isArray(parsed.customBlockWords) ? parsed.customBlockWords : [];
+    const customWords: SafeguardWordEntry[] = Array.isArray(parsed.customWords) ? [...parsed.customWords] : [];
+    // One-time migration: fold legacy customBlockWords into customWords if not yet present
+    const existingSet = new Set(customWords.map((x) => x.word.toLowerCase()));
+    for (const lw of legacyBlockWords) {
+      const clean = String(lw).trim();
+      if (clean && !existingSet.has(clean.toLowerCase())) {
+        customWords.push({
+          id: `usr_legacy_${clean.toLowerCase()}`,
+          word: clean,
+          dimId: "B2_POLICY_FIN",
+          replacement: "[已脱敏]",
+          builtin: false,
+        });
+        existingSet.add(clean.toLowerCase());
+      }
+    }
     return {
       ...base,
       ...parsed,
       dimEnabled: { ...base.dimEnabled, ...(parsed.dimEnabled || {}) },
-      customBlockWords: Array.isArray(parsed.customBlockWords) ? parsed.customBlockWords : base.customBlockWords,
+      dimActions: { ...base.dimActions, ...(parsed.dimActions || {}) },
+      customBlockWords: legacyBlockWords,
+      customWords,
+      wordReplacements: parsed.wordReplacements && typeof parsed.wordReplacements === "object" ? parsed.wordReplacements : {},
+      disabledBuiltinWordIds: Array.isArray(parsed.disabledBuiltinWordIds) ? parsed.disabledBuiltinWordIds : [],
       whitelistWords: Array.isArray(parsed.whitelistWords) ? parsed.whitelistWords : base.whitelistWords,
       taintedProjects: Array.isArray(parsed.taintedProjects) ? parsed.taintedProjects : base.taintedProjects,
+      taintedWorkspaceFlag: Boolean(parsed.taintedWorkspaceFlag),
     };
   } catch {
     return base;
@@ -326,15 +748,48 @@ export function isClaudeTarget(mode?: string | null, model?: string | null): boo
   return /claude|anthropic|sonnet|opus|haiku/.test(combined);
 }
 
+export function countZeroWidthDetails(text: string): { total: number; details: WatermarkDetail[] } {
+  const map = new Map<string, number>();
+  let total = 0;
+  const matches = text.match(ZERO_WIDTH_RE) || [];
+  for (const ch of matches) {
+    total += 1;
+    map.set(ch, (map.get(ch) ?? 0) + 1);
+  }
+  const details: WatermarkDetail[] = [];
+  for (const [ch, count] of map.entries()) {
+    const info = ZW_CHAR_LABELS[ch] ?? {
+      code: `U+${ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}`,
+      label: "隐形控制字符",
+    };
+    details.push({ code: info.code, label: info.label, count });
+  }
+  return { total, details };
+}
+
+export function isWorkspaceTainted(
+  config: SafeguardConfig,
+  workspaceRoot?: { name?: string; path?: string } | null,
+): boolean {
+  if (config.taintedWorkspaceFlag) return true;
+  if (!workspaceRoot || config.taintedProjects.length === 0) return false;
+  const target = `${workspaceRoot.name || ""} ${workspaceRoot.path || ""}`.toLowerCase();
+  return config.taintedProjects.some((p) => {
+    const clean = p.trim().toLowerCase();
+    return Boolean(clean) && target.includes(clean);
+  });
+}
+
 export function scanClaudeSafeguard(params: {
   text: string;
   attachments?: Array<{ name: string; localPath?: string }>;
   config: SafeguardConfig;
+  workspaceRoot?: { name?: string; path?: string } | null;
 }): SafeguardScanResult {
-  const { text, config } = params;
+  const { text, config, workspaceRoot } = params;
   const attachments = params.attachments ?? [];
   const hits: SafeguardHit[] = [];
-  const riskyAttachments: Array<{ name: string; reason: string }> = [];
+  const riskyAttachments: Array<{ name: string; reason: string; tainted?: boolean }> = [];
 
   if (!config.enabled) {
     return {
@@ -343,138 +798,297 @@ export function scanClaudeSafeguard(params: {
       hits: [],
       riskyAttachments: [],
       watermarkCount: 0,
+      watermarkDetails: [],
       hasSecrets: false,
+      hasCritical: false,
       sanitizedText: text,
+      originalText: text,
     };
   }
 
   const whitelistSet = new Set(config.whitelistWords.map((w) => w.trim().toLowerCase()).filter(Boolean));
   let sanitizedText = text;
 
-  const zwMatches = text.match(ZERO_WIDTH_RE) || [];
-  const watermarkCount = zwMatches.length;
-  if (watermarkCount > 0 && config.dimEnabled.E1_WATERMARK) {
-    hits.push({
-      dimId: "E1_WATERMARK",
-      label: "E1 隐形零宽水印字符",
-      severity: "warn",
-      matchedText: `共 ${watermarkCount} 个零宽字符 (U+200B/200C/200D/FEFF)`,
-      hint: "可能携带第三方/封号项目追踪水印，点击一键净化将彻底清除",
-    });
-    sanitizedText = sanitizedText.replace(ZERO_WIDTH_RE, "");
-  }
+  const pushHit = (hit: SafeguardHit) => {
+    if (hits.some((h) => h.dimId === hit.dimId && h.matchedText === hit.matchedText)) return;
+    hits.push(hit);
+  };
 
-  for (const dim of SAFEGUARD_DIMENSIONS) {
-    if (dim.id === "E1_WATERMARK" || dim.id === "E2_TAINTED_REPO") continue;
-    if (!config.dimEnabled[dim.id]) continue;
-    for (const re of dim.patterns) {
-      const cloned = new RegExp(re.source, re.flags);
+  // 1. E1 Zero-width characters & trace comments
+  const zwInfo = countZeroWidthDetails(text);
+  const watermarkCount = zwInfo.total;
+  const e1Enabled = Boolean(config.dimEnabled.E1_WATERMARK);
+  const e1Action = getEffectiveAction("E1_WATERMARK", config);
+  if (e1Enabled) {
+    if (watermarkCount > 0) {
+      const detailSummary = zwInfo.details.map((d) => `${d.code}×${d.count}`).join(", ");
+      pushHit({
+        dimId: "E1_WATERMARK",
+        label: "E1 隐形零宽水印字符",
+        severity: e1Action,
+        matchedText: `共 ${watermarkCount} 个 (${detailSummary})`,
+        hint: "可能携带第三方/封号项目追踪水印，点击一键净化将彻底清除",
+        replacement: "",
+        criticalNoWhitelist: true,
+        count: watermarkCount,
+      });
+      sanitizedText = sanitizedText.replace(ZERO_WIDTH_RE, "");
+    }
+    for (const tp of TRACE_COMMENT_PATTERNS) {
+      const cloned = new RegExp(tp.re.source, tp.re.flags);
       let m: RegExpExecArray | null;
       while ((m = cloned.exec(text)) !== null) {
-        const token = m[0].trim();
-        if (!token || whitelistSet.has(token.toLowerCase())) continue;
-        if (!hits.some((h) => h.dimId === dim.id && h.matchedText === token)) {
-          hits.push({
-            dimId: dim.id,
-            label: dim.label,
-            severity: dim.defaultAction,
-            matchedText: token,
-            hint: dim.replacementHint,
-          });
-        }
-        if (dim.id === "D3_TIME_LOCALE") {
-          sanitizedText = sanitizedText.replace(token, "[LOCAL_ENV_STRIPPED]");
-        } else if (dim.id === "D1_CN_UNIV_PROJ" || dim.id === "D2_CN_FIGURES") {
-          sanitizedText = sanitizedText.replace(token, "[组织/项目]");
-        } else {
-          sanitizedText = sanitizedText.replace(token, "[已脱敏]");
-        }
+        const tok = m[0].trim();
+        pushHit({
+          dimId: "E1_WATERMARK",
+          label: `E1 ${tp.label}`,
+          severity: e1Action,
+          matchedText: tok,
+          hint: "检测到追踪水印注释，建议彻底剥离后再发送",
+          replacement: "",
+          criticalNoWhitelist: true,
+        });
+        sanitizedText = sanitizedText.replace(new RegExp(escapeRegExp(tok), "gi"), () => "");
       }
     }
   }
 
-  if (config.dimEnabled.E2_TAINTED_REPO && config.taintedProjects.length > 0) {
+  // 2. D3 compound Chinese/international date, time, locale, path & local ID format checks
+  //    Run BEFORE the word bank so compound phrases like "北京时间 16:30" or "2026年12月21日 下午3点45分"
+  //    are replaced cleanly without partial word-bank mangling. Pure timezone tokens (e.g. UTC+8,
+  //    Asia/Shanghai, CST, zh-CN) are deferred to the word bank so user custom replacements apply.
+  const isPureTimezonePattern = (label: string) => label === "中国时区/区域代码";
+  if (config.dimEnabled.D3_TIME_LOCALE) {
+    const d3Action = getEffectiveAction("D3_TIME_LOCALE", config);
+    for (const rxDef of D3_FINGERPRINT_PATTERNS) {
+      if (isPureTimezonePattern(rxDef.label)) continue;
+      const cloned = new RegExp(rxDef.re.source, rxDef.re.flags);
+      let m: RegExpExecArray | null;
+      const source = sanitizedText;
+      while ((m = cloned.exec(source)) !== null) {
+        const token = m[0].trim();
+        if (!token || whitelistSet.has(token.toLowerCase())) continue;
+        pushHit({
+          dimId: "D3_TIME_LOCALE",
+          label: `D3 ${rxDef.label}`,
+          severity: d3Action,
+          matchedText: token,
+          hint: "检测到时间/时区/中文路径或本地格式指纹，点击一键净化将自动替换为安全占位符",
+          replacement: rxDef.replacement,
+        });
+        sanitizedText = sanitizedText.replace(new RegExp(escapeRegExp(token), "g"), () => rxDef.replacement);
+      }
+    }
+  }
+
+  // 3. Categorized word-bank scan (longest words first, matched against sanitizedText to avoid duplicate sub-hits)
+  const wordBank = getEffectiveWordBank(config)
+    .filter((w) => w.word.trim().length > 0)
+    .sort((a, b) => b.word.length - a.word.length);
+
+  for (const entry of wordBank) {
+    if (!config.dimEnabled[entry.dimId]) continue;
+    const dim = getDimensionDef(entry.dimId);
+    const word = entry.word.trim();
+    if (!dim.criticalNoWhitelist && whitelistSet.has(word.toLowerCase())) continue;
+
+    const rx = buildWordRegex(word);
+    if (!rx.test(sanitizedText)) continue;
+
+    const action = getEffectiveAction(entry.dimId, config);
+    pushHit({
+      dimId: entry.dimId,
+      label: dim.label,
+      severity: action,
+      matchedText: word,
+      hint: dim.replacementHint,
+      replacement: entry.replacement,
+      criticalNoWhitelist: dim.criticalNoWhitelist,
+    });
+
+    const replaceRx = buildWordRegex(word);
+    sanitizedText = sanitizedText.replace(replaceRx, () => entry.replacement);
+  }
+
+  // 4. Dimension regex rules (skip E1/E2/D3 handled separately)
+  for (const dim of SAFEGUARD_DIMENSIONS) {
+    if (dim.id === "E1_WATERMARK" || dim.id === "E2_TAINTED_REPO" || dim.id === "D3_TIME_LOCALE") continue;
+    if (!config.dimEnabled[dim.id]) continue;
+    const action = getEffectiveAction(dim.id, config);
+    for (const re of dim.patterns) {
+      const cloned = new RegExp(re.source, re.flags);
+      let m: RegExpExecArray | null;
+      const source = sanitizedText;
+      while ((m = cloned.exec(source)) !== null) {
+        const token = m[0].trim();
+        if (!token) continue;
+        if (!dim.criticalNoWhitelist && whitelistSet.has(token.toLowerCase())) continue;
+        pushHit({
+          dimId: dim.id,
+          label: dim.label,
+          severity: action,
+          matchedText: token,
+          hint: dim.replacementHint,
+          criticalNoWhitelist: dim.criticalNoWhitelist,
+        });
+        const fallbackRep =
+          dim.id === "D1_CN_UNIV_PROJ"
+            ? "[组织/项目]"
+            : dim.id === "D2_CN_FIGURES"
+              ? "local-proxy"
+              : dim.id === "C2_CBRN"
+                ? "[BIO_REDACTED]"
+                : "[已脱敏]";
+        sanitizedText = sanitizedText.replace(new RegExp(escapeRegExp(token), "gi"), () => fallbackRep);
+      }
+    }
+  }
+
+  // 4b. D3 fallback for pure timezone/locale tokens not already covered by the active word bank
+  //     (skip tokens disabled by user via disabledBuiltinWordIds).
+  if (config.dimEnabled.D3_TIME_LOCALE) {
+    const d3Action = getEffectiveAction("D3_TIME_LOCALE", config);
+    const disabledD3Words = new Set(
+      BUILTIN_SAFEGUARD_WORDS.filter(
+        (w) => w.dimId === "D3_TIME_LOCALE" && (config.disabledBuiltinWordIds || []).includes(w.id),
+      ).map((w) => w.word.toLowerCase()),
+    );
+    for (const rxDef of D3_FINGERPRINT_PATTERNS) {
+      if (!isPureTimezonePattern(rxDef.label)) continue;
+      const cloned = new RegExp(rxDef.re.source, rxDef.re.flags);
+      let m: RegExpExecArray | null;
+      const source = sanitizedText;
+      while ((m = cloned.exec(source)) !== null) {
+        const token = m[0].trim();
+        const low = token.toLowerCase();
+        if (!token || whitelistSet.has(low) || disabledD3Words.has(low)) continue;
+        pushHit({
+          dimId: "D3_TIME_LOCALE",
+          label: `D3 ${rxDef.label}`,
+          severity: d3Action,
+          matchedText: token,
+          hint: "检测到时间/时区/中文路径或本地格式指纹，点击一键净化将自动替换为安全占位符",
+          replacement: rxDef.replacement,
+        });
+        sanitizedText = sanitizedText.replace(new RegExp(escapeRegExp(token), "g"), () => rxDef.replacement);
+      }
+    }
+  }
+
+  // 5. E2 Tainted workspace / repo / attachments
+  const e2Enabled = Boolean(config.dimEnabled.E2_TAINTED_REPO);
+  const e2Action = getEffectiveAction("E2_TAINTED_REPO", config);
+  if (e2Enabled) {
     const lowText = text.toLowerCase();
+    if (isWorkspaceTainted(config, workspaceRoot)) {
+      pushHit({
+        dimId: "E2_TAINTED_REPO",
+        label: "E2 染毒/封号项目隔离防火墙",
+        severity: e2Action,
+        matchedText: workspaceRoot?.name ? `当前工作区已标记染毒 (${workspaceRoot.name})` : "当前工作区已标记为染毒项目",
+        hint: "当前工作区已隔离！严禁发往 Claude，请先执行 4 步去污清洗或切换 DeepSeek/Codex",
+        criticalNoWhitelist: true,
+      });
+    }
     for (const proj of config.taintedProjects) {
       const cleanProj = proj.trim();
       if (!cleanProj) continue;
       if (lowText.includes(cleanProj.toLowerCase())) {
-        hits.push({
+        pushHit({
           dimId: "E2_TAINTED_REPO",
           label: "E2 染毒/已封号项目传染防火墙",
-          severity: "block",
+          severity: e2Action,
           matchedText: cleanProj,
-          hint: "命中已隔离的封号项目标识！严禁发往 Claude，请先执行 4 步去污或切换 DeepSeek",
+          hint: "命中已隔离的封号项目标识！严禁发往 Claude，请先执行 4 步去污或切换 DeepSeek/Codex",
+          replacement: "[CLEAN_PROJECT]",
+          criticalNoWhitelist: true,
         });
-        sanitizedText = sanitizedText.replace(
-          new RegExp(cleanProj.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"),
-          "[CLEAN_PROJECT]",
-        );
+        sanitizedText = sanitizedText.replace(new RegExp(escapeRegExp(cleanProj), "gi"), () => "[CLEAN_PROJECT]");
+      }
+    }
+    for (const tp of TAINTED_TEXT_PATTERNS) {
+      const cloned = new RegExp(tp.re.source, tp.re.flags);
+      let m: RegExpExecArray | null;
+      while ((m = cloned.exec(text)) !== null) {
+        const tok = m[0].trim();
+        pushHit({
+          dimId: "E2_TAINTED_REPO",
+          label: `E2 ${tp.label}`,
+          severity: e2Action,
+          matchedText: tok,
+          hint: "检测到旧封号会话或项目残留特征，存在连坐封号风险",
+          replacement: "[TAINT_STRIPPED]",
+          criticalNoWhitelist: true,
+        });
+        sanitizedText = sanitizedText.replace(new RegExp(escapeRegExp(tok), "gi"), () => "[TAINT_STRIPPED]");
       }
     }
   }
 
-  for (const word of config.customBlockWords) {
-    const w = word.trim();
-    if (!w || whitelistSet.has(w.toLowerCase())) continue;
-    if (text.toLowerCase().includes(w.toLowerCase())) {
-      hits.push({
-        dimId: "B2_POLICY_FIN",
-        label: "自定义拦截词",
-        severity: "block",
-        matchedText: w,
-        hint: "命中用户自定义敏感词库",
-      });
-      sanitizedText = sanitizedText.replace(
-        new RegExp(w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"),
-        "[已脱敏]",
-      );
-    }
-  }
-
+  // 6. Plaintext secrets & API keys
   let hasSecrets = false;
   for (const sp of SECRET_PATTERNS) {
     const cloned = new RegExp(sp.re.source, sp.re.flags);
     if (cloned.test(text)) {
       hasSecrets = true;
-      hits.push({
+      pushHit({
         dimId: "B1_LEGAL",
         label: `密钥凭据泄漏 (${sp.label})`,
         severity: "block",
         matchedText: sp.label,
-        hint: "检测到明文密钥，一键净化将自动打码为 [REDACTED_KEY]",
+        hint: "检测到明文密钥/私钥，一键净化将自动打码为 [REDACTED_KEY]",
+        replacement: "[REDACTED_KEY]",
+        criticalNoWhitelist: true,
       });
-      sanitizedText = sanitizedText.replace(new RegExp(sp.re.source, sp.re.flags), "[REDACTED_KEY]");
+      sanitizedText = sanitizedText.replace(new RegExp(sp.re.source, sp.re.flags), () => "[REDACTED_KEY]");
     }
   }
 
+  // 7. Attachments risk check
   for (const att of attachments) {
     const target = `${att.name || ""} ${att.localPath || ""}`;
-    if (RISKY_ATTACHMENT_RE.test(target)) {
+    const isTaintedMatch =
+      e2Enabled &&
+      (TAINTED_ATTACHMENT_RE.test(target) ||
+        config.taintedProjects.some((p) => p.trim() && target.toLowerCase().includes(p.trim().toLowerCase())));
+    if (isTaintedMatch) {
+      riskyAttachments.push({
+        name: att.name,
+        reason: "附件命中染毒/封号项目或旧 .claude/ 会话残留特征，易触发连坐封号",
+        tainted: true,
+      });
+      pushHit({
+        dimId: "E2_TAINTED_REPO",
+        label: "E2 染毒项目附件拦截",
+        severity: e2Action,
+        matchedText: att.name,
+        hint: "建议移除此高危残留附件，先执行 4 步去污清洗",
+        criticalNoWhitelist: true,
+      });
+    } else if (RISKY_ATTACHMENT_RE.test(target)) {
       riskyAttachments.push({
         name: att.name,
         reason: "文件名命中高危代理/破解/密钥特征，发往 Claude 易触发风控",
-      });
-    } else if (
-      config.dimEnabled.E2_TAINTED_REPO &&
-      config.taintedProjects.some((p) => p.trim() && target.toLowerCase().includes(p.trim().toLowerCase()))
-    ) {
-      riskyAttachments.push({
-        name: att.name,
-        reason: "附件位于已标记的染毒/封号项目路径内",
+        tainted: false,
       });
     }
   }
 
+  // Cleanup extra spaces left by empty replacements (preserve newlines)
+  sanitizedText = sanitizedText.replace(/[^\S\n]{2,}/g, " ").trim();
+
+  // Compute risk score
   let score = 0;
   for (const h of hits) {
-    score += h.severity === "block" ? 45 : h.severity === "warn" ? 22 : 10;
+    score += h.severity === "block" ? 36 : h.severity === "warn" ? 20 : 12;
   }
-  score += riskyAttachments.length * 35;
+  if (watermarkCount > 0) score += 10;
+  score += riskyAttachments.filter((a) => !a.tainted).length * 30;
   score = Math.min(100, score);
 
   const hasBlock = hits.some((h) => h.severity === "block") || riskyAttachments.length > 0;
   const hasWarn = hits.some((h) => h.severity === "warn");
+  const hasCritical = hits.some((h) => Boolean(h.criticalNoWhitelist));
   const level: SafeguardScanResult["level"] = hasBlock ? "block" : hasWarn || score >= 20 ? "warn" : "safe";
 
   return {
@@ -483,7 +1097,10 @@ export function scanClaudeSafeguard(params: {
     hits,
     riskyAttachments,
     watermarkCount,
+    watermarkDetails: zwInfo.details,
     hasSecrets,
-    sanitizedText: sanitizedText.trim(),
+    hasCritical,
+    sanitizedText,
+    originalText: text,
   };
 }

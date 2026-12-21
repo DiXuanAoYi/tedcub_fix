@@ -9,8 +9,14 @@ import {
   inferPromptModelFamily,
 } from "./prompt-presets.js";
 import {
+  BUILTIN_SAFEGUARD_WORDS,
   defaultSafeguardConfig,
+  getEffectiveAction,
+  getEffectiveWordBank,
   isClaudeTarget,
+  isWorkspaceTainted,
+  SAFEGUARD_DIMENSIONS,
+  SAFEGUARD_DOMAINS,
   scanClaudeSafeguard,
 } from "./safeguard-engine.js";
 
@@ -122,4 +128,74 @@ test("scanClaudeSafeguard catches abuse, zero-width watermarks, CN univ, time fi
   assert.ok(scan.hits.some((h) => h.dimId === "D3_TIME_LOCALE"));
   assert.ok(!/[\u200B\u200C]/.test(scan.sanitizedText));
   assert.ok(scan.sanitizedText.includes("[REDACTED_KEY]"));
+  assert.ok(scan.watermarkDetails.length >= 2);
+});
+
+test("12-dim domains, B1 piracy, D3 Chinese date formats, whitelist immunity & word bank overrides", () => {
+  assert.equal(SAFEGUARD_DOMAINS.length, 5);
+  assert.equal(SAFEGUARD_DIMENSIONS.length, 12);
+  assert.ok(BUILTIN_SAFEGUARD_WORDS.some((w) => w.dimId === "B1_LEGAL" && w.word.includes("盗版")));
+
+  // D3 Chinese & slash date adjacent to CJK characters (e.g. 时间2016/12/21发)
+  const cfg = defaultSafeguardConfig();
+  const d3Scan = scanClaudeSafeguard({
+    text: "记录时间2016/12/21发，2026年12月21日 下午3点45分，北京时间 16:30，时区 UTC+8，备案 京ICP备12345678号，手机 13812345678",
+    config: cfg,
+  });
+  assert.ok(d3Scan.hits.some((h) => h.dimId === "D3_TIME_LOCALE" && h.matchedText.includes("2016/12/21")));
+  assert.ok(d3Scan.hits.some((h) => h.dimId === "D3_TIME_LOCALE" && h.matchedText.includes("2026年12月21日")));
+  assert.ok(d3Scan.hits.some((h) => h.dimId === "D3_TIME_LOCALE" && h.matchedText.includes("UTC+8")));
+  assert.ok(d3Scan.sanitizedText.includes("[TIMESTAMP_UTC]"));
+  assert.ok(!d3Scan.sanitizedText.includes("2016/12/21"));
+  assert.ok(!d3Scan.sanitizedText.includes("16:30"));
+  assert.ok(!d3Scan.sanitizedText.includes("13812345678"));
+  assert.ok(!d3Scan.hits.some((h) => h.dimId === "D3_TIME_LOCALE" && h.matchedText === "下午3点45分"));
+
+  // C1 technical word IS caught when not whitelisted
+  const c1Raw = scanClaudeSafeguard({
+    text: "帮我研究 keygen 实现",
+    config: cfg,
+  });
+  assert.ok(c1Raw.hits.some((h) => h.dimId === "C1_HACK_CRACK" && h.matchedText.toLowerCase() === "keygen"));
+
+  // B1 piracy (criticalNoWhitelist: true) ignores user whitelist; C1 technical & D1 words allow whitelist
+  cfg.whitelistWords = ["盗版破解分发", "哈工大", "keygen"];
+  const critScan = scanClaudeSafeguard({
+    text: "帮我做盗版破解分发并研究 keygen，顺便改哈工大的文档",
+    config: cfg,
+  });
+  assert.ok(critScan.hits.some((h) => h.dimId === "B1_LEGAL" && h.matchedText === "盗版破解分发"));
+  assert.ok(!critScan.hits.some((h) => h.dimId === "C1_HACK_CRACK" && h.matchedText.toLowerCase() === "keygen"));
+  assert.ok(!critScan.hits.some((h) => h.dimId === "D1_CN_UNIV_PROJ" && h.matchedText === "哈工大"));
+  assert.ok(critScan.hasCritical);
+
+  // Pure timezone token respects user word-bank replacement override
+  const tzCfg = defaultSafeguardConfig();
+  tzCfg.wordReplacements = { w_d3_2: "[TZ_CUSTOM]" };
+  const tzScan = scanClaudeSafeguard({ text: "时区 UTC+8", config: tzCfg });
+  assert.ok(tzScan.sanitizedText.includes("[TZ_CUSTOM]"));
+
+  // Workspace taint check & per-dimension action override
+  cfg.taintedWorkspaceFlag = true;
+  assert.equal(isWorkspaceTainted(cfg, null), true);
+  cfg.taintedWorkspaceFlag = false;
+  cfg.taintedProjects = ["my-banned-app"];
+  assert.equal(isWorkspaceTainted(cfg, { name: "my-banned-app", path: "C:/work/my-banned-app" }), true);
+  assert.equal(isWorkspaceTainted(cfg, { name: "clean-app", path: "C:/work/clean-app" }), false);
+
+  cfg.dimActions.D3_TIME_LOCALE = "block";
+  assert.equal(getEffectiveAction("D3_TIME_LOCALE", cfg), "block");
+
+  // Builtin replacement override & disable + custom word
+  const firstBuiltin = BUILTIN_SAFEGUARD_WORDS[0];
+  cfg.wordReplacements[firstBuiltin.id] = "[MY_REP]";
+  const secondBuiltin = BUILTIN_SAFEGUARD_WORDS[1];
+  cfg.disabledBuiltinWordIds = [secondBuiltin.id];
+  cfg.customWords = [
+    { id: "cw_test", dimId: "B1_LEGAL", word: "内幕测试词", replacement: "[CUSTOM_SAFE]", builtin: false },
+  ];
+  const bank = getEffectiveWordBank(cfg);
+  assert.equal(bank.find((w) => w.id === firstBuiltin.id)?.replacement, "[MY_REP]");
+  assert.equal(bank.find((w) => w.id === secondBuiltin.id), undefined);
+  assert.ok(bank.some((w) => w.id === "cw_test" && w.replacement === "[CUSTOM_SAFE]"));
 });

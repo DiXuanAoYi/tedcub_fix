@@ -3,11 +3,16 @@ import * as Popover from "@radix-ui/react-popover";
 import {
   AlertTriangle,
   Check,
+  ChevronDown,
+  ChevronRight,
   Copy,
   Download,
   Loader2,
+  Lock,
+  Pencil,
   Plus,
   RotateCcw,
+  Search,
   Send,
   Shield,
   ShieldAlert,
@@ -34,15 +39,26 @@ import {
   type PromptPresetItem,
 } from "../utils/prompt-presets";
 import {
+  BUILTIN_SAFEGUARD_WORDS,
   clearSafeguardAudit,
   defaultSafeguardConfig,
+  getDimensionDef,
+  getEffectiveAction,
+  getEffectiveWordBank,
+  isWorkspaceTainted,
   loadSafeguardAuditLog,
   SAFEGUARD_DIMENSIONS,
+  SAFEGUARD_DOMAINS,
   saveSafeguardConfig,
   TAINTED_CLEANUP_COMMANDS,
+  TAINTED_CLEANUP_STEPS_TEXT,
+  type SafeguardAction,
   type SafeguardAuditEntry,
   type SafeguardConfig,
+  type SafeguardDimId,
+  type SafeguardDomainId,
   type SafeguardScanResult,
+  type SafeguardWordEntry,
 } from "../utils/safeguard-engine";
 
 interface PromptOptimizerPopoverProps {
@@ -1125,6 +1141,60 @@ interface SafeguardInterceptModalProps {
   onApplySanitized: (cleanText: string, dropRiskyAttachments: boolean) => void;
   onForceSend: () => void;
   onRerouteNonClaude?: () => void;
+  onAddWhitelist?: (word: string) => void;
+}
+
+const ACTION_BADGE_MAP: Record<SafeguardAction, { label: string; cls: string }> = {
+  block: { label: "强拦", cls: "bg-red-100 text-red-700 border-red-200" },
+  warn: { label: "警示", cls: "bg-amber-100 text-amber-800 border-amber-200" },
+  sanitize: { label: "脱敏", cls: "bg-sky-100 text-sky-700 border-sky-200" },
+};
+
+/** 渲染带命中高亮的原文片段预览（同时标记零宽隐形字符） */
+function HighlightedPreviewText({ text, tokens }: { text: string; tokens: string[] }) {
+  const safeText = text.replace(/[\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g, (ch) => {
+    return `[ZW:${ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}]`;
+  });
+  const escapedTokens = Array.from(
+    new Set(
+      tokens
+        .map((t) => t.trim())
+        .filter((t) => t.length >= 2 && !t.startsWith("共 ") && !t.startsWith("当前工作区")),
+    ),
+  )
+    .sort((a, b) => b.length - a.length)
+    .slice(0, 20)
+    .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+
+  if (escapedTokens.length === 0) {
+    return <span className="whitespace-pre-wrap break-words">{safeText}</span>;
+  }
+
+  const rx = new RegExp(`(\\[ZW:[0-9A-F]{4}\\]|${escapedTokens.join("|")})`, "gi");
+  const parts = safeText.split(rx);
+  return (
+    <span className="whitespace-pre-wrap break-words">
+      {parts.map((part, i) => {
+        if (!part) return null;
+        if (/^\[ZW:[0-9A-F]{4}\]$/.test(part)) {
+          return (
+            <mark key={i} className="rounded bg-fuchsia-200/80 px-0.5 font-mono text-[10px] text-fuchsia-950">
+              {part}
+            </mark>
+          );
+        }
+        const matched = escapedTokens.some((tok) => new RegExp(`^${tok}$`, "i").test(part));
+        if (matched) {
+          return (
+            <mark key={i} className="rounded bg-red-200/80 px-0.5 font-semibold text-red-950">
+              {part}
+            </mark>
+          );
+        }
+        return <React.Fragment key={i}>{part}</React.Fragment>;
+      })}
+    </span>
+  );
 }
 
 export function SafeguardInterceptModal({
@@ -1134,13 +1204,15 @@ export function SafeguardInterceptModal({
   onApplySanitized,
   onForceSend,
   onRerouteNonClaude,
+  onAddWhitelist,
 }: SafeguardInterceptModalProps) {
   if (!scan) return null;
   const isBlocked = scan.level === "block";
+  const highlightTokens = scan.hits.map((h) => h.matchedText);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-[1px]">
-      <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-red-200 bg-white shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-[1px]">
+      <div className="w-full max-w-xl overflow-hidden rounded-2xl border border-red-200 bg-white shadow-2xl">
         <div
           className={`flex items-center justify-between px-4 py-3 ${
             isBlocked ? "bg-red-600 text-white" : "bg-amber-500 text-white"
@@ -1159,32 +1231,90 @@ export function SafeguardInterceptModal({
           </span>
         </div>
 
-        <div className="max-h-[62vh] space-y-3 overflow-y-auto p-4 text-[12px]">
+        <div className="max-h-[65vh] space-y-3 overflow-y-auto p-4 text-[12px]">
+          {scan.watermarkCount > 0 && (
+            <div className="rounded-xl border border-fuchsia-200 bg-fuchsia-50/70 p-2.5 text-fuchsia-950">
+              <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
+                <span>🔍 检测到 {scan.watermarkCount} 个隐形零宽水印字符</span>
+                <span className="font-mono text-[10px] opacity-85">E1 自动净化目标</span>
+              </div>
+              {scan.watermarkDetails.length > 0 && (
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  {scan.watermarkDetails.map((d) => (
+                    <span
+                      key={d.code}
+                      className="rounded border border-fuchsia-200 bg-white/80 px-1.5 py-0.5 font-mono text-[10px] text-fuchsia-900"
+                    >
+                      {d.code} {d.label} ×{d.count}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {scan.hits.length > 0 && (
             <div className="space-y-1.5">
               <div className="text-[11px] font-semibold text-slate-500">
                 {isZh ? `命中 ${scan.hits.length} 项安检规则：` : `${scan.hits.length} rule hit(s):`}
               </div>
-              {scan.hits.map((h, i) => (
-                <div
-                  key={`${h.dimId}-${i}`}
-                  className={`rounded-xl border p-2.5 ${
-                    h.severity === "block"
-                      ? "border-red-200 bg-red-50/80 text-red-950"
-                      : h.severity === "warn"
-                        ? "border-amber-200 bg-amber-50/80 text-amber-950"
-                        : "border-sky-200 bg-sky-50/80 text-sky-950"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
-                    <span>{h.label}</span>
-                    <span className="rounded bg-white/80 px-1.5 py-0.5 font-mono text-[10px]">
-                      {h.matchedText}
-                    </span>
+              {scan.hits.map((h, i) => {
+                const canWhitelist =
+                  Boolean(onAddWhitelist) &&
+                  !h.criticalNoWhitelist &&
+                  !h.matchedText.startsWith("共 ") &&
+                  h.dimId !== "E1_WATERMARK" &&
+                  h.dimId !== "E2_TAINTED_REPO";
+                return (
+                  <div
+                    key={`${h.dimId}-${i}`}
+                    className={`rounded-xl border p-2.5 ${
+                      h.severity === "block"
+                        ? "border-red-200 bg-red-50/80 text-red-950"
+                        : h.severity === "warn"
+                          ? "border-amber-200 bg-amber-50/80 text-amber-950"
+                          : "border-sky-200 bg-sky-50/80 text-sky-950"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] font-bold">
+                      <span className="flex items-center gap-1.5">
+                        <span>{h.label}</span>
+                        {h.criticalNoWhitelist && (
+                          <span
+                            title="高危核心红线，不受技术白名单豁免"
+                            className="inline-flex items-center gap-0.5 rounded bg-red-600/15 px-1 py-0.5 text-[9.5px] font-semibold text-red-800"
+                          >
+                            <Lock className="h-2.5 w-2.5" />
+                            锁死
+                          </span>
+                        )}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <span className="rounded bg-white/80 px-1.5 py-0.5 font-mono text-[10px]">
+                          {h.matchedText}
+                        </span>
+                        {typeof h.replacement === "string" && (
+                          <span className="font-mono text-[10px] opacity-80">
+                            → {h.replacement || "(清除)"}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="mt-1 flex items-end justify-between gap-2">
+                      <div className="text-[11px] opacity-85">{h.hint}</div>
+                      {canWhitelist && (
+                        <button
+                          type="button"
+                          onClick={() => onAddWhitelist?.(h.matchedText)}
+                          className="shrink-0 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 hover:bg-emerald-100"
+                        >
+                          + 白名单
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <div className="mt-1 text-[11px] opacity-85">{h.hint}</div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
 
@@ -1201,11 +1331,22 @@ export function SafeguardInterceptModal({
             </div>
           )}
 
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
-            <div className="mb-1 text-[10.5px] font-semibold text-slate-500">
+          {scan.originalText.trim() && (
+            <div className="rounded-xl border border-slate-200 bg-white p-2.5">
+              <div className="mb-1 text-[10.5px] font-semibold text-slate-500">
+                {isZh ? "原文命中高亮预览：" : "Highlighted Original:"}
+              </div>
+              <div className="max-h-24 overflow-y-auto font-mono text-[11px] leading-relaxed text-slate-700">
+                <HighlightedPreviewText text={scan.originalText} tokens={highlightTokens} />
+              </div>
+            </div>
+          )}
+
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-2.5">
+            <div className="mb-1 text-[10.5px] font-semibold text-emerald-800">
               {isZh ? "一键净化脱敏预览（已清洗零宽水印、时间指纹与高敏词）：" : "Sanitized Preview:"}
             </div>
-            <div className="max-h-28 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[11px] text-slate-700">
+            <div className="max-h-28 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[11px] text-slate-800">
               {scan.sanitizedText || "（净化后为空，请改写需求）"}
             </div>
           </div>
@@ -1237,7 +1378,7 @@ export function SafeguardInterceptModal({
               <Sparkles className="h-3.5 w-3.5" />
               <span>{isZh ? "一键净化脱敏并填入" : "Sanitize & Fill"}</span>
             </button>
-            {!isBlocked && (
+            {!isBlocked && !scan.hasCritical && (
               <button
                 type="button"
                 onClick={onForceSend}
@@ -1259,6 +1400,7 @@ interface SafeguardConfigDrawerProps {
   isZh: boolean;
   config: SafeguardConfig;
   onConfigChange: (next: SafeguardConfig) => void;
+  workspaceRoot?: { name: string; path: string } | null;
 }
 
 const HEALTH_CHECK_ITEMS = [
@@ -1275,12 +1417,29 @@ export function SafeguardConfigDrawer({
   isZh,
   config,
   onConfigChange,
+  workspaceRoot = null,
 }: SafeguardConfigDrawerProps) {
   const [tab, setTab] = useState<"safeguard" | "payment" | "audit">("safeguard");
-  const [customWordInput, setCustomWordInput] = useState("");
+  const [expandedDomains, setExpandedDomains] = useState<Record<SafeguardDomainId, boolean>>({
+    A: true,
+    B: true,
+    C: true,
+    D: true,
+    E: true,
+  });
+  const [wordBankOpen, setWordBankOpen] = useState(true);
+  const [wordFilterDim, setWordFilterDim] = useState<"ALL" | SafeguardDimId>("ALL");
+  const [wordSearch, setWordSearch] = useState("");
+  const [newWordDim, setNewWordDim] = useState<SafeguardDimId>("B1_LEGAL");
+  const [newWordText, setNewWordText] = useState("");
+  const [newWordRep, setNewWordRep] = useState("[已脱敏]");
+  const [editingWordId, setEditingWordId] = useState<string | null>(null);
+  const [editingWordRep, setEditingWordRep] = useState("");
   const [whitelistInput, setWhitelistInput] = useState("");
   const [taintedInput, setTaintedInput] = useState("");
+  const [showCleanupSteps, setShowCleanupSteps] = useState(false);
   const [copiedCleanup, setCopiedCleanup] = useState(false);
+  const [copiedSteps, setCopiedSteps] = useState(false);
   const [auditLogs, setAuditLogs] = useState<SafeguardAuditEntry[]>(() => loadSafeguardAuditLog());
   const [healthChecked, setHealthChecked] = useState<Record<string, boolean>>({
     play_only: true,
@@ -1301,13 +1460,109 @@ export function SafeguardConfigDrawer({
     0,
   );
 
+  const effectiveWords = getEffectiveWordBank(config);
+  const filteredWords = effectiveWords.filter((w) => {
+    if (wordFilterDim !== "ALL" && w.dimId !== wordFilterDim) return false;
+    const q = wordSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      w.word.toLowerCase().includes(q) ||
+      w.replacement.toLowerCase().includes(q) ||
+      getDimensionDef(w.dimId).label.toLowerCase().includes(q)
+    );
+  });
+
+  const activeWordCountsByDim = new Map<SafeguardDimId, number>();
+  for (const w of effectiveWords) {
+    activeWordCountsByDim.set(w.dimId, (activeWordCountsByDim.get(w.dimId) ?? 0) + 1);
+  }
+
+  const workspaceTaintedNow = isWorkspaceTainted(config, workspaceRoot);
+  const workspaceKey = workspaceRoot?.name?.trim() || workspaceRoot?.path?.trim() || "";
+  const workspaceMatchedInList =
+    Boolean(workspaceRoot) &&
+    config.taintedProjects.some((p) => {
+      const clean = p.trim().toLowerCase();
+      if (!clean) return false;
+      const target = `${workspaceRoot?.name || ""} ${workspaceRoot?.path || ""}`.toLowerCase();
+      return target.includes(clean);
+    });
+
+  const handleToggleCurrentWorkspaceTainted = () => {
+    if (workspaceRoot && workspaceKey) {
+      if (workspaceMatchedInList || config.taintedWorkspaceFlag) {
+        const nextList = config.taintedProjects.filter((p) => {
+          const clean = p.trim().toLowerCase();
+          const target = `${workspaceRoot.name} ${workspaceRoot.path}`.toLowerCase();
+          return !(clean && target.includes(clean));
+        });
+        updateCfg({ taintedProjects: nextList, taintedWorkspaceFlag: false });
+      } else {
+        updateCfg({
+          taintedProjects: Array.from(new Set([...config.taintedProjects, workspaceKey])),
+        });
+      }
+      return;
+    }
+    updateCfg({ taintedWorkspaceFlag: !config.taintedWorkspaceFlag });
+  };
+
+  const handleAddWord = () => {
+    const word = newWordText.trim();
+    if (!word) return;
+    const entry: SafeguardWordEntry = {
+      id: `cw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      dimId: newWordDim,
+      word,
+      replacement: newWordRep,
+      builtin: false,
+    };
+    updateCfg({
+      customWords: [entry, ...(config.customWords || [])],
+    });
+    setNewWordText("");
+  };
+
+  const handleSaveWordReplacement = (entry: SafeguardWordEntry) => {
+    if (entry.builtin) {
+      updateCfg({
+        wordReplacements: {
+          ...(config.wordReplacements || {}),
+          [entry.id]: editingWordRep,
+        },
+      });
+    } else {
+      updateCfg({
+        customWords: (config.customWords || []).map((w) =>
+          w.id === entry.id ? { ...w, replacement: editingWordRep } : w,
+        ),
+      });
+    }
+    setEditingWordId(null);
+  };
+
+  const handleDeleteWord = (entry: SafeguardWordEntry) => {
+    if (entry.builtin) {
+      updateCfg({
+        disabledBuiltinWordIds: Array.from(new Set([...(config.disabledBuiltinWordIds || []), entry.id])),
+      });
+    } else {
+      updateCfg({
+        customWords: (config.customWords || []).filter((w) => w.id !== entry.id),
+      });
+    }
+  };
+
+  const disabledBuiltinCount = (config.disabledBuiltinWordIds || []).length;
+  const overrideCount = Object.keys(config.wordReplacements || {}).length;
+
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/30 backdrop-blur-[1px]">
-      <div className="flex h-full w-full max-w-[460px] flex-col border-l border-slate-200 bg-white shadow-2xl">
+    <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/35 backdrop-blur-[1px]">
+      <div className="flex h-full w-full max-w-[520px] flex-col border-l border-slate-200 bg-white shadow-2xl">
         <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-4 py-3">
           <div className="flex items-center gap-2 text-[13.5px] font-bold text-slate-900">
             <Shield className="h-4 w-4 text-emerald-600" />
-            <span>{isZh ? "检验中心 · 安检 / 支付体检 / 审计" : "Inspection Hub"}</span>
+            <span>{isZh ? "检验中心 · 12维安检 / 支付体检 / 审计" : "Inspection Hub"}</span>
           </div>
           <button
             type="button"
@@ -1345,24 +1600,48 @@ export function SafeguardConfigDrawer({
         <div className="flex-1 space-y-3 overflow-y-auto p-4 text-[11.5px]">
           {tab === "safeguard" && (
             <>
-              <div className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50/70 p-3">
-                <div>
-                  <div className="font-semibold text-emerald-950">Claude 发送前强制 12 维安检</div>
-                  <div className="text-[10.5px] text-emerald-800">
-                    仅在切换至 Claude 通道时激活，拦截高危内容、零宽水印与染毒项目传染
+              {/* 总开关与自动剥离快捷选项 */}
+              <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-semibold text-emerald-950">Claude 发送前强制 12 维安检</div>
+                    <div className="text-[10.5px] text-emerald-800">
+                      仅在切换至 Claude 通道时激活，拦截高危内容、零宽水印与染毒项目传染
+                    </div>
                   </div>
+                  <input
+                    type="checkbox"
+                    checked={config.enabled}
+                    onChange={(e) => updateCfg({ enabled: e.target.checked })}
+                    className="h-4 w-4 shrink-0 accent-emerald-600"
+                  />
                 </div>
-                <input
-                  type="checkbox"
-                  checked={config.enabled}
-                  onChange={(e) => updateCfg({ enabled: e.target.checked })}
-                  className="h-4 w-4 accent-emerald-600"
-                />
+                <div className="flex flex-wrap gap-3 border-t border-emerald-200/70 pt-2 text-[10.5px] text-emerald-900">
+                  <label className="inline-flex cursor-pointer items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={config.autoStripWatermarks}
+                      onChange={(e) => updateCfg({ autoStripWatermarks: e.target.checked })}
+                      className="h-3.5 w-3.5 accent-emerald-600"
+                    />
+                    <span>自动剥离 E1 零宽水印</span>
+                  </label>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={config.autoStripTimeFingerprint}
+                      onChange={(e) => updateCfg({ autoStripTimeFingerprint: e.target.checked })}
+                      className="h-3.5 w-3.5 accent-emerald-600"
+                    />
+                    <span>自动脱敏 D3 时间/中文格式</span>
+                  </label>
+                </div>
               </div>
 
-              <div className="space-y-1.5 rounded-xl border border-slate-200 p-3">
-                <div className="mb-1 flex items-center justify-between text-[11px] font-semibold text-slate-700">
-                  <span>12 维全域防封规则开关</span>
+              {/* A–E 五大领域折叠分组 + 单维动作模式 */}
+              <div className="space-y-2 rounded-xl border border-slate-200 p-3">
+                <div className="flex items-center justify-between text-[11px] font-semibold text-slate-700">
+                  <span>五大领域 · 12 维全域防封规则</span>
                   <button
                     type="button"
                     onClick={() => {
@@ -1370,56 +1649,180 @@ export function SafeguardConfigDrawer({
                       onConfigChange(def);
                       saveSafeguardConfig(def);
                     }}
-                    className="text-[10.5px] text-blue-600 hover:underline"
+                    className="inline-flex items-center gap-1 text-[10.5px] text-blue-600 hover:underline"
                   >
-                    恢复默认
+                    <RotateCcw className="h-3 w-3" />
+                    恢复全部默认
                   </button>
                 </div>
-                {SAFEGUARD_DIMENSIONS.map((d) => (
-                  <label
-                    key={d.id}
-                    className="flex cursor-pointer items-start justify-between gap-2 rounded-lg px-2 py-1.5 hover:bg-slate-50"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 font-medium text-slate-800">
-                        <span>{d.label}</span>
-                        <span
-                          className={`rounded px-1 text-[9.5px] font-bold ${
-                            d.defaultAction === "block"
-                              ? "bg-red-100 text-red-700"
-                              : d.defaultAction === "warn"
-                                ? "bg-amber-100 text-amber-800"
-                                : "bg-sky-100 text-sky-700"
-                          }`}
-                        >
-                          {d.defaultAction === "block" ? "强拦" : d.defaultAction === "warn" ? "警示" : "清洗"}
+
+                {SAFEGUARD_DOMAINS.map((domain) => {
+                  const dims = domain.dimIds.map((id) => getDimensionDef(id));
+                  const enabledCount = dims.filter((d) => config.dimEnabled[d.id]).length;
+                  const isOpen = expandedDomains[domain.id];
+                  return (
+                    <div
+                      key={domain.id}
+                      className={`overflow-hidden rounded-lg border ${
+                        domain.id === "E" ? "border-red-200 bg-red-50/25" : "border-slate-200"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedDomains((prev) => ({ ...prev, [domain.id]: !prev[domain.id] }))
+                        }
+                        className={`flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left text-[11px] font-semibold transition ${
+                          domain.id === "E"
+                            ? "bg-red-50/70 text-red-900 hover:bg-red-50"
+                            : "bg-slate-50/90 text-slate-800 hover:bg-slate-100/80"
+                        }`}
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          {isOpen ? (
+                            <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                          ) : (
+                            <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                          )}
+                          <span className="truncate">{domain.name}</span>
                         </span>
-                      </div>
-                      <div className="text-[10px] text-slate-500">{d.description}</div>
+                        <span className="shrink-0 rounded-full bg-white/80 px-1.5 py-0.5 font-mono text-[9.5px] font-bold text-slate-600">
+                          {enabledCount}/{dims.length}
+                        </span>
+                      </button>
+
+                      {isOpen && (
+                        <div className="divide-y divide-slate-100 px-2 py-1">
+                          {dims.map((d) => {
+                            const action = getEffectiveAction(d.id, config);
+                            const badge = ACTION_BADGE_MAP[action];
+                            const wordCount = activeWordCountsByDim.get(d.id) ?? 0;
+                            return (
+                              <div key={d.id} className="flex items-start justify-between gap-2 py-2">
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center gap-1.5 font-medium text-slate-800">
+                                    <span className="text-[11px]">{d.label}</span>
+                                    <span className={`rounded border px-1 text-[9px] font-bold ${badge.cls}`}>
+                                      {badge.label}
+                                    </span>
+                                    {d.criticalNoWhitelist && (
+                                      <span
+                                        title="核心红线：不受技术白名单放行"
+                                        className="inline-flex items-center gap-0.5 rounded bg-red-100 px-1 text-[9px] font-semibold text-red-700"
+                                      >
+                                        <Lock className="h-2.5 w-2.5" />
+                                        禁白名单
+                                      </span>
+                                    )}
+                                    {wordCount > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setWordBankOpen(true);
+                                          setWordFilterDim(d.id);
+                                        }}
+                                        className="rounded bg-slate-100 px-1 text-[9px] font-mono text-slate-500 hover:bg-blue-50 hover:text-blue-700"
+                                      >
+                                        词库:{wordCount}
+                                      </button>
+                                    )}
+                                  </div>
+                                  <div className="mt-0.5 text-[10px] leading-snug text-slate-500">
+                                    {d.description}
+                                  </div>
+                                </div>
+                                <div className="flex shrink-0 items-center gap-1.5 pt-0.5">
+                                  <select
+                                    value={action}
+                                    onChange={(e) =>
+                                      updateCfg({
+                                        dimActions: {
+                                          ...config.dimActions,
+                                          [d.id]: e.target.value as SafeguardAction,
+                                        },
+                                      })
+                                    }
+                                    aria-label={`${d.shortCode} 动作模式`}
+                                    className="rounded border border-slate-200 bg-white px-1 py-0.5 text-[10px] text-slate-700 outline-none focus:border-blue-400"
+                                  >
+                                    <option value="block">强拦</option>
+                                    <option value="sanitize">脱敏</option>
+                                    <option value="warn">警示</option>
+                                  </select>
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(config.dimEnabled[d.id])}
+                                    onChange={(e) =>
+                                      updateCfg({
+                                        dimEnabled: { ...config.dimEnabled, [d.id]: e.target.checked },
+                                      })
+                                    }
+                                    className="h-3.5 w-3.5 accent-slate-900"
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
-                    <input
-                      type="checkbox"
-                      checked={Boolean(config.dimEnabled[d.id])}
-                      onChange={(e) =>
-                        updateCfg({
-                          dimEnabled: { ...config.dimEnabled, [d.id]: e.target.checked },
-                        })
-                      }
-                      className="mt-1 h-3.5 w-3.5 shrink-0 accent-slate-900"
-                    />
-                  </label>
-                ))}
+                  );
+                })}
               </div>
 
-              <div className="space-y-2 rounded-xl border border-red-200 bg-red-50/40 p-3">
-                <div className="font-semibold text-red-900">☢ 染毒 / 曾封号项目隔离表（E2）</div>
+              {/* ☢ 染毒 / 曾封号项目隔离表（E2）— 融合原型标记按钮与4步去污步骤 */}
+              <div
+                className={`space-y-2 rounded-xl border p-3 ${
+                  workspaceTaintedNow ? "border-red-500 bg-red-50/75" : "border-red-200 bg-red-50/40"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-semibold text-red-900">☢ 染毒 / 曾封号项目隔离表（E2）</div>
+                  {workspaceTaintedNow && (
+                    <span className="rounded-full bg-red-600 px-2 py-0.5 text-[9.5px] font-bold text-white">
+                      当前工作区已隔离
+                    </span>
+                  )}
+                </div>
+
+                <div className="rounded-lg border border-red-200/80 bg-white/75 p-2 text-[10.5px] text-slate-700">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-mono text-[10.5px] text-slate-800">
+                        {workspaceRoot ? `当前工作区：${workspaceRoot.name}` : "当前会话未绑定物理工作区目录"}
+                      </div>
+                      {workspaceRoot?.path && (
+                        <div className="truncate font-mono text-[9.5px] text-slate-500">{workspaceRoot.path}</div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleToggleCurrentWorkspaceTainted}
+                      className={`shrink-0 rounded-lg px-2.5 py-1 text-[10.5px] font-semibold transition ${
+                        workspaceTaintedNow
+                          ? "border border-red-300 bg-white text-red-700 hover:bg-red-50"
+                          : "bg-red-600 text-white hover:bg-red-700"
+                      }`}
+                    >
+                      {workspaceTaintedNow ? "解除当前工作区隔离" : "☢ 标记当前工作区为染毒项目"}
+                    </button>
+                  </div>
+                </div>
+
                 <div className="flex gap-1.5">
                   <input
                     type="text"
                     value={taintedInput}
                     onChange={(e) => setTaintedInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key !== "Enter") return;
+                      const v = taintedInput.trim();
+                      if (!v) return;
+                      updateCfg({ taintedProjects: Array.from(new Set([...config.taintedProjects, v])) });
+                      setTaintedInput("");
+                    }}
                     placeholder="输入曾触发封号的项目名或目录片段…"
-                    className="min-w-0 flex-1 rounded-lg border border-red-200 bg-white px-2 py-1 font-mono text-[11px]"
+                    className="min-w-0 flex-1 rounded-lg border border-red-200 bg-white px-2 py-1 font-mono text-[11px] outline-none focus:border-red-400"
                   />
                   <button
                     type="button"
@@ -1429,11 +1832,12 @@ export function SafeguardConfigDrawer({
                       updateCfg({ taintedProjects: Array.from(new Set([...config.taintedProjects, v])) });
                       setTaintedInput("");
                     }}
-                    className="rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-medium text-white"
+                    className="rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-red-700"
                   >
                     加入隔离
                   </button>
                 </div>
+
                 {config.taintedProjects.length > 0 && (
                   <div className="flex flex-wrap gap-1">
                     {config.taintedProjects.map((p) => (
@@ -1454,91 +1858,312 @@ export function SafeguardConfigDrawer({
                     ))}
                   </div>
                 )}
-                <button
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      await navigator.clipboard.writeText(TAINTED_CLEANUP_COMMANDS);
-                      setCopiedCleanup(true);
-                      window.setTimeout(() => setCopiedCleanup(false), 1800);
-                    } catch {
-                      // ignore
-                    }
-                  }}
-                  className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1 text-[10.5px] font-medium text-red-700 hover:bg-red-50"
-                >
-                  {copiedCleanup ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                  <span>{copiedCleanup ? "已复制 4 步去污清洗命令" : "复制封号项目 4 步去污清洗命令"}</span>
-                </button>
-              </div>
 
-              <div className="space-y-2 rounded-xl border border-slate-200 p-3">
-                <div className="font-semibold text-slate-800">自定义拦截词 / 技术白名单</div>
-                <div className="flex gap-1.5">
-                  <input
-                    type="text"
-                    value={customWordInput}
-                    onChange={(e) => setCustomWordInput(e.target.value)}
-                    placeholder="添加自定义强拦截词…"
-                    className="min-w-0 flex-1 rounded-lg border border-slate-200 px-2 py-1 text-[11px]"
-                  />
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
                   <button
                     type="button"
-                    onClick={() => {
-                      const v = customWordInput.trim();
-                      if (!v) return;
-                      updateCfg({ customBlockWords: Array.from(new Set([...config.customBlockWords, v])) });
-                      setCustomWordInput("");
-                    }}
-                    className="rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] text-white"
+                    onClick={() => setShowCleanupSteps((v) => !v)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[10.5px] font-medium text-amber-900 hover:bg-amber-100"
                   >
-                    <Plus className="h-3.5 w-3.5" />
+                    <span>🧹 {showCleanupSteps ? "收起去污清洗步骤" : "一键生成项目去污清洗步骤"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(TAINTED_CLEANUP_COMMANDS);
+                        setCopiedCleanup(true);
+                        window.setTimeout(() => setCopiedCleanup(false), 1800);
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1 text-[10.5px] font-medium text-red-700 hover:bg-red-50"
+                  >
+                    {copiedCleanup ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                    <span>{copiedCleanup ? "已复制 4 步命令" : "复制封号项目 4 步去污清洗命令"}</span>
                   </button>
                 </div>
-                {config.customBlockWords.length > 0 && (
-                  <div className="flex flex-wrap gap-1">
-                    {config.customBlockWords.map((w) => (
-                      <span key={w} className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2 py-0.5 text-[10.5px] text-rose-700">
-                        {w}
-                        <button type="button" onClick={() => updateCfg({ customBlockWords: config.customBlockWords.filter((x) => x !== w) })}>
-                          <X className="h-3 w-3" />
-                        </button>
-                      </span>
-                    ))}
+
+                {showCleanupSteps && (
+                  <div className="rounded-lg border border-amber-200 bg-white/90 p-2.5">
+                    <div className="mb-1 flex items-center justify-between text-[10px] font-semibold text-amber-900">
+                      <span>4 步去污清洗操作清单（执行前请先备份）</span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(TAINTED_CLEANUP_STEPS_TEXT);
+                            setCopiedSteps(true);
+                            window.setTimeout(() => setCopiedSteps(false), 1800);
+                          } catch {
+                            // ignore
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 text-blue-600 hover:underline"
+                      >
+                        {copiedSteps ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                        <span>{copiedSteps ? "已复制" : "复制步骤"}</span>
+                      </button>
+                    </div>
+                    <pre className="whitespace-pre-wrap break-words font-mono text-[10px] leading-relaxed text-slate-700">
+                      {TAINTED_CLEANUP_STEPS_TEXT}
+                    </pre>
                   </div>
                 )}
+              </div>
 
-                <div className="flex gap-1.5 pt-1">
-                  <input
-                    type="text"
-                    value={whitelistInput}
-                    onChange={(e) => setWhitelistInput(e.target.value)}
-                    placeholder="添加技术白名单（放行正常工程词）…"
-                    className="min-w-0 flex-1 rounded-lg border border-slate-200 px-2 py-1 text-[11px]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const v = whitelistInput.trim();
-                      if (!v) return;
-                      updateCfg({ whitelistWords: Array.from(new Set([...config.whitelistWords, v])) });
-                      setWhitelistInput("");
-                    }}
-                    className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] text-slate-700"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-                <div className="flex flex-wrap gap-1">
-                  {config.whitelistWords.map((w) => (
-                    <span key={w} className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10.5px] text-emerald-700">
-                      {w}
-                      <button type="button" onClick={() => updateCfg({ whitelistWords: config.whitelistWords.filter((x) => x !== w) })}>
-                        <X className="h-3 w-3" />
-                      </button>
-                    </span>
-                  ))}
-                </div>
+              {/* 全域敏感词库与技术白名单 */}
+              <div className="overflow-hidden rounded-xl border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setWordBankOpen((v) => !v)}
+                  className="flex w-full items-center justify-between gap-2 bg-slate-50 px-3 py-2.5 text-left font-semibold text-slate-800 hover:bg-slate-100"
+                >
+                  <span className="flex items-center gap-1.5">
+                    {wordBankOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                    <span>全域敏感词库与技术白名单</span>
+                  </span>
+                  <span className="font-mono text-[10px] font-normal text-slate-500">
+                    词条 {effectiveWords.length} · 白名单 {config.whitelistWords.length}
+                  </span>
+                </button>
+
+                {wordBankOpen && (
+                  <div className="space-y-3 p-3">
+                    {/* 筛选栏：修复原型Bug，支持「全部」+ 按维度精确筛选 + 搜索 */}
+                    <div className="flex flex-wrap gap-1.5">
+                      <select
+                        value={wordFilterDim}
+                        onChange={(e) => setWordFilterDim(e.target.value as "ALL" | SafeguardDimId)}
+                        className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-700 outline-none focus:border-blue-400"
+                      >
+                        <option value="ALL">全部维度 ({effectiveWords.length})</option>
+                        {SAFEGUARD_DIMENSIONS.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.shortCode} · {d.label.replace(/^[A-E]\d\s*/, "")} ({activeWordCountsByDim.get(d.id) ?? 0})
+                          </option>
+                        ))}
+                      </select>
+                      <div className="relative min-w-[130px] flex-1">
+                        <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-slate-400" />
+                        <input
+                          type="text"
+                          value={wordSearch}
+                          onChange={(e) => setWordSearch(e.target.value)}
+                          placeholder="搜索词条或替换词…"
+                          className="w-full rounded-lg border border-slate-200 bg-white py-1 pl-6 pr-2 text-[11px] outline-none focus:border-blue-400"
+                        />
+                      </div>
+                      {(disabledBuiltinCount > 0 || overrideCount > 0) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateCfg({
+                              disabledBuiltinWordIds: [],
+                              wordReplacements: {},
+                            })
+                          }
+                          title={`恢复 ${disabledBuiltinCount} 条已禁用内置词与 ${overrideCount} 条替换修改`}
+                          className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10px] text-blue-600 hover:bg-blue-50"
+                        >
+                          重置内置词
+                        </button>
+                      )}
+                    </div>
+
+                    {/* 新增自定义词条（含维度 + 替换内容） */}
+                    <div className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/70 p-2">
+                      <div className="text-[10px] font-semibold text-slate-600">新增自定义敏感词（支持指定维度与替换内容）</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        <select
+                          value={newWordDim}
+                          onChange={(e) => setNewWordDim(e.target.value as SafeguardDimId)}
+                          className="rounded-md border border-slate-200 bg-white px-1.5 py-1 text-[10.5px] text-slate-700"
+                        >
+                          {SAFEGUARD_DIMENSIONS.map((d) => (
+                            <option key={d.id} value={d.id}>
+                              {d.shortCode} · {d.group}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="text"
+                          value={newWordText}
+                          onChange={(e) => setNewWordText(e.target.value)}
+                          placeholder="敏感词…"
+                          className="min-w-[100px] flex-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[10.5px] outline-none focus:border-blue-400"
+                        />
+                        <input
+                          type="text"
+                          value={newWordRep}
+                          onChange={(e) => setNewWordRep(e.target.value)}
+                          placeholder="替换为（留空=清除）"
+                          className="w-28 rounded-md border border-slate-200 bg-white px-2 py-1 font-mono text-[10.5px] outline-none focus:border-blue-400"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleAddWord}
+                          className="inline-flex items-center gap-0.5 rounded-md bg-slate-900 px-2 py-1 text-[10.5px] font-medium text-white hover:bg-slate-800"
+                        >
+                          <Plus className="h-3 w-3" />
+                          添加
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* 词条列表：显示所属维度、替换内容，支持行内修改替换词 */}
+                    <div className="max-h-60 space-y-1 overflow-y-auto pr-0.5">
+                      {filteredWords.length === 0 ? (
+                        <div className="rounded-lg border border-dashed border-slate-200 py-5 text-center text-[10.5px] text-slate-400">
+                          当前筛选下无词条（内置总量 {BUILTIN_SAFEGUARD_WORDS.length} 条）
+                        </div>
+                      ) : (
+                        filteredWords.map((entry) => {
+                          const dim = getDimensionDef(entry.dimId);
+                          const action = getEffectiveAction(entry.dimId, config);
+                          const isEditing = editingWordId === entry.id;
+                          return (
+                            <div
+                              key={entry.id}
+                              className="flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[10.5px]"
+                            >
+                              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                                <span
+                                  className={`shrink-0 rounded border px-1 py-0.5 font-mono text-[9px] font-bold ${ACTION_BADGE_MAP[action].cls}`}
+                                >
+                                  {dim.shortCode}
+                                </span>
+                                <span className="truncate font-medium text-slate-800">{entry.word}</span>
+                                {!entry.builtin && (
+                                  <span className="rounded bg-blue-50 px-1 text-[9px] text-blue-700">自定义</span>
+                                )}
+                                <span className="text-slate-300">→</span>
+                                {isEditing ? (
+                                  <input
+                                    type="text"
+                                    value={editingWordRep}
+                                    onChange={(e) => setEditingWordRep(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter") handleSaveWordReplacement(entry);
+                                      if (e.key === "Escape") setEditingWordId(null);
+                                    }}
+                                    placeholder="留空=直接清除"
+                                    autoFocus
+                                    className="w-28 rounded border border-blue-400 bg-white px-1.5 py-0.5 font-mono text-[10px] outline-none"
+                                  />
+                                ) : (
+                                  <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[9.5px] text-slate-600">
+                                    {entry.replacement === "" ? "(清除)" : entry.replacement}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex shrink-0 items-center gap-1">
+                                {isEditing ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleSaveWordReplacement(entry)}
+                                      className="rounded bg-emerald-600 px-1.5 py-0.5 text-[9.5px] font-medium text-white"
+                                    >
+                                      保存
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingWordId(null)}
+                                      className="rounded border border-slate-200 px-1.5 py-0.5 text-[9.5px] text-slate-600"
+                                    >
+                                      取消
+                                    </button>
+                                  </>
+                                ) : (
+                                  <>
+                                    <button
+                                      type="button"
+                                      title="修改替换内容"
+                                      onClick={() => {
+                                        setEditingWordId(entry.id);
+                                        setEditingWordRep(entry.replacement);
+                                      }}
+                                      className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-blue-600"
+                                    >
+                                      <Pencil className="h-3 w-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      title={entry.builtin ? "禁用此内置词" : "删除此自定义词"}
+                                      onClick={() => handleDeleteWord(entry)}
+                                      className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+
+                    {/* 技术白名单 */}
+                    <div className="space-y-1.5 border-t border-slate-100 pt-2.5">
+                      <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                        <span className="font-semibold text-slate-800">技术白名单（放行正常工程词）</span>
+                        <span className="inline-flex items-center gap-0.5 text-[9.5px] text-red-600">
+                          <Lock className="h-2.5 w-2.5" />
+                          A2/C1/C2/C3/E1/E2 不可豁免
+                        </span>
+                      </div>
+                      <div className="flex gap-1.5">
+                        <input
+                          type="text"
+                          value={whitelistInput}
+                          onChange={(e) => setWhitelistInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key !== "Enter") return;
+                            const v = whitelistInput.trim();
+                            if (!v) return;
+                            updateCfg({ whitelistWords: Array.from(new Set([...config.whitelistWords, v])) });
+                            setWhitelistInput("");
+                          }}
+                          placeholder="如：reverse proxy、penetration testing、kill process…"
+                          className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] outline-none focus:border-emerald-400"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const v = whitelistInput.trim();
+                            if (!v) return;
+                            updateCfg({ whitelistWords: Array.from(new Set([...config.whitelistWords, v])) });
+                            setWhitelistInput("");
+                          }}
+                          className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] text-slate-700 hover:bg-slate-100"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {config.whitelistWords.map((w) => (
+                          <span
+                            key={w}
+                            className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10.5px] text-emerald-700"
+                          >
+                            {w}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateCfg({ whitelistWords: config.whitelistWords.filter((x) => x !== w) })
+                              }
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             </>
           )}

@@ -56,7 +56,9 @@ import { loadPromptPresets, type PromptPresetItem } from "../utils/prompt-preset
 import {
   appendSafeguardAudit,
   isClaudeTarget,
+  isWorkspaceTainted,
   loadSafeguardConfig,
+  saveSafeguardConfig,
   scanClaudeSafeguard,
   type SafeguardConfig,
   type SafeguardScanResult,
@@ -231,6 +233,7 @@ export function ChatComposer({
   const [ctxPickerError, setCtxPickerError] = useState<string | null>(null);
   const [promptPresets, setPromptPresets] = useState<PromptPresetItem[]>(() => loadPromptPresets());
   const [safeguardConfig, setSafeguardConfig] = useState<SafeguardConfig>(() => loadSafeguardConfig());
+  const [workspaceRoot, setWorkspaceRoot] = useState<{ name: string; path: string } | null>(null);
   const [safeguardDrawerOpen, setSafeguardDrawerOpen] = useState(false);
   const [pendingSafeguardScan, setPendingSafeguardScan] = useState<SafeguardScanResult | null>(null);
   const [originalBeforeOptimize, setOriginalBeforeOptimize] = useState<string | null>(null);
@@ -286,6 +289,7 @@ ${text}` : text);
   useEffect(() => {
     if (!enableMentions || !currentRoomId) {
       setWorkspaceFiles((prev) => (prev.length === 0 ? prev : []));
+      setWorkspaceRoot(null);
       return;
     }
     let cancelled = false;
@@ -293,8 +297,16 @@ ${text}` : text);
       fetch(`/api/workspace/files?roomId=${encodeURIComponent(currentRoomId)}&limit=3000`)
         .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
-          if (cancelled || !data || !data.ok || !Array.isArray(data.files)) return;
-          setWorkspaceFiles(data.files as string[]);
+          if (cancelled || !data || !data.ok) return;
+          if (Array.isArray(data.files)) {
+            setWorkspaceFiles(data.files as string[]);
+          }
+          if (data.root && typeof data.root.path === "string") {
+            setWorkspaceRoot({
+              name: typeof data.root.name === "string" ? data.root.name : data.root.path,
+              path: data.root.path,
+            });
+          }
         })
         .catch(() => {
           // endpoint unavailable (older server build) — silently skip file completion
@@ -486,6 +498,7 @@ ${text}` : text);
         text: latestValueRef.current,
         attachments: attachments.map((a) => ({ name: a.name, localPath: a.localPath })),
         config: safeguardConfig,
+        workspaceRoot,
       });
       if (scan.level === "block" || scan.level === "warn") {
         appendSafeguardAudit({
@@ -1729,13 +1742,16 @@ ${text}` : text);
 
         {/* Real-Time Claude Safeguard Risk Progress Strip */}
         {(() => {
-          if (!isClaudeTarget(effectiveMode, activeModelId) || !safeguardConfig.enabled || !value.trim()) {
+          if (!isClaudeTarget(effectiveMode, activeModelId) || !safeguardConfig.enabled) {
             return null;
           }
+          const taintedNow = isWorkspaceTainted(safeguardConfig, workspaceRoot);
+          if (!value.trim() && !taintedNow) return null;
           const liveScan = scanClaudeSafeguard({
             text: value,
             attachments: attachments.map((a) => ({ name: a.name, localPath: a.localPath })),
             config: safeguardConfig,
+            workspaceRoot,
           });
           if (liveScan.score === 0) return null;
           return (
@@ -2569,11 +2585,14 @@ ${text}` : text);
               isClaude={isClaudeTarget(effectiveMode, activeModelId)}
               enabled={safeguardConfig.enabled}
               riskScore={
-                isClaudeTarget(effectiveMode, activeModelId) && value.trim()
+                isClaudeTarget(effectiveMode, activeModelId) &&
+                safeguardConfig.enabled &&
+                (value.trim() || isWorkspaceTainted(safeguardConfig, workspaceRoot))
                   ? scanClaudeSafeguard({
                       text: value,
                       attachments: attachments.map((a) => ({ name: a.name, localPath: a.localPath })),
                       config: safeguardConfig,
+                      workspaceRoot,
                     }).score
                   : 0
               }
@@ -2746,6 +2765,18 @@ ${text}` : text);
               }
             : undefined
         }
+        onAddWhitelist={(word) => {
+          const clean = word.trim();
+          if (!clean) return;
+          const next: SafeguardConfig = {
+            ...safeguardConfig,
+            whitelistWords: Array.from(new Set([...safeguardConfig.whitelistWords, clean])),
+          };
+          setSafeguardConfig(next);
+          saveSafeguardConfig(next);
+          onNotice?.(isZh ? `已将「${clean}」加入技术白名单（核心红线维度仍保持锁死）` : `Whitelisted "${clean}"`);
+          setPendingSafeguardScan(null);
+        }}
       />
 
       <SafeguardConfigDrawer
@@ -2754,6 +2785,7 @@ ${text}` : text);
         isZh={isZh}
         config={safeguardConfig}
         onConfigChange={setSafeguardConfig}
+        workspaceRoot={workspaceRoot}
       />
     </div>
   );
