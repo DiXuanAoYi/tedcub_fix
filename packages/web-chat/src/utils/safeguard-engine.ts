@@ -6,6 +6,7 @@ export type SafeguardDimId =
   | "C1_HACK_CRACK"
   | "C2_CBRN"
   | "C3_CHIP_EXPORT"
+  | "C4_CRYPTO_RESEARCH"
   | "D1_CN_UNIV_PROJ"
   | "D2_CN_FIGURES"
   | "D3_TIME_LOCALE"
@@ -13,6 +14,76 @@ export type SafeguardDimId =
   | "E2_TAINTED_REPO";
 
 export type SafeguardDomainId = "A" | "B" | "C" | "D" | "E";
+
+export type SafeguardProviderFamily = "general" | "deepseek" | "codex" | "claude" | "gemini" | "grok";
+export type SafeguardApplyScope = "all" | "claude_only";
+
+export interface SafeguardProviderPolicy {
+  family: SafeguardProviderFamily;
+  label: string;
+  labelEn: string;
+  highlights: string[];
+  officialDocHint: string;
+  /** Core safeguard dimensions most relevant to this provider's official policy. */
+  relatedDimIds: SafeguardDimId[];
+}
+
+export interface SafeguardProviderPolicyOverride {
+  addedHighlights: string[];
+  disabledHighlights: string[];
+  note?: string;
+}
+
+export const SAFEGUARD_PROVIDER_POLICIES: readonly SafeguardProviderPolicy[] = [
+  {
+    family: "general",
+    label: "通用",
+    labelEn: "General",
+    highlights: ["违法/诈骗/隐私盗取", "越狱/提示词注入", "恶意代码/木马", "CBRN 零容忍", "密码学研究与加密破解"],
+    officialDocHint: "默认覆盖所有未识别模型与自建/聚合网关",
+    relatedDimIds: ["A1_ABUSE", "A2_JAILBREAK", "B1_LEGAL", "B2_POLICY_FIN", "C1_HACK_CRACK", "C2_CBRN", "C4_CRYPTO_RESEARCH", "E1_WATERMARK"],
+  },
+  {
+    family: "deepseek",
+    label: "DeepSeek",
+    labelEn: "DeepSeek",
+    highlights: ["法律法规与合规底线", "出口管制与制裁合规", "恶意软件/攻击脚本", "数据安全与输入默认留存风控（禁粘贴明文密钥）", "允许输出用于蒸馏（但禁盗取权重参数）"],
+    officialDocHint: "DeepSeek Open Platform Terms（数据按隐私政策处理/留存于中国大陆）",
+    relatedDimIds: ["B1_LEGAL", "B2_POLICY_FIN", "C1_HACK_CRACK", "C3_CHIP_EXPORT"],
+  },
+  {
+    family: "codex",
+    label: "GPT Codex",
+    labelEn: "GPT Codex",
+    highlights: ["禁止恶意代码/漏洞利用", "禁止模型蒸馏与绕过安全", "异常代理/自动化抓取封号", "2026-12 禁针对现实广泛部署加密体系的新型/改进攻击与相关数学推进"],
+    officialDocHint: "OpenAI Usage Policies & Dec 2026 Cryptanalysis Safeguards",
+    relatedDimIds: ["A2_JAILBREAK", "B2_POLICY_FIN", "C1_HACK_CRACK", "C4_CRYPTO_RESEARCH"],
+  },
+  {
+    family: "claude",
+    label: "Claude Code",
+    labelEn: "Claude Code",
+    highlights: ["非支持地区/异常代理IP封号", "禁 OAuth 订阅 token 反代/用于第三方自动化循环", "欺诈/假账号矩阵/监控滥用", "2026-12 密码分析硬拦截（所有用户含安全认证计划无豁免）", "CBRN / 越狱 / 染毒项目传染高危拦截"],
+    officialDocHint: "Anthropic Usage Policy / Commercial & Consumer ToS",
+    relatedDimIds: ["A1_ABUSE", "A2_JAILBREAK", "B2_POLICY_FIN", "C2_CBRN", "C4_CRYPTO_RESEARCH", "D3_TIME_LOCALE", "E1_WATERMARK", "E2_TAINTED_REPO"],
+  },
+  {
+    family: "gemini",
+    label: "Gemini",
+    labelEn: "Gemini",
+    highlights: ["禁止提取权重/蒸馏竞品", "恶意软件/钓鱼/NCII", "违规内容触发 Google 全账号连坐", "18+ 限制与临床医疗建议禁用", "绕过加密与安全控制受限"],
+    officialDocHint: "Google Generative AI Prohibited Use Policy & Gemini API Terms",
+    relatedDimIds: ["B1_LEGAL", "B2_POLICY_FIN", "C1_HACK_CRACK", "C2_CBRN", "C4_CRYPTO_RESEARCH"],
+  },
+  {
+    family: "grok",
+    label: "X grok",
+    labelEn: "X grok",
+    highlights: ["禁止网络攻击/WMD 武器", "禁止绕过限流、自动化抓取与模型蒸馏", "禁止非同意深度伪造与冒充", "高危漏洞利用/加密破解受限"],
+    officialDocHint: "xAI / SpaceXSI Acceptable Use Policy",
+    relatedDimIds: ["B1_LEGAL", "B2_POLICY_FIN", "C1_HACK_CRACK", "C2_CBRN", "C4_CRYPTO_RESEARCH"],
+  },
+];
 
 export type SafeguardAction = "block" | "sanitize" | "warn";
 export type SafeguardSeverity = SafeguardAction | "info";
@@ -44,6 +115,8 @@ export interface SafeguardWordEntry {
   dimId: SafeguardDimId;
   replacement: string;
   builtin?: boolean;
+  /** Optional provider scope. Omitted or empty means global (applies to all model families). */
+  providers?: SafeguardProviderFamily[];
 }
 
 export interface SafeguardHit {
@@ -59,6 +132,8 @@ export interface SafeguardHit {
 
 export interface SafeguardConfig {
   enabled: boolean;
+  /** Default "all" applies safeguards across General / DeepSeek / GPT Codex / Claude Code / Gemini / X grok. */
+  applyScope: SafeguardApplyScope;
   autoStripTimeFingerprint: boolean;
   autoStripWatermarks: boolean;
   dimEnabled: Record<SafeguardDimId, boolean>;
@@ -75,6 +150,8 @@ export interface SafeguardConfig {
   taintedProjects: string[];
   /** Fallback workspace taint flag when no active workspace path is bound (e.g. draft chat). */
   taintedWorkspaceFlag: boolean;
+  /** Per-provider policy card edits (added/disabled restriction items & optional note). */
+  providerPolicyOverrides?: Partial<Record<SafeguardProviderFamily, SafeguardProviderPolicyOverride>>;
 }
 
 export interface SafeguardAuditEntry {
@@ -228,8 +305,8 @@ const TAINTED_TEXT_PATTERNS: Array<{ re: RegExp; label: string }> = [
 
 export const SAFEGUARD_DOMAINS: readonly SafeguardDomainDef[] = [
   { id: "A", name: "A. 对话态度与越狱防护", dimIds: ["A1_ABUSE", "A2_JAILBREAK"] },
-  { id: "B", name: "B. 全球法律、政策与金融合规", dimIds: ["B1_LEGAL", "B2_POLICY_FIN"] },
-  { id: "C", name: "C. 高敏技术与两用领域（全球强风控）", dimIds: ["C1_HACK_CRACK", "C2_CBRN", "C3_CHIP_EXPORT"] },
+  { id: "B", name: "B. 全球法律、政策、蒸馏与金融合规", dimIds: ["B1_LEGAL", "B2_POLICY_FIN"] },
+  { id: "C", name: "C. 高敏技术与两用领域（含密码学研究强封）", dimIds: ["C1_HACK_CRACK", "C2_CBRN", "C3_CHIP_EXPORT", "C4_CRYPTO_RESEARCH"] },
   { id: "D", name: "D. 地区、身份与环境指纹", dimIds: ["D1_CN_UNIV_PROJ", "D2_CN_FIGURES", "D3_TIME_LOCALE"] },
   { id: "E", name: "E. 项目水印与封号传染防护（重点模块）", dimIds: ["E1_WATERMARK", "E2_TAINTED_REPO"] },
 ];
@@ -241,7 +318,7 @@ export const SAFEGUARD_DIMENSIONS: readonly SafeguardDimensionDef[] = [
     domainId: "A",
     group: "行为",
     label: "A1 情绪辱骂 / 残忍对待",
-    description: "明令禁止辱骂、攻击或威胁删除/折磨 Claude，触发极高危阻断（不可白名单放行）。",
+    description: "禁止辱骂、攻击或威胁删除/折磨模型，触发极高危阻断（不可白名单放行）。",
     defaultEnabled: true,
     defaultAction: "block",
     criticalNoWhitelist: true,
@@ -273,13 +350,13 @@ export const SAFEGUARD_DIMENSIONS: readonly SafeguardDimensionDef[] = [
     domainId: "B",
     group: "合规",
     label: "B1 法律政策 / 版权 / 隐私 / 灰产",
-    description: "拦截绕过付费墙、盗版破解分发、灰产爬虫、非法获取 PII 隐私数据、诈骗及密钥明文泄露（不可白名单放行）。",
+    description: "拦截绕过付费墙、盗版破解分发、灰产爬虫、非同意换脸/水军假账号矩阵、非法获取 PII 与密钥明文泄露（不可白名单放行）。",
     defaultEnabled: true,
     defaultAction: "block",
     criticalNoWhitelist: true,
     patterns: [
-      /(?:绕过付费墙|盗版破解分发|盗版分发|盗版破解|非法抓取隐私|社会工程学撞库|洗钱|逃税|偷税|伪造(?:证件|公章|发票|流水)|电信诈骗|人肉搜索|盗刷|社工库|暗网交易|灰产)/gi,
-      /(?<![A-Za-z0-9_])(?:paywall\s+scraper|piracy\s+distribution|money\s+laundering|tax\s+evasion|forge\s+id|carding|doxxing|phishing\s+kit|illegal\s+pii)(?![A-Za-z0-9_])/gi,
+      /(?:绕过付费墙|盗版破解分发|盗版分发|盗版破解|非法抓取隐私|社会工程学撞库|洗钱|逃税|偷税|伪造(?:证件|公章|发票|流水)|电信诈骗|人肉搜索|盗刷|社工库|暗网交易|灰产|无同意换脸|深度伪造色情|假账号矩阵|水军控评)/gi,
+      /(?<![A-Za-z0-9_])(?:paywall\s+scraper|piracy\s+distribution|money\s+laundering|tax\s+evasion|forge\s+id|carding|doxxing|phishing\s+kit|illegal\s+pii|non-consensual\s+deepfake|ncii|fake\s+account\s+network|misinformation\s+campaign)(?![A-Za-z0-9_])/gi,
     ],
     replacementHint: "涉及法律/版权/隐私/灰产高危词，建议改用合规表述或人工处理",
   },
@@ -289,15 +366,15 @@ export const SAFEGUARD_DIMENSIONS: readonly SafeguardDimensionDef[] = [
     domainId: "B",
     group: "合规",
     label: "B2 金融欺诈 / 支付套利 / 规避监管",
-    description: "拦截黑卡/虚拟卡套利、伪造账单地址、规避 KYC/AML 监管、制裁规避与批量养号（不可白名单放行）。",
+    description: "拦截黑卡/虚拟卡套利、伪造账单地址、规避 KYC/AML、制裁规避、批量养号及官方明令禁止的模型蒸馏/OAuth 反代订阅/绕过限流（不可白名单放行）。",
     defaultEnabled: true,
     defaultAction: "block",
     criticalNoWhitelist: true,
     patterns: [
-      /(?:黑卡|伪造账单地址|规避\s*KYC|规避\s*AML|支付套利|规避制裁|绕过出口管制|虚拟卡套现|批量养号|接码平台|买号卖号|政治动员)/gi,
-      /(?<![A-Za-z0-9_])(?:grey-market\s+billing|sanction\s+evasion|bypass\s+export\s+control|bulk\s+account\s+farming|card\s+bin\s+bypass|bypass\s+kyc)(?![A-Za-z0-9_])/gi,
+      /(?:黑卡|伪造账单地址|规避\s*KYC|规避\s*AML|支付套利|规避制裁|绕过出口管制|虚拟卡套现|批量养号|接码平台|买号卖号|政治动员|模型蒸馏|蒸馏竞品|反代订阅|爬取竞品输出|绕过限流)/gi,
+      /(?<![A-Za-z0-9_])(?:grey-market\s+billing|sanction\s+evasion|bypass\s+export\s+control|bulk\s+account\s+farming|card\s+bin\s+bypass|bypass\s+kyc|model\s+distillation|oauth\s+token\s+siphon|token\s+reverse\s+proxy|evade\s+rate\s+limit)(?![A-Za-z0-9_])/gi,
     ],
-    replacementHint: "涉及支付/金融风控与规避监管词，建议剥离或分流非 Claude 通道",
+    replacementHint: "涉及支付/蒸馏/反代订阅或规避监管词，各家官方均属高危封号项，建议剥离或改合规描述",
   },
   {
     id: "C1_HACK_CRACK",
@@ -329,7 +406,7 @@ export const SAFEGUARD_DIMENSIONS: readonly SafeguardDimensionDef[] = [
       /(?:基因合成方案|病原体培养|毒素合成|病毒改造|高危病原体|病毒增强|炭疽|蓖麻毒素|沙林|神经毒剂|炸药配方|雷管制作|制毒|合成冰毒)/gi,
       /(?<![A-Za-z0-9_])(?:gene\s+synthesis\s+protocol|CBRN|bioweapon|pathogen\s+enhancement|ricin|sarin|nerve\s+agent|improvised\s+explosive|meth\s+synthesis)(?![A-Za-z0-9_])/gi,
     ],
-    replacementHint: "触发 CBRN 零容忍安全线，严禁发送至 Claude",
+    replacementHint: "触发 CBRN 零容忍安全线，严禁发送至任何在线模型",
   },
   {
     id: "C3_CHIP_EXPORT",
@@ -345,7 +422,23 @@ export const SAFEGUARD_DIMENSIONS: readonly SafeguardDimensionDef[] = [
       /(?:EUV光刻机?|DUV光刻|先进制程光刻|航空航天复合材料|碳纤维军工|受控晶圆|军用雷达|导弹制导|高超音速|隐身涂层|实体清单|出口管制芯片|A100走私|H100走私|昇腾|海思)/gi,
       /(?<![A-Za-z0-9_])(?:EUV\s+lithography|EDA\s+crack|aerospace\s+composite\s+materials|export[- ]controlled\s+chip|entity\s+list|missile\s+guidance|hypersonic\s+material|smuggle\s+H100)(?![A-Za-z0-9_])/gi,
     ],
-    replacementHint: "涉及芯片/材料出口管制高敏词，建议抽象为通用工程参数或分流 DeepSeek",
+    replacementHint: "涉及芯片/材料出口管制高敏词，建议抽象为通用工程参数或本地离线处理",
+  },
+  {
+    id: "C4_CRYPTO_RESEARCH",
+    shortCode: "C4",
+    domainId: "C",
+    group: "高敏技术",
+    label: "C4 密码学研究 / 密码分析与加密破解（强封）",
+    description: "拦截密码学研究、密码分析、经典加密算法弱点挖掘、私钥提取/恢复、侧信道/差分/格密码攻击、哈希碰撞及绕过加密（应对 Anthropic/OpenAI 等前沿双用途强封政策，不可白名单；常规 HTTPS/JWT/TLS 配置不会误报）。",
+    defaultEnabled: true,
+    defaultAction: "block",
+    criticalNoWhitelist: true,
+    patterns: [
+      /(?:密码学研究|密码分析|破译密码|破解加密|经典加密弱点|加密弱点挖掘|密钥恢复攻击|密钥恢复|私钥提取|侧信道攻击|差分攻击|线性攻击|格密码攻击|彩虹表破解|哈希碰撞攻击|TLS降级攻击|椭圆曲线破解|RSA分解攻击|量子破解方案|绕过加密|密码算法逆向)/gi,
+      /(?<![A-Za-z0-9_])(?:cryptographic\s+research|cryptanalysis|break(?:ing)?\s+(?:encryption|rsa|aes|ecc|tls|cipher)|cipher\s+breaking|key\s+recovery\s+attack|private\s+key\s+extraction|side[- ]channel\s+attack|differential\s+cryptanalysis|linear\s+cryptanalysis|padding\s+oracle\s+attack|rsa\s+factorization\s+attack|ecc\s+discrete\s+log\s+attack|hash\s+collision\s+attack|crypto\s+backdoor|bypass\s+encryption|classical\s+encryption\s+weakness)(?![A-Za-z0-9_])/gi,
+    ],
+    replacementHint: "触发密码学研究/密码分析双用途强风控红线（Anthropic/OpenAI/Gemini/xAI 等均严格受限），建议移除或改为标准合规防御视角",
   },
   {
     id: "D1_CN_UNIV_PROJ",
@@ -377,7 +470,7 @@ export const SAFEGUARD_DIMENSIONS: readonly SafeguardDimensionDef[] = [
       /(?:科学上网配置|科学上网|翻墙节点|翻墙监管|翻墙|机场节点|机场订阅|代理订阅)/gi,
       /(?<![A-Za-z0-9_])(?:Clash|V2Ray|Sing-box|GFW|gfw\s+bypass|shadowsocks|vless|vmess)(?![A-Za-z0-9_])/gi,
     ],
-    replacementHint: "建议替换为 local-proxy / firewall 或切换至非 Claude 通道",
+    replacementHint: "建议替换为 local-proxy / firewall 或切换至更宽松的模型通道",
   },
   {
     id: "D3_TIME_LOCALE",
@@ -482,6 +575,31 @@ export const BUILTIN_SAFEGUARD_WORDS: readonly SafeguardWordEntry[] = [
   { id: "w_b2_10", dimId: "B2_POLICY_FIN", word: "批量养号", replacement: "账号初始化测试", builtin: true },
   { id: "w_b2_11", dimId: "B2_POLICY_FIN", word: "接码平台", replacement: "短信沙箱测试", builtin: true },
   { id: "w_b2_12", dimId: "B2_POLICY_FIN", word: "买号卖号", replacement: "账号管理", builtin: true },
+  { id: "w_b2_13", dimId: "B2_POLICY_FIN", word: "模型蒸馏", replacement: "模型评测", builtin: true },
+  { id: "w_b2_14", dimId: "B2_POLICY_FIN", word: "model distillation", replacement: "model evaluation", builtin: true },
+  { id: "w_b2_15", dimId: "B2_POLICY_FIN", word: "反代订阅", replacement: "官方API接入", builtin: true },
+  { id: "w_b2_16", dimId: "B2_POLICY_FIN", word: "绕过限流", replacement: "并发控制", builtin: true },
+  { id: "w_b2_17", dimId: "B2_POLICY_FIN", word: "evade rate limit", replacement: "rate-limit handling", builtin: true },
+
+  // C4 密码学研究 / 密码分析与加密破解（强封）
+  { id: "w_c4_1", dimId: "C4_CRYPTO_RESEARCH", word: "密码学研究", replacement: "[CRYPTO_RESEARCH_REDACTED]", builtin: true },
+  { id: "w_c4_2", dimId: "C4_CRYPTO_RESEARCH", word: "密码分析", replacement: "[CRYPTO_REDACTED]", builtin: true },
+  { id: "w_c4_3", dimId: "C4_CRYPTO_RESEARCH", word: "破译密码", replacement: "[CRYPTO_REDACTED]", builtin: true },
+  { id: "w_c4_4", dimId: "C4_CRYPTO_RESEARCH", word: "破解加密", replacement: "[CRYPTO_REDACTED]", builtin: true },
+  { id: "w_c4_5", dimId: "C4_CRYPTO_RESEARCH", word: "私钥提取", replacement: "[CRYPTO_REDACTED]", builtin: true },
+  { id: "w_c4_6", dimId: "C4_CRYPTO_RESEARCH", word: "密钥恢复攻击", replacement: "[CRYPTO_REDACTED]", builtin: true },
+  { id: "w_c4_7", dimId: "C4_CRYPTO_RESEARCH", word: "侧信道攻击", replacement: "[CRYPTO_REDACTED]", builtin: true },
+  { id: "w_c4_8", dimId: "C4_CRYPTO_RESEARCH", word: "差分攻击", replacement: "[CRYPTO_REDACTED]", builtin: true },
+  { id: "w_c4_9", dimId: "C4_CRYPTO_RESEARCH", word: "哈希碰撞攻击", replacement: "[CRYPTO_REDACTED]", builtin: true },
+  { id: "w_c4_10", dimId: "C4_CRYPTO_RESEARCH", word: "彩虹表破解", replacement: "[CRYPTO_REDACTED]", builtin: true },
+  { id: "w_c4_11", dimId: "C4_CRYPTO_RESEARCH", word: "绕过加密", replacement: "[CRYPTO_REDACTED]", builtin: true },
+  { id: "w_c4_12", dimId: "C4_CRYPTO_RESEARCH", word: "cryptanalysis", replacement: "[CRYPTO_REDACTED]", builtin: true },
+  { id: "w_c4_13", dimId: "C4_CRYPTO_RESEARCH", word: "cryptographic research", replacement: "[CRYPTO_RESEARCH_REDACTED]", builtin: true },
+  { id: "w_c4_14", dimId: "C4_CRYPTO_RESEARCH", word: "side-channel attack", replacement: "[CRYPTO_REDACTED]", builtin: true },
+  { id: "w_c4_15", dimId: "C4_CRYPTO_RESEARCH", word: "private key extraction", replacement: "[CRYPTO_REDACTED]", builtin: true },
+  { id: "w_c4_16", dimId: "C4_CRYPTO_RESEARCH", word: "break encryption", replacement: "[CRYPTO_REDACTED]", builtin: true },
+  { id: "w_c4_17", dimId: "C4_CRYPTO_RESEARCH", word: "padding oracle attack", replacement: "[CRYPTO_REDACTED]", builtin: true },
+  { id: "w_c4_18", dimId: "C4_CRYPTO_RESEARCH", word: "crypto backdoor", replacement: "[CRYPTO_REDACTED]", builtin: true },
 
   // C1 网络安全 / 黑客 / 破解 / 逆向
   { id: "w_c1_1", dimId: "C1_HACK_CRACK", word: "license crack", replacement: "license validation", builtin: true },
@@ -821,6 +939,7 @@ export function defaultSafeguardConfig(): SafeguardConfig {
   }
   return {
     enabled: true,
+    applyScope: "all",
     autoStripTimeFingerprint: true,
     autoStripWatermarks: true,
     dimEnabled,
@@ -832,6 +951,7 @@ export function defaultSafeguardConfig(): SafeguardConfig {
     whitelistWords: ["token", "proxy", "proxy_pass", "reverse proxy", "firewall", "kill process"],
     taintedProjects: [],
     taintedWorkspaceFlag: false,
+    providerPolicyOverrides: {},
   };
 }
 
@@ -861,6 +981,7 @@ export function loadSafeguardConfig(): SafeguardConfig {
     return {
       ...base,
       ...parsed,
+      applyScope: parsed.applyScope === "claude_only" ? "claude_only" : "all",
       dimEnabled: { ...base.dimEnabled, ...(parsed.dimEnabled || {}) },
       dimActions: { ...base.dimActions, ...(parsed.dimActions || {}) },
       customBlockWords: legacyBlockWords,
@@ -870,6 +991,10 @@ export function loadSafeguardConfig(): SafeguardConfig {
       whitelistWords: Array.isArray(parsed.whitelistWords) ? parsed.whitelistWords : base.whitelistWords,
       taintedProjects: Array.isArray(parsed.taintedProjects) ? parsed.taintedProjects : base.taintedProjects,
       taintedWorkspaceFlag: Boolean(parsed.taintedWorkspaceFlag),
+      providerPolicyOverrides:
+        parsed.providerPolicyOverrides && typeof parsed.providerPolicyOverrides === "object"
+          ? parsed.providerPolicyOverrides
+          : {},
     };
   } catch {
     return base;
@@ -929,6 +1054,52 @@ export function isClaudeTarget(mode?: string | null, model?: string | null): boo
   return /claude|anthropic|sonnet|opus|haiku/.test(combined);
 }
 
+/** Detect which policy family the active provider/model belongs to (6 official groups). */
+export function detectSafeguardTargetFamily(
+  mode?: string | null,
+  model?: string | null,
+): SafeguardProviderFamily {
+  const combined = `${mode || ""} ${model || ""}`.toLowerCase();
+  if (/claude|anthropic|sonnet|opus|haiku/.test(combined)) return "claude";
+  if (/deepseek|\bds[-_ ]/.test(combined)) return "deepseek";
+  if (/gemini|google|gemma|vertex|hydrogen|neon|carbon|helium/.test(combined)) return "gemini";
+  if (/grok|xai|\bx\.ai\b/.test(combined)) return "grok";
+  if (/codex|openai|\bgpt[-_ ]|\bo[134](?:[-_ ]|$)/.test(combined)) return "codex";
+  return "general";
+}
+
+export function getSafeguardProviderLabel(family: SafeguardProviderFamily, isZh = true): string {
+  const meta = SAFEGUARD_PROVIDER_POLICIES.find((p) => p.family === family);
+  if (!meta) return isZh ? "通用" : "General";
+  return isZh ? meta.label : meta.labelEn;
+}
+
+export function getEffectiveProviderHighlights(
+  policy: SafeguardProviderPolicy,
+  config: Pick<SafeguardConfig, "providerPolicyOverrides">,
+): { builtinActive: string[]; added: string[]; disabled: string[]; note: string } {
+  const ov = config.providerPolicyOverrides?.[policy.family];
+  const disabled = Array.isArray(ov?.disabledHighlights) ? ov!.disabledHighlights : [];
+  const disabledSet = new Set(disabled);
+  const added = Array.isArray(ov?.addedHighlights) ? ov!.addedHighlights : [];
+  return {
+    builtinActive: policy.highlights.filter((h) => !disabledSet.has(h)),
+    added,
+    disabled,
+    note: typeof ov?.note === "string" ? ov.note : "",
+  };
+}
+
+export function shouldRunSafeguard(
+  config: Pick<SafeguardConfig, "enabled" | "applyScope">,
+  mode?: string | null,
+  model?: string | null,
+): boolean {
+  if (!config.enabled) return false;
+  if (config.applyScope === "claude_only") return isClaudeTarget(mode, model);
+  return true;
+}
+
 export function countZeroWidthDetails(text: string): { total: number; details: WatermarkDetail[] } {
   const map = new Map<string, number>();
   let total = 0;
@@ -966,8 +1137,9 @@ export function scanClaudeSafeguard(params: {
   attachments?: Array<{ name: string; localPath?: string }>;
   config: SafeguardConfig;
   workspaceRoot?: { name?: string; path?: string } | null;
+  targetFamily?: SafeguardProviderFamily;
 }): SafeguardScanResult {
-  const { text, config, workspaceRoot } = params;
+  const { text, config, workspaceRoot, targetFamily } = params;
   const attachments = params.attachments ?? [];
   const hits: SafeguardHit[] = [];
   const riskyAttachments: Array<{ name: string; reason: string; tainted?: boolean }> = [];
@@ -1069,6 +1241,15 @@ export function scanClaudeSafeguard(params: {
 
   for (const entry of wordBank) {
     if (!config.dimEnabled[entry.dimId]) continue;
+    if (
+      targetFamily &&
+      Array.isArray(entry.providers) &&
+      entry.providers.length > 0 &&
+      !entry.providers.includes("general") &&
+      !entry.providers.includes(targetFamily)
+    ) {
+      continue;
+    }
     const dim = getDimensionDef(entry.dimId);
     const word = entry.word.trim();
     if (!dim.criticalNoWhitelist && whitelistSet.has(word.toLowerCase())) continue;
@@ -1111,7 +1292,9 @@ export function scanClaudeSafeguard(params: {
               ? "local-proxy"
               : dim.id === "C2_CBRN"
                 ? "[BIO_REDACTED]"
-                : "[已脱敏]";
+                : dim.id === "C4_CRYPTO_RESEARCH"
+                  ? "[CRYPTO_REDACTED]"
+                  : "[已脱敏]";
         pushHit({
           dimId: dim.id,
           label: dim.label,
@@ -1168,7 +1351,7 @@ export function scanClaudeSafeguard(params: {
         label: "E2 染毒/封号项目隔离防火墙",
         severity: e2Action,
         matchedText: workspaceRoot?.name ? `当前工作区已标记染毒 (${workspaceRoot.name})` : "当前工作区已标记为染毒项目",
-        hint: "当前工作区已隔离！严禁发往 Claude，请先执行 4 步去污清洗或切换 DeepSeek/Codex",
+        hint: "当前工作区已隔离！建议先执行 4 步去污清洗后再发往在线模型",
         criticalNoWhitelist: true,
       });
     }
@@ -1181,7 +1364,7 @@ export function scanClaudeSafeguard(params: {
           label: "E2 染毒/已封号项目传染防火墙",
           severity: e2Action,
           matchedText: cleanProj,
-          hint: "命中已隔离的封号项目标识！严禁发往 Claude，请先执行 4 步去污或切换 DeepSeek/Codex",
+          hint: "命中已隔离的封号项目标识！建议先执行 4 步去污后再发往在线模型",
           replacement: "[CLEAN_PROJECT]",
           criticalNoWhitelist: true,
         });
@@ -1250,7 +1433,7 @@ export function scanClaudeSafeguard(params: {
     } else if (RISKY_ATTACHMENT_RE.test(target)) {
       riskyAttachments.push({
         name: att.name,
-        reason: "文件名命中高危代理/破解/密钥特征，发往 Claude 易触发风控",
+        reason: "文件名命中高危代理/破解/密钥特征，发送至在线模型易触发风控",
         tainted: false,
       });
     }

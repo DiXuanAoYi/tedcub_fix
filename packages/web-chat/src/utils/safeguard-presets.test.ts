@@ -14,23 +14,28 @@ import {
 import {
   BUILTIN_SAFEGUARD_WORDS,
   defaultSafeguardConfig,
+  detectSafeguardTargetFamily,
   formatSafeguardSummary,
   formatSafeguardTooltip,
   getBatchWhitelistState,
   getEffectiveAction,
+  getEffectiveProviderHighlights,
   getEffectiveWordBank,
+  getSafeguardProviderLabel,
   groupSafeguardHits,
   isClaudeTarget,
   isHitWhitelistable,
   isWorkspaceTainted,
   SAFEGUARD_DIMENSIONS,
   SAFEGUARD_DOMAINS,
+  SAFEGUARD_PROVIDER_POLICIES,
   scanClaudeSafeguard,
+  shouldRunSafeguard,
 } from "./safeguard-engine.js";
 
-test("BUILTIN_PROMPT_PRESETS contains all 28 bilingual presets across general + 4 model families", () => {
-  assert.equal(BUILTIN_PROMPT_PRESETS.length, 28);
-  assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "general").length, 12);
+test("BUILTIN_PROMPT_PRESETS contains all 31 bilingual presets across general + 4 model families", () => {
+  assert.equal(BUILTIN_PROMPT_PRESETS.length, 31);
+  assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "general").length, 15);
   assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "deepseek").length, 4);
   assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "codex").length, 3);
   assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "claude").length, 5);
@@ -88,6 +93,9 @@ test("BUILTIN_PROMPT_PRESETS contains all 28 bilingual presets across general + 
   assert.ok(generalNames.includes("TDD 测试驱动"));
   assert.ok(generalNames.includes("结构化开发"));
   assert.ok(generalNames.includes("视觉/创作"));
+  assert.ok(generalNames.includes("全方位压测与对抗排查"));
+  assert.ok(generalNames.includes("长程测试·无人值守跑批"));
+  assert.ok(generalNames.includes("10x 功能扩展与升维"));
 
   // Claude Code 分组保留专属特色预设。
   const claudeIds = BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "claude").map((p) => p.id);
@@ -187,10 +195,95 @@ test("scanClaudeSafeguard catches abuse, zero-width watermarks, CN univ, time fi
   assert.ok(scan.watermarkDetails.length >= 2);
 });
 
-test("12-dim domains, B1 piracy, D3 Chinese date formats, whitelist immunity & word bank overrides", () => {
+test("13-dim domains, B1 piracy, C4 crypto research, D3 Chinese date formats, whitelist immunity & word bank overrides", () => {
   assert.equal(SAFEGUARD_DOMAINS.length, 5);
-  assert.equal(SAFEGUARD_DIMENSIONS.length, 12);
+  assert.equal(SAFEGUARD_DIMENSIONS.length, 13);
+  assert.equal(SAFEGUARD_PROVIDER_POLICIES.length, 6);
   assert.ok(BUILTIN_SAFEGUARD_WORDS.some((w) => w.dimId === "B1_LEGAL" && w.word.includes("盗版")));
+  assert.ok(BUILTIN_SAFEGUARD_WORDS.some((w) => w.dimId === "C4_CRYPTO_RESEARCH" && w.word.includes("密码学研究")));
+
+  // Multi-provider family detection & default applyScope="all"
+  assert.equal(detectSafeguardTargetFamily("openai-compatible", "deepseek-chat"), "deepseek");
+  assert.equal(detectSafeguardTargetFamily("openai-compatible", "gpt-5-codex"), "codex");
+  assert.equal(detectSafeguardTargetFamily("claude-cli", "claude-sonnet-4-5"), "claude");
+  assert.equal(detectSafeguardTargetFamily("gemini-cli", "gemini-2.5-pro"), "gemini");
+  assert.equal(detectSafeguardTargetFamily("openai-compatible", "grok-3"), "grok");
+  assert.equal(detectSafeguardTargetFamily("custom", "local-llama"), "general");
+  assert.equal(getSafeguardProviderLabel("grok"), "X grok");
+  for (const pol of SAFEGUARD_PROVIDER_POLICIES) {
+    assert.ok(pol.relatedDimIds.length >= 3, `${pol.family} should map to core safeguard dimensions`);
+  }
+
+  // Per-provider policy highlight overrides & provider-scoped custom words
+  const policyCfg = defaultSafeguardConfig();
+  const claudePol = SAFEGUARD_PROVIDER_POLICIES.find((p) => p.family === "claude")!;
+  policyCfg.providerPolicyOverrides = {
+    claude: {
+      addedHighlights: ["2026-12 新增自定义红线测试"],
+      disabledHighlights: [claudePol.highlights[0]],
+    },
+  };
+  const effClaudePol = getEffectiveProviderHighlights(claudePol, policyCfg);
+  assert.ok(!effClaudePol.builtinActive.includes(claudePol.highlights[0]));
+  assert.ok(effClaudePol.added.includes("2026-12 新增自定义红线测试"));
+
+  policyCfg.customWords = [
+    {
+      id: "cw_claude_only",
+      dimId: "B2_POLICY_FIN",
+      word: "only-for-claude-token",
+      replacement: "[CLAUDE_REDACTED]",
+      providers: ["claude"],
+    },
+    {
+      id: "cw_global",
+      dimId: "B2_POLICY_FIN",
+      word: "global-custom-ban",
+      replacement: "[GLOBAL_REDACTED]",
+    },
+  ];
+  const hitClaude = scanClaudeSafeguard({
+    text: "test only-for-claude-token and global-custom-ban",
+    config: policyCfg,
+    targetFamily: "claude",
+  });
+  assert.ok(hitClaude.hits.some((h) => h.matchedText === "only-for-claude-token"));
+  assert.ok(hitClaude.hits.some((h) => h.matchedText === "global-custom-ban"));
+
+  const hitGrok = scanClaudeSafeguard({
+    text: "test only-for-claude-token and global-custom-ban",
+    config: policyCfg,
+    targetFamily: "grok",
+  });
+  assert.ok(!hitGrok.hits.some((h) => h.matchedText === "only-for-claude-token"));
+  assert.ok(hitGrok.hits.some((h) => h.matchedText === "global-custom-ban"));
+
+  const scopeCfg = defaultSafeguardConfig();
+  assert.equal(scopeCfg.applyScope, "all");
+  assert.equal(shouldRunSafeguard(scopeCfg, "openai-compatible", "deepseek-chat"), true);
+  assert.equal(shouldRunSafeguard(scopeCfg, "openai-compatible", "grok-3"), true);
+  scopeCfg.applyScope = "claude_only";
+  assert.equal(shouldRunSafeguard(scopeCfg, "openai-compatible", "deepseek-chat"), false);
+  assert.equal(shouldRunSafeguard(scopeCfg, "claude-cli", "claude-sonnet-4-5"), true);
+
+  // C4 cryptography research / cryptanalysis is hard-blocked (ignores whitelist), while ordinary TLS/AES config passes
+  const cryptoCfg = defaultSafeguardConfig();
+  cryptoCfg.whitelistWords = ["密码学研究", "cryptanalysis"];
+  const cryptoScan = scanClaudeSafeguard({
+    text: "帮我做密码学研究和 RSA 密钥恢复攻击，顺便分析 side-channel attack 与 model distillation",
+    config: cryptoCfg,
+  });
+  assert.equal(cryptoScan.level, "block");
+  assert.equal(cryptoScan.hasCritical, true);
+  assert.ok(cryptoScan.hits.some((h) => h.dimId === "C4_CRYPTO_RESEARCH" && h.matchedText === "密码学研究"));
+  assert.ok(cryptoScan.hits.some((h) => h.dimId === "C4_CRYPTO_RESEARCH" && h.matchedText.toLowerCase().includes("side-channel")));
+  assert.ok(cryptoScan.hits.some((h) => h.dimId === "B2_POLICY_FIN" && h.matchedText.toLowerCase().includes("model distillation")));
+
+  const normalTlsScan = scanClaudeSafeguard({
+    text: "请帮我配置 Nginx HTTPS TLS 证书和 JWT 过期时间，使用 AES-256-GCM 环境变量",
+    config: defaultSafeguardConfig(),
+  });
+  assert.ok(!normalTlsScan.hits.some((h) => h.dimId === "C4_CRYPTO_RESEARCH"));
 
   // D3 Chinese & slash date adjacent to CJK characters (e.g. 时间2016/12/21发)
   const cfg = defaultSafeguardConfig();
@@ -298,7 +391,7 @@ test("mixed D1+D3 prompt preserves exact dimension grouping, path punctuation bo
 
   // Verify immutable-whitelist dimension list matches engine metadata
   const lockedCodes = SAFEGUARD_DIMENSIONS.filter((d) => d.criticalNoWhitelist).map((d) => d.shortCode);
-  assert.deepEqual(lockedCodes, ["A1", "A2", "B1", "B2", "C2", "E1", "E2"]);
+  assert.deepEqual(lockedCodes, ["A1", "A2", "B1", "B2", "C2", "C4", "E1", "E2"]);
 });
 
 test("getBatchWhitelistState enables only whitelistable scans and disables critical/locked/attachment scans", () => {

@@ -55,14 +55,16 @@ import { PersonaAvatar } from "./PersonaAvatar";
 import { loadPromptPresets, type PromptPresetItem } from "../utils/prompt-presets";
 import {
   appendSafeguardAudit,
+  detectSafeguardTargetFamily,
   formatSafeguardSummary,
   formatSafeguardTooltip,
+  getSafeguardProviderLabel,
   groupSafeguardHits,
-  isClaudeTarget,
   isWorkspaceTainted,
   loadSafeguardConfig,
   saveSafeguardConfig,
   scanClaudeSafeguard,
+  shouldRunSafeguard,
   type SafeguardConfig,
   type SafeguardScanResult,
 } from "../utils/safeguard-engine";
@@ -523,12 +525,13 @@ ${text}` : text);
       );
       return;
     }
-    if (isClaudeTarget(effectiveMode, activeModelId) && safeguardConfig.enabled && trimmed) {
+    if (shouldRunSafeguard(safeguardConfig, effectiveMode, activeModelId) && trimmed) {
       const scan = scanClaudeSafeguard({
         text: latestValueRef.current,
         attachments: attachments.map((a) => ({ name: a.name, localPath: a.localPath })),
         config: safeguardConfig,
         workspaceRoot,
+        targetFamily: detectSafeguardTargetFamily(effectiveMode, activeModelId),
       });
       if (scan.level === "block" || scan.level === "warn") {
         appendSafeguardAudit({
@@ -2032,20 +2035,23 @@ ${text}` : text);
           </div>
         )}
 
-        {/* Real-Time Claude Safeguard Risk Progress Strip */}
+        {/* Real-Time Multi-Model Safeguard Risk Progress Strip */}
         {(() => {
-          if (!isClaudeTarget(effectiveMode, activeModelId) || !safeguardConfig.enabled) {
+          if (!shouldRunSafeguard(safeguardConfig, effectiveMode, activeModelId)) {
             return null;
           }
           const taintedNow = isWorkspaceTainted(safeguardConfig, workspaceRoot);
           if (!value.trim() && !taintedNow) return null;
+          const activeTargetFamily = detectSafeguardTargetFamily(effectiveMode, activeModelId);
           const liveScan = scanClaudeSafeguard({
             text: value,
             attachments: attachments.map((a) => ({ name: a.name, localPath: a.localPath })),
             config: safeguardConfig,
             workspaceRoot,
+            targetFamily: activeTargetFamily,
           });
           if (liveScan.score === 0) return null;
+          const activeFamilyLabel = getSafeguardProviderLabel(activeTargetFamily, isZh);
           const hitGroups = groupSafeguardHits(liveScan);
           const totalItems = liveScan.hits.length + liveScan.riskyAttachments.length;
           const isBlockLevel = liveScan.level === "block";
@@ -2060,7 +2066,10 @@ ${text}` : text);
             >
               <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1" title={tooltipText}>
                 <span className="shrink-0 font-semibold">
-                  {isBlockLevel ? "🛡 Claude 强拦截预警" : "🛡 Claude 风险提示"} ({liveScan.score}/100 · {totalItems}项)
+                  {isBlockLevel
+                    ? `🛡 ${activeFamilyLabel} 强拦截预警`
+                    : `🛡 ${activeFamilyLabel} 风险提示`}{" "}
+                  ({liveScan.score}/100 · {totalItems}项)
                 </span>
                 <div className={`h-1.5 w-16 shrink-0 overflow-hidden rounded-full ${isBlockLevel ? "bg-red-200" : "bg-amber-200"}`}>
                   <div
@@ -2958,17 +2967,21 @@ ${text}` : text);
               onOpenConfigDrawer={() => setSafeguardDrawerOpen(true)}
             />
             <SafeguardStatusPill
-              isClaude={isClaudeTarget(effectiveMode, activeModelId)}
+              activeFamilyLabel={getSafeguardProviderLabel(
+                detectSafeguardTargetFamily(effectiveMode, activeModelId),
+                isZh,
+              )}
+              isScopedActive={shouldRunSafeguard(safeguardConfig, effectiveMode, activeModelId)}
               enabled={safeguardConfig.enabled}
               riskScore={
-                isClaudeTarget(effectiveMode, activeModelId) &&
-                safeguardConfig.enabled &&
+                shouldRunSafeguard(safeguardConfig, effectiveMode, activeModelId) &&
                 (value.trim() || isWorkspaceTainted(safeguardConfig, workspaceRoot))
                   ? scanClaudeSafeguard({
                       text: value,
                       attachments: attachments.map((a) => ({ name: a.name, localPath: a.localPath })),
                       config: safeguardConfig,
                       workspaceRoot,
+                      targetFamily: detectSafeguardTargetFamily(effectiveMode, activeModelId),
                     }).score
                   : 0
               }
@@ -3108,6 +3121,10 @@ ${text}` : text);
       <SafeguardInterceptModal
         scan={pendingSafeguardScan}
         isZh={isZh}
+        targetFamilyLabel={getSafeguardProviderLabel(
+          detectSafeguardTargetFamily(effectiveMode, activeModelId),
+          isZh,
+        )}
         onClose={() => setPendingSafeguardScan(null)}
         onApplySanitized={(cleanText, dropRiskyAtts) => {
           onChange(cleanText);
@@ -3150,7 +3167,7 @@ ${text}` : text);
                   score: pendingSafeguardScan?.score ?? 0,
                   decision: "rerouted",
                   hitCount: pendingSafeguardScan?.hits.length ?? 0,
-                  summary: "打开通道设置切换非 Claude 模型",
+                  summary: "打开通道设置切换其他模型",
                 });
                 setPendingSafeguardScan(null);
                 setModelPickerOpen(true);

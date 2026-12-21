@@ -56,20 +56,25 @@ import {
   getBatchWhitelistState,
   getDimensionDef,
   getEffectiveAction,
+  getEffectiveProviderHighlights,
   getEffectiveWordBank,
+  getSafeguardProviderLabel,
   isHitWhitelistable,
   isWorkspaceTainted,
   loadSafeguardAuditLog,
   SAFEGUARD_DIMENSIONS,
   SAFEGUARD_DOMAINS,
+  SAFEGUARD_PROVIDER_POLICIES,
   saveSafeguardConfig,
   TAINTED_CLEANUP_COMMANDS,
   TAINTED_CLEANUP_STEPS_TEXT,
   type SafeguardAction,
+  type SafeguardApplyScope,
   type SafeguardAuditEntry,
   type SafeguardConfig,
   type SafeguardDimId,
   type SafeguardDomainId,
+  type SafeguardProviderFamily,
   type SafeguardScanResult,
   type SafeguardWordEntry,
 } from "../utils/safeguard-engine";
@@ -1280,7 +1285,7 @@ export function PromptOptimizerPopover({
                       }}
                       className="text-[10.5px] font-medium text-slate-500 hover:text-slate-800 hover:underline"
                     >
-                      {isZh ? "需要 Claude 防封安检配置？打开检验中心 →" : "Claude safeguard settings →"}
+                      {isZh ? "需要多模型防封安检配置？打开检验中心 →" : "Safeguard settings →"}
                     </button>
                   </div>
                 )}
@@ -1296,6 +1301,7 @@ export function PromptOptimizerPopover({
 interface SafeguardInterceptModalProps {
   scan: SafeguardScanResult | null;
   isZh: boolean;
+  targetFamilyLabel?: string;
   onClose: () => void;
   onApplySanitized: (cleanText: string, dropRiskyAttachments: boolean) => void;
   onForceSend: () => void;
@@ -1360,6 +1366,7 @@ function HighlightedPreviewText({ text, tokens }: { text: string; tokens: string
 export function SafeguardInterceptModal({
   scan,
   isZh,
+  targetFamilyLabel,
   onClose,
   onApplySanitized,
   onForceSend,
@@ -1444,8 +1451,12 @@ export function SafeguardInterceptModal({
             <ShieldAlert className="h-4 w-4" />
             <span>
               {isBlocked
-                ? isZh ? "Claude Code 防封安检已拦截高危输入" : "Claude Safeguard Blocked High-Risk Input"
-                : isZh ? "Claude Code 防封安检风险提醒" : "Claude Safeguard Warning"}
+                ? isZh
+                  ? `${targetFamilyLabel ? `${targetFamilyLabel} · ` : ""}多模型防封安检已拦截高危输入`
+                  : `${targetFamilyLabel ? `${targetFamilyLabel} · ` : ""}Safeguard Blocked High-Risk Input`
+                : isZh
+                  ? `${targetFamilyLabel ? `${targetFamilyLabel} · ` : ""}多模型防封安检风险提醒`
+                  : `${targetFamilyLabel ? `${targetFamilyLabel} · ` : ""}Safeguard Warning`}
             </span>
           </div>
           <div className="flex items-center gap-2">
@@ -1687,7 +1698,7 @@ export function SafeguardInterceptModal({
                 onClick={onRerouteNonClaude}
                 className="rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-[11.5px] font-semibold text-sky-800 hover:bg-sky-100"
               >
-                {isZh ? "⇄ 切换非 Claude 通道" : "Switch Non-Claude"}
+                {isZh ? "⇄ 切换其他模型通道" : "Switch Model"}
               </button>
             )}
             <button
@@ -1732,6 +1743,11 @@ export function SafeguardConfigDrawer({
   workspaceRoot = null,
 }: SafeguardConfigDrawerProps) {
   const [tab, setTab] = useState<"safeguard" | "payment" | "network" | "audit">("safeguard");
+  const [policyTab, setPolicyTab] = useState<SafeguardProviderFamily>("general");
+  const [newPolicyHighlight, setNewPolicyHighlight] = useState("");
+  const [newPolicyWordDim, setNewPolicyWordDim] = useState<SafeguardDimId>("B2_POLICY_FIN");
+  const [newPolicyWordText, setNewPolicyWordText] = useState("");
+  const [newPolicyWordRep, setNewPolicyWordRep] = useState("[已脱敏]");
   const [expandedDomains, setExpandedDomains] = useState<Record<SafeguardDomainId, boolean>>({
     A: true,
     B: true,
@@ -1864,7 +1880,7 @@ export function SafeguardConfigDrawer({
         <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-4 py-3">
           <div className="flex items-center gap-2 text-[13.5px] font-bold text-slate-900">
             <Shield className="h-4 w-4 text-emerald-600" />
-            <span>{isZh ? "检验中心 · 12维安检 / 支付体检 / 网络环境 / 审计" : "Inspection Hub"}</span>
+            <span>{isZh ? "检验中心 · 13维安检 / 支付体检 / 网络环境 / 审计" : "Inspection Hub"}</span>
           </div>
           <button
             type="button"
@@ -1877,7 +1893,7 @@ export function SafeguardConfigDrawer({
 
         <div className="grid shrink-0 grid-cols-4 gap-1 border-b border-slate-100 bg-slate-50 px-3 py-2 text-[11px] font-medium">
           {[
-            { id: "safeguard", label: isZh ? "🛡 12维安检" : "🛡 Safeguard" },
+            { id: "safeguard", label: isZh ? "🛡 13维安检" : "🛡 Safeguard" },
             { id: "payment", label: isZh ? "💳 支付体检" : "💳 Payment" },
             { id: "network", label: isZh ? "🌐 网络环境" : "🌐 Network" },
             { id: "audit", label: isZh ? "📋 审计日志" : "📋 Audit" },
@@ -1903,13 +1919,13 @@ export function SafeguardConfigDrawer({
         <div className="flex-1 space-y-3 overflow-y-auto p-4 text-[11.5px]">
           {tab === "safeguard" && (
             <>
-              {/* 总开关与自动剥离快捷选项 */}
+              {/* 总开关、适用范围与自动剥离快捷选项 */}
               <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3">
                 <div className="flex items-center justify-between gap-3">
                   <div>
-                    <div className="font-semibold text-emerald-950">Claude 发送前强制 12 维安检</div>
+                    <div className="font-semibold text-emerald-950">发送前多模型通用安检（13维 · 含密码学研究强封）</div>
                     <div className="text-[10.5px] text-emerald-800">
-                      仅在切换至 Claude 通道时激活，拦截高危内容、零宽水印与染毒项目传染
+                      默认覆盖通用 / DeepSeek / GPT Codex / Claude Code / Gemini / X grok，拦截高危内容、密码学研究、模型蒸馏、水印与染毒传染
                     </div>
                   </div>
                   <input
@@ -1919,32 +1935,422 @@ export function SafeguardConfigDrawer({
                     className="h-4 w-4 shrink-0 accent-emerald-600"
                   />
                 </div>
-                <div className="flex flex-wrap gap-3 border-t border-emerald-200/70 pt-2 text-[10.5px] text-emerald-900">
-                  <label className="inline-flex cursor-pointer items-center gap-1.5">
-                    <input
-                      type="checkbox"
-                      checked={config.autoStripWatermarks}
-                      onChange={(e) => updateCfg({ autoStripWatermarks: e.target.checked })}
-                      className="h-3.5 w-3.5 accent-emerald-600"
-                    />
-                    <span>自动剥离 E1 零宽水印</span>
-                  </label>
-                  <label className="inline-flex cursor-pointer items-center gap-1.5">
-                    <input
-                      type="checkbox"
-                      checked={config.autoStripTimeFingerprint}
-                      onChange={(e) => updateCfg({ autoStripTimeFingerprint: e.target.checked })}
-                      className="h-3.5 w-3.5 accent-emerald-600"
-                    />
-                    <span>自动脱敏 D3 时间/中文格式</span>
-                  </label>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-emerald-200/70 pt-2 text-[10.5px] text-emerald-900">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={config.autoStripWatermarks}
+                        onChange={(e) => updateCfg({ autoStripWatermarks: e.target.checked })}
+                        className="h-3.5 w-3.5 accent-emerald-600"
+                      />
+                      <span>自动剥离 E1 零宽水印</span>
+                    </label>
+                    <label className="inline-flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={config.autoStripTimeFingerprint}
+                        onChange={(e) => updateCfg({ autoStripTimeFingerprint: e.target.checked })}
+                        className="h-3.5 w-3.5 accent-emerald-600"
+                      />
+                      <span>自动脱敏 D3 时间/中文格式</span>
+                    </label>
+                  </div>
+                  <select
+                    value={config.applyScope}
+                    onChange={(e) => updateCfg({ applyScope: e.target.value as SafeguardApplyScope })}
+                    aria-label="安检适用模型范围"
+                    className="rounded-md border border-emerald-300 bg-white px-2 py-0.5 text-[10.5px] font-medium text-emerald-900 outline-none"
+                  >
+                    <option value="all">适用：全部模型（推荐）</option>
+                    <option value="claude_only">仅 Claude Code</option>
+                  </select>
                 </div>
               </div>
+
+              {/* 六大模型族独立 Tab：各官方限制要点（可编辑） + 对应安检维度 + 专属违禁词 */}
+              {(() => {
+                const activePolicy =
+                  SAFEGUARD_PROVIDER_POLICIES.find((p) => p.family === policyTab) || SAFEGUARD_PROVIDER_POLICIES[0];
+                const { builtinActive, added, disabled, note } = getEffectiveProviderHighlights(activePolicy, config);
+                const totalHighlights = builtinActive.length + added.length;
+                const providerWords = effectiveWords.filter((w) => {
+                  if (policyTab === "general") {
+                    return !w.builtin && (!w.providers || w.providers.length === 0 || w.providers.includes("general"));
+                  }
+                  return !w.builtin && Array.isArray(w.providers) && w.providers.includes(policyTab);
+                });
+                const updatePolicyOverride = (patch: {
+                  addedHighlights?: string[];
+                  disabledHighlights?: string[];
+                  note?: string;
+                }) => {
+                  const cur = config.providerPolicyOverrides?.[activePolicy.family] || {
+                    addedHighlights: [],
+                    disabledHighlights: [],
+                  };
+                  updateCfg({
+                    providerPolicyOverrides: {
+                      ...(config.providerPolicyOverrides || {}),
+                      [activePolicy.family]: {
+                        addedHighlights: patch.addedHighlights ?? cur.addedHighlights ?? [],
+                        disabledHighlights: patch.disabledHighlights ?? cur.disabledHighlights ?? [],
+                        note: patch.note ?? cur.note,
+                      },
+                    },
+                  });
+                };
+                const handleAddHighlight = () => {
+                  const text = newPolicyHighlight.trim();
+                  if (!text) return;
+                  if (added.includes(text) || builtinActive.includes(text)) {
+                    setNewPolicyHighlight("");
+                    return;
+                  }
+                  updatePolicyOverride({ addedHighlights: [...added, text] });
+                  setNewPolicyHighlight("");
+                };
+                const handleAddProviderWord = () => {
+                  const word = newPolicyWordText.trim();
+                  if (!word) return;
+                  const entry: SafeguardWordEntry = {
+                    id: `cw_${activePolicy.family}_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+                    dimId: newPolicyWordDim,
+                    word,
+                    replacement: newPolicyWordRep,
+                    builtin: false,
+                    providers: activePolicy.family === "general" ? undefined : [activePolicy.family],
+                  };
+                  updateCfg({
+                    customWords: [entry, ...(config.customWords || [])],
+                  });
+                  setNewPolicyWordText("");
+                };
+
+                return (
+                  <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                    <div className="flex items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/90 px-3 py-2">
+                      <span className="text-[11px] font-semibold text-slate-800">
+                        {isZh ? "六大官方政策与对应安检（按官方独立管理）" : "Official Provider Policies & Rules"}
+                      </span>
+                      <span className="text-[10px] text-slate-400">
+                        {isZh ? "增删要点 / 专属词即时落盘生效" : "Auto-saved per provider"}
+                      </span>
+                    </div>
+
+                    {/* 六个官方独立 Tab 栏 */}
+                    <div className="flex flex-wrap gap-1 border-b border-slate-100 bg-slate-50/50 px-2.5 py-2">
+                      {SAFEGUARD_PROVIDER_POLICIES.map((pol) => {
+                        const eff = getEffectiveProviderHighlights(pol, config);
+                        const customWordCnt = (config.customWords || []).filter((w) =>
+                          pol.family === "general"
+                            ? !w.providers || w.providers.length === 0 || w.providers.includes("general")
+                            : Array.isArray(w.providers) && w.providers.includes(pol.family),
+                        ).length;
+                        const active = policyTab === pol.family;
+                        return (
+                          <button
+                            key={pol.family}
+                            type="button"
+                            onClick={() => {
+                              setPolicyTab(pol.family);
+                              setNewPolicyHighlight("");
+                              setNewPolicyWordText("");
+                              setNewPolicyWordDim(pol.relatedDimIds[0] || "B2_POLICY_FIN");
+                            }}
+                            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[10.5px] font-medium transition ${
+                              active
+                                ? "border-slate-900 bg-slate-900 text-white shadow-2xs"
+                                : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-900"
+                            }`}
+                          >
+                            <span>{isZh ? pol.label : pol.labelEn}</span>
+                            <span
+                              className={`rounded-full px-1 font-mono text-[9px] ${
+                                active ? "bg-white/20 text-white" : "bg-slate-100 text-slate-500"
+                              }`}
+                            >
+                              {eff.builtinActive.length + eff.added.length}
+                              {customWordCnt > 0 ? `+${customWordCnt}` : ""}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* 当前官方 Tab 内容 */}
+                    <div className="space-y-3 p-3">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 text-[12px] font-bold text-slate-900">
+                            <span>{isZh ? activePolicy.label : activePolicy.labelEn}</span>
+                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[9.5px] font-medium text-slate-600">
+                              {totalHighlights} 条红线
+                            </span>
+                            {activePolicy.family === "general" && (
+                              <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[9.5px] font-medium text-emerald-700">
+                                全局默认生效
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 font-mono text-[9.5px] text-slate-400">
+                            {activePolicy.officialDocHint}
+                          </div>
+                        </div>
+                        {(disabled.length > 0 || added.length > 0 || note) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updatePolicyOverride({
+                                addedHighlights: [],
+                                disabledHighlights: [],
+                                note: "",
+                              })
+                            }
+                            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10px] text-blue-600 hover:bg-blue-50"
+                          >
+                            <RotateCcw className="h-2.5 w-2.5" />
+                            {isZh ? "恢复该官方默认" : "Reset"}
+                          </button>
+                        )}
+                      </div>
+
+                      {/* 1. 官方限制 / 违禁要点列表（可增删） */}
+                      <div className="space-y-1.5">
+                        <div className="text-[10px] font-semibold text-slate-600">
+                          {isZh ? "限制 / 封禁要点（可逐条增删管理）" : "Policy Restrictions"}
+                        </div>
+                        <div className="space-y-1">
+                          {builtinActive.map((item) => (
+                            <div
+                              key={`b_${item}`}
+                              className="flex items-start justify-between gap-2 rounded-lg border border-slate-200/80 bg-slate-50/70 px-2.5 py-1.5 text-[10.5px] text-slate-700"
+                            >
+                              <span className="leading-snug">• {item}</span>
+                              <button
+                                type="button"
+                                title={isZh ? "移除该条" : "Hide item"}
+                                onClick={() =>
+                                  updatePolicyOverride({
+                                    disabledHighlights: Array.from(new Set([...disabled, item])),
+                                  })
+                                }
+                                className="shrink-0 rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-rose-600"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </div>
+                          ))}
+                          {added.map((item) => (
+                            <div
+                              key={`a_${item}`}
+                              className="flex items-start justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50/60 px-2.5 py-1.5 text-[10.5px] text-blue-900"
+                            >
+                              <span className="leading-snug">
+                                <span className="mr-1 rounded bg-blue-100 px-1 text-[9px] font-semibold text-blue-700">
+                                  自定义
+                                </span>
+                                {item}
+                              </span>
+                              <button
+                                type="button"
+                                title={isZh ? "删除该自定义要点" : "Delete"}
+                                onClick={() =>
+                                  updatePolicyOverride({
+                                    addedHighlights: added.filter((x) => x !== item),
+                                  })
+                                }
+                                className="shrink-0 rounded p-0.5 text-blue-400 hover:bg-blue-100 hover:text-rose-600"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
+                            </div>
+                          ))}
+                          {totalHighlights === 0 && (
+                            <div className="rounded-lg border border-dashed border-slate-200 py-2.5 text-center text-[10px] text-slate-400">
+                              {isZh ? "暂无条目，可在下方新增或点「恢复该官方默认」" : "No items yet"}
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex gap-1.5 pt-0.5">
+                          <input
+                            type="text"
+                            value={newPolicyHighlight}
+                            onChange={(e) => setNewPolicyHighlight(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") handleAddHighlight();
+                            }}
+                            placeholder={
+                              isZh
+                                ? `为 ${activePolicy.label} 新增一条限制 / 违禁要点…`
+                                : `Add restriction for ${activePolicy.labelEn}…`
+                            }
+                            className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[10.5px] outline-none focus:border-blue-400"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleAddHighlight}
+                            className="inline-flex shrink-0 items-center gap-0.5 rounded-lg bg-slate-900 px-2.5 py-1 text-[10.5px] font-medium text-white hover:bg-slate-800"
+                          >
+                            <Plus className="h-3 w-3" />
+                            {isZh ? "新增要点" : "Add"}
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* 2. 该官方对应的安检维度（直连启停与动作） */}
+                      <div className="space-y-1.5 border-t border-slate-100 pt-2.5">
+                        <div className="text-[10px] font-semibold text-slate-600">
+                          {isZh ? `${activePolicy.label} 对应的核心安检维度（可直接启停与调策略）` : "Linked Safeguard Dimensions"}
+                        </div>
+                        <div className="divide-y divide-slate-100 rounded-lg border border-slate-200 bg-slate-50/40 px-2">
+                          {activePolicy.relatedDimIds.map((dimId) => {
+                            const d = getDimensionDef(dimId);
+                            const action = getEffectiveAction(d.id, config);
+                            const badge = ACTION_BADGE_MAP[action];
+                            const wordCount = activeWordCountsByDim.get(d.id) ?? 0;
+                            return (
+                              <div key={d.id} className="flex items-center justify-between gap-2 py-1.5">
+                                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                                  <span className="truncate text-[10.5px] font-medium text-slate-800">{d.label}</span>
+                                  <span className={`rounded border px-1 text-[8.5px] font-bold ${badge.cls}`}>
+                                    {badge.label}
+                                  </span>
+                                  {d.criticalNoWhitelist && (
+                                    <span className="inline-flex items-center gap-0.5 rounded bg-red-100 px-1 text-[8.5px] font-semibold text-red-700">
+                                      <Lock className="h-2 w-2" />
+                                      强封
+                                    </span>
+                                  )}
+                                  {wordCount > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setWordBankOpen(true);
+                                        setWordFilterDim(d.id);
+                                      }}
+                                      className="rounded bg-white px-1 font-mono text-[8.5px] text-slate-500 ring-1 ring-slate-200 hover:text-blue-700"
+                                    >
+                                      词库:{wordCount}
+                                    </button>
+                                  )}
+                                </div>
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  <select
+                                    value={action}
+                                    onChange={(e) =>
+                                      updateCfg({
+                                        dimActions: {
+                                          ...config.dimActions,
+                                          [d.id]: e.target.value as SafeguardAction,
+                                        },
+                                      })
+                                    }
+                                    aria-label={`${activePolicy.label} ${d.shortCode} 动作模式`}
+                                    className="rounded border border-slate-200 bg-white px-1 py-0.5 text-[9.5px] text-slate-700 outline-none"
+                                  >
+                                    <option value="block">强拦</option>
+                                    <option value="sanitize">脱敏</option>
+                                    <option value="warn">警示</option>
+                                  </select>
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(config.dimEnabled[d.id])}
+                                    onChange={(e) =>
+                                      updateCfg({
+                                        dimEnabled: { ...config.dimEnabled, [d.id]: e.target.checked },
+                                      })
+                                    }
+                                    className="h-3.5 w-3.5 accent-slate-900"
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* 3. 该官方专属违禁词（真实生效于对应模型的发送前安检） */}
+                      <div className="space-y-1.5 border-t border-slate-100 pt-2.5">
+                        <div className="flex items-center justify-between gap-2 text-[10px]">
+                          <span className="font-semibold text-slate-600">
+                            {activePolicy.family === "general"
+                              ? "全局自定义违禁词（对全部模型生效）"
+                              : `${activePolicy.label} 专属违禁词（仅切换至 ${activePolicy.label} 时拦截）`}
+                          </span>
+                          <span className="font-mono text-slate-400">{providerWords.length} 条</span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          <select
+                            value={newPolicyWordDim}
+                            onChange={(e) => setNewPolicyWordDim(e.target.value as SafeguardDimId)}
+                            className="rounded-md border border-slate-200 bg-white px-1.5 py-1 text-[10px] text-slate-700"
+                          >
+                            {SAFEGUARD_DIMENSIONS.map((d) => (
+                              <option key={d.id} value={d.id}>
+                                {d.shortCode} · {d.group}
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            type="text"
+                            value={newPolicyWordText}
+                            onChange={(e) => setNewPolicyWordText(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") handleAddProviderWord();
+                            }}
+                            placeholder={isZh ? "新增触发词…" : "Trigger keyword…"}
+                            className="min-w-[110px] flex-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[10px] outline-none focus:border-blue-400"
+                          />
+                          <input
+                            type="text"
+                            value={newPolicyWordRep}
+                            onChange={(e) => setNewPolicyWordRep(e.target.value)}
+                            placeholder="替换为…"
+                            className="w-24 rounded-md border border-slate-200 bg-white px-2 py-1 font-mono text-[10px] outline-none focus:border-blue-400"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleAddProviderWord}
+                            className="inline-flex items-center gap-0.5 rounded-md bg-slate-900 px-2 py-1 text-[10px] font-medium text-white hover:bg-slate-800"
+                          >
+                            <Plus className="h-3 w-3" />
+                            {isZh ? "添加" : "Add"}
+                          </button>
+                        </div>
+                        {providerWords.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-0.5">
+                            {providerWords.map((w) => (
+                              <span
+                                key={w.id}
+                                className="inline-flex items-center gap-1 rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10px] text-blue-900"
+                              >
+                                <span className="font-mono text-[8.5px] font-bold text-blue-600">
+                                  {getDimensionDef(w.dimId).shortCode}
+                                </span>
+                                <span>{w.word}</span>
+                                <span className="text-blue-400">→ {w.replacement || "清除"}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteWord(w)}
+                                  className="text-blue-400 hover:text-rose-600"
+                                >
+                                  <X className="h-2.5 w-2.5" />
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* A–E 五大领域折叠分组 + 单维动作模式 */}
               <div className="space-y-2 rounded-xl border border-slate-200 p-3">
                 <div className="flex items-center justify-between text-[11px] font-semibold text-slate-700">
-                  <span>五大领域 · 12 维全域防封规则</span>
+                  <span>五大领域 · 13 维全域防封规则</span>
                   <button
                     type="button"
                     onClick={() => {
@@ -2341,6 +2747,11 @@ export function SafeguardConfigDrawer({
                                 {!entry.builtin && (
                                   <span className="rounded bg-blue-50 px-1 text-[9px] text-blue-700">自定义</span>
                                 )}
+                                {Array.isArray(entry.providers) && entry.providers.length > 0 && (
+                                  <span className="rounded bg-violet-50 px-1 text-[9px] font-medium text-violet-700">
+                                    {entry.providers.map((p) => getSafeguardProviderLabel(p, isZh)).join("/")}
+                                  </span>
+                                )}
                                 <span className="text-slate-300">→</span>
                                 {isEditing ? (
                                   <input
@@ -2518,12 +2929,14 @@ export function SafeguardConfigDrawer({
 }
 
 export function SafeguardStatusPill({
-  isClaude,
+  activeFamilyLabel = "通用",
+  isScopedActive = true,
   enabled,
   riskScore,
   onClick,
 }: {
-  isClaude: boolean;
+  activeFamilyLabel?: string;
+  isScopedActive?: boolean;
   enabled: boolean;
   riskScore: number;
   onClick: () => void;
@@ -2533,12 +2946,12 @@ export function SafeguardStatusPill({
       type="button"
       onClick={onClick}
       title={
-        isClaude
-          ? "检验：Claude 12 维防封安检预警与配置"
-          : "检验：Claude 防封安检 / 支付体检 / 网络环境 / 审计（切换 Claude 通道自动生效）"
+        isScopedActive
+          ? `检验：${activeFamilyLabel} 13 维防封安检预警与配置（通用/DeepSeek/Codex/Claude/Gemini/Grok）`
+          : "检验：多模型防封安检 / 支付体检 / 网络环境 / 审计（当前设为仅 Claude 通道生效）"
       }
       className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-full border px-2.5 text-[11.5px] font-medium transition ${
-        !isClaude
+        !isScopedActive
           ? "border-slate-200 bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-800"
           : !enabled
             ? "border-amber-200 bg-amber-50 text-amber-700"
@@ -2549,7 +2962,7 @@ export function SafeguardStatusPill({
                 : "border-emerald-200 bg-emerald-50/80 text-emerald-700 hover:bg-emerald-100/70"
       }`}
     >
-      {isClaude && enabled ? (
+      {isScopedActive && enabled ? (
         riskScore >= 40 ? (
           <ShieldAlert className="h-3.5 w-3.5" />
         ) : (

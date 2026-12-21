@@ -238,6 +238,51 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
     templateEn:
       "Cross-verify across multiple sources before concluding: cite sources and freshness, strictly separate Verified / Reasonable Inference / Unknown, and include verifiable direct links for key facts. Never invent APIs, flags, or version numbers from memory—if unknown, say so, and end with actionable next steps.",
   },
+  {
+    id: "gen_stress_bug_hunt",
+    family: "general",
+    name: "全方位压测与对抗排查",
+    nameEn: "Stress Test & Bug Hunt",
+    badge: "压测",
+    badgeEn: "Stress",
+    hint: "源自裴书言研策（ai-bug-hunter / bug-hunt / gstack /qa）",
+    hintEn: "From research (ai-bug-hunter / bug-hunt / gstack /qa)",
+    builtin: true,
+    template:
+      "你现在执行【全方位压力测试与对抗式 Bug 排查】，目标路径：[填写目录/模块/URL]。\n严禁使用 `// TODO`、空断言或只测 Happy Path；所有结论必须附带具体文件行号或命令输出证据。\n\n### 持久化记录\n在开始前创建/读取 `bugs-observed.json` 和 `bugs-summary.md`，每完成一个模块或发现一个问题立即更新，确保随时可断点续跑。\n\n### Phase 1：多视角静态审计（6 核心视角）\n依次切换以下视角扫描核心代码并记录高风险点：\n1. 安全偏执狂（注入、越权、输入未校验、密钥/SSRF）\n2. 并发与异步专家（竞态条件、死锁、未取消请求、重复提交）\n3. 内存与资源外科医生（泄漏、未关闭句柄/定时器、无界数组）\n4. 边界与数值专家（空值、超长字符串、Unicode、浮点精度、除零/溢出）\n5. 架构与韧性专家（静默吞错、超时/重试缺失、降级策略缺失）\n6. 性能与复杂度专家（O(n²)、N+1 查询、主线程阻塞、高频重渲染）\n\n### Phase 2：破坏性动态压测与边界探针\n- 对每个接口/表单/函数的每条校验规则，构造“只破坏这一条、其余全合法”的反向用例；\n- 覆盖：空数据、极端大数据量、非法格式、并发双击/高并发请求、依赖超时/断网、重启恢复；\n- 若为性能/长稳场景，补充：负载基线（Load）、找雪崩破坏点（Stress）、突发尖峰（Spike）与持续运行泄漏观测（Endurance/Soak）。\n\n### Phase 3：三角色对抗复核\n对每条候选 Bug 依次执行独立判定：\n- Hunter（猎手）：列出现象、触发路径、代码位置、严重等级（CRITICAL/HIGH/MEDIUM/LOW）。\n- Skeptic（质疑者）：尝试证伪，检查上游校验/框架默认保护是否已拦住。\n- Referee（裁判）：独立回看源码给出终审（CONFIRMED / DISMISSED / NEEDS_MANUAL）。\n\n输出：统计摘要 + 按严重度排序的确认问题表 + 最小可复现用例与修复建议（先别改代码，除非我确认直接修）。",
+    templateEn:
+      "Execute a comprehensive stress test and adversarial bug hunt targeting: [dir / module / URL].\nNo `// TODO`, empty assertions, or happy-path-only checks; every finding must include exact file:line citations or command output evidence.\n\n### Persistent Tracking\nCreate/read `bugs-observed.json` and `bugs-summary.md` before starting. Update them immediately after each module or finding so the run can resume anytime.\n\n### Phase 1: Multi-Perspective Static Audit (6 Core Lenses)\nScan core code through each lens and log high-risk spots:\n1. Security Paranoia (injection, authz, unvalidated input, secrets/SSRF)\n2. Concurrency & Async (races, deadlocks, uncanceled requests, duplicate submits)\n3. Memory & Resources (leaks, unclosed handles/timers, unbounded arrays)\n4. Boundaries & Numerics (null/empty, huge strings, Unicode, float precision, div-by-zero/overflow)\n5. Architecture & Resilience (swallowed errors, missing timeouts/retries/fallbacks)\n6. Performance & Complexity (O(n²), N+1 queries, main-thread blocking, excessive re-renders)\n\n### Phase 2: Destructive Dynamic Probes\n- For every validation rule across APIs, forms, and functions, craft a negative probe that breaks only that single rule while keeping all other fields valid.\n- Cover empty data, extreme volume, malformed inputs, rapid double-clicks/high concurrency, dependency timeouts/offline, and restart recovery.\n- For performance/stability targets, include Load baseline, Stress breaking point, Spike bursts, and Endurance/Soak leak checks.\n\n### Phase 3: Three-Role Adversarial Review\nEvaluate every candidate bug independently:\n- Hunter: symptom, trigger path, location, severity (CRITICAL/HIGH/MEDIUM/LOW).\n- Skeptic: try to falsify it by checking upstream validation and framework guards.\n- Referee: re-read the source independently and rule CONFIRMED / DISMISSED / NEEDS_MANUAL.\n\nOutput: summary stats + confirmed bugs table sorted by severity + minimal repro and fix recommendations (do not edit code unless confirmed).",
+  },
+  {
+    id: "gen_long_horizon_ralph",
+    family: "general",
+    name: "长程测试·无人值守跑批",
+    nameEn: "Long-Horizon Overnight Run",
+    badge: "长程",
+    badgeEn: "Long-Run",
+    hint: "源自裴书言研策（Ralph Loop / night-shift / continuous-claude）",
+    hintEn: "From research (Ralph Loop / night-shift / continuous-claude)",
+    builtin: true,
+    template:
+      "你是一个无人值守的长程自治工程 Agent，请按状态外置、小步可回滚原则持续推进。\n\n### 目标\n[填写总目标，例如：把核心模块测试覆盖率拉到 80%+，并修复全部压测暴露的 P0/P1 问题]\n\n### 每轮执行协议（严格顺序）\n1. 读取 `prd.json`（或 `TASKS.md`）与 `progress.txt`（优先阅读顶部的 `## Codebase Patterns`）。\n2. 检查当前在独立特性分支上，工作区干净；只选取优先级最高且 `passes: false` 的 1 个任务。\n3. 执行最小闭环改动，禁止顺手大重构或修改测试断言来“硬凑绿灯”。\n4. 运行对应质量门控（fail-fast：typecheck / lint / 单元测试；涉及前端必须真实打开页面或跑 E2E 验证）。\n5. 门控全绿后执行一次原子提交：`feat/fix: [Task ID] - [Title]`；若同一任务连续失败 3 次，记录阻塞原因并跳过/回滚该任务，标记为 `BLOCKED`，继续下一项，不要整晚卡死。\n6. 更新 `prd.json` 状态，并在 `progress.txt` 末尾追加本轮记录：\n   - 改动了什么、涉及哪些文件\n   - 验证命令与实际结果\n   - Learnings for future iterations（供下一轮新鲜上下文避坑；通用规律沉淀到顶部 `Codebase Patterns`）\n7. 若本轮发现新坑且具有长期复用价值，补记到项目 `AGENTS.md` / `CLAUDE.md`。\n\n### 结束门控\n只有当所有任务均为 `passes: true` 或 `BLOCKED` 且回归测试全绿时，才输出 `handoff.md` 总结（已完成清单、阻塞项、需要人工拍板的决策、遗留风险）。",
+    templateEn:
+      "You are an unattended, long-horizon autonomous engineering agent. Advance continuously using externalized state and small, reversible steps.\n\n### Goal\n[State the overall goal, e.g., lift core module test coverage to 80%+ and fix all P0/P1 issues found in stress tests]\n\n### Per-Iteration Protocol (Strict Order)\n1. Read `prd.json` (or `TASKS.md`) and `progress.txt` (read `## Codebase Patterns` at the top first).\n2. Verify you are on an isolated feature branch with a clean working tree; pick only the single highest-priority task with `passes: false`.\n3. Make the minimal closed-loop change. Do not refactor unrelated code or weaken test assertions just to force green.\n4. Run quality gates fail-fast (typecheck / lint / unit tests; for UI changes, open the real page or run E2E checks).\n5. Once all gates pass, make one atomic commit: `feat/fix: [Task ID] - [Title]`. If the same task fails 3 consecutive attempts, log the blocker, revert/skip it, mark it `BLOCKED`, and move on instead of stalling overnight.\n6. Update `prd.json` and append to `progress.txt`:\n   - What changed and which files were touched\n   - Exact verification commands and actual results\n   - Learnings for future iterations (promote reusable rules into top-level `Codebase Patterns`)\n7. If a pitfall has long-term value, record it in `AGENTS.md` / `CLAUDE.md`.\n\n### Exit Gate\nOnly when every task is `passes: true` or `BLOCKED` and regression tests are green, write `handoff.md` (completed list, blockers, decisions needing human review, remaining risks).",
+  },
+  {
+    id: "gen_10x_expansion",
+    family: "general",
+    name: "10x 功能扩展与升维",
+    nameEn: "10x Feature Expansion",
+    badge: "扩展",
+    badgeEn: "Expand",
+    hint: "源自裴书言研策（gstack /plan-ceo-review EXPANSION 模式）",
+    hintEn: "From research (gstack /plan-ceo-review EXPANSION mode)",
+    builtin: true,
+    template:
+      "你现在扮演资深产品架构师兼创始人（CEO EXPANSION 模式）。\n当前项目还是功能较单薄的 MVP，请你帮我做一次功能丰富度与架构缺口审计，把产品从“勉强能跑”升级到“行业里令人惊艳的 10x 完成度”。\n\n### Phase 1：只读全景摸底（先不要改代码）\n1. 阅读 README、配置文件、目录结构、入口文件和现有 TODO/Issue。\n2. 用 5 行以内总结：核心定位、目标用户、当前成熟度（原型/MVP/生产级）、已有核心功能、可复用基础能力（REALITY）。\n\n### Phase 2：4 维系统性缺口扫描（必须点名具体功能/断点，拒绝空泛建议）\n1. 端到端工作流断点：用户在完成核心目标途中，哪一步被迫跳出工具或手动重复操作？缺哪些“v2 高频刚需”？\n2. 产品质感与交互丰富度：对照成熟产品检查——空状态引导、加载骨架屏、错误边界与恢复、撤销/重做、快捷键（如 `Cmd+K`）、批量操作、筛选/搜索、导入/导出、配置持久化、离线/弱网兜底。\n3. 边界与韧性补全：异常输入、并发操作、失败重试、状态同步、日志/可观测性、权限与审计边界。\n4. 可扩展性与生态位：是否缺少清晰的配置面、插件/Hook/API 出口，让项目能低成本长出新能力？\n\n### Phase 3：输出 10x 扩展路线图\n先用 1 段话描绘该产品的 12 个月理想态（Platonic Ideal），然后给出分层建议（每项含：价值、改动面、依赖、工作量估算）：\n- Quick Wins（高价值 / 低成本）：今天就能落地、体感提升最明显的功能与打磨\n- Structural Expansions（高价值 / 中高成本）：补齐完整闭环的关键模块或架构能力\n- North Star（定义级亮点功能）：能瞬间拉开与普通 Demo 差距的 1–2 个标志性功能\n\n### Phase 4：实施纪律（等我选定后再开工）\n选定范围后，分阶段端到端完整实现，禁止占位符、假数据 mock 或 `// TODO: later`；每完成一项配套边界测试并验证可运行。",
+    templateEn:
+      "Act as a principal product architect and founder (CEO EXPANSION mode).\nThis project is currently a thin MVP. Audit its feature richness and architectural gaps to elevate it from 'barely works' to a compelling 10x product.\n\n### Phase 1: Read-Only Reality Check (Do Not Edit Code Yet)\n1. Read README, config files, directory structure, entry points, and existing TODOs/Issues.\n2. Summarize in 5 lines or fewer: core positioning, target users, maturity (prototype/MVP/production), existing features, and reusable foundations (REALITY).\n\n### Phase 2: 4-Dimension Gap Scan (Name Specific Features & Breaks—No Generic Advice)\n1. End-to-end workflow breaks: where are users forced to leave the tool or repeat manual steps? Which high-frequency v2 essentials are missing?\n2. Craft & interaction richness: check against mature tools—empty-state guidance, loading skeletons, error boundaries & recovery, undo/redo, shortcuts (e.g., `Cmd+K`), bulk actions, search/filter, import/export, persisted preferences, offline/flaky-network fallbacks.\n3. Edge cases & resilience: invalid inputs, concurrent actions, retries, state sync, logging/observability, permissions & audit boundaries.\n4. Extensibility & surface area: missing configuration, plugin/hook points, or API seams that let new capabilities grow cheaply?\n\n### Phase 3: 10x Expansion Roadmap\nOpen with 1 paragraph describing the 12-month Platonic Ideal, then propose tiered items (each with value, blast radius, dependencies, effort):\n- Quick Wins (high value / low cost): immediate shippable polish with the biggest feel upgrade\n- Structural Expansions (high value / medium-high cost): modules needed to close the full loop\n- North Star (category-defining features): 1–2 signature capabilities that separate this from a typical demo\n\n### Phase 4: Execution Discipline (Wait for My Selection Before Coding)\nOnce approved, implement end-to-end in phases with zero placeholders, fake mocks, or `// TODO: later`; ship edge-case tests and verify each item runs.",
+  },
 
   // ===== DeepSeek：速度与深度拆成两套，避免互相矛盾的指令混在一起 =====
   {
@@ -466,7 +511,7 @@ const PROMPT_LANG_STORAGE_KEY = "tedcub_prompt_lang_v1";
 /** 内置预设/分组的修订号：升级后仅做增量合并（补新内置、清已废弃内置），不动用户自定义内容。 */
 const PRESETS_REV_KEY = "tedcub_prompt_presets_rev";
 const GROUPS_REV_KEY = "tedcub_prompt_groups_rev";
-const CURRENT_BUILTIN_REV = 4;
+const CURRENT_BUILTIN_REV = 5;
 
 export function inferPromptModelFamily(mode?: string | null, model?: string | null): PromptModelFamily {
   const m = `${mode || ""} ${model || ""}`.toLowerCase();
