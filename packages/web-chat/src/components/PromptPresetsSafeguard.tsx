@@ -1244,9 +1244,20 @@ export function SafeguardInterceptModal({
                 : isZh ? "Claude Code 防封安检风险提醒" : "Claude Safeguard Warning"}
             </span>
           </div>
-          <span className="rounded-full bg-black/20 px-2 py-0.5 font-mono text-[11px]">
-            风险分 {scan.score}/100
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="rounded-full bg-black/20 px-2 py-0.5 font-mono text-[11px]">
+              风险分 {scan.score}/100
+            </span>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={isZh ? "关闭拦截" : "Close"}
+              className="inline-flex items-center gap-1 rounded-lg bg-black/20 px-2 py-1 text-[11px] font-medium text-white transition-colors hover:bg-black/30"
+            >
+              <X className="h-3.5 w-3.5" />
+              <span>{isZh ? "关闭拦截" : "Close"}</span>
+            </button>
+          </div>
         </div>
 
         <div className="max-h-[65vh] space-y-3 overflow-y-auto p-4 text-[12px]">
@@ -1376,7 +1387,6 @@ export function SafeguardInterceptModal({
             </button>
             <span
               className={`group relative inline-flex ${canBatchWhitelist ? "" : "cursor-not-allowed"}`}
-              title={batchWhitelistTooltip}
             >
               <button
                 type="button"
