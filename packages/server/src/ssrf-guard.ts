@@ -150,15 +150,51 @@ export function isPrivateOrReservedIp(rawIp: string): boolean {
   return true;
 }
 
+export function isFakeIpBenchmarkIp(rawIp: string): boolean {
+  const ip = rawIp.trim().replace(/^\[|\]$/g, "").split("%")[0].toLowerCase();
+  const family = net.isIP(ip);
+  if (family === 4) {
+    const parts = ip.split(".").map((p) => Number.parseInt(p, 10));
+    return (
+      parts.length === 4 &&
+      parts.every((n) => Number.isFinite(n) && n >= 0 && n <= 255) &&
+      parts[0] === 198 &&
+      (parts[1] === 18 || parts[1] === 19)
+    );
+  }
+  if (family === 6) {
+    const h = parseIpv6ToHextets(ip);
+    if (!h) return false;
+    // ::ffff:198.18.0.0/111 (IPv4-mapped Fake-IP range)
+    if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0xffff) {
+      const hi = h[6];
+      const a = (hi >> 8) & 255;
+      const b = hi & 255;
+      return a === 198 && (b === 18 || b === 19);
+    }
+  }
+  return false;
+}
+
 export interface ValidatedHttpTarget {
   url: URL;
   pinnedIp: string;
   pinnedFamily: 4 | 6;
 }
 
+export interface UrlValidationOptions {
+  allowLoopback?: boolean;
+  /**
+   * Allow public hostnames whose DNS resolves to RFC 2544 Fake-IP range (198.18.0.0/15),
+   * commonly used by Clash/Mihomo/Surge/sing-box TUN mode. Literal IPs remain blocked.
+   * Defaults to true unless TEDCUB_BLOCK_FAKE_IP=1.
+   */
+  allowFakeIp?: boolean;
+}
+
 async function resolveAndValidateHttpTarget(
   rawUrl: string,
-  options?: { allowLoopback?: boolean },
+  options?: UrlValidationOptions,
 ): Promise<ValidatedHttpTarget> {
   let parsed: URL;
   try {
@@ -173,6 +209,7 @@ async function resolveAndValidateHttpTarget(
   if (!host) throw new UrlValidationError("URL 缺少主机名", 400);
 
   const allowLoopback = Boolean(options?.allowLoopback);
+  const allowFakeIp = options?.allowFakeIp ?? process.env.TEDCUB_BLOCK_FAKE_IP !== "1";
   const isBlockedHostname =
     BLOCKED_HOSTNAMES.has(host) ||
     host.endsWith(".localhost") ||
@@ -205,9 +242,10 @@ async function resolveAndValidateHttpTarget(
     throw new Error(`域名未返回有效 IP：${host}`);
   }
   for (const entry of resolved) {
-    if (isPrivateOrReservedIp(entry.address) && !(allowLoopback && isLoopbackIp(entry.address))) {
-      throw new UrlValidationError("目标域名解析到本机或内网地址，已被安全策略拦截", 403);
-    }
+    if (!isPrivateOrReservedIp(entry.address)) continue;
+    if (allowLoopback && isLoopbackIp(entry.address)) continue;
+    if (allowFakeIp && !isBlockedHostname && isFakeIpBenchmarkIp(entry.address)) continue;
+    throw new UrlValidationError("目标域名解析到本机或内网地址，已被安全策略拦截", 403);
   }
   const first = resolved[0];
   const family = (first.family === 6 || net.isIP(first.address) === 6 ? 6 : 4) as 4 | 6;
@@ -216,7 +254,7 @@ async function resolveAndValidateHttpTarget(
 
 export async function assertSafePublicHttpUrl(
   rawUrl: string,
-  options?: { allowLoopback?: boolean },
+  options?: UrlValidationOptions,
 ): Promise<URL> {
   const validated = await resolveAndValidateHttpTarget(rawUrl, options);
   return validated.url;
@@ -345,10 +383,14 @@ function requestPinnedHttp(target: ValidatedHttpTarget, init: RequestInit): Prom
 
 export async function safeFetchPublicUrl(
   rawUrl: string,
-  init: RequestInit & { maxRedirects?: number; allowLoopback?: boolean } = {},
+  init: RequestInit & { maxRedirects?: number; allowLoopback?: boolean; allowFakeIp?: boolean } = {},
 ): Promise<{ response: Response; finalUrl: string }> {
   const maxRedirects = init.maxRedirects ?? 5;
-  let currentTarget = await resolveAndValidateHttpTarget(rawUrl, { allowLoopback: init.allowLoopback });
+  const validationOpts: UrlValidationOptions = {
+    allowLoopback: init.allowLoopback,
+    allowFakeIp: init.allowFakeIp,
+  };
+  let currentTarget = await resolveAndValidateHttpTarget(rawUrl, validationOpts);
 
   for (let hop = 0; hop <= maxRedirects; hop += 1) {
     const res = await requestPinnedHttp(currentTarget, init);
@@ -371,7 +413,7 @@ export async function safeFetchPublicUrl(
       } catch {
         // ignore
       }
-      currentTarget = await resolveAndValidateHttpTarget(nextUrl, { allowLoopback: init.allowLoopback });
+      currentTarget = await resolveAndValidateHttpTarget(nextUrl, validationOpts);
       continue;
     }
     return { response: res, finalUrl: currentTarget.url.toString() };

@@ -35,6 +35,7 @@ export function BrowserPaneTab({
   const [inputVal, setInputVal] = useState(startUrl);
   const [useProxy, setUseProxy] = useState(true);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [isLoading, setIsLoading] = useState(true);
 
   const currentUrl = history[histIdx] || startUrl;
 
@@ -90,11 +91,34 @@ export function BrowserPaneTab({
   const canBack = histIdx > 0;
   const canForward = histIdx < history.length - 1;
 
-  const isLocalOrigin = /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?/i.test(currentUrl);
-  const iframeSrc =
-    useProxy && !isLocalOrigin
-      ? `/api/browser/proxy?url=${encodeURIComponent(currentUrl)}&_r=${reloadNonce}`
-      : currentUrl;
+  let isLocalOrigin = false;
+  let isTedcubSelfOrigin = false;
+  try {
+    const parsed = new URL(currentUrl);
+    const host = parsed.hostname.toLowerCase();
+    isLocalOrigin =
+      host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+    isTedcubSelfOrigin =
+      typeof window !== "undefined" &&
+      parsed.host.toLowerCase() === window.location.host.toLowerCase();
+  } catch {
+    isLocalOrigin = false;
+    isTedcubSelfOrigin = false;
+  }
+
+  const shouldUseProxy = useProxy && !isLocalOrigin;
+  const iframeSrc = shouldUseProxy
+    ? `/api/browser/proxy?url=${encodeURIComponent(currentUrl)}&_r=${reloadNonce}`
+    : currentUrl;
+  // Never grant allow-same-origin to proxied responses or Tedcub's own origin.
+  const iframeSandbox =
+    shouldUseProxy || isTedcubSelfOrigin
+      ? "allow-scripts allow-forms allow-popups"
+      : "allow-scripts allow-forms allow-popups allow-same-origin";
+
+  useEffect(() => {
+    setIsLoading(true);
+  }, [iframeSrc, reloadNonce]);
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-slate-100/70">
@@ -136,7 +160,7 @@ export function BrowserPaneTab({
             className="rounded-md p-1 text-slate-600 hover:bg-slate-100"
             title={isEn ? "Reload" : "刷新"}
           >
-            <RefreshCw className="h-3.5 w-3.5" />
+            <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? "animate-spin text-emerald-600" : ""}`} />
           </button>
         </div>
 
@@ -163,11 +187,11 @@ export function BrowserPaneTab({
           title={
             useProxy
               ? isEn
-                ? "Local embed proxy ON (bypasses X-Frame-Options blank pages)"
-                : "内嵌兼容代理已开启（自动剥离禁止嵌入头，防止白屏）"
+                ? "Embed proxy ON (strips frame-blocking headers; use New Window if a site needs full cookies/login)"
+                : "防白屏代理已开启（绕过禁止嵌入头；若复杂站点需登录态/完整脚本，请点右侧「新窗口打开」）"
               : isEn
-                ? "Direct iframe mode"
-                : "当前为直连模式（如遇白屏请点此开启兼容代理）"
+                ? "Direct mode (full origin support; switch back to Embed Proxy if blocked/blank)"
+                : "当前为直连模式（支持同源脚本与登录态；如遇禁止嵌入或白屏请点此切回防白屏代理）"
           }
           className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-[10.5px] font-medium transition ${
             useProxy
@@ -193,12 +217,18 @@ export function BrowserPaneTab({
       </div>
 
       <div className="relative flex-1 overflow-hidden p-1.5">
+        {isLoading && (
+          <div className="pointer-events-none absolute top-1.5 right-1.5 left-1.5 z-10 h-0.5 overflow-hidden rounded-full bg-emerald-100">
+            <div className="h-full w-1/2 animate-pulse rounded-full bg-emerald-500/80" />
+          </div>
+        )}
         <iframe
           ref={iframeRef}
           key={`${iframeSrc}:${reloadNonce}`}
           title="Tedcub Built-in Browser"
           src={iframeSrc}
-          sandbox="allow-scripts allow-forms allow-popups"
+          sandbox={iframeSandbox}
+          onLoad={() => setIsLoading(false)}
           className="h-full w-full rounded-lg border border-slate-200/80 bg-white shadow-xs"
         />
       </div>

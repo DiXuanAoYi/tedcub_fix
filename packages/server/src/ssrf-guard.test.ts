@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { assertSafePublicHttpUrl, isPrivateOrReservedIp } from "./ssrf-guard.js";
+import { assertSafePublicHttpUrl, isFakeIpBenchmarkIp, isPrivateOrReservedIp } from "./ssrf-guard.js";
 
 test("isPrivateOrReservedIp blocks IPv4 private/metadata and IPv6 embedded/reserved ranges", () => {
   // IPv4 private & reserved
@@ -43,6 +43,29 @@ test("assertSafePublicHttpUrl with allowLoopback still blocks cloud metadata & p
   );
   await assert.rejects(
     () => assertSafePublicHttpUrl("http://[::127.0.0.1]/", { allowLoopback: false }),
+    /禁止访问/,
+  );
+  // Literal Fake-IP (198.18.0.0/15) must remain blocked directly
+  await assert.rejects(
+    () => assertSafePublicHttpUrl("http://198.18.0.62/"),
+    /禁止访问/,
+  );
+});
+
+test("isFakeIpBenchmarkIp matches only RFC 2544 Fake-IP range and mapped IPv6", () => {
+  assert.equal(isFakeIpBenchmarkIp("198.18.0.62"), true);
+  assert.equal(isFakeIpBenchmarkIp("198.19.255.254"), true);
+  assert.equal(isFakeIpBenchmarkIp("::ffff:198.18.0.143"), true);
+  assert.equal(isPrivateOrReservedIp("198.18.0.62"), true);
+  assert.equal(isFakeIpBenchmarkIp("127.0.0.1"), false);
+  assert.equal(isFakeIpBenchmarkIp("10.0.0.1"), false);
+  assert.equal(isFakeIpBenchmarkIp("198.51.100.1"), false);
+  assert.equal(isFakeIpBenchmarkIp("8.8.8.8"), false);
+});
+
+test("assertSafePublicHttpUrl rejects Fake-IP hostname when allowFakeIp is false", async () => {
+  await assert.rejects(
+    () => assertSafePublicHttpUrl("http://198.18.0.62/", { allowFakeIp: false }),
     /禁止访问/,
   );
 });
