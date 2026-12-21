@@ -39,6 +39,43 @@ namespace TedcubWindowsShell
         [DllImport("shcore.dll")]
         internal static extern int SetProcessDpiAwareness(int awareness);
 
+        [DllImport("user32.dll")]
+        internal static extern uint GetDpiForWindow(IntPtr hwnd);
+
+        [DllImport("user32.dll")]
+        internal static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+        [DllImport("shcore.dll")]
+        internal static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
+        internal static uint GetWindowDpi(IntPtr hwnd)
+        {
+            if (hwnd != IntPtr.Zero)
+            {
+                try
+                {
+                    uint dpi = GetDpiForWindow(hwnd);
+                    if (dpi >= 48 && dpi <= 960) return dpi;
+                }
+                catch { }
+                try
+                {
+                    // MONITOR_DEFAULTTONEAREST = 2, MDT_EFFECTIVE_DPI = 0
+                    IntPtr hMon = MonitorFromWindow(hwnd, 2);
+                    if (hMon != IntPtr.Zero)
+                    {
+                        uint dx, dy;
+                        if (GetDpiForMonitor(hMon, 0, out dx, out dy) == 0 && dx >= 48 && dx <= 960)
+                        {
+                            return dx;
+                        }
+                    }
+                }
+                catch { }
+            }
+            return 0;
+        }
+
         [DllImport("dwmapi.dll")]
         internal static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
@@ -183,6 +220,12 @@ namespace TedcubWindowsShell
         private string _activeBrowserTabId;
         private bool _browserVisible;
         private Rectangle _lastBrowserBoundsPx = Rectangle.Empty;
+        private bool _hasLastBrowserCssBounds;
+        private double _lastBrowserCssX;
+        private double _lastBrowserCssY;
+        private double _lastBrowserCssW;
+        private double _lastBrowserCssH;
+        private double _lastLoggedBrowserDpiScale = -1;
 
         private Process _spawnedServer;
         private IntPtr _serverJobHandle = IntPtr.Zero;
@@ -230,8 +273,24 @@ namespace TedcubWindowsShell
             Controls.Add(_browserHostPanel);
             _browserHostPanel.BringToFront();
 
-            Move += delegate { NotifyBrowserControllersMoved(); };
-            Resize += delegate { NotifyBrowserControllersMoved(); };
+            Move += delegate
+            {
+                if (_hasLastBrowserCssBounds && _browserVisible)
+                {
+                    RecomputeBrowserBoundsPx();
+                    ApplyBrowserVisibilityAndBounds();
+                }
+                NotifyBrowserControllersMoved();
+            };
+            Resize += delegate
+            {
+                if (_hasLastBrowserCssBounds && _browserVisible)
+                {
+                    RecomputeBrowserBoundsPx();
+                    ApplyBrowserVisibilityAndBounds();
+                }
+                NotifyBrowserControllersMoved();
+            };
             SystemEvents.UserPreferenceChanged += OnSystemPreferenceChanged;
             Load += OnFormLoad;
             Shown += delegate
@@ -1751,6 +1810,66 @@ namespace TedcubWindowsShell
             }
         }
 
+        private double GetWindowDpiScale()
+        {
+            uint winDpi = NativeMethods.GetWindowDpi(Handle);
+            if (winDpi >= 48 && winDpi <= 960)
+            {
+                return winDpi / 96.0;
+            }
+            try
+            {
+                using (Graphics g = CreateGraphics())
+                {
+                    if (g.DpiX >= 48 && g.DpiX <= 960)
+                    {
+                        return g.DpiX / 96.0;
+                    }
+                }
+            }
+            catch { }
+            double fallback = DeviceDpi / 96.0;
+            return fallback > 0.1 ? fallback : 1.0;
+        }
+
+        private void RecomputeBrowserBoundsPx()
+        {
+            if (!_hasLastBrowserCssBounds) return;
+            double zoom = 1.0;
+            try { zoom = _webView.ZoomFactor; } catch { }
+            if (zoom <= 0.1) zoom = 1.0;
+            double dpiScale = GetWindowDpiScale();
+            if (dpiScale <= 0.1) dpiScale = 1.0;
+            double scale = dpiScale * zoom;
+
+            int px = (int)Math.Round(_lastBrowserCssX * scale);
+            int py = (int)Math.Round(_lastBrowserCssY * scale);
+            int pw = Math.Max(0, (int)Math.Round(_lastBrowserCssW * scale));
+            int ph = Math.Max(0, (int)Math.Round(_lastBrowserCssH * scale));
+
+            if (px < 0) { pw += px; px = 0; }
+            if (py < 0) { ph += py; py = 0; }
+            int maxW = Math.Max(0, ClientSize.Width - px);
+            int maxH = Math.Max(0, ClientSize.Height - py);
+            if (pw > maxW) pw = maxW;
+            if (ph > maxH) ph = maxH;
+
+            _lastBrowserBoundsPx = new Rectangle(px, py, pw, ph);
+
+            if (Math.Abs(_lastLoggedBrowserDpiScale - scale) > 0.001 && pw > 8 && ph > 8)
+            {
+                _lastLoggedBrowserDpiScale = scale;
+                LogShell(
+                    "Browser overlay DPI scale=" + scale.ToString("0.###") +
+                    " (winDpi=" + dpiScale.ToString("0.###") +
+                    " zoom=" + zoom.ToString("0.###") +
+                    " deviceDpi=" + DeviceDpi +
+                    ") bounds=" + _lastBrowserBoundsPx.ToString() +
+                    " client=" + ClientSize.ToString()
+                );
+            }
+        }
+
         private bool SyncBrowserState(bool visible, string activeTabId, Dictionary<string, object> bounds)
         {
             _browserVisible = visible;
@@ -1758,30 +1877,12 @@ namespace TedcubWindowsShell
 
             if (bounds != null)
             {
-                double x = GetDoubleArg(bounds, "x", 0);
-                double y = GetDoubleArg(bounds, "y", 0);
-                double w = GetDoubleArg(bounds, "width", 0);
-                double h = GetDoubleArg(bounds, "height", 0);
-                double zoom = 1.0;
-                try { zoom = _webView.ZoomFactor; } catch { }
-                if (zoom <= 0.1) zoom = 1.0;
-                double dpiScale = DeviceDpi / 96.0;
-                if (dpiScale <= 0.1) dpiScale = 1.0;
-                double scale = dpiScale * zoom;
-
-                int px = (int)Math.Round(x * scale);
-                int py = (int)Math.Round(y * scale);
-                int pw = Math.Max(0, (int)Math.Round(w * scale));
-                int ph = Math.Max(0, (int)Math.Round(h * scale));
-
-                if (px < 0) { pw += px; px = 0; }
-                if (py < 0) { ph += py; py = 0; }
-                int maxW = Math.Max(0, ClientSize.Width - px);
-                int maxH = Math.Max(0, ClientSize.Height - py);
-                if (pw > maxW) pw = maxW;
-                if (ph > maxH) ph = maxH;
-
-                _lastBrowserBoundsPx = new Rectangle(px, py, pw, ph);
+                _lastBrowserCssX = GetDoubleArg(bounds, "x", 0);
+                _lastBrowserCssY = GetDoubleArg(bounds, "y", 0);
+                _lastBrowserCssW = GetDoubleArg(bounds, "width", 0);
+                _lastBrowserCssH = GetDoubleArg(bounds, "height", 0);
+                _hasLastBrowserCssBounds = true;
+                RecomputeBrowserBoundsPx();
             }
 
             ApplyBrowserVisibilityAndBounds();

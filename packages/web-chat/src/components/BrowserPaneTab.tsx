@@ -1366,9 +1366,18 @@ export function BrowserPaneTab({
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {layoutMode === "vertical" && renderVerticalTabSidebar()}
 
-        <div className="relative min-w-0 flex-1 overflow-hidden p-1.5" ref={viewportRef}>
+        <div
+          className={`relative min-w-0 flex-1 overflow-hidden ${
+            isNativeEngine && !isBlankTab ? "p-0" : "p-1.5"
+          }`}
+          ref={viewportRef}
+        >
           {activeTab.isLoading && !isBlankTab && (
-            <div className="pointer-events-none absolute top-1.5 right-1.5 left-1.5 z-10 h-0.5 overflow-hidden rounded-full bg-emerald-100">
+            <div
+              className={`pointer-events-none absolute z-10 h-0.5 overflow-hidden bg-emerald-100 ${
+                isNativeEngine ? "top-0 right-0 left-0" : "top-1.5 right-1.5 left-1.5 rounded-full"
+              }`}
+            >
               <div className="h-full w-1/2 animate-pulse rounded-full bg-emerald-500/80" />
             </div>
           )}
@@ -1505,7 +1514,7 @@ export function BrowserPaneTab({
               </div>
             </div>
           ) : isNativeEngine ? (
-            <div className="flex h-full w-full items-center justify-center rounded-lg border border-slate-200/80 bg-white">
+            <div className="flex h-full w-full items-center justify-center bg-white">
               {activeTab.error ? (
                 <div className="max-w-sm space-y-3 px-4 text-center">
                   <div className="text-[13px] font-semibold text-rose-700">

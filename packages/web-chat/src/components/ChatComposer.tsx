@@ -207,9 +207,28 @@ export function ChatComposer({
   const [asrStatus, setAsrStatus] = useState<"idle" | "connecting" | "recording">("idle");
   const [asrInterim, setAsrInterim] = useState("");
   const [asrError, setAsrError] = useState<string | null>(null);
+  const [holdVoiceActive, setHoldVoiceActive] = useState(false);
+  const [asrVolume, setAsrVolume] = useState(0);
   const asrRecorderRef = useRef<RealtimeAsrRecorder | null>(null);
+  const asrStatusRef = useRef<"idle" | "connecting" | "recording">("idle");
+  asrStatusRef.current = asrStatus;
+  const holdVoiceActiveRef = useRef(false);
+  const holdPressTimerRef = useRef<number | null>(null);
+  const holdStartPosRef = useRef<{ x: number; y: number } | null>(null);
+  const holdCancelledRef = useRef(false);
+  const asrInterimRef = useRef("");
+  const gotFinalSinceStartRef = useRef(false);
+  const interimFlushTimerRef = useRef<number | null>(null);
+  const asrSessionIdRef = useRef(0);
   const latestValueRef = useRef(value);
   latestValueRef.current = value;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const onSubmitRef = useRef(onSubmit);
+  onSubmitRef.current = onSubmit;
+  const startVoiceInputRef = useRef<(source?: "toggle" | "hold") => Promise<void>>(async () => {});
+  const stopVoiceInputRef = useRef<(opts?: { flushInterim?: boolean }) => void>(() => {});
+  const toggleVoiceInputRef = useRef<() => Promise<void>>(async () => {});
   const [steerMode, setSteerMode] = useState<"steer_and_continue" | "queue" | "pause_and_answer">(() => {
     const saved = window.localStorage.getItem("tedcub_steer_mode");
     if (saved === "pause_and_answer" || saved === "queue") return saved;
@@ -536,19 +555,63 @@ ${text}` : text);
   };
   executeComposerSubmitRef.current = executeComposerSubmit;
 
-  const stopVoiceInput = () => {
-    asrRecorderRef.current?.stop();
-    asrRecorderRef.current = null;
-    setAsrStatus("idle");
-    setAsrInterim("");
+  const clearHoldPressTimer = () => {
+    if (holdPressTimerRef.current !== null) {
+      window.clearTimeout(holdPressTimerRef.current);
+      holdPressTimerRef.current = null;
+    }
+    holdStartPosRef.current = null;
   };
 
-  const toggleVoiceInput = async () => {
-    if (asrStatus !== "idle") {
-      stopVoiceInput();
-      return;
+  const stopVoiceInput = (opts?: { flushInterim?: boolean }) => {
+    const pendingInterim = asrInterimRef.current.trim();
+    const hadFinal = gotFinalSinceStartRef.current;
+    asrSessionIdRef.current += 1;
+    asrRecorderRef.current?.stop();
+    asrRecorderRef.current = null;
+    asrStatusRef.current = "idle";
+    holdVoiceActiveRef.current = false;
+    setHoldVoiceActive(false);
+    setAsrStatus("idle");
+    setAsrVolume(0);
+    setAsrInterim("");
+    asrInterimRef.current = "";
+
+    if (interimFlushTimerRef.current !== null) {
+      window.clearTimeout(interimFlushTimerRef.current);
+      interimFlushTimerRef.current = null;
     }
+    if (opts?.flushInterim && pendingInterim && !hadFinal) {
+      interimFlushTimerRef.current = window.setTimeout(() => {
+        interimFlushTimerRef.current = null;
+        if (!gotFinalSinceStartRef.current && pendingInterim) {
+          gotFinalSinceStartRef.current = true;
+          const cur = latestValueRef.current;
+          onChangeRef.current(`${cur}${pendingInterim}`);
+        }
+      }, 550);
+    }
+  };
+
+  const startVoiceInput = async (source: "toggle" | "hold" = "toggle") => {
+    if (asrStatusRef.current !== "idle") return;
+    const sessionId = ++asrSessionIdRef.current;
     setAsrError(null);
+    setAsrVolume(0);
+    setAsrInterim("");
+    asrInterimRef.current = "";
+    gotFinalSinceStartRef.current = false;
+    if (interimFlushTimerRef.current !== null) {
+      window.clearTimeout(interimFlushTimerRef.current);
+      interimFlushTimerRef.current = null;
+    }
+    if (source === "hold") {
+      holdCancelledRef.current = false;
+    }
+
+    asrStatusRef.current = "connecting";
+    setAsrStatus("connecting");
+
     let provider: AsrProviderId = "browser";
     let autoStopSilenceSec = 5;
     let autoSendOnFinish = false;
@@ -567,25 +630,56 @@ ${text}` : text);
       // fallback to browser speech
     }
 
+    if (
+      sessionId !== asrSessionIdRef.current ||
+      (source === "hold" && (holdCancelledRef.current || !holdVoiceActiveRef.current))
+    ) {
+      if (sessionId === asrSessionIdRef.current) {
+        asrStatusRef.current = "idle";
+        setAsrStatus("idle");
+        holdVoiceActiveRef.current = false;
+        setHoldVoiceActive(false);
+      }
+      return;
+    }
+
     const recorder = new RealtimeAsrRecorder(
       { provider, autoStopSilenceSec, language: isZh ? "zh-CN" : "en-US" },
       {
         onStatus: (st) => {
           if (st === "stopped") {
-            setAsrStatus("idle");
-            setAsrInterim("");
-            asrRecorderRef.current = null;
-            if (autoSendOnFinish && latestValueRef.current.trim()) {
-              onSubmit();
+            if (sessionId === asrSessionIdRef.current) {
+              asrStatusRef.current = "idle";
+              holdVoiceActiveRef.current = false;
+              setHoldVoiceActive(false);
+              setAsrStatus("idle");
+              setAsrVolume(0);
+              setAsrInterim("");
+              asrInterimRef.current = "";
+              asrRecorderRef.current = null;
+              if (autoSendOnFinish && source === "toggle" && latestValueRef.current.trim()) {
+                onSubmitRef.current();
+              }
             }
-          } else {
+          } else if (sessionId === asrSessionIdRef.current) {
+            asrStatusRef.current = st;
             setAsrStatus(st);
           }
         },
-        onInterim: (text) => setAsrInterim(text),
+        onInterim: (text) => {
+          if (sessionId !== asrSessionIdRef.current) return;
+          asrInterimRef.current = text;
+          setAsrInterim(text);
+        },
         onFinal: (text) => {
           let clean = text.trim();
           if (!clean) return;
+          gotFinalSinceStartRef.current = true;
+          asrInterimRef.current = "";
+          if (interimFlushTimerRef.current !== null) {
+            window.clearTimeout(interimFlushTimerRef.current);
+            interimFlushTimerRef.current = null;
+          }
           for (const hw of hotwords) {
             if (hw.length >= 3) {
               const escaped = hw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -593,43 +687,122 @@ ${text}` : text);
             }
           }
           const cur = latestValueRef.current;
-          onChange(`${cur}${clean}`);
+          onChangeRef.current(`${cur}${clean}`);
         },
-        onError: (msg) => setAsrError(msg),
+        onVolume: (rms) => {
+          if (sessionId !== asrSessionIdRef.current) return;
+          setAsrVolume(Math.min(1, rms * 10));
+        },
+        onError: (msg) => {
+          if (sessionId === asrSessionIdRef.current) {
+            setAsrError(msg);
+          }
+        },
       },
     );
     asrRecorderRef.current = recorder;
     await recorder.start();
   };
 
+  const toggleVoiceInput = async () => {
+    if (asrStatusRef.current !== "idle") {
+      stopVoiceInput();
+      return;
+    }
+    await startVoiceInput("toggle");
+  };
+  startVoiceInputRef.current = startVoiceInput;
+  stopVoiceInputRef.current = stopVoiceInput;
+  toggleVoiceInputRef.current = toggleVoiceInput;
+
+  const handleInputHoldMouseDown = (e: React.MouseEvent<HTMLElement>) => {
+    if (e.button !== 0) return;
+    if (disabled && !(streaming && allowSendWhileStreaming)) return;
+    if (asrStatusRef.current !== "idle" || holdVoiceActiveRef.current) return;
+    const targetEl = textareaRef.current;
+    if (targetEl && targetEl.scrollHeight > targetEl.clientHeight) {
+      const rect = targetEl.getBoundingClientRect();
+      if (e.clientX > rect.right - 14) return;
+    }
+    clearHoldPressTimer();
+    holdStartPosRef.current = { x: e.clientX, y: e.clientY };
+    holdPressTimerRef.current = window.setTimeout(() => {
+      holdPressTimerRef.current = null;
+      holdStartPosRef.current = null;
+      if (asrStatusRef.current !== "idle" || holdVoiceActiveRef.current) return;
+      holdCancelledRef.current = false;
+      holdVoiceActiveRef.current = true;
+      setHoldVoiceActive(true);
+      textareaRef.current?.focus();
+      void startVoiceInputRef.current("hold");
+    }, 350);
+  };
+
   useEffect(() => {
+    const onMouseMove = (e: MouseEvent) => {
+      if (holdPressTimerRef.current === null || !holdStartPosRef.current) return;
+      const dx = e.clientX - holdStartPosRef.current.x;
+      const dy = e.clientY - holdStartPosRef.current.y;
+      if (Math.hypot(dx, dy) > 6) {
+        clearHoldPressTimer();
+      }
+    };
+    const endHold = () => {
+      clearHoldPressTimer();
+      if (!holdVoiceActiveRef.current) return;
+      holdCancelledRef.current = true;
+      holdVoiceActiveRef.current = false;
+      setHoldVoiceActive(false);
+      stopVoiceInputRef.current({ flushInterim: true });
+      textareaRef.current?.focus();
+    };
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && (holdVoiceActiveRef.current || holdPressTimerRef.current !== null)) {
+        endHold();
+        return;
+      }
       if (e.altKey && (e.key === "v" || e.key === "V") && !e.repeat) {
         e.preventDefault();
         const mode = window.localStorage.getItem("tedcub_asr_trigger_mode") || "toggle";
         if (mode === "hold") {
-          if (asrStatus === "idle") void toggleVoiceInput();
+          if (asrStatusRef.current === "idle") void startVoiceInputRef.current("toggle");
         } else {
-          void toggleVoiceInput();
+          void toggleVoiceInputRef.current();
         }
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
-      if ((e.key === "v" || e.key === "V" || e.key === "Alt") && asrStatus !== "idle") {
+      if ((e.key === "v" || e.key === "V" || e.key === "Alt") && asrStatusRef.current !== "idle") {
         const mode = window.localStorage.getItem("tedcub_asr_trigger_mode") || "toggle";
         if (mode === "hold") {
-          stopVoiceInput();
+          stopVoiceInputRef.current({ flushInterim: true });
         }
       }
     };
+    window.addEventListener("mousemove", onMouseMove);
+    window.addEventListener("mouseup", endHold);
+    window.addEventListener("blur", endHold);
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
     return () => {
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mouseup", endHold);
+      window.removeEventListener("blur", endHold);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearHoldPressTimer();
+      if (interimFlushTimerRef.current !== null) {
+        window.clearTimeout(interimFlushTimerRef.current);
+        interimFlushTimerRef.current = null;
+      }
       asrRecorderRef.current?.stop();
     };
-  }, [asrStatus]);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -1739,9 +1912,11 @@ ${text}` : text);
           }
         }}
         className={`flex flex-col overflow-hidden rounded-[22px] border bg-white shadow-[0_6px_26px_rgba(15,23,42,0.055)] transition ${
-          dragActive
-            ? "border-blue-400 ring-2 ring-blue-100"
-            : "border-slate-200/90 focus-within:border-slate-300/95 focus-within:shadow-[0_8px_30px_rgba(15,23,42,0.08)]"
+          holdVoiceActive
+            ? "border-emerald-400 ring-2 ring-emerald-100"
+            : dragActive
+              ? "border-blue-400 ring-2 ring-blue-100"
+              : "border-slate-200/90 focus-within:border-slate-300/95 focus-within:shadow-[0_8px_30px_rgba(15,23,42,0.08)]"
         }`}
       >
         {/* ZONE 1 (Top): Attached / Dragged Files Tray */}
@@ -2010,18 +2185,55 @@ ${text}` : text);
         )}
 
         {/* Live Voice Input Preview / Error Banner */}
-        {(asrStatus !== "idle" || asrInterim || asrError) && (
-          <div className="mx-3 mt-2 flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-1 text-[11.5px]">
+        {(asrStatus !== "idle" || holdVoiceActive || asrInterim || asrError) && (
+          <div
+            className={`mx-3 mt-2 flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[11.5px] ${
+              holdVoiceActive && !asrError
+                ? "bg-emerald-50/90 text-emerald-800 ring-1 ring-emerald-200/80"
+                : "bg-slate-50"
+            }`}
+          >
             {asrError ? (
               <span className="text-rose-600">{asrError}</span>
             ) : (
-              <span className="flex min-w-0 items-center gap-1.5 text-slate-600">
-                <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-rose-500" />
-                <span className="truncate underline decoration-slate-300 decoration-dashed underline-offset-4">
+              <span
+                className={`flex min-w-0 items-center gap-2 ${
+                  holdVoiceActive ? "text-emerald-800" : "text-slate-600"
+                }`}
+              >
+                {holdVoiceActive ? (
+                  <span className="flex h-3.5 shrink-0 items-end gap-[2px]" aria-hidden="true">
+                    {[0.45, 0.8, 1, 0.7, 0.5].map((scale, idx) => {
+                      const heightPx = Math.round(
+                        Math.max(4, Math.min(14, 4 + (asrVolume > 0.02 ? asrVolume : 0.35) * 10 * scale)),
+                      );
+                      return (
+                        <span
+                          key={idx}
+                          style={{ height: `${heightPx}px`, animationDelay: `${idx * 90}ms` }}
+                          className={`w-[2.5px] rounded-full bg-emerald-500 transition-[height] duration-75 ${
+                            asrVolume <= 0.02 ? "animate-pulse" : ""
+                          }`}
+                        />
+                      );
+                    })}
+                  </span>
+                ) : (
+                  <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-rose-500" />
+                )}
+                <span className="truncate font-medium">
                   {asrInterim ||
                     (asrStatus === "connecting"
-                      ? isZh ? "正在连接实时语音识别…" : "Connecting ASR…"
-                      : isZh ? "正在聆听，请说话…（再点麦克风或静音自动结束）" : "Listening…")}
+                      ? isZh
+                        ? "正在连接实时语音识别…"
+                        : "Connecting ASR…"
+                      : holdVoiceActive
+                        ? isZh
+                          ? "正在说话… 松开鼠标结束识别"
+                          : "Listening… Release mouse to stop"
+                        : isZh
+                          ? "正在聆听，请说话…（再点麦克风或静音自动结束）"
+                          : "Listening…")}
                 </span>
               </span>
             )}
@@ -2039,11 +2251,19 @@ ${text}` : text);
         )}
 
         {/* ZONE 2 (Middle): Adaptive Text Input Area (Auto-grows up to 180px, then scrolls) */}
-        <div className="px-4 pt-3 pb-1.5">
+        <div
+          className="px-4 pt-3 pb-1.5"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) {
+              handleInputHoldMouseDown(e);
+            }
+          }}
+        >
           <textarea
             ref={textareaRef}
             rows={minRows > 1 ? minRows : 1}
             value={value}
+            onMouseDown={handleInputHoldMouseDown}
             onChange={(e) => {
               onChange(e.target.value);
               syncTriggerState(e.target.value, e.target.selectionStart ?? e.target.value.length);
@@ -2759,8 +2979,12 @@ ${text}` : text);
               onClick={() => void toggleVoiceInput()}
               title={
                 asrStatus !== "idle"
-                  ? isZh ? "点击停止语音输入 (Alt+V)" : "Stop voice input (Alt+V)"
-                  : isZh ? "实时语音输入 (Alt+V)" : "Voice input (Alt+V)"
+                  ? isZh
+                    ? "点击停止语音输入 (Alt+V)"
+                    : "Stop voice input (Alt+V)"
+                  : isZh
+                    ? "实时语音输入（Alt+V，或左键长按输入框说话）"
+                    : "Voice input (Alt+V, or press & hold input)"
               }
               className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full border transition ${
                 asrStatus !== "idle"
