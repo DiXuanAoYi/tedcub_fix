@@ -24,6 +24,10 @@ export interface BuiltinBrowserBridgeStatus {
   lastHeartbeatAt: string | null;
   blockedDomainCount: number;
   auditCount: number;
+  activeLockCount: number;
+  pendingApprovalCount: number;
+  handoffCount: number;
+  pausedTabCount: number;
 }
 
 export type BuiltinBrowserActionTier = "read" | "interact" | "script";
@@ -34,6 +38,7 @@ export interface BuiltinBrowserAuditEntry {
   action: string;
   tier: BuiltinBrowserActionTier;
   roomId?: string;
+  roomName?: string;
   roomPreset?: string;
   tabId?: string;
   url?: string;
@@ -44,7 +49,52 @@ export interface BuiltinBrowserAuditEntry {
 
 export interface BuiltinBrowserToolContext {
   roomId?: string;
+  roomName?: string;
   roomPreset?: string;
+}
+
+export type BuiltinBrowserHandoffReason = "login" | "captcha" | "2fa" | "manual" | "custom";
+
+export interface BuiltinBrowserTabLock {
+  tabId: string;
+  roomId: string;
+  roomName?: string;
+  action: string;
+  tier: BuiltinBrowserActionTier;
+  summary: string;
+  acquiredAt: number;
+  expiresAt: number;
+}
+
+export interface BuiltinBrowserHandoff {
+  tabId: string;
+  roomId?: string;
+  roomName?: string;
+  reason: BuiltinBrowserHandoffReason;
+  message: string;
+  createdAt: number;
+  waiting: boolean;
+}
+
+export interface BuiltinBrowserApprovalRequest {
+  id: string;
+  tabId?: string;
+  roomId?: string;
+  roomName?: string;
+  action: string;
+  tier: BuiltinBrowserActionTier;
+  url?: string;
+  summary: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface BuiltinBrowserControlSnapshot {
+  activeLocks: BuiltinBrowserTabLock[];
+  pausedTabIds: string[];
+  handoffs: BuiltinBrowserHandoff[];
+  approvals: BuiltinBrowserApprovalRequest[];
+  tabOwners: Record<string, { roomId: string; roomName?: string }>;
 }
 
 export interface BuiltinBrowserBridgeCommand {
@@ -81,6 +131,9 @@ interface PollWaiter {
 const DEFAULT_TIMEOUT_MS = 25_000;
 const HEARTBEAT_TTL_MS = 45_000;
 const MAX_AUDIT_ENTRIES = 120;
+const TAB_LOCK_TTL_MS = 30_000;
+const DEFAULT_APPROVAL_TIMEOUT_MS = 90_000;
+const DEFAULT_HANDOFF_TIMEOUT_MS = 120_000;
 
 const READ_ACTIONS = new Set([
   "status",
@@ -90,7 +143,123 @@ const READ_ACTIONS = new Set([
   "get_logs",
   "cookies_status",
   "find_in_page",
+  "request_handoff",
 ]);
+
+const TAB_SCOPED_ACTIONS = new Set([
+  "navigate",
+  "extract_content",
+  "eval_js",
+  "click",
+  "type",
+  "hover",
+  "select_option",
+  "press_key",
+  "upload_file",
+  "scroll",
+  "wait",
+  "screenshot",
+  "get_logs",
+  "find_in_page",
+  "back",
+  "forward",
+  "reload",
+  "close_tab",
+  "sleep_tab",
+  "wake_tab",
+]);
+
+const ACTION_LABELS_ZH: Record<string, string> = {
+  open: "打开网页",
+  navigate: "跳转网页",
+  search_x: "搜索 X 推文",
+  extract_content: "读取页面内容",
+  eval_js: "执行页面脚本",
+  click: "点击页面元素",
+  type: "输入文本",
+  hover: "悬停元素",
+  select_option: "选择下拉项",
+  press_key: "按下按键",
+  upload_file: "上传文件",
+  scroll: "滚动页面",
+  wait: "等待页面变化",
+  screenshot: "截取画面",
+  get_logs: "读取控制台日志",
+  cookies_status: "查看 Cookie 域名",
+  find_in_page: "页内查找",
+  back: "后退",
+  forward: "前进",
+  reload: "刷新页面",
+  close_tab: "关闭标签页",
+  sleep_tab: "休眠标签页",
+  wake_tab: "唤醒标签页",
+  request_handoff: "请求人工接管",
+};
+
+function describeToolAction(action: string, args: Record<string, unknown>): string {
+  const base = ACTION_LABELS_ZH[action] || action;
+  if (action === "open" || action === "navigate") {
+    const raw = typeof args.url === "string" ? args.url.trim() : "";
+    return raw ? `${base}：${raw.slice(0, 64)}` : base;
+  }
+  if (action === "search_x") {
+    const q = typeof args.query === "string" ? args.query.trim() : "";
+    return q ? `${base}：${q.slice(0, 48)}` : base;
+  }
+  if (action === "click" || action === "hover" || action === "select_option") {
+    if (typeof args.ref === "number") return `${base} [ref=${args.ref}]`;
+    if (typeof args.selector === "string" && args.selector.trim()) {
+      return `${base} (${args.selector.trim().slice(0, 32)})`;
+    }
+    return base;
+  }
+  if (action === "press_key") {
+    const key = typeof args.key === "string" ? args.key.trim() : "";
+    return key ? `${base} ${key.slice(0, 24)}` : base;
+  }
+  if (action === "upload_file") {
+    const list = Array.isArray(args.filePaths)
+      ? args.filePaths.filter((p): p is string => typeof p === "string" && p.trim().length > 0)
+      : typeof args.filePath === "string" && args.filePath.trim()
+        ? [args.filePath.trim()]
+        : [];
+    if (list.length === 1) return `${base}：${path.basename(list[0]).slice(0, 36)}`;
+    if (list.length > 1) return `${base}（${list.length} 个文件）`;
+    return base;
+  }
+  if (action === "type") {
+    const submitTag = args.submit ? "并提交" : "";
+    if (typeof args.text === "string" && args.text.trim()) {
+      return `${base}${submitTag}（${args.text.trim().length} 字）`;
+    }
+    return `${base}${submitTag}`;
+  }
+  if (action === "eval_js") {
+    const script = typeof args.script === "string" ? args.script.replace(/\s+/g, " ").trim() : "";
+    return script ? `${base}：${script.slice(0, 64)}` : base;
+  }
+  return base;
+}
+
+function isApprovalRequiredAction(action: string, args: Record<string, unknown>, roomPreset?: string): boolean {
+  if (roomPreset !== "workspace") return false;
+  if (action === "eval_js") return true;
+  if (action === "upload_file") return true;
+  if (action === "type" && Boolean(args.submit)) return true;
+  if (args.requireApproval === true) return true;
+  return false;
+}
+
+interface PendingApproval {
+  request: BuiltinBrowserApprovalRequest;
+  resolve: (decision: "allow" | "deny") => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+function normalizeHandoffReason(raw: unknown): BuiltinBrowserHandoffReason {
+  if (raw === "login" || raw === "captcha" || raw === "2fa" || raw === "manual") return raw;
+  return "custom";
+}
 
 export function classifyBuiltinBrowserActionTier(action: string): BuiltinBrowserActionTier {
   if (action === "eval_js") return "script";
@@ -131,6 +300,7 @@ function matchesBlockedDomain(urlStr: string, rules: string[]): string | null {
  */
 export class BuiltinBrowserHub {
   private readonly capturesDir: string;
+  private readonly auditFilePath: string;
   private queue: BuiltinBrowserBridgeCommand[] = [];
   private pending = new Map<string, PendingCommand>();
   private waiters: PollWaiter[] = [];
@@ -140,19 +310,320 @@ export class BuiltinBrowserHub {
   private tabCount = 0;
   private blockedDomains: string[] = [];
   private auditLog: BuiltinBrowserAuditEntry[] = [];
+  private tabUrls = new Map<string, string>();
+  private tabOwners = new Map<string, { roomId: string; roomName?: string }>();
+  private roomActiveTabs = new Map<string, string>();
+  private tabLocks = new Map<string, BuiltinBrowserTabLock>();
+  private pausedTabs = new Set<string>();
+  private handoffs = new Map<string, BuiltinBrowserHandoff>();
+  private handoffWaiters = new Map<string, Array<(decision: "resume" | "cancel") => void>>();
+  private pendingApprovals = new Map<string, PendingApproval>();
+  private approvalTimeoutMs = DEFAULT_APPROVAL_TIMEOUT_MS;
 
-  constructor(opts: { dataDir: string }) {
+  constructor(opts: { dataDir: string; approvalTimeoutMs?: number }) {
     this.capturesDir = path.join(opts.dataDir, "captures");
+    this.auditFilePath = path.join(opts.dataDir, "builtin-browser-audit.json");
+    if (typeof opts.approvalTimeoutMs === "number" && opts.approvalTimeoutMs > 0) {
+      this.approvalTimeoutMs = opts.approvalTimeoutMs;
+    }
+    this.loadAuditFromDisk();
+  }
+
+  private loadAuditFromDisk(): void {
+    try {
+      if (!fs.existsSync(this.auditFilePath)) return;
+      const raw = fs.readFileSync(this.auditFilePath, "utf8");
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) return;
+      this.auditLog = parsed
+        .filter(
+          (item): item is BuiltinBrowserAuditEntry =>
+            Boolean(item && typeof item === "object" && typeof (item as BuiltinBrowserAuditEntry).action === "string"),
+        )
+        .slice(0, MAX_AUDIT_ENTRIES);
+    } catch {
+      // Ignore corrupt or unreadable audit cache
+      this.auditLog = [];
+    }
+  }
+
+  private saveAuditToDisk(): void {
+    try {
+      const dir = path.dirname(this.auditFilePath);
+      fs.mkdirSync(dir, { recursive: true });
+      const tmpPath = `${this.auditFilePath}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`;
+      fs.writeFileSync(tmpPath, JSON.stringify(this.auditLog, null, 2), "utf8");
+      fs.renameSync(tmpPath, this.auditFilePath);
+    } catch {
+      // Non-fatal: keep in-memory audit log working even if disk is read-only
+    }
+  }
+
+  private notifyStateChanged(): void {
+    while (this.waiters.length > 0) {
+      const w = this.waiters.shift();
+      if (!w) break;
+      clearTimeout(w.timer);
+      w.resolve(null);
+    }
+  }
+
+  private pruneExpiredLocks(): void {
+    const now = Date.now();
+    for (const [id, lock] of this.tabLocks.entries()) {
+      if (lock.expiresAt <= now) this.tabLocks.delete(id);
+    }
+  }
+
+  private syncTabUrl(tabId: string | undefined, url: string | undefined): void {
+    if (!tabId || !url) return;
+    if (/^https?:\/\//i.test(url)) {
+      this.tabUrls.set(tabId, url);
+    }
+  }
+
+  private pruneClosedTab(tabId: string): void {
+    this.tabUrls.delete(tabId);
+    this.tabLocks.delete(tabId);
+    this.pausedTabs.delete(tabId);
+    this.handoffs.delete(tabId);
+    const waiters = this.handoffWaiters.get(tabId);
+    if (waiters) {
+      this.handoffWaiters.delete(tabId);
+      for (const resolve of waiters) resolve("cancel");
+    }
+    const owner = this.tabOwners.get(tabId);
+    if (owner) {
+      this.tabOwners.delete(tabId);
+      if (this.roomActiveTabs.get(owner.roomId) === tabId) {
+        this.roomActiveTabs.delete(owner.roomId);
+      }
+    }
+    for (const [roomId, mappedTabId] of this.roomActiveTabs.entries()) {
+      if (mappedTabId === tabId) this.roomActiveTabs.delete(roomId);
+    }
+  }
+
+  private bindTabOwner(tabId: string | undefined, ctx: BuiltinBrowserToolContext): void {
+    if (!tabId || !ctx.roomId) return;
+    this.tabOwners.set(tabId, { roomId: ctx.roomId, roomName: ctx.roomName });
+    this.roomActiveTabs.set(ctx.roomId, tabId);
+  }
+
+  private acquireTabLock(
+    tabId: string,
+    ctx: BuiltinBrowserToolContext,
+    action: string,
+    tier: BuiltinBrowserActionTier,
+    summary: string,
+  ): { ok: true; tokenRoomId: string } | { ok: false; holder: BuiltinBrowserTabLock } {
+    this.pruneExpiredLocks();
+    const roomId = ctx.roomId || "__anonymous__";
+    const existing = this.tabLocks.get(tabId);
+    if (existing && existing.roomId !== roomId) {
+      return { ok: false, holder: existing };
+    }
+    const now = Date.now();
+    this.tabLocks.set(tabId, {
+      tabId,
+      roomId,
+      roomName: ctx.roomName,
+      action,
+      tier,
+      summary,
+      acquiredAt: now,
+      expiresAt: now + TAB_LOCK_TTL_MS,
+    });
+    this.notifyStateChanged();
+    return { ok: true, tokenRoomId: roomId };
+  }
+
+  private releaseTabLock(tabId: string, tokenRoomId: string): void {
+    const existing = this.tabLocks.get(tabId);
+    if (!existing || existing.roomId !== tokenRoomId) return;
+    this.tabLocks.delete(tabId);
+    this.notifyStateChanged();
+  }
+
+  getControlSnapshot(): BuiltinBrowserControlSnapshot {
+    this.pruneExpiredLocks();
+    const now = Date.now();
+    const owners: Record<string, { roomId: string; roomName?: string }> = {};
+    for (const [tabId, meta] of this.tabOwners.entries()) {
+      owners[tabId] = { ...meta };
+    }
+    const approvals: BuiltinBrowserApprovalRequest[] = [];
+    for (const p of this.pendingApprovals.values()) {
+      if (p.request.expiresAt > now) approvals.push({ ...p.request });
+    }
+    return {
+      activeLocks: Array.from(this.tabLocks.values()).map((l) => ({ ...l })),
+      pausedTabIds: Array.from(this.pausedTabs.values()),
+      handoffs: Array.from(this.handoffs.values()).map((h) => ({ ...h })),
+      approvals,
+      tabOwners: owners,
+    };
+  }
+
+  pauseTab(tabId: string): boolean {
+    if (!tabId) return false;
+    this.pausedTabs.add(tabId);
+    this.handoffs.delete(tabId);
+    const waiters = this.handoffWaiters.get(tabId);
+    if (waiters) {
+      this.handoffWaiters.delete(tabId);
+      for (const resolve of waiters) resolve("cancel");
+    }
+    this.notifyStateChanged();
+    return true;
+  }
+
+  resumeTab(tabId: string): boolean {
+    if (!tabId) return false;
+    const hadPause = this.pausedTabs.delete(tabId);
+    const hadHandoff = this.handoffs.delete(tabId);
+    const waiters = this.handoffWaiters.get(tabId);
+    if (waiters) {
+      this.handoffWaiters.delete(tabId);
+      for (const resolve of waiters) resolve("resume");
+    }
+    if (hadPause || hadHandoff || waiters) {
+      this.notifyStateChanged();
+    }
+    return true;
+  }
+
+  cancelHandoff(tabId: string): boolean {
+    if (!tabId) return false;
+    this.handoffs.delete(tabId);
+    this.pausedTabs.add(tabId);
+    const waiters = this.handoffWaiters.get(tabId);
+    if (waiters) {
+      this.handoffWaiters.delete(tabId);
+      for (const resolve of waiters) resolve("cancel");
+    }
+    this.notifyStateChanged();
+    return true;
+  }
+
+  releaseTabOwner(tabId: string): boolean {
+    if (!tabId) return false;
+    const owner = this.tabOwners.get(tabId);
+    this.tabOwners.delete(tabId);
+    if (owner && this.roomActiveTabs.get(owner.roomId) === tabId) {
+      this.roomActiveTabs.delete(owner.roomId);
+    }
+    this.notifyStateChanged();
+    return true;
+  }
+
+  setHandoff(opts: {
+    tabId: string;
+    roomId?: string;
+    roomName?: string;
+    reason?: BuiltinBrowserHandoffReason;
+    message: string;
+    waiting?: boolean;
+  }): BuiltinBrowserHandoff {
+    const entry: BuiltinBrowserHandoff = {
+      tabId: opts.tabId,
+      roomId: opts.roomId,
+      roomName: opts.roomName,
+      reason: opts.reason || "custom",
+      message: opts.message,
+      createdAt: Date.now(),
+      waiting: Boolean(opts.waiting),
+    };
+    this.handoffs.set(opts.tabId, entry);
+    this.pausedTabs.add(opts.tabId);
+    this.notifyStateChanged();
+    return entry;
+  }
+
+  private waitForHandoff(tabId: string, timeoutMs: number): Promise<"resume" | "cancel" | "timeout"> {
+    const clamped = Math.max(500, Math.min(300_000, Math.floor(timeoutMs) || DEFAULT_HANDOFF_TIMEOUT_MS));
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        const list = this.handoffWaiters.get(tabId);
+        if (list) {
+          const idx = list.indexOf(onDecision);
+          if (idx >= 0) list.splice(idx, 1);
+          if (list.length === 0) this.handoffWaiters.delete(tabId);
+        }
+        const cur = this.handoffs.get(tabId);
+        if (cur) cur.waiting = false;
+        this.notifyStateChanged();
+        resolve("timeout");
+      }, clamped);
+      const onDecision = (decision: "resume" | "cancel") => {
+        clearTimeout(timer);
+        resolve(decision);
+      };
+      const existing = this.handoffWaiters.get(tabId) || [];
+      existing.push(onDecision);
+      this.handoffWaiters.set(tabId, existing);
+    });
+  }
+
+  requestApproval(opts: {
+    tabId?: string;
+    roomId?: string;
+    roomName?: string;
+    action: string;
+    tier: BuiltinBrowserActionTier;
+    url?: string;
+    summary: string;
+    timeoutMs?: number;
+  }): { request: BuiltinBrowserApprovalRequest; decision: Promise<"allow" | "deny"> } {
+    const id = `bbap_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
+    const timeout = Math.max(1000, Math.min(300_000, opts.timeoutMs ?? this.approvalTimeoutMs));
+    const now = Date.now();
+    const request: BuiltinBrowserApprovalRequest = {
+      id,
+      tabId: opts.tabId,
+      roomId: opts.roomId,
+      roomName: opts.roomName,
+      action: opts.action,
+      tier: opts.tier,
+      url: opts.url,
+      summary: opts.summary,
+      createdAt: now,
+      expiresAt: now + timeout,
+    };
+    const decision = new Promise<"allow" | "deny">((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingApprovals.delete(id);
+        this.notifyStateChanged();
+        resolve("deny");
+      }, timeout);
+      this.pendingApprovals.set(id, { request, resolve, timer });
+      this.notifyStateChanged();
+    });
+    return { request, decision };
+  }
+
+  resolveApproval(id: string, decision: "allow" | "deny"): boolean {
+    const entry = this.pendingApprovals.get(id);
+    if (!entry) return false;
+    clearTimeout(entry.timer);
+    this.pendingApprovals.delete(id);
+    this.notifyStateChanged();
+    entry.resolve(decision);
+    return true;
   }
 
   recordClientHeartbeat(meta: {
     nativeEngine?: boolean;
     activeTabId?: string | null;
+    activeTabUrl?: string | null;
     tabCount?: number;
   }): void {
     this.lastPollAt = Date.now();
     if (typeof meta.nativeEngine === "boolean") this.nativeEngine = meta.nativeEngine;
     if (meta.activeTabId !== undefined) this.activeTabId = meta.activeTabId || null;
+    if (meta.activeTabId && meta.activeTabUrl) {
+      this.syncTabUrl(meta.activeTabId, meta.activeTabUrl);
+    }
     if (typeof meta.tabCount === "number" && Number.isFinite(meta.tabCount)) {
       this.tabCount = Math.max(0, Math.floor(meta.tabCount));
     }
@@ -168,6 +639,7 @@ export class BuiltinBrowserHub {
   }
 
   getStatus(): BuiltinBrowserBridgeStatus {
+    this.pruneExpiredLocks();
     return {
       connected: this.isConnected(),
       nativeEngine: this.nativeEngine,
@@ -176,6 +648,10 @@ export class BuiltinBrowserHub {
       lastHeartbeatAt: this.lastPollAt > 0 ? new Date(this.lastPollAt).toISOString() : null,
       blockedDomainCount: this.blockedDomains.length,
       auditCount: this.auditLog.length,
+      activeLockCount: this.tabLocks.size,
+      pendingApprovalCount: this.pendingApprovals.size,
+      handoffCount: this.handoffs.size,
+      pausedTabCount: this.pausedTabs.size,
     };
   }
 
@@ -205,6 +681,7 @@ export class BuiltinBrowserHub {
 
   clearAuditLog(): void {
     this.auditLog = [];
+    this.saveAuditToDisk();
   }
 
   private pushAudit(entry: Omit<BuiltinBrowserAuditEntry, "id" | "ts">): void {
@@ -217,6 +694,7 @@ export class BuiltinBrowserHub {
     if (this.auditLog.length > MAX_AUDIT_ENTRIES) {
       this.auditLog.length = MAX_AUDIT_ENTRIES;
     }
+    this.saveAuditToDisk();
   }
 
   async waitForCommand(timeoutMs = 20_000): Promise<BuiltinBrowserBridgeCommand | null> {
@@ -309,29 +787,77 @@ export class BuiltinBrowserHub {
       p.resolve({ ok: false, error: "Server shutting down" });
     }
     this.pending.clear();
+    for (const [, ap] of this.pendingApprovals) {
+      clearTimeout(ap.timer);
+      ap.resolve("deny");
+    }
+    this.pendingApprovals.clear();
+    for (const [, waiters] of this.handoffWaiters) {
+      for (const resolve of waiters) resolve("cancel");
+    }
+    this.handoffWaiters.clear();
     this.queue = [];
   }
 
-  /** High-level Agent tool dispatcher for `tedcub_builtin_browser` with permission gating and audit logging. */
+  private async resolveTabUrlForPolicy(tabId: string | undefined): Promise<string | undefined> {
+    if (tabId && this.tabUrls.has(tabId)) {
+      return this.tabUrls.get(tabId);
+    }
+    if (!this.isConnected()) return undefined;
+    const tabsRes = await this.sendCommand("listTabs", {}, 5000);
+    if (!tabsRes.ok || !Array.isArray(tabsRes.data)) return undefined;
+    const tabs = tabsRes.data as BuiltinBrowserBridgeTab[];
+    const aliveIds = new Set<string>();
+    let matchedUrl: string | undefined;
+    for (const t of tabs) {
+      aliveIds.add(t.tabId);
+      if (t.url) this.syncTabUrl(t.tabId, t.url);
+      if (tabId && t.tabId === tabId) matchedUrl = t.url;
+      if (!tabId && t.isActive) matchedUrl = t.url;
+    }
+    for (const existingId of Array.from(this.tabOwners.keys())) {
+      if (!aliveIds.has(existingId)) this.pruneClosedTab(existingId);
+    }
+    return matchedUrl;
+  }
+
+  private resolveTargetTabId(
+    action: string,
+    explicitTabId: string | undefined,
+    ctx: BuiltinBrowserToolContext,
+  ): string | undefined {
+    if (explicitTabId) return explicitTabId;
+    if (action === "open" || action === "search_x") return undefined;
+    if (ctx.roomId) {
+      const owned = this.roomActiveTabs.get(ctx.roomId);
+      if (owned) return owned;
+    }
+    return this.activeTabId || undefined;
+  }
+
+  /** High-level Agent tool dispatcher for `tedcub_builtin_browser` with permission gating, tab locking, handoff, and persistent audit logging. */
   async executeTool(
     args: Record<string, unknown>,
     ctx: BuiltinBrowserToolContext = {},
   ): Promise<{ ok: boolean; text: string }> {
     const action = String(args.action || "status").trim();
     const tier = classifyBuiltinBrowserActionTier(action);
-    const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
+    const explicitTabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
+    const resolvedTabId = this.resolveTargetTabId(action, explicitTabId, ctx);
     const rawUrl = typeof args.url === "string" ? args.url.trim() : undefined;
     const roomPreset = typeof ctx.roomPreset === "string" ? ctx.roomPreset.toLowerCase() : undefined;
+    const summaryLabel = describeToolAction(action, args);
 
-    // Permission gate: in readonly rooms only allow read-tier actions.
+    // 1) Permission gate: in readonly rooms only allow read-tier actions.
     if (roomPreset === "readonly" && tier !== "read") {
       const msg = `当前房间为「只读观察」模式，已拦截 ${tier === "script" ? "脚本执行" : "交互写入"} 动作（action="${action}"）。如需操作网页，请将房间权限切为「审批执行」或「全自动」。`;
       this.pushAudit({
         action,
         tier,
         roomId: ctx.roomId,
+        roomName: ctx.roomName,
         roomPreset,
-        tabId,
+        tabId: resolvedTabId,
         url: rawUrl,
         ok: false,
         blocked: true,
@@ -340,18 +866,60 @@ export class BuiltinBrowserHub {
       return { ok: false, text: msg };
     }
 
-    // Domain blacklist gate for open / navigate / search_x.
-    if (rawUrl && (action === "open" || action === "navigate")) {
-      const hit = matchesBlockedDomain(rawUrl, this.blockedDomains);
-      if (hit) {
-        const msg = `目标域名命中「AI 禁止访问域名」黑名单（${hit}），已拦截 ${action}。如需调整，请前往「设置 → 通用 → 内置浏览器」。`;
+    // 2) Manual pause / user takeover gate (blocks interact & script actions on paused tabs).
+    if (resolvedTabId && this.pausedTabs.has(resolvedTabId) && tier !== "read" && action !== "wake_tab") {
+      const msg = `标签页 \`${resolvedTabId}\` 当前处于「用户接管 / 暂停」状态，已拦截 ${action}。请提示用户在浏览器顶部条点击「交还给 AI」后再继续操作。`;
+      this.pushAudit({
+        action,
+        tier,
+        roomId: ctx.roomId,
+        roomName: ctx.roomName,
+        roomPreset,
+        tabId: resolvedTabId,
+        url: rawUrl || this.tabUrls.get(resolvedTabId),
+        ok: false,
+        blocked: true,
+        summary: `用户接管中拦截 (${action})`,
+      });
+      return { ok: false, text: msg };
+    }
+
+    // 2b) Prevent silent cross-room takeover of another room's owned tab on mutating actions.
+    if (!explicitTabId && resolvedTabId && ctx.roomId && tier !== "read") {
+      const owner = this.tabOwners.get(resolvedTabId);
+      if (owner && owner.roomId !== ctx.roomId) {
+        const who = owner.roomName || owner.roomId;
+        const msg = `标签页 \`${resolvedTabId}\` 当前归属「${who}」，为避免多搭档互踩已拦截隐式 ${action}。请使用 action="open" 新建本房间独立标签页，或显式传入 tabId="${resolvedTabId}"。`;
         this.pushAudit({
           action,
           tier,
           roomId: ctx.roomId,
+          roomName: ctx.roomName,
           roomPreset,
-          tabId,
-          url: rawUrl,
+          tabId: resolvedTabId,
+          url: rawUrl || this.tabUrls.get(resolvedTabId),
+          ok: false,
+          blocked: true,
+          summary: `跨房间归属保护拦截 (${who})`,
+        });
+        return { ok: false, text: msg };
+      }
+    }
+
+    // 3) Explicit URL blacklist gate (open / navigate / search_x).
+    const urlToCheck = rawUrl || (action === "search_x" ? "https://x.com/search" : undefined);
+    if (urlToCheck && (action === "open" || action === "navigate" || action === "search_x")) {
+      const hit = matchesBlockedDomain(urlToCheck, this.blockedDomains);
+      if (hit) {
+        const msg = `目标域名命中「AI 禁止访问域名」黑名单（${hit}），已拦截 ${action}。如需调整，请前往「设置 → 内置浏览器」。`;
+        this.pushAudit({
+          action,
+          tier,
+          roomId: ctx.roomId,
+          roomName: ctx.roomName,
+          roomPreset,
+          tabId: resolvedTabId,
+          url: urlToCheck,
           ok: false,
           blocked: true,
           summary: `域名黑名单拦截: ${hit}`,
@@ -360,22 +928,192 @@ export class BuiltinBrowserHub {
       }
     }
 
-    const res = await this.executeToolInner(args);
-    const summaryLine = res.text.replace(/\s+/g, " ").trim().slice(0, 120);
-    this.pushAudit({
-      action,
-      tier,
-      roomId: ctx.roomId,
-      roomPreset,
-      tabId,
-      url: rawUrl,
-      ok: res.ok,
-      summary: summaryLine || (res.ok ? "ok" : "error"),
-    });
-    return res;
+    // 4) Current tab URL blacklist gate for ALL tab-scoped actions (closes redirect/click bypass).
+    let effectiveUrl = rawUrl || (resolvedTabId ? this.tabUrls.get(resolvedTabId) : undefined);
+    if (
+      this.blockedDomains.length > 0 &&
+      TAB_SCOPED_ACTIONS.has(action) &&
+      action !== "close_tab" &&
+      action !== "sleep_tab"
+    ) {
+      const currentTabUrl = await this.resolveTabUrlForPolicy(resolvedTabId);
+      if (currentTabUrl) effectiveUrl = currentTabUrl;
+      const hit = currentTabUrl ? matchesBlockedDomain(currentTabUrl, this.blockedDomains) : null;
+      if (hit) {
+        const msg = `当前标签页域名命中「AI 禁止访问域名」黑名单（${hit}），已拦截 ${action}。如需调整，请前往「设置 → 内置浏览器」。`;
+        this.pushAudit({
+          action,
+          tier,
+          roomId: ctx.roomId,
+          roomName: ctx.roomName,
+          roomPreset,
+          tabId: resolvedTabId,
+          url: currentTabUrl,
+          ok: false,
+          blocked: true,
+          summary: `当前页黑名单拦截 (${action}): ${hit}`,
+        });
+        return { ok: false, text: msg };
+      }
+    }
+
+    // 5) Explicit handoff action (login / captcha / 2FA pause & resume loop).
+    if (action === "request_handoff") {
+      const targetId = resolvedTabId || this.activeTabId || "active";
+      const reason = normalizeHandoffReason(args.reason);
+      const message =
+        typeof args.message === "string" && args.message.trim()
+          ? args.message.trim().slice(0, 240)
+          : reason === "login"
+            ? "当前页面需要登录，请在浏览器中完成登录后点击「已完成，继续交给 AI」。"
+            : reason === "captcha"
+              ? "当前页面出现验证码，请在浏览器中手动验证后点击「已完成，继续交给 AI」。"
+              : reason === "2fa"
+                ? "当前页面需要二次验证 (2FA)，请在浏览器中完成后点击「已完成，继续交给 AI」。"
+                : "需要人工操作，完成后请点击「已完成，继续交给 AI」。";
+      const shouldWait = Boolean(args.wait);
+      const timeoutMs = Number(args.timeoutMs) || DEFAULT_HANDOFF_TIMEOUT_MS;
+      this.setHandoff({
+        tabId: targetId,
+        roomId: ctx.roomId,
+        roomName: ctx.roomName,
+        reason,
+        message,
+        waiting: shouldWait,
+      });
+      if (!shouldWait) {
+        this.pushAudit({
+          action,
+          tier,
+          roomId: ctx.roomId,
+          roomName: ctx.roomName,
+          roomPreset,
+          tabId: targetId,
+          url: effectiveUrl,
+          ok: true,
+          summary: `已挂起等待人工处理 (${reason})`,
+        });
+        return {
+          ok: true,
+          text: `已将标签页 \`${targetId}\` 挂起并提醒用户接管（${reason}）：${message}\n待用户点击「已完成，继续交给 AI」后可继续操作。`,
+        };
+      }
+      const outcome = await this.waitForHandoff(targetId, timeoutMs);
+      const ok = outcome === "resume";
+      const text =
+        outcome === "resume"
+          ? `用户已完成人工操作并交回标签页 \`${targetId}\` 控制权，可继续执行后续步骤。`
+          : outcome === "cancel"
+            ? `用户已选择自行接管标签页 \`${targetId}\`，请暂停自动操作等待用户新指令。`
+            : `等待人工处理超时（${Math.round(timeoutMs / 1000)}s），标签页 \`${targetId}\` 仍保持挂起状态。`;
+      this.pushAudit({
+        action,
+        tier,
+        roomId: ctx.roomId,
+        roomName: ctx.roomName,
+        roomPreset,
+        tabId: targetId,
+        url: effectiveUrl,
+        ok,
+        blocked: outcome === "cancel",
+        summary: `人工交接结果: ${outcome}`,
+      });
+      return { ok, text };
+    }
+
+    // 6) Lightweight approval gate in `workspace` (审批执行) mode for eval_js & submit actions.
+    if (isApprovalRequiredAction(action, args, roomPreset)) {
+      if (this.isConnected()) {
+        const { decision } = this.requestApproval({
+          tabId: resolvedTabId,
+          roomId: ctx.roomId,
+          roomName: ctx.roomName,
+          action,
+          tier,
+          url: effectiveUrl,
+          summary: summaryLabel,
+        });
+        const resolved = await decision;
+        if (resolved !== "allow") {
+          const msg = `在「审批执行」模式下，用户未批准本次敏感操作（${summaryLabel}），已取消执行。`;
+          this.pushAudit({
+            action,
+            tier,
+            roomId: ctx.roomId,
+            roomName: ctx.roomName,
+            roomPreset,
+            tabId: resolvedTabId,
+            url: effectiveUrl,
+            ok: false,
+            blocked: true,
+            summary: `审批拒绝/超时 (${action})`,
+          });
+          return { ok: false, text: msg };
+        }
+      }
+    }
+
+    // 7) Per-tab temporary operation lock to prevent multi-room / multi-partner races.
+    const needsLock =
+      Boolean(resolvedTabId) &&
+      action !== "status" &&
+      action !== "tabs" &&
+      action !== "cookies_status";
+    let lockTokenRoomId: string | null = null;
+    if (needsLock && resolvedTabId) {
+      const lockRes = this.acquireTabLock(resolvedTabId, ctx, action, tier, summaryLabel);
+      if (!lockRes.ok) {
+        const who = lockRes.holder.roomName || lockRes.holder.roomId;
+        const msg = `标签页 \`${resolvedTabId}\` 正在被「${who}」执行「${lockRes.holder.summary}」，为避免冲突已拦截本次 ${action}。请稍后重试，或使用 action="open" 新建独立标签页。`;
+        this.pushAudit({
+          action,
+          tier,
+          roomId: ctx.roomId,
+          roomName: ctx.roomName,
+          roomPreset,
+          tabId: resolvedTabId,
+          url: effectiveUrl,
+          ok: false,
+          blocked: true,
+          summary: `标签页并发锁冲突 (${who})`,
+        });
+        return { ok: false, text: msg };
+      }
+      lockTokenRoomId = lockRes.tokenRoomId;
+    }
+
+    try {
+      const res = await this.executeToolInner(
+        {
+          ...args,
+          tabId: resolvedTabId ?? args.tabId,
+        },
+        ctx,
+      );
+      const summaryLine = res.text.replace(/\s+/g, " ").trim().slice(0, 120);
+      this.pushAudit({
+        action,
+        tier,
+        roomId: ctx.roomId,
+        roomName: ctx.roomName,
+        roomPreset,
+        tabId: resolvedTabId,
+        url: effectiveUrl,
+        ok: res.ok,
+        summary: summaryLine || (res.ok ? "ok" : "error"),
+      });
+      return res;
+    } finally {
+      if (needsLock && resolvedTabId && lockTokenRoomId) {
+        this.releaseTabLock(resolvedTabId, lockTokenRoomId);
+      }
+    }
   }
 
-  private async executeToolInner(args: Record<string, unknown>): Promise<{ ok: boolean; text: string }> {
+  private async executeToolInner(
+    args: Record<string, unknown>,
+    ctx: BuiltinBrowserToolContext = {},
+  ): Promise<{ ok: boolean; text: string }> {
     const action = String(args.action || "status").trim();
     const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
 
@@ -389,6 +1127,16 @@ export class BuiltinBrowserHub {
       }
       const tabsRes = await this.sendCommand("listTabs", {}, 8000);
       const tabs = Array.isArray(tabsRes.data) ? (tabsRes.data as BuiltinBrowserBridgeTab[]) : [];
+      if (tabsRes.ok) {
+        const aliveIds = new Set<string>();
+        for (const t of tabs) {
+          aliveIds.add(t.tabId);
+          this.syncTabUrl(t.tabId, t.url);
+        }
+        for (const existingId of Array.from(this.tabOwners.keys())) {
+          if (!aliveIds.has(existingId)) this.pruneClosedTab(existingId);
+        }
+      }
       const lines = [
         `内置浏览器状态：已连接（原生内核：${st.nativeEngine ? "是" : "否/降级模式"}，打开标签页：${tabs.length}）`,
       ];
@@ -414,6 +1162,14 @@ export class BuiltinBrowserHub {
       const res = await this.sendCommand("listTabs", {}, 10_000);
       if (!res.ok) return { ok: false, text: res.error || "获取标签页失败" };
       const tabs = Array.isArray(res.data) ? (res.data as BuiltinBrowserBridgeTab[]) : [];
+      const aliveIds = new Set<string>();
+      for (const t of tabs) {
+        aliveIds.add(t.tabId);
+        this.syncTabUrl(t.tabId, t.url);
+      }
+      for (const existingId of Array.from(this.tabOwners.keys())) {
+        if (!aliveIds.has(existingId)) this.pruneClosedTab(existingId);
+      }
       if (tabs.length === 0) return { ok: true, text: "当前没有已打开的原生浏览器标签页。可先调用 action=\"open\" 打开网页。" };
       return {
         ok: true,
@@ -465,6 +1221,8 @@ export class BuiltinBrowserHub {
         url?: string;
         title?: string;
       };
+      this.bindTabOwner(resolvedTabId, ctx);
+      this.syncTabUrl(resolvedTabId, m.url || url);
       return {
         ok: true,
         text: `已${action === "open" ? "打开" : "导航至"}：${m.title || url}\nURL: ${m.url || url}\ntabId: \`${resolvedTabId || ""}\``,
@@ -486,6 +1244,8 @@ export class BuiltinBrowserHub {
       );
       if (!ensureRes.ok) return { ok: false, text: ensureRes.error || "打开 X 搜索页失败" };
       const targetTabId = ((ensureRes.data || {}) as { tabId?: string }).tabId || tabId;
+      this.bindTabOwner(targetTabId, ctx);
+      this.syncTabUrl(targetTabId, searchUrl);
 
       await sleep(2500);
       await waitForDocReady(this, targetTabId, 8000);
@@ -540,10 +1300,21 @@ export class BuiltinBrowserHub {
           articleTitle?: string;
         }>;
       };
+      this.syncTabUrl(targetTabId, payload.url || searchUrl);
       if (payload.loginRequired) {
+        if (targetTabId) {
+          this.setHandoff({
+            tabId: targetTabId,
+            roomId: ctx.roomId,
+            roomName: ctx.roomName,
+            reason: "login",
+            message: "X 搜索需要登录，请在浏览器中完成登录或导入 Cookie 后点击「已完成，继续交给 AI」。",
+            waiting: false,
+          });
+        }
         return {
           ok: true,
-          text: `X 搜索页需要登录才能浏览完整结果。\nURL: ${payload.url || searchUrl}\ntabId: \`${targetTabId || ""}\`\n提示：请在右侧内置浏览器中直接登录 X 或通过地址栏左侧「站点数据 → 导入 Cookie」导入 x.com 登录 Cookie 后再试。`,
+          text: `X 搜索页需要登录才能浏览完整结果（已自动挂起标签页提醒用户处理）。\nURL: ${payload.url || searchUrl}\ntabId: \`${targetTabId || ""}\`\n提示：请在右侧内置浏览器中直接登录 X 或通过地址栏左侧「站点数据 → 导入 Cookie」导入 x.com 登录 Cookie，完成后点击顶部条「已完成，继续交给 AI」。`,
         };
       }
       const tweets = Array.isArray(payload.tweets) ? payload.tweets : [];
@@ -571,9 +1342,10 @@ export class BuiltinBrowserHub {
 
     if (action === "extract_content") {
       const maxChars = Math.max(1000, Math.min(40_000, Number(args.maxChars) || 12_000));
+      const maxRefs = Math.max(20, Math.min(200, Number(args.maxRefs) || 120));
       const res = await this.sendCommand(
         "execScript",
-        { tabId, script: buildExtractMarkdownAndRefsScript(maxChars) },
+        { tabId, script: buildExtractMarkdownAndRefsScript(maxChars, maxRefs) },
         20_000,
       );
       if (!res.ok) return { ok: false, text: res.error || "提取页面内容失败" };
@@ -581,9 +1353,19 @@ export class BuiltinBrowserHub {
         url?: string;
         title?: string;
         markdown?: string;
-        refs?: Array<{ ref: number; tag: string; role?: string; label: string; href?: string }>;
+        refs?: Array<{
+          ref: number;
+          tag: string;
+          role?: string;
+          inputType?: string;
+          label: string;
+          href?: string;
+          frame?: string;
+        }>;
         truncated?: boolean;
+        refsTruncated?: boolean;
       };
+      this.syncTabUrl(tabId, r.url);
       const lines = [
         `# ${r.title || "(无标题)"}`,
         `URL: ${r.url || ""}`,
@@ -592,10 +1374,17 @@ export class BuiltinBrowserHub {
       ];
       if (r.truncated) lines.push("\n…(正文已按 maxChars 截断)");
       if (Array.isArray(r.refs) && r.refs.length > 0) {
-        lines.push("", "## 可交互元素（供 click/type 使用 ref）");
+        lines.push("", `## 可交互元素（共 ${r.refs.length} 项${r.refsTruncated ? `，已达 maxRefs=${maxRefs} 上限` : ""}，供 click/type/hover/select_option/press_key/upload_file 使用 ref）`);
         for (const item of r.refs) {
+          const attrs = [
+            item.role ? `role=${item.role}` : "",
+            item.inputType ? `type=${item.inputType}` : "",
+          ]
+            .filter(Boolean)
+            .join(" ");
+          const frameTag = item.frame ? ` [${item.frame}]` : "";
           lines.push(
-            `- [ref=${item.ref}] <${item.tag}${item.role ? ` role=${item.role}` : ""}> ${item.label}${item.href ? ` -> ${item.href}` : ""}`,
+            `- [ref=${item.ref}] <${item.tag}${attrs ? ` ${attrs}` : ""}>${frameTag} ${item.label}${item.href ? ` -> ${item.href}` : ""}`,
           );
         }
       }
@@ -608,6 +1397,7 @@ export class BuiltinBrowserHub {
       const res = await this.sendCommand("execScript", { tabId, script }, 20_000);
       if (!res.ok) return { ok: false, text: res.error || "执行 JS 失败" };
       const data = (res.data || {}) as { url?: string; title?: string; result?: unknown };
+      this.syncTabUrl(tabId, data.url);
       const serialized =
         typeof data.result === "string"
           ? data.result
@@ -650,6 +1440,112 @@ export class BuiltinBrowserHub {
         message?: string;
       };
       return { ok: r.ok !== false, text: r.message || "已完成输入" };
+    }
+
+    if (action === "hover") {
+      const script = buildHoverScript({
+        ref: typeof args.ref === "number" ? args.ref : undefined,
+        selector: typeof args.selector === "string" ? args.selector : undefined,
+        x: typeof args.x === "number" ? args.x : undefined,
+        y: typeof args.y === "number" ? args.y : undefined,
+      });
+      const res = await this.sendCommand("execScript", { tabId, script }, 15_000);
+      if (!res.ok) return { ok: false, text: res.error || "悬停失败" };
+      const r = ((res.data as { result?: Record<string, unknown> })?.result || {}) as {
+        ok?: boolean;
+        message?: string;
+      };
+      return { ok: r.ok !== false, text: r.message || "已执行悬停" };
+    }
+
+    if (action === "select_option") {
+      const script = buildSelectOptionScript({
+        ref: typeof args.ref === "number" ? args.ref : undefined,
+        selector: typeof args.selector === "string" ? args.selector : undefined,
+        value: typeof args.value === "string" ? args.value : typeof args.text === "string" ? args.text : undefined,
+        index: typeof args.index === "number" ? args.index : undefined,
+      });
+      const res = await this.sendCommand("execScript", { tabId, script }, 15_000);
+      if (!res.ok) return { ok: false, text: res.error || "下拉选择失败" };
+      const r = ((res.data as { result?: Record<string, unknown> })?.result || {}) as {
+        ok?: boolean;
+        message?: string;
+      };
+      return { ok: r.ok !== false, text: r.message || "已选择选项" };
+    }
+
+    if (action === "press_key") {
+      const key = typeof args.key === "string" ? args.key.trim() : "";
+      if (!key) return { ok: false, text: "press_key 需要提供 key 参数（如 Enter / Escape / Tab / ArrowDown / Control+a）。" };
+      const script = buildPressKeyScript({
+        ref: typeof args.ref === "number" ? args.ref : undefined,
+        selector: typeof args.selector === "string" ? args.selector : undefined,
+        key,
+      });
+      const res = await this.sendCommand("execScript", { tabId, script }, 15_000);
+      if (!res.ok) return { ok: false, text: res.error || "按键失败" };
+      const r = ((res.data as { result?: Record<string, unknown> })?.result || {}) as {
+        ok?: boolean;
+        message?: string;
+      };
+      return { ok: r.ok !== false, text: r.message || `已按下 ${key}` };
+    }
+
+    if (action === "upload_file") {
+      const rawPaths = Array.isArray(args.filePaths)
+        ? args.filePaths.filter((p): p is string => typeof p === "string" && p.trim().length > 0)
+        : typeof args.filePath === "string" && args.filePath.trim()
+          ? [args.filePath.trim()]
+          : [];
+      if (rawPaths.length === 0) {
+        return { ok: false, text: "upload_file 需要提供 filePath 或 filePaths 参数（本地绝对路径）。" };
+      }
+      const files: Array<{ name: string; mimeType: string; base64: string; size: number }> = [];
+      let totalBytes = 0;
+      for (const raw of rawPaths) {
+        const filePath = raw.trim();
+        if (!path.isAbsolute(filePath)) {
+          return { ok: false, text: `upload_file 仅支持绝对路径：${filePath}` };
+        }
+        if (isForbiddenUploadPath(filePath)) {
+          return { ok: false, text: `安全限制：禁止上传敏感凭证/配置文件（${path.basename(filePath)}）。` };
+        }
+        let stat: fs.Stats;
+        try {
+          stat = fs.statSync(filePath);
+        } catch {
+          return { ok: false, text: `找不到要上传的文件：${filePath}` };
+        }
+        if (!stat.isFile()) {
+          return { ok: false, text: `上传目标不是普通文件：${filePath}` };
+        }
+        totalBytes += stat.size;
+        if (totalBytes > MAX_UPLOAD_BYTES) {
+          return {
+            ok: false,
+            text: `上传文件总大小超过上限（${Math.round(totalBytes / 1024)}KB > ${MAX_UPLOAD_BYTES / 1024 / 1024}MB）。`,
+          };
+        }
+        const buf = fs.readFileSync(filePath);
+        files.push({
+          name: path.basename(filePath),
+          mimeType: inferMimeType(filePath),
+          base64: buf.toString("base64"),
+          size: buf.byteLength,
+        });
+      }
+      const script = buildUploadFileScript({
+        ref: typeof args.ref === "number" ? args.ref : undefined,
+        selector: typeof args.selector === "string" ? args.selector : undefined,
+        files,
+      });
+      const res = await this.sendCommand("execScript", { tabId, script }, 25_000);
+      if (!res.ok) return { ok: false, text: res.error || "文件上传失败" };
+      const r = ((res.data as { result?: Record<string, unknown> })?.result || {}) as {
+        ok?: boolean;
+        message?: string;
+      };
+      return { ok: r.ok !== false, text: r.message || "已注入上传文件" };
     }
 
     if (action === "scroll") {
@@ -795,6 +1691,7 @@ export class BuiltinBrowserHub {
       const res = await this.sendCommand("closeTab", { tabId }, 10_000);
       if (!res.ok) return { ok: false, text: res.error || "关闭标签页失败" };
       const closedId = ((res.data || {}) as { tabId?: string }).tabId || tabId || "";
+      if (closedId) this.pruneClosedTab(closedId);
       return { ok: true, text: `已关闭标签页：\`${closedId}\`` };
     }
 
@@ -819,6 +1716,7 @@ export class BuiltinBrowserHub {
     if (action === "back" || action === "forward" || action === "reload") {
       const res = await this.sendCommand("action", { tabId, action }, 10_000);
       if (!res.ok) return { ok: false, text: res.error || `执行 ${action} 失败` };
+      if (tabId) this.tabUrls.delete(tabId);
       if (action === "reload") {
         await sleep(800);
         await waitForDocReady(this, tabId, 6000);
@@ -922,42 +1820,312 @@ function buildExtractXTweetsScript(maxItems: number): string {
   })()`;
 }
 
-export function buildExtractMarkdownAndRefsScript(maxChars: number): string {
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+
+function isForbiddenUploadPath(filePath: string): boolean {
+  const normalized = filePath.replace(/\\/g, "/").toLowerCase();
+  const base = path.posix.basename(normalized);
+  if (base === ".env" || base.startsWith(".env.")) return true;
+  if (base === "id_rsa" || base === "id_ed25519" || base === "credentials" || base === ".npmrc") return true;
+  if (/\/(\.ssh|\.aws|\.gnupg)\//.test(normalized)) return true;
+  return false;
+}
+
+function inferMimeType(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  const map: Record<string, string> = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".svg": "image/svg+xml",
+    ".pdf": "application/pdf",
+    ".txt": "text/plain",
+    ".md": "text/markdown",
+    ".csv": "text/csv",
+    ".json": "application/json",
+    ".xml": "application/xml",
+    ".html": "text/html",
+    ".zip": "application/zip",
+    ".doc": "application/msword",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xls": "application/vnd.ms-excel",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".ppt": "application/vnd.ms-powerpoint",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".mp4": "video/mp4",
+  };
+  return map[ext] || "application/octet-stream";
+}
+
+const DOM_HELPERS_JS = `
+  function __tcGetHighlightTarget(el) {
+    if (!el || !el.getBoundingClientRect) return null;
+    var r = el.getBoundingClientRect();
+    if (r.width >= 2 && r.height >= 2) return el;
+    try {
+      var doc = el.ownerDocument || document;
+      if (el.id) {
+        var lbl = doc.querySelector('label[for="' + el.id.replace(/"/g, '\\\\"') + '"]');
+        if (lbl) {
+          var lr = lbl.getBoundingClientRect();
+          if (lr.width >= 2 && lr.height >= 2) return lbl;
+        }
+      }
+      var wrapLbl = el.closest ? el.closest('label') : null;
+      if (wrapLbl) {
+        var wr = wrapLbl.getBoundingClientRect();
+        if (wr.width >= 2 && wr.height >= 2) return wrapLbl;
+      }
+      if (el.parentElement) {
+        var pr = el.parentElement.getBoundingClientRect();
+        if (pr.width >= 2 && pr.height >= 2) return el.parentElement;
+      }
+    } catch(_) {}
+    return el;
+  }
+  function __tcComputeTopRect(el) {
+    var target = __tcGetHighlightTarget(el);
+    if (!target || !target.getBoundingClientRect) return null;
+    var r = target.getBoundingClientRect();
+    var left = r.left, top = r.top, win = target.ownerDocument && target.ownerDocument.defaultView;
+    var hops = 0;
+    while (win && win !== window && hops < 8) {
+      hops++;
+      try {
+        var fe = win.frameElement;
+        if (!fe) break;
+        var fr = fe.getBoundingClientRect();
+        left += fr.left + (fe.clientLeft || 0);
+        top += fr.top + (fe.clientTop || 0);
+        win = win.parent;
+      } catch(_) { break; }
+    }
+    return { left: left, top: top, width: Math.max(r.width, 14), height: Math.max(r.height, 14) };
+  }
+  function __tedcubHighlight(el, label, color) {
+    try {
+      if (!document.body) return;
+      var rect = __tcComputeTopRect(el);
+      if (!rect) return;
+      var stroke = color || '#4f46e5';
+      var ov = document.getElementById('__tedcub_ai_hl__');
+      if (!ov) {
+        ov = document.createElement('div');
+        ov.id = '__tedcub_ai_hl__';
+        ov.setAttribute('aria-hidden', 'true');
+        ov.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483647;border-radius:6px;box-sizing:border-box;transition:opacity 0.24s ease-out,transform 0.14s ease-out;opacity:0;';
+        var badge = document.createElement('span');
+        badge.id = '__tedcub_ai_hl_badge__';
+        badge.style.cssText = 'position:absolute;top:-20px;left:-2px;padding:1px 6px;border-radius:4px;font:600 10px/16px system-ui,-apple-system,sans-serif;color:#fff;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,0.22);';
+        ov.appendChild(badge);
+        document.body.appendChild(ov);
+      }
+      var badgeEl = document.getElementById('__tedcub_ai_hl_badge__');
+      var pad = 3;
+      var bLeft = Math.max(0, rect.left - pad);
+      var bTop = Math.max(0, rect.top - pad);
+      ov.style.left = bLeft + 'px';
+      ov.style.top = bTop + 'px';
+      ov.style.width = (rect.width + pad * 2) + 'px';
+      ov.style.height = (rect.height + pad * 2) + 'px';
+      ov.style.border = '2px solid ' + stroke;
+      ov.style.boxShadow = '0 0 0 3px ' + stroke + '33';
+      ov.style.background = stroke + '14';
+      if (badgeEl) {
+        badgeEl.textContent = label || 'AI';
+        badgeEl.style.background = stroke;
+        badgeEl.style.top = bTop < 22 ? 'calc(100% + 4px)' : '-20px';
+      }
+      if (window.__tedcubHlTimer) clearTimeout(window.__tedcubHlTimer);
+      if (window.__tedcubHlFadeTimer) clearTimeout(window.__tedcubHlFadeTimer);
+      ov.style.opacity = '1';
+      ov.style.transform = 'scale(1.015)';
+      setTimeout(function(){ if (ov) ov.style.transform = 'scale(1)'; }, 90);
+      window.__tedcubHlFadeTimer = setTimeout(function(){
+        var node = document.getElementById('__tedcub_ai_hl__');
+        if (node) node.style.opacity = '0';
+      }, 650);
+      window.__tedcubHlTimer = setTimeout(function(){
+        var node = document.getElementById('__tedcub_ai_hl__');
+        if (node && node.parentNode) node.parentNode.removeChild(node);
+      }, 950);
+    } catch(_) {}
+  }
+  function __tcQueryDeep(selector, root, depth) {
+    if (!root || depth > 5) return null;
+    try {
+      var found = root.querySelector ? root.querySelector(selector) : null;
+      if (found) return found;
+    } catch(_) { return null; }
+    var nodes;
+    try { nodes = root.querySelectorAll ? root.querySelectorAll('*') : []; } catch(_) { nodes = []; }
+    for (var i = 0; i < nodes.length; i++) {
+      var n = nodes[i];
+      if (n.shadowRoot) {
+        var sHit = __tcQueryDeep(selector, n.shadowRoot, depth + 1);
+        if (sHit) return sHit;
+      }
+      if (n.tagName === 'IFRAME') {
+        try {
+          var idoc = n.contentDocument;
+          if (idoc) {
+            var fHit = __tcQueryDeep(selector, idoc, depth + 1);
+            if (fHit) return fHit;
+          }
+        } catch(_) {}
+      }
+    }
+    return null;
+  }
+  function __tcPointDeep(x, y) {
+    var doc = document;
+    var cx = x, cy = y;
+    var el = null;
+    for (var hops = 0; hops < 6; hops++) {
+      el = doc.elementFromPoint(cx, cy);
+      if (!el) break;
+      if (el.shadowRoot && typeof el.shadowRoot.elementFromPoint === 'function') {
+        var inner = el.shadowRoot.elementFromPoint(cx, cy);
+        if (inner && inner !== el) { el = inner; continue; }
+      }
+      if (el.tagName === 'IFRAME') {
+        try {
+          var idoc = el.contentDocument;
+          if (idoc) {
+            var fr = el.getBoundingClientRect();
+            cx = cx - fr.left - (el.clientLeft || 0);
+            cy = cy - fr.top - (el.clientTop || 0);
+            doc = idoc;
+            continue;
+          }
+        } catch(_) {}
+      }
+      break;
+    }
+    return el;
+  }
+`;
+
+export function buildExtractMarkdownAndRefsScript(maxChars: number, maxRefs = 120): string {
+  const safeMaxChars = Math.max(1000, Math.min(40_000, Math.floor(maxChars)));
+  const safeMaxRefs = Math.max(20, Math.min(200, Math.floor(maxRefs)));
   return `(function(){
-    var MAX = ${Math.max(1000, Math.min(40_000, Math.floor(maxChars)))};
+    var MAX = ${safeMaxChars};
+    var MAX_REFS = ${safeMaxRefs};
     var refs = [];
+    var refsTruncated = false;
     window.__tedcubRefs = {};
-    var interactiveSel = 'a[href], button, input:not([type="hidden"]), textarea, select, [role="button"], [role="link"], [role="textbox"]';
-    var els = document.querySelectorAll(interactiveSel);
+    var interactiveSel = 'a[href], button, input:not([type="hidden"]), textarea, select, [role="button"], [role="link"], [role="textbox"], [role="combobox"], [role="checkbox"], [role="switch"]';
+    var seenEls = new Set();
     var refId = 1;
-    for (var i = 0; i < els.length && refs.length < 40; i++) {
-      var el = els[i];
-      var rect = el.getBoundingClientRect();
-      if (rect.width < 2 || rect.height < 2) continue;
-      if (rect.bottom < 0 || rect.top > window.innerHeight * 2.5) continue;
-      var label = (el.getAttribute('aria-label') || el.innerText || el.getAttribute('placeholder') || el.getAttribute('title') || el.value || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
+    function getLabelFor(el, doc) {
+      var raw = el.getAttribute('aria-label') || el.innerText || el.getAttribute('placeholder') || el.getAttribute('title') || el.value || '';
+      if (!raw.trim() && el.id && doc && doc.querySelector) {
+        try {
+          var lbl = doc.querySelector('label[for="' + el.id.replace(/"/g, '\\\\"') + '"]');
+          if (lbl) raw = lbl.innerText || lbl.textContent || '';
+        } catch(_) {}
+      }
+      if (!raw.trim() && el.tagName === 'INPUT' && el.getAttribute('type') === 'file') {
+        raw = el.getAttribute('name') || el.getAttribute('accept') || '文件上传';
+      }
+      return raw.replace(/\\s+/g, ' ').trim().slice(0, 80);
+    }
+    function recordEl(el, doc, frameLabel, offsetTop) {
+      if (refs.length >= MAX_REFS) { refsTruncated = true; return; }
+      if (!el || seenEls.has(el)) return;
       var tag = el.tagName.toLowerCase();
+      var inputType = tag === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : '';
+      var isFile = tag === 'input' && inputType === 'file';
+      var rect = el.getBoundingClientRect();
+      if (!isFile) {
+        if (rect.width < 2 || rect.height < 2) return;
+        var absTop = rect.top + offsetTop;
+        var absBottom = rect.bottom + offsetTop;
+        if (absBottom < -100 || absTop > window.innerHeight * 3.5) return;
+      } else {
+        if (!el.id && !el.getAttribute('name') && !el.getAttribute('accept') && !el.getAttribute('aria-label')) {
+          if (rect.width < 2 || rect.height < 2) return;
+        }
+      }
+      var label = getLabelFor(el, doc);
       var href = tag === 'a' ? (el.getAttribute('href') || '').slice(0, 140) : '';
-      if (!label && !href) continue;
+      if (!label && !href && !isFile) return;
+      seenEls.add(el);
       window.__tedcubRefs[refId] = el;
-      refs.push({ ref: refId, tag: tag, role: el.getAttribute('role') || '', label: label || '(无文本)', href: href });
+      var item = { ref: refId, tag: tag, role: el.getAttribute('role') || '', label: label || (isFile ? '(文件选择)' : '(无文本)'), href: href };
+      if (inputType && inputType !== 'text') item.inputType = inputType;
+      if (frameLabel) item.frame = frameLabel;
+      refs.push(item);
       refId++;
     }
-    var clone = document.body ? document.body.cloneNode(true) : null;
-    if (!clone) return { url: location.href, title: document.title, markdown: '', refs: refs, truncated: false };
-    clone.querySelectorAll('script, style, noscript, svg, template, iframe, nav[aria-label="Footer"]').forEach(function(n){ n.remove(); });
+    function collectRefs(root, doc, frameLabel, offsetTop, depth) {
+      if (!root || depth > 5 || refsTruncated) return;
+      try {
+        var matches = root.querySelectorAll(interactiveSel);
+        for (var i = 0; i < matches.length; i++) {
+          if (refs.length >= MAX_REFS) { refsTruncated = true; return; }
+          recordEl(matches[i], doc, frameLabel, offsetTop);
+        }
+        var all = root.querySelectorAll('*');
+        for (var j = 0; j < all.length && !refsTruncated; j++) {
+          var n = all[j];
+          if (n.shadowRoot) {
+            collectRefs(n.shadowRoot, doc, frameLabel ? (frameLabel + '+shadow') : 'shadow', offsetTop, depth + 1);
+          }
+          if (n.tagName === 'IFRAME') {
+            try {
+              var idoc = n.contentDocument;
+              if (idoc && idoc.body) {
+                var fr = n.getBoundingClientRect();
+                var fTag = 'iframe:' + ((n.getAttribute('title') || n.getAttribute('name') || 'same-origin').slice(0, 20));
+                collectRefs(idoc, idoc, fTag, offsetTop + fr.top, depth + 1);
+              }
+            } catch(_) {}
+          }
+        }
+      } catch(_) {}
+    }
+    collectRefs(document, document, '', 0, 0);
+    if (!document.body) return { url: location.href, title: document.title, markdown: '', refs: refs, truncated: false, refsTruncated: refsTruncated };
+    var skipTags = { script: 1, style: 1, noscript: 1, svg: 1, template: 1, head: 1, meta: 1, link: 1 };
+    var blockTags = { p: 1, div: 1, section: 1, article: 1, header: 1, main: 1, blockquote: 1, tr: 1, br: 1, hr: 1, footer: 1 };
     var lines = [];
-    function walk(node) {
+    function walk(node, depth) {
+      if (!node || depth > 40) return;
       if (node.nodeType === 3) {
         var t = (node.textContent || '').replace(/\\s+/g, ' ');
         if (t.trim()) lines.push(t);
         return;
       }
-      if (node.nodeType !== 1) return;
+      if (node.nodeType !== 1 && node.nodeType !== 11) return;
+      if (node.nodeType === 11) {
+        node.childNodes.forEach(function(ch){ walk(ch, depth + 1); });
+        return;
+      }
       var tag = node.tagName.toLowerCase();
+      if (skipTags[tag]) return;
+      if (tag === 'nav' && node.getAttribute('aria-label') === 'Footer') return;
+      if (node.hidden || node.getAttribute('aria-hidden') === 'true') return;
+      if (tag === 'iframe') {
+        try {
+          var idoc = node.contentDocument;
+          if (idoc && idoc.body) {
+            lines.push('\\n');
+            walk(idoc.body, depth + 1);
+            lines.push('\\n');
+          }
+        } catch(_) {}
+        return;
+      }
       if (/^h[1-6]$/.test(tag)) {
         lines.push('\\n' + '#'.repeat(parseInt(tag[1], 10)) + ' ');
-        node.childNodes.forEach(walk);
+        node.childNodes.forEach(function(ch){ walk(ch, depth + 1); });
+        if (node.shadowRoot) walk(node.shadowRoot, depth + 1);
         lines.push('\\n');
         return;
       }
@@ -967,7 +2135,8 @@ export function buildExtractMarkdownAndRefsScript(maxChars: number): string {
       }
       if (tag === 'li') {
         lines.push('\\n- ');
-        node.childNodes.forEach(walk);
+        node.childNodes.forEach(function(ch){ walk(ch, depth + 1); });
+        if (node.shadowRoot) walk(node.shadowRoot, depth + 1);
         return;
       }
       if (tag === 'a') {
@@ -978,75 +2147,84 @@ export function buildExtractMarkdownAndRefsScript(maxChars: number): string {
           return;
         }
       }
-      var isBlock = /^(p|div|section|article|header|main|blockquote|tr|br|hr)$/.test(tag);
+      var isBlock = Boolean(blockTags[tag]);
       if (isBlock) lines.push('\\n');
-      node.childNodes.forEach(walk);
+      if (node.shadowRoot) walk(node.shadowRoot, depth + 1);
+      node.childNodes.forEach(function(ch){ walk(ch, depth + 1); });
       if (isBlock) lines.push('\\n');
     }
-    var main = clone.querySelector('main, article, [role="main"]') || clone;
-    walk(main);
+    var mainEl = document.querySelector('main, article, [role="main"]');
+    var useMain = Boolean(mainEl && ((mainEl.innerText || '').trim().length >= 80 || mainEl.shadowRoot));
+    walk(useMain ? mainEl : document.body, 0);
     var md = lines.join('').split('\\n').map(function(l){ return l.replace(/[ \\t]+/g, ' ').trim(); });
     var compact = [];
-    for (var j = 0; j < md.length; j++) {
-      if (!md[j]) {
+    for (var k = 0; k < md.length; k++) {
+      if (!md[k]) {
         if (compact.length && compact[compact.length - 1] !== '') compact.push('');
-      } else if (compact[compact.length - 1] !== md[j]) {
-        compact.push(md[j]);
+      } else if (compact[compact.length - 1] !== md[k]) {
+        compact.push(md[k]);
       }
     }
     var out = compact.join('\\n').trim();
     var truncated = out.length > MAX;
     if (truncated) out = out.slice(0, MAX);
-    return { url: location.href, title: document.title || '', markdown: out, refs: refs, truncated: truncated };
+    return { url: location.href, title: document.title || '', markdown: out, refs: refs, truncated: truncated, refsTruncated: refsTruncated };
   })()`;
 }
 
-function buildClickScript(opts: { ref?: number; selector?: string; x?: number; y?: number }): string {
+export function buildClickScript(opts: { ref?: number; selector?: string; x?: number; y?: number }): string {
   return `(function(){
+    ${DOM_HELPERS_JS}
     var el = null;
     if (${typeof opts.ref === "number" ? "true" : "false"}) {
       el = (window.__tedcubRefs && window.__tedcubRefs[${JSON.stringify(opts.ref ?? -1)}]) || null;
       if (!el) return { ok: false, message: '找不到 ref=${opts.ref} 对应元素，请先重新调用 extract_content 获取最新 ref。' };
     } else if (${opts.selector ? "true" : "false"}) {
-      el = document.querySelector(${JSON.stringify(opts.selector || "")});
+      el = __tcQueryDeep(${JSON.stringify(opts.selector || "")}, document, 0);
       if (!el) return { ok: false, message: '找不到选择器: ' + ${JSON.stringify(opts.selector || "")} };
     } else if (${typeof opts.x === "number" && typeof opts.y === "number" ? "true" : "false"}) {
-      el = document.elementFromPoint(${Number(opts.x) || 0}, ${Number(opts.y) || 0});
+      el = __tcPointDeep(${Number(opts.x) || 0}, ${Number(opts.y) || 0});
       if (!el) return { ok: false, message: '坐标 (${opts.x}, ${opts.y}) 处无元素。' };
     } else {
       return { ok: false, message: 'click 需要提供 ref、selector 或 x+y。' };
     }
     try { el.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch(_) {}
+    __tedcubHighlight(el, 'AI · 点击', '#4f46e5');
     try { el.click(); } catch(e) { return { ok: false, message: '点击异常: ' + (e.message || e) }; }
     var lbl = (el.innerText || el.getAttribute('aria-label') || el.tagName).replace(/\\s+/g, ' ').trim().slice(0, 60);
     return { ok: true, message: '已点击 <' + el.tagName.toLowerCase() + '> ' + lbl };
   })()`;
 }
 
-function buildTypeScript(opts: { ref?: number; selector?: string; text: string; submit?: boolean }): string {
+export function buildTypeScript(opts: { ref?: number; selector?: string; text: string; submit?: boolean }): string {
   return `(function(){
+    ${DOM_HELPERS_JS}
     var el = null;
     if (${typeof opts.ref === "number" ? "true" : "false"}) {
       el = (window.__tedcubRefs && window.__tedcubRefs[${JSON.stringify(opts.ref ?? -1)}]) || null;
       if (!el) return { ok: false, message: '找不到 ref=${opts.ref} 对应输入框，请先重新调用 extract_content。' };
     } else if (${opts.selector ? "true" : "false"}) {
-      el = document.querySelector(${JSON.stringify(opts.selector || "")});
+      el = __tcQueryDeep(${JSON.stringify(opts.selector || "")}, document, 0);
       if (!el) return { ok: false, message: '找不到选择器: ' + ${JSON.stringify(opts.selector || "")} };
     } else {
       el = document.activeElement;
     }
     if (!el) return { ok: false, message: '无可用输入目标。' };
+    try { el.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch(_) {}
+    __tedcubHighlight(el, 'AI · 输入', '#0ea5e9');
     try { el.focus(); } catch(_) {}
     var text = ${JSON.stringify(opts.text)};
     if ('value' in el) {
-      var proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      var win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+      var proto = el.tagName === 'TEXTAREA' ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
       var setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
       if (setter) setter.call(el, text); else el.value = text;
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
     } else if (el.isContentEditable) {
-      document.execCommand('selectAll', false, null);
-      document.execCommand('insertText', false, text);
+      var doc = el.ownerDocument || document;
+      doc.execCommand('selectAll', false, null);
+      doc.execCommand('insertText', false, text);
     } else {
       return { ok: false, message: '目标元素不支持文本输入: <' + el.tagName.toLowerCase() + '>' };
     }
@@ -1059,5 +2237,206 @@ function buildTypeScript(opts: { ref?: number; selector?: string; text: string; 
       }
     }
     return { ok: true, message: '已输入 ' + text.length + ' 字符' + (${opts.submit ? "true" : "false"} ? ' 并提交' : '') };
+  })()`;
+}
+
+export function buildHoverScript(opts: { ref?: number; selector?: string; x?: number; y?: number }): string {
+  return `(function(){
+    ${DOM_HELPERS_JS}
+    var el = null;
+    if (${typeof opts.ref === "number" ? "true" : "false"}) {
+      el = (window.__tedcubRefs && window.__tedcubRefs[${JSON.stringify(opts.ref ?? -1)}]) || null;
+      if (!el) return { ok: false, message: '找不到 ref=${opts.ref} 对应元素，请先重新调用 extract_content。' };
+    } else if (${opts.selector ? "true" : "false"}) {
+      el = __tcQueryDeep(${JSON.stringify(opts.selector || "")}, document, 0);
+      if (!el) return { ok: false, message: '找不到选择器: ' + ${JSON.stringify(opts.selector || "")} };
+    } else if (${typeof opts.x === "number" && typeof opts.y === "number" ? "true" : "false"}) {
+      el = __tcPointDeep(${Number(opts.x) || 0}, ${Number(opts.y) || 0});
+      if (!el) return { ok: false, message: '坐标 (${opts.x}, ${opts.y}) 处无元素。' };
+    } else {
+      return { ok: false, message: 'hover 需要提供 ref、selector 或 x+y。' };
+    }
+    try { el.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch(_) {}
+    __tedcubHighlight(el, 'AI · 悬停', '#8b5cf6');
+    var r = el.getBoundingClientRect();
+    var cx = r.left + r.width / 2;
+    var cy = r.top + r.height / 2;
+    var win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+    var mouseOpts = { bubbles: true, cancelable: true, view: win, clientX: cx, clientY: cy };
+    try {
+      if (typeof win.PointerEvent === 'function') {
+        el.dispatchEvent(new win.PointerEvent('pointerover', mouseOpts));
+        el.dispatchEvent(new win.PointerEvent('pointerenter', Object.assign({}, mouseOpts, { bubbles: false })));
+        el.dispatchEvent(new win.PointerEvent('pointermove', mouseOpts));
+      }
+      el.dispatchEvent(new win.MouseEvent('mouseover', mouseOpts));
+      el.dispatchEvent(new win.MouseEvent('mouseenter', Object.assign({}, mouseOpts, { bubbles: false })));
+      el.dispatchEvent(new win.MouseEvent('mousemove', mouseOpts));
+    } catch(e) {
+      return { ok: false, message: '悬停事件异常: ' + (e.message || e) };
+    }
+    var lbl = (el.innerText || el.getAttribute('aria-label') || el.tagName).replace(/\\s+/g, ' ').trim().slice(0, 60);
+    return { ok: true, message: '已悬停 <' + el.tagName.toLowerCase() + '> ' + lbl };
+  })()`;
+}
+
+export function buildSelectOptionScript(opts: {
+  ref?: number;
+  selector?: string;
+  value?: string;
+  index?: number;
+}): string {
+  return `(function(){
+    ${DOM_HELPERS_JS}
+    var el = null;
+    if (${typeof opts.ref === "number" ? "true" : "false"}) {
+      el = (window.__tedcubRefs && window.__tedcubRefs[${JSON.stringify(opts.ref ?? -1)}]) || null;
+      if (!el) return { ok: false, message: '找不到 ref=${opts.ref} 对应下拉框，请先重新调用 extract_content。' };
+    } else if (${opts.selector ? "true" : "false"}) {
+      el = __tcQueryDeep(${JSON.stringify(opts.selector || "")}, document, 0);
+      if (!el) return { ok: false, message: '找不到选择器: ' + ${JSON.stringify(opts.selector || "")} };
+    } else {
+      return { ok: false, message: 'select_option 需要提供 ref 或 selector。' };
+    }
+    if (el.tagName !== 'SELECT') {
+      return { ok: false, message: '目标元素不是 <select> 下拉框（实际为 <' + el.tagName.toLowerCase() + '>）。自定义下拉组件请改用 click。' };
+    }
+    var optsList = Array.from(el.options || []);
+    if (optsList.length === 0) return { ok: false, message: '下拉框没有可选项。' };
+    var targetOpt = null;
+    if (${typeof opts.index === "number" ? "true" : "false"}) {
+      var idx = ${Number(opts.index) ?? -1};
+      if (idx >= 0 && idx < optsList.length) targetOpt = optsList[idx];
+    } else {
+      var want = ${JSON.stringify(String(opts.value ?? "").trim())};
+      var wantLower = want.toLowerCase();
+      targetOpt = optsList.find(function(o){ return o.value === want; })
+        || optsList.find(function(o){ return (o.text || '').trim() === want; })
+        || optsList.find(function(o){ return o.value.toLowerCase() === wantLower || (o.text || '').trim().toLowerCase() === wantLower; })
+        || null;
+    }
+    if (!targetOpt) {
+      var preview = optsList.slice(0, 12).map(function(o){ return (o.text || o.value).trim(); }).join(' / ');
+      return { ok: false, message: '未找到匹配选项，可选前几项：' + preview };
+    }
+    try { el.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch(_) {}
+    __tedcubHighlight(el, 'AI · 选择', '#059669');
+    var win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+    var setter = Object.getOwnPropertyDescriptor(win.HTMLSelectElement.prototype, 'value')?.set;
+    if (setter) setter.call(el, targetOpt.value); else el.value = targetOpt.value;
+    targetOpt.selected = true;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return { ok: true, message: '已选择：' + (targetOpt.text || targetOpt.value).trim() + ' (value=' + targetOpt.value + ')' };
+  })()`;
+}
+
+export function buildPressKeyScript(opts: { ref?: number; selector?: string; key: string }): string {
+  return `(function(){
+    ${DOM_HELPERS_JS}
+    var el = null;
+    if (${typeof opts.ref === "number" ? "true" : "false"}) {
+      el = (window.__tedcubRefs && window.__tedcubRefs[${JSON.stringify(opts.ref ?? -1)}]) || null;
+      if (!el) return { ok: false, message: '找不到 ref=${opts.ref} 对应元素。' };
+      try { el.focus(); } catch(_) {}
+    } else if (${opts.selector ? "true" : "false"}) {
+      el = __tcQueryDeep(${JSON.stringify(opts.selector || "")}, document, 0);
+      if (!el) return { ok: false, message: '找不到选择器: ' + ${JSON.stringify(opts.selector || "")} };
+      try { el.focus(); } catch(_) {}
+    } else {
+      el = document.activeElement || document.body;
+    }
+    if (!el) return { ok: false, message: '无可用按键目标。' };
+    var rawSpec = ${JSON.stringify(opts.key)};
+    var parts = rawSpec.split('+').map(function(s){ return s.trim(); }).filter(Boolean);
+    var ctrlKey = false, altKey = false, shiftKey = false, metaKey = false;
+    var mainKey = parts.length ? parts[parts.length - 1] : rawSpec;
+    for (var i = 0; i < parts.length - 1; i++) {
+      var m = parts[i].toLowerCase();
+      if (m === 'ctrl' || m === 'control') ctrlKey = true;
+      else if (m === 'alt' || m === 'option') altKey = true;
+      else if (m === 'shift') shiftKey = true;
+      else if (m === 'meta' || m === 'cmd' || m === 'command' || m === 'win') metaKey = true;
+    }
+    var keyMap = {
+      enter: ['Enter', 'Enter', 13],
+      escape: ['Escape', 'Escape', 27],
+      esc: ['Escape', 'Escape', 27],
+      tab: ['Tab', 'Tab', 9],
+      space: [' ', 'Space', 32],
+      backspace: ['Backspace', 'Backspace', 8],
+      delete: ['Delete', 'Delete', 46],
+      arrowdown: ['ArrowDown', 'ArrowDown', 40],
+      arrowup: ['ArrowUp', 'ArrowUp', 38],
+      arrowleft: ['ArrowLeft', 'ArrowLeft', 37],
+      arrowright: ['ArrowRight', 'ArrowRight', 39],
+      home: ['Home', 'Home', 36],
+      end: ['End', 'End', 35],
+      pageup: ['PageUp', 'PageUp', 33],
+      pagedown: ['PageDown', 'PageDown', 34]
+    };
+    var mapped = keyMap[mainKey.toLowerCase()];
+    var key = mapped ? mapped[0] : mainKey;
+    var code = mapped ? mapped[1] : (mainKey.length === 1 && /[a-z]/i.test(mainKey) ? 'Key' + mainKey.toUpperCase() : mainKey);
+    var keyCode = mapped ? mapped[2] : (mainKey.length === 1 ? mainKey.toUpperCase().charCodeAt(0) : 0);
+    if (el !== document.body && el !== document.documentElement) {
+      __tedcubHighlight(el, 'AI · 按键 ' + rawSpec, '#d97706');
+    }
+    var win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+    var evInit = { key: key, code: code, keyCode: keyCode, which: keyCode, ctrlKey: ctrlKey, altKey: altKey, shiftKey: shiftKey, metaKey: metaKey, bubbles: true, cancelable: true };
+    var kd = new win.KeyboardEvent('keydown', evInit);
+    var notCanceled = el.dispatchEvent(kd);
+    if (key === 'Enter' || (key.length === 1 && !ctrlKey && !altKey && !metaKey)) {
+      el.dispatchEvent(new win.KeyboardEvent('keypress', evInit));
+    }
+    el.dispatchEvent(new win.KeyboardEvent('keyup', evInit));
+    if (notCanceled && key === 'Enter' && !ctrlKey && !altKey && !metaKey && el.tagName === 'INPUT' && el.form && typeof el.form.requestSubmit === 'function') {
+      try { el.form.requestSubmit(); } catch(_) {}
+    }
+    return { ok: true, message: '已在 <' + el.tagName.toLowerCase() + '> 按下 ' + rawSpec };
+  })()`;
+}
+
+export function buildUploadFileScript(opts: {
+  ref?: number;
+  selector?: string;
+  files: Array<{ name: string; mimeType: string; base64: string; size: number }>;
+}): string {
+  return `(function(){
+    ${DOM_HELPERS_JS}
+    var el = null;
+    if (${typeof opts.ref === "number" ? "true" : "false"}) {
+      el = (window.__tedcubRefs && window.__tedcubRefs[${JSON.stringify(opts.ref ?? -1)}]) || null;
+      if (!el) return { ok: false, message: '找不到 ref=${opts.ref} 对应文件输入框，请先重新调用 extract_content。' };
+    } else if (${opts.selector ? "true" : "false"}) {
+      el = __tcQueryDeep(${JSON.stringify(opts.selector || "")}, document, 0);
+      if (!el) return { ok: false, message: '找不到选择器: ' + ${JSON.stringify(opts.selector || "")} };
+    } else {
+      el = __tcQueryDeep('input[type="file"]', document, 0);
+      if (!el) return { ok: false, message: '页面未找到 <input type="file"> 文件上传控件。' };
+    }
+    if (el.tagName === 'LABEL') {
+      var doc = el.ownerDocument || document;
+      var targetId = el.getAttribute('for');
+      var linked = targetId ? doc.getElementById(targetId) : el.querySelector('input[type="file"]');
+      if (linked) el = linked;
+    }
+    if (el.tagName !== 'INPUT' || (el.getAttribute('type') || '').toLowerCase() !== 'file') {
+      return { ok: false, message: '目标元素不是 <input type="file">（实际为 <' + el.tagName.toLowerCase() + '>）。' };
+    }
+    var payload = ${JSON.stringify(opts.files)};
+    var dt = new DataTransfer();
+    for (var i = 0; i < payload.length; i++) {
+      var f = payload[i];
+      var bin = atob(f.base64);
+      var bytes = new Uint8Array(bin.length);
+      for (var j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j);
+      dt.items.add(new File([bytes], f.name, { type: f.mimeType || 'application/octet-stream' }));
+    }
+    __tedcubHighlight(el, 'AI · 上传', '#0d9488');
+    el.files = dt.files;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return { ok: true, message: '已向文件输入框注入 ' + payload.length + ' 个文件：' + payload.map(function(x){ return x.name; }).join(', ') };
   })()`;
 }

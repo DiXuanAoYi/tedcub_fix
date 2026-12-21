@@ -1475,11 +1475,14 @@ const runtimeHost = {
     : {}),
   builtinBrowser: {
     isAvailable: () => builtinBrowserHub.isAvailable(),
-    execute: (args: Record<string, unknown>, roomId?: string) =>
-      builtinBrowserHub.executeTool(args, {
+    execute: (args: Record<string, unknown>, roomId?: string) => {
+      const room = roomId ? kernel.getRoom(roomId) : undefined;
+      return builtinBrowserHub.executeTool(args, {
         roomId,
-        roomPreset: roomId ? kernel.getRoom(roomId)?.authState?.preset : undefined,
-      }),
+        roomName: room?.name,
+        roomPreset: room?.authState?.preset,
+      });
+    },
   },
   webSearch: {
     isAvailable: () => webSearchService.isAvailable(),

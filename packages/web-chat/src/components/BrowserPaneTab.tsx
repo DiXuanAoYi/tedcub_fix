@@ -64,8 +64,12 @@ import {
 import { BrowserPartnerBar } from "./browser/BrowserPartnerBar";
 import {
   BROWSER_TABS_UPDATED_EVENT,
+  respondBrowserApproval,
+  sendBrowserTabControl,
+  useBrowserControlSnapshot,
   useBuiltinBrowserBridge,
 } from "../hooks/useBuiltinBrowserBridge";
+import { BrowserAiControlBanner } from "./browser/BrowserAiControlBanner";
 import type { ChatAttachment } from "../api";
 import {
   formatCookiesAsJson,
@@ -171,6 +175,7 @@ export function BrowserPaneTab({
   const [docHidden, setDocHidden] = useState(
     () => typeof document !== "undefined" && document.visibilityState === "hidden",
   );
+  const browserControl = useBrowserControlSnapshot();
 
   const rootContainerRef = useRef<HTMLDivElement | null>(null);
   const addressInputRef = useRef<HTMLInputElement | null>(null);
@@ -331,11 +336,27 @@ export function BrowserPaneTab({
     };
   }, [isNativeEngine]);
 
+  const onCiteToPartnerRef = useRef(onCiteToPartner);
+  onCiteToPartnerRef.current = onCiteToPartner;
+
   useEffect(() => {
     if (!isNativeEngine) return;
     const onNativeEvent = (ev: Event) => {
       const detail = (ev as CustomEvent<NativeBrowserEventDetail>).detail;
       if (!detail || !detail.tabId) return;
+      if (detail.type === "cite-selection") {
+        const selected = (detail.selectionText || "").trim();
+        if (!selected || !onCiteToPartnerRef.current) return;
+        const header = detail.title?.trim() || detail.url?.trim() || (isEn ? "Web selection" : "网页划选内容");
+        const urlLine = detail.url?.trim() ? `\n${detail.url.trim()}` : "";
+        const quoted = selected.slice(0, 4000).replace(/\r?\n/g, "\n> ");
+        onCiteToPartnerRef.current({
+          text: isEn
+            ? `Selected from page: ${header}${urlLine}\n\n> ${quoted}`
+            : `划选网页内容：${header}${urlLine}\n\n> ${quoted}`,
+        });
+        return;
+      }
       setState((prev) => applyNativeBrowserEvent(prev, detail, isEn));
     };
     window.addEventListener("tedcub:native-browser-event", onNativeEvent);
@@ -1469,6 +1490,19 @@ export function BrowserPaneTab({
           </a>
         </div>
       )}
+
+      <BrowserAiControlBanner
+        activeTabId={activeTab.id}
+        control={browserControl}
+        isEn={isEn}
+        onSelectTab={handleSelectTab}
+        onTabControl={(tabId, action) => {
+          void sendBrowserTabControl(tabId, action);
+        }}
+        onResolveApproval={(id, decision) => {
+          void respondBrowserApproval(id, decision);
+        }}
+      />
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {layoutMode === "vertical" && (

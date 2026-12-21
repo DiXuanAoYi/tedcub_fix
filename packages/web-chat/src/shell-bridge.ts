@@ -181,7 +181,7 @@ export interface NativeBrowserWakeTabResult {
 }
 
 export interface NativeBrowserEventDetail {
-  type: "state" | "new-tab" | "error";
+  type: "state" | "new-tab" | "error" | "cite-selection";
   tabId: string;
   url?: string;
   title?: string;
@@ -189,6 +189,7 @@ export interface NativeBrowserEventDetail {
   canGoForward?: boolean;
   isLoading?: boolean;
   error?: string;
+  selectionText?: string;
 }
 
 export interface DesktopShellBridge {

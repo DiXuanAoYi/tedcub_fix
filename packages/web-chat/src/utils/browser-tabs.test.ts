@@ -136,6 +136,13 @@ test("tracks history back/forward and applies native browser events", () => {
   });
   assert.equal(state.tabs[1].error, "ERR_NAME_NOT_RESOLVED");
   assert.equal(state.tabs[1].isLoading, false);
+
+  const unchanged = applyNativeBrowserEvent(state, {
+    type: "cite-selection",
+    tabId: state.tabs[1].id,
+    selectionText: "hello world",
+  });
+  assert.equal(unchanged, state);
 });
 
 test("omits incognito tabs from persistence and hibernates old iframe tabs", () => {

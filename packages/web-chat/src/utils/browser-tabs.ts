@@ -406,6 +406,8 @@ export function applyNativeBrowserEvent(
   ev: NativeBrowserEventDetail,
   isEn = false,
 ): BrowserTabsState {
+  if (ev.type === "cite-selection") return state;
+
   if (ev.type === "new-tab") {
     const sourceTab = state.tabs.find((t) => t.id === ev.tabId);
     const { state: next } = openOrFocusBrowserTab(

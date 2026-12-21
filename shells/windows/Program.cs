@@ -1977,6 +1977,45 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                         ev.Handled = true;
                     }
                 };
+                core.ContextMenuRequested += delegate(object s, CoreWebView2ContextMenuRequestedEventArgs ev)
+                {
+                    try
+                    {
+                        if (ev.ContextMenuTarget == null || !ev.ContextMenuTarget.HasSelection) return;
+                        string selected = ev.ContextMenuTarget.SelectionText ?? "";
+                        if (string.IsNullOrWhiteSpace(selected)) return;
+                        if (selected.Length > 4000) selected = selected.Substring(0, 4000);
+                        string capturedText = selected;
+                        string capturedUrl = "";
+                        string capturedTitle = "";
+                        try { capturedUrl = tabHost.Core.Source ?? tabHost.LastUrl ?? ""; } catch { capturedUrl = tabHost.LastUrl ?? ""; }
+                        try { capturedTitle = tabHost.Core.DocumentTitle ?? tabHost.LastTitle ?? ""; } catch { capturedTitle = tabHost.LastTitle ?? ""; }
+
+                        CoreWebView2ContextMenuItem citeItem = core.Environment.CreateContextMenuItem(
+                            "将选中文字发给搭档",
+                            null,
+                            CoreWebView2ContextMenuItemKind.Command
+                        );
+                        citeItem.CustomItemSelected += delegate
+                        {
+                            Dictionary<string, object> citeDetail = new Dictionary<string, object>();
+                            citeDetail["type"] = "cite-selection";
+                            citeDetail["tabId"] = tabHost.TabId;
+                            citeDetail["url"] = capturedUrl;
+                            citeDetail["title"] = capturedTitle;
+                            citeDetail["selectionText"] = capturedText;
+                            EmitBrowserEvent(citeDetail);
+                        };
+                        CoreWebView2ContextMenuItem sepItem = core.Environment.CreateContextMenuItem(
+                            "",
+                            null,
+                            CoreWebView2ContextMenuItemKind.Separator
+                        );
+                        ev.MenuItems.Insert(0, sepItem);
+                        ev.MenuItems.Insert(0, citeItem);
+                    }
+                    catch { }
+                };
 
                 _browserTabs[tabId] = tabHost;
                 if (IsAllowedBrowserUrl(url))

@@ -20,7 +20,51 @@ export function registerBuiltinBrowserRoutes(app: Hono, deps: BuiltinBrowserRout
     if (!isLocalDesktopRequest(c)) {
       return c.json({ ok: false, error: "Only desktop localhost can inspect built-in browser bridge" }, 403);
     }
-    return c.json({ ok: true, status: builtinBrowserHub.getStatus() });
+    return c.json({
+      ok: true,
+      status: builtinBrowserHub.getStatus(),
+      control: builtinBrowserHub.getControlSnapshot(),
+    });
+  });
+
+  app.get("/api/builtin-browser/control", (c) => {
+    if (!isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "Only desktop localhost can inspect built-in browser control state" }, 403);
+    }
+    return c.json({ ok: true, control: builtinBrowserHub.getControlSnapshot() });
+  });
+
+  app.post("/api/builtin-browser/tab-control", async (c) => {
+    if (!isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "Only desktop localhost can control built-in browser tabs" }, 403);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as {
+      tabId?: string;
+      action?: string;
+    };
+    const tabId = typeof body.tabId === "string" ? body.tabId.trim() : "";
+    const action = typeof body.action === "string" ? body.action.trim() : "";
+    if (!tabId) {
+      return c.json({ ok: false, error: "Missing tabId" }, 400);
+    }
+    let ok = false;
+    if (action === "pause") ok = builtinBrowserHub.pauseTab(tabId);
+    else if (action === "resume") ok = builtinBrowserHub.resumeTab(tabId);
+    else if (action === "cancel_handoff") ok = builtinBrowserHub.cancelHandoff(tabId);
+    else if (action === "release_owner") ok = builtinBrowserHub.releaseTabOwner(tabId);
+    else return c.json({ ok: false, error: `Unsupported tab-control action: ${action}` }, 400);
+    return c.json({ ok, control: builtinBrowserHub.getControlSnapshot() });
+  });
+
+  app.post("/api/builtin-browser/approval/:id", async (c) => {
+    if (!isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "Only desktop localhost can resolve built-in browser approvals" }, 403);
+    }
+    const id = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as { decision?: string };
+    const decision = body.decision === "allow" ? "allow" : "deny";
+    const ok = builtinBrowserHub.resolveApproval(id, decision);
+    return c.json({ ok, control: builtinBrowserHub.getControlSnapshot() });
   });
 
   app.get("/api/builtin-browser/audit", (c) => {
@@ -58,16 +102,22 @@ export function registerBuiltinBrowserRoutes(app: Hono, deps: BuiltinBrowserRout
     }
     const nativeEngine = c.req.query("native") === "1";
     const activeTabId = c.req.query("activeTabId") || null;
+    const activeTabUrl = c.req.query("activeTabUrl") || null;
     const tabCountRaw = Number(c.req.query("tabCount"));
     builtinBrowserHub.recordClientHeartbeat({
       nativeEngine,
       activeTabId,
+      activeTabUrl,
       tabCount: Number.isFinite(tabCountRaw) ? tabCountRaw : undefined,
     });
     const timeoutRaw = Number(c.req.query("timeoutMs"));
     const timeoutMs = Number.isFinite(timeoutRaw) ? timeoutRaw : 18_000;
     const command = await builtinBrowserHub.waitForCommand(timeoutMs);
-    return c.json({ ok: true, command });
+    return c.json({
+      ok: true,
+      command,
+      control: builtinBrowserHub.getControlSnapshot(),
+    });
   });
 
   app.post("/api/builtin-browser/result", async (c) => {

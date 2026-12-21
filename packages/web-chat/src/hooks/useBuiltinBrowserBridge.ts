@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { shellBridge } from "../shell-bridge";
 import {
   BROWSER_TABS_STORAGE_KEY,
@@ -20,6 +20,130 @@ import {
 } from "../utils/browser-settings";
 
 export const BROWSER_TABS_UPDATED_EVENT = "tedcub:browser-tabs-updated";
+export const BROWSER_CONTROL_UPDATED_EVENT = "tedcub:browser-control-updated";
+
+export interface BrowserTabLock {
+  tabId: string;
+  roomId: string;
+  roomName?: string;
+  action: string;
+  tier: "read" | "interact" | "script";
+  summary: string;
+  acquiredAt: number;
+  expiresAt: number;
+}
+
+export interface BrowserHandoff {
+  tabId: string;
+  roomId?: string;
+  roomName?: string;
+  reason: "login" | "captcha" | "2fa" | "manual" | "custom";
+  message: string;
+  createdAt: number;
+  waiting: boolean;
+}
+
+export interface BrowserApprovalRequest {
+  id: string;
+  tabId?: string;
+  roomId?: string;
+  roomName?: string;
+  action: string;
+  tier: "read" | "interact" | "script";
+  url?: string;
+  summary: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface BrowserControlSnapshot {
+  activeLocks: BrowserTabLock[];
+  pausedTabIds: string[];
+  handoffs: BrowserHandoff[];
+  approvals: BrowserApprovalRequest[];
+  tabOwners: Record<string, { roomId: string; roomName?: string }>;
+}
+
+const EMPTY_CONTROL_SNAPSHOT: BrowserControlSnapshot = {
+  activeLocks: [],
+  pausedTabIds: [],
+  handoffs: [],
+  approvals: [],
+  tabOwners: {},
+};
+
+let latestControlSnapshot: BrowserControlSnapshot = EMPTY_CONTROL_SNAPSHOT;
+
+function setLatestControlSnapshot(next: BrowserControlSnapshot | undefined): void {
+  if (!next || typeof next !== "object") return;
+  latestControlSnapshot = {
+    activeLocks: Array.isArray(next.activeLocks) ? next.activeLocks : [],
+    pausedTabIds: Array.isArray(next.pausedTabIds) ? next.pausedTabIds : [],
+    handoffs: Array.isArray(next.handoffs) ? next.handoffs : [],
+    approvals: Array.isArray(next.approvals) ? next.approvals : [],
+    tabOwners: next.tabOwners && typeof next.tabOwners === "object" ? next.tabOwners : {},
+  };
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(BROWSER_CONTROL_UPDATED_EVENT));
+  }
+}
+
+export function getBrowserControlSnapshot(): BrowserControlSnapshot {
+  return latestControlSnapshot;
+}
+
+export function useBrowserControlSnapshot(): BrowserControlSnapshot {
+  const [snapshot, setSnapshot] = useState<BrowserControlSnapshot>(latestControlSnapshot);
+  useEffect(() => {
+    const sync = () => setSnapshot(latestControlSnapshot);
+    sync();
+    window.addEventListener(BROWSER_CONTROL_UPDATED_EVENT, sync);
+    return () => window.removeEventListener(BROWSER_CONTROL_UPDATED_EVENT, sync);
+  }, []);
+  return snapshot;
+}
+
+export async function sendBrowserTabControl(
+  tabId: string,
+  action: "pause" | "resume" | "cancel_handoff" | "release_owner",
+): Promise<boolean> {
+  try {
+    const res = await fetch("/api/builtin-browser/tab-control", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tabId, action }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      control?: BrowserControlSnapshot;
+    };
+    if (data.control) setLatestControlSnapshot(data.control);
+    return Boolean(res.ok && data.ok);
+  } catch {
+    return false;
+  }
+}
+
+export async function respondBrowserApproval(
+  id: string,
+  decision: "allow" | "deny",
+): Promise<boolean> {
+  try {
+    const res = await fetch(`/api/builtin-browser/approval/${encodeURIComponent(id)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ decision }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      control?: BrowserControlSnapshot;
+    };
+    if (data.control) setLatestControlSnapshot(data.control);
+    return Boolean(res.ok && data.ok);
+  } catch {
+    return false;
+  }
+}
 
 interface BridgeCommand {
   id: string;
@@ -585,10 +709,14 @@ export function useGlobalBuiltinBrowserBridge(enabled = true): void {
       while (!cancelled) {
         abortCtrl = new AbortController();
         try {
+          const curTabs = getSnapshotTabs();
+          const curActiveId = getSnapshotActiveId() || "";
+          const curActiveUrl = curTabs.find((t) => t.id === curActiveId)?.url || "";
           const qs = new URLSearchParams({
             native: getEngineFlag() ? "1" : "0",
-            activeTabId: getSnapshotActiveId() || "",
-            tabCount: String(getSnapshotTabs().length),
+            activeTabId: curActiveId,
+            activeTabUrl: /^https?:\/\//i.test(curActiveUrl) ? curActiveUrl : "",
+            tabCount: String(curTabs.length),
             timeoutMs: "18000",
           });
           const res = await fetch(`/api/builtin-browser/poll?${qs.toString()}`, {
@@ -599,7 +727,14 @@ export function useGlobalBuiltinBrowserBridge(enabled = true): void {
             await new Promise((r) => setTimeout(r, 2500));
             continue;
           }
-          const data = (await res.json()) as { ok?: boolean; command?: BridgeCommand | null };
+          const data = (await res.json()) as {
+            ok?: boolean;
+            command?: BridgeCommand | null;
+            control?: BrowserControlSnapshot;
+          };
+          if (data.control) {
+            setLatestControlSnapshot(data.control);
+          }
           if (data.command && !cancelled) {
             void handleCommand(data.command);
           }
