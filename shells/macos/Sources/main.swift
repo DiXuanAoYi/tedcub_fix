@@ -1700,7 +1700,7 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         let originHost = message.frameInfo.securityOrigin.host.lowercased()
         guard message.frameInfo.isMainFrame,
               (originHost == "127.0.0.1" || originHost == "localhost"),
-              message.frameInfo.securityOrigin.port == self.port else {
+              message.frameInfo.securityOrigin.port == (self.targetAppURL.port ?? self.defaultPort) else {
             NSLog("[Tedcub] Blocked native bridge message from untrusted frame/origin: main=%@ host=%@ port=%ld",
                   message.frameInfo.isMainFrame ? "true" : "false",
                   originHost,
