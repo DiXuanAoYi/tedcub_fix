@@ -6,6 +6,7 @@ import {
   ArrowUpRight,
   Check,
   GitBranch,
+  KeyRound,
   LayoutTemplate,
   Loader2,
   Menu,
@@ -29,10 +30,11 @@ import {
 } from "../api";
 import { useAppPreferences } from "../preferences";
 import { AuditLogSubPanel } from "./AuditLogSubPanel";
+import { ScopedOpenApiSubPanel } from "./ScopedOpenApiSubPanel";
 import { TemplatesSubPanel } from "./TemplatesSubPanel";
 import { WebhooksHooksSubPanel } from "./WebhooksHooksSubPanel";
 
-type MissionControlTab = "overview" | "templates" | "automation" | "audit";
+type MissionControlTab = "overview" | "templates" | "automation" | "openapi" | "audit";
 
 interface MissionControlStageProps {
   rooms?: VirtualRoom[];
@@ -328,6 +330,12 @@ export const MissionControlStage = React.memo(function MissionControlStage({
               en: "Webhooks & Hooks",
             },
             {
+              id: "openapi" as const,
+              icon: KeyRound,
+              zh: "OpenAPI 出口",
+              en: "OpenAPI",
+            },
+            {
               id: "audit" as const,
               icon: ScrollText,
               zh: "统一审计日志",
@@ -369,6 +377,8 @@ export const MissionControlStage = React.memo(function MissionControlStage({
           />
         ) : activeTab === "automation" ? (
           <WebhooksHooksSubPanel isEn={isEn} />
+        ) : activeTab === "openapi" ? (
+          <ScopedOpenApiSubPanel isEn={isEn} rooms={rooms} />
         ) : activeTab === "audit" ? (
           <AuditLogSubPanel isEn={isEn} onJumpToRoom={onJumpToRoom} />
         ) : loading && !snapshot ? (

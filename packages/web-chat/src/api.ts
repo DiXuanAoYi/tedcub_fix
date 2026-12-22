@@ -3260,6 +3260,107 @@ export const api = {
         body: JSON.stringify({}),
       },
     ),
+
+  // --- Local Installable Plugin Protocol (Tedcub Plugin Manifest v1) ---
+  listLocalPlugins: () =>
+    jsonFetch<LocalPluginsListResponse>("/api/local-plugins"),
+
+  getLocalPluginManifestSchema: () =>
+    jsonFetch<Record<string, unknown>>("/api/local-plugins/manifest-schema"),
+
+  validateLocalPlugin: (payload: { dirPath?: string; manifest?: unknown }) =>
+    jsonFetch<LocalPluginValidationResult>("/api/local-plugins/validate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  installLocalPlugin: (payload: {
+    dirPath?: string;
+    manifest?: unknown;
+    files?: Record<string, string>;
+    enableIfSafe?: boolean;
+  }) =>
+    jsonFetch<{ plugin: InstalledLocalPlugin; warnings?: string[] }>("/api/local-plugins/install", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  setLocalPluginEnabled: (id: string, enabled: boolean) =>
+    jsonFetch<{ plugin: InstalledLocalPlugin }>(`/api/local-plugins/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ enabled }),
+    }),
+
+  reloadLocalPlugin: (id: string) =>
+    jsonFetch<{ plugin: InstalledLocalPlugin; warnings?: string[] }>(
+      `/api/local-plugins/${encodeURIComponent(id)}/reload`,
+      { method: "POST", body: JSON.stringify({}) },
+    ),
+
+  syncLocalPluginTemplates: (id: string) =>
+    jsonFetch<{ ok: boolean; createdCount: number; skippedCount: number }>(
+      `/api/local-plugins/${encodeURIComponent(id)}/sync-templates`,
+      { method: "POST", body: JSON.stringify({}) },
+    ),
+
+  readLocalPluginSkill: (id: string, skillId: string) =>
+    jsonFetch<{ skill: { id: string; name: string; entry: string; description?: string }; content: string }>(
+      `/api/local-plugins/${encodeURIComponent(id)}/skills/${encodeURIComponent(skillId)}`,
+    ),
+
+  uninstallLocalPlugin: (id: string) =>
+    jsonFetch<{ ok: boolean; id: string }>(`/api/local-plugins/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+
+  // --- Scoped OpenAPI v1 Key Management ---
+  listScopedApiKeys: () =>
+    jsonFetch<{ scopes: ScopedApiScope[]; keys: PublicScopedApiKey[] }>("/api/openapi/keys"),
+
+  getScopedOpenApiSpec: () =>
+    jsonFetch<Record<string, unknown>>("/api/openapi/spec"),
+
+  createScopedApiKey: (payload: {
+    name: string;
+    description?: string;
+    scopes: ScopedApiScope[];
+    roomIds?: string[];
+    enabled?: boolean;
+    rateLimitPerMin?: number;
+    expiresAt?: string | null;
+  }) =>
+    jsonFetch<{ key: PublicScopedApiKey; token: string }>("/api/openapi/keys", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateScopedApiKey: (
+    id: string,
+    payload: Partial<{
+      name: string;
+      description: string;
+      scopes: ScopedApiScope[];
+      roomIds: string[] | null;
+      enabled: boolean;
+      rateLimitPerMin: number;
+      expiresAt: string | null;
+    }>,
+  ) =>
+    jsonFetch<{ key: PublicScopedApiKey }>(`/api/openapi/keys/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  rotateScopedApiKey: (id: string) =>
+    jsonFetch<{ key: PublicScopedApiKey; token: string }>(
+      `/api/openapi/keys/${encodeURIComponent(id)}/rotate`,
+      { method: "POST", body: JSON.stringify({}) },
+    ),
+
+  deleteScopedApiKey: (id: string) =>
+    jsonFetch<{ ok: boolean; id: string }>(`/api/openapi/keys/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
 };
 
 export type WorkflowTemplateCategory =
@@ -3315,6 +3416,8 @@ export type UnifiedAuditCategory =
   | "hook"
   | "turn"
   | "template"
+  | "plugin"
+  | "openapi"
   | "system";
 
 export type UnifiedAuditOutcome = "allow" | "deny" | "ok" | "error" | "info";
@@ -3500,4 +3603,86 @@ export interface MissionControlSnapshot {
   scheduledTasks: MissionControlScheduledTaskItem[];
   forkedRooms: MissionControlForkedRoom[];
   recentAudit: AuthAuditEntry[];
+}
+
+export interface LocalPluginManifestV1 {
+  manifestVersion: 1;
+  id: string;
+  name: string;
+  version: string;
+  description?: string;
+  author?: string;
+  homepage?: string;
+  permissions?: string[];
+  capabilities?: {
+    mcpServers?: Array<{ id: string; command: string; args?: string[]; description?: string }>;
+    skills?: Array<{ id: string; name: string; entry: string; description?: string }>;
+    hooks?: Array<{ id: string; phase: HookPhase; command: string; args?: string[]; timeoutMs?: number }>;
+    templates?: Array<{ id: string; name: string; kind?: "direct" | "group"; description?: string; sopGoal?: string }>;
+  };
+}
+
+export interface InstalledLocalPlugin {
+  id: string;
+  enabled: boolean;
+  source: "directory" | "manifest";
+  sourcePath?: string;
+  dirPath: string;
+  installedAt: string;
+  updatedAt: string;
+  requiresReview?: boolean;
+  manifest: LocalPluginManifestV1;
+  warnings?: string[];
+}
+
+export interface LocalPluginsListResponse {
+  manifestVersion: number;
+  pluginsDir: string;
+  plugins: InstalledLocalPlugin[];
+  summary: {
+    total: number;
+    enabled: number;
+    activeMcpServers: number;
+    activeSkills: number;
+    activeHooks: number;
+    activeTemplates: number;
+  };
+}
+
+export interface LocalPluginValidationResult {
+  ok: boolean;
+  manifest?: LocalPluginManifestV1;
+  errors?: string[];
+  warnings?: string[];
+  requiresReview?: boolean;
+  error?: string;
+}
+
+export type ScopedApiScope =
+  | "rooms:read"
+  | "messages:read"
+  | "messages:write"
+  | "schedules:read"
+  | "schedules:write"
+  | "templates:read"
+  | "templates:write"
+  | "mission:read"
+  | "audit:read"
+  | "plugins:read";
+
+export interface PublicScopedApiKey {
+  id: string;
+  name: string;
+  description?: string;
+  prefix: string;
+  scopes: ScopedApiScope[];
+  roomIds?: string[];
+  enabled: boolean;
+  rateLimitPerMin: number;
+  expiresAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  lastUsedAt: string | null;
+  lastUsedIp: string | null;
+  requestCount: number;
 }

@@ -77,6 +77,14 @@ import { registerTemplatesRoutes } from "./routes/templates-routes.js";
 import { registerAuditWebhooksRoutes } from "./routes/audit-webhooks-routes.js";
 import { TemplateStore } from "./template-store.js";
 import { AuditTrailStore, WebhookAndHookManager } from "./audit-webhooks.js";
+import { LocalPluginManager } from "./local-plugin-manager.js";
+import { registerLocalPluginsRoutes } from "./routes/local-plugins-routes.js";
+import {
+  ScopedApiKeyManager,
+  extractScopedApiToken,
+  isScopedApiTokenFormat,
+} from "./scoped-api-keys.js";
+import { registerScopedOpenApiRoutes } from "./routes/scoped-openapi-routes.js";
 import { registerTerminalRoutes } from "./routes/terminal-routes.js";
 import { registerUrlFetchRoutes } from "./routes/url-fetch-routes.js";
 import { registerScheduleRoutes } from "./routes/scheduled-routes.js";
@@ -345,6 +353,8 @@ app.onError((err, c) => {
 });
 const templateStore = new TemplateStore(defaultDataDir);
 const auditStore = new AuditTrailStore(defaultDataDir);
+const localPluginManager = new LocalPluginManager(defaultDataDir);
+const scopedApiKeyManager = new ScopedApiKeyManager(defaultDataDir);
 const webhookManager = new WebhookAndHookManager(
   defaultDataDir,
   auditStore,
@@ -650,11 +660,25 @@ app.use("/api/*", async (c, next) => {
       if (reqPath === "/api/mcp") {
         return c.json({ error: "MCP endpoint is localhost-only" }, 403);
       }
-      const ok = lanAccess.isRequestAuthenticated({
-        cookieHeader: c.req.header("cookie"),
-      });
-      if (!ok) {
-        return c.json({ error: "LAN authentication required", lanAuthRequired: true }, 401);
+      // Scoped OpenAPI v1 endpoints: bypass LAN cookie auth only for public spec
+      // discovery or requests carrying a `tcub_` scoped API token (route verifies
+      // hash, scope, expiry, rate limit, and room allowlist).
+      const isScopedOpenApiBypass =
+        reqPath === "/api/v1/openapi.json" ||
+        (reqPath.startsWith("/api/v1/") &&
+          isScopedApiTokenFormat(
+            extractScopedApiToken({
+              authorization: c.req.header("authorization"),
+              xApiKey: c.req.header("x-tedcub-api-key") || c.req.header("x-api-key"),
+            }),
+          ));
+      if (!isScopedOpenApiBypass) {
+        const ok = lanAccess.isRequestAuthenticated({
+          cookieHeader: c.req.header("cookie"),
+        });
+        if (!ok) {
+          return c.json({ error: "LAN authentication required", lanAuthRequired: true }, 401);
+        }
       }
     }
   }
@@ -1837,6 +1861,33 @@ registerAuditWebhooksRoutes(app, {
   auditStore,
   webhookManager,
   isLocalDesktopRequest,
+});
+
+// 可安装本地插件协议 (Tedcub Plugin Manifest v1)
+registerLocalPluginsRoutes(app, {
+  localPluginManager,
+  templateStore,
+  auditStore,
+  isLocalDesktopRequest,
+});
+
+// Scoped OpenAPI 外部自动化出口 (/api/openapi/* 管理 + /api/v1/* 受限接口)
+registerScopedOpenApiRoutes(app, {
+  kernel,
+  engine,
+  activeTurnHub,
+  templateStore,
+  localPluginManager,
+  scopedApiKeyManager,
+  builtinBrowserHub,
+  auditStore,
+  webhookManager,
+  getTrafficLight: () => resourceGate.getSnapshot(),
+  isLocalDesktopRequest,
+  getClientIp: (c) => getRemoteAddressFromContext(c),
+  emitRoomUpdated,
+  startedAtMs: serverStartedAtMs,
+  serverVersion: appVersionMeta.version,
 });
 
 // 输入框 `@` 上下文引用扩容：终端最近输出 / 网页正文抓取

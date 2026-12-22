@@ -23,6 +23,8 @@ export type UnifiedAuditCategory =
   | "hook"
   | "turn"
   | "template"
+  | "plugin"
+  | "openapi"
   | "system";
 
 export type UnifiedAuditOutcome = "allow" | "deny" | "ok" | "error" | "info";

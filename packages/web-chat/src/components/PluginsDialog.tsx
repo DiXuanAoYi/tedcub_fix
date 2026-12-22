@@ -29,6 +29,7 @@ import {
 } from "../plugins";
 import { shellBridge, type OsPermissionCheckItem } from "../shell-bridge";
 import { AndroidEmulatorCard } from "./AndroidEmulatorCard";
+import { LocalPluginsSection } from "./LocalPluginsSection";
 
 const CHROME_STORE_URL =
   "https://chromewebstore.google.com/detail/agentlimb/hldldfepjhljhbcneojddjkkodkjglof";
@@ -937,6 +938,9 @@ Walk me through in 3 short, plain steps (no need to pop up a folder window autom
         </div>
               )}
       </section>
+
+      {/* Local Installable Plugin Protocol (Manifest v1) */}
+      <LocalPluginsSection isZh={isZh} />
 
       {/* Subtle link to Read-Only Kernel Skeleton */}
       {onOpenKernelDashboard && (
