@@ -2693,6 +2693,11 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         let currentTitle = entry.webView.title ?? ""
         entry.webView.evaluateJavaScript("Number(window.scrollY || 0)") { [weak self] value, _ in
             guard let self = self else { return }
+            if tabId == self.activeBrowserTabId {
+                self.applyBrowserLayout()
+                completion(["ok": false])
+                return
+            }
             let scrollY = max(0, (value as? NSNumber)?.doubleValue ?? 0)
             guard let removed = self.browserTabs.removeValue(forKey: tabId) else {
                 completion(["ok": false])
@@ -2719,6 +2724,9 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             return ["ok": false]
         }
         if browserTabs[tabId] != nil {
+            if tabId == activeBrowserTabId {
+                applyBrowserLayout()
+            }
             return ["ok": true, "restoredFrom": "active"]
         }
         var targetUrl = urlString

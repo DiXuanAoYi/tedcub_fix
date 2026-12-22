@@ -383,6 +383,116 @@ export async function runTedcubPreset(opts, { repoRoot }) {
       recordSkip("4. Soak RSS Stability", "use --mode full or --soak-sec N to enable");
     }
 
+    // 5. Functional bug & logic flaw probes (zero-cost adversarial checks)
+    await recordCheck("5. Functional Bug & Logic Flaw Probes", async () => {
+      const probeResults = {
+        malformedRejected: 0,
+        malformedTotal: 0,
+        protoPollutedClean: false,
+        roomCacheIsolated: false,
+        langCacheIsolated: false,
+        faultNotCached: false,
+      };
+
+      // 5a. Malformed / boundary / prototype-pollution payloads must return controlled 400 (never 500)
+      const rawJsonCases = [
+        { label: "invalid-json", raw: "{not-json" },
+        { label: "array-body", raw: "[]" },
+        { label: "null-body", raw: "null" },
+        { label: "empty-summary", raw: JSON.stringify({ summary: "   " }) },
+        { label: "oversized-summary", raw: JSON.stringify({ summary: "x".repeat(6001) }) },
+        {
+          label: "proto-pollution-shape",
+          raw: '{"summary":"","__proto__":{"polluted":true},"constructor":{"prototype":{"polluted":true}}}',
+        },
+      ];
+      probeResults.malformedTotal = rawJsonCases.length;
+      for (const tc of rawJsonCases) {
+        const res = await fetch(`${baseUrl}/api/prompt/next-steps`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: tc.raw,
+          signal: AbortSignal.timeout(opts.timeoutMs),
+        });
+        const json = await res.json().catch(() => null);
+        assert.equal(res.status, 400, `[${tc.label}] expected HTTP 400, got ${res.status}`);
+        assert.equal(json?.ok, false, `[${tc.label}] expected ok=false, got ${JSON.stringify(json)}`);
+        probeResults.malformedRejected++;
+      }
+      const healthCheckProto = await fetch(`${baseUrl}/api/health`, {
+        signal: AbortSignal.timeout(opts.timeoutMs),
+      });
+      assert.equal(healthCheckProto.status, 200, "server unhealthy after malformed/proto probes");
+      probeResults.protoPollutedClean = true;
+
+      // 5b. Cache isolation across distinct roomId and distinct isEn sharing the same msgId + summary
+      const isoMsgId = `bench-msg-iso-${Date.now()}`;
+      const isoSummary = `${sampleSummary} [isolation=${isoMsgId}]`;
+      const beforeRoom = mock.stats.totalRequests;
+      const roomA = await postNextSteps(
+        baseUrl,
+        { roomId: "bench-iso-room-a", msgId: isoMsgId, summary: isoSummary, isEn: false },
+        opts.timeoutMs,
+      );
+      assert.equal(roomA.status, 200, `roomA failed: ${roomA.status} ${roomA.text}`);
+      assert.equal(roomA.json?.cached, false, "roomA initial call should miss cache");
+
+      const roomB = await postNextSteps(
+        baseUrl,
+        { roomId: "bench-iso-room-b", msgId: isoMsgId, summary: isoSummary, isEn: false },
+        opts.timeoutMs,
+      );
+      assert.equal(roomB.status, 200, `roomB failed: ${roomB.status} ${roomB.text}`);
+      assert.equal(roomB.json?.cached, false, "roomB must NOT reuse roomA cache for same msgId");
+      assert.equal(
+        mock.stats.totalRequests - beforeRoom,
+        2,
+        "expected 2 distinct upstream calls for roomA vs roomB",
+      );
+      probeResults.roomCacheIsolated = true;
+
+      const beforeLang = mock.stats.totalRequests;
+      const roomAEn = await postNextSteps(
+        baseUrl,
+        { roomId: "bench-iso-room-a", msgId: isoMsgId, summary: isoSummary, isEn: true },
+        opts.timeoutMs,
+      );
+      assert.equal(roomAEn.status, 200, `roomAEn failed: ${roomAEn.status} ${roomAEn.text}`);
+      assert.equal(roomAEn.json?.cached, false, "isEn=true must NOT reuse isEn=false cache");
+      assert.equal(
+        mock.stats.totalRequests - beforeLang,
+        1,
+        "expected 1 fresh upstream call for isEn=true variant",
+      );
+      probeResults.langCacheIsolated = true;
+
+      // 5c. Transient upstream fault must NOT poison LRU cache
+      const retryMsgId = `bench-msg-nopois-${Date.now()}`;
+      const retryBody = {
+        roomId: "bench-iso-fault",
+        msgId: retryMsgId,
+        summary: `${sampleSummary} [no-poison=${retryMsgId}]`,
+        isEn: false,
+      };
+      mock.stats.faultRate = 1.0;
+      mock.stats.faultStatus = 500;
+      const failedCall = await postNextSteps(baseUrl, retryBody, opts.timeoutMs);
+      assert.ok(
+        failedCall.status >= 400 && failedCall.status < 600 && failedCall.json?.ok === false,
+        `expected structured fault response, got ${failedCall.status} ${failedCall.text}`,
+      );
+
+      mock.stats.faultRate = 0;
+      const retryCall = await postNextSteps(baseUrl, retryBody, opts.timeoutMs);
+      assert.equal(retryCall.status, 200, `retry after transient fault failed: ${retryCall.status} ${retryCall.text}`);
+      assert.equal(retryCall.json?.ok, true, "retry after transient fault ok!=true");
+      assert.equal(retryCall.json?.cached, false, "retry after transient fault must execute fresh call");
+      probeResults.faultNotCached = true;
+
+      report.metrics.logicProbes = probeResults;
+      return `malformed=${probeResults.malformedRejected}/${probeResults.malformedTotal} roomIso=ok langIso=ok noFaultPoison=ok`;
+    });
+
     report.mockStats = { ...mock.stats };
     report.rssMb.final = getProcessRssMb(serverPid);
     recordRss("final", report.rssMb.final);

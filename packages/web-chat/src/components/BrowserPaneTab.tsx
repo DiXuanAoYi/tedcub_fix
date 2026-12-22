@@ -217,6 +217,57 @@ export function BrowserPaneTab({
   stateRef.current = state;
   const browserSettingsRef = useRef(browserSettings);
   browserSettingsRef.current = browserSettings;
+  const syncNativeViewportRef = useRef<() => void>(() => {});
+  const resyncTimerRef = useRef<number>(0);
+  const resyncRafRef = useRef<number>(0);
+
+  const scheduleForcedNativeResync = useCallback(() => {
+    if (!isNativeEngine) return;
+    lastSyncPayloadRef.current = null;
+    syncNativeViewportRef.current();
+    if (resyncRafRef.current) cancelAnimationFrame(resyncRafRef.current);
+    resyncRafRef.current = requestAnimationFrame(() => {
+      resyncRafRef.current = 0;
+      lastSyncPayloadRef.current = null;
+      syncNativeViewportRef.current();
+    });
+    if (resyncTimerRef.current) window.clearTimeout(resyncTimerRef.current);
+    resyncTimerRef.current = window.setTimeout(() => {
+      resyncTimerRef.current = 0;
+      lastSyncPayloadRef.current = null;
+      syncNativeViewportRef.current();
+    }, 60);
+  }, [isNativeEngine]);
+
+  const wakeAndResyncNativeTab = useCallback(
+    async (tabId: string, target?: Pick<BrowserTabRecord, "url" | "scrollY" | "incognito">): Promise<void> => {
+      if (!isNativeEngine || !tabId) return;
+      const tab = target || stateRef.current.tabs.find((t) => t.id === tabId);
+      if (!tab || isNewTabUrl(tab.url)) return;
+      ensuredNativeTabsRef.current.add(tabId);
+      lastSyncPayloadRef.current = null;
+      try {
+        await shellBridge.browserWakeTab?.({
+          tabId,
+          url: tab.url,
+          scrollY: tab.scrollY ?? 0,
+          incognito: Boolean(tab.incognito),
+        });
+      } finally {
+        if (activeTabIdRef.current === tabId) {
+          scheduleForcedNativeResync();
+        }
+      }
+    },
+    [isNativeEngine, scheduleForcedNativeResync],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (resyncRafRef.current) cancelAnimationFrame(resyncRafRef.current);
+      if (resyncTimerRef.current) window.clearTimeout(resyncTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     return subscribeBrowserSettings((next) => {
@@ -268,9 +319,17 @@ export function BrowserPaneTab({
     const onFocusTab = (ev: Event) => {
       const tabId = (ev as CustomEvent<{ tabId?: string }>).detail?.tabId;
       if (!tabId) return;
-      setState((prev) =>
-        prev.tabs.some((t) => t.id === tabId) ? { ...prev, activeTabId: tabId } : prev,
-      );
+      const target = stateRef.current.tabs.find((t) => t.id === tabId);
+      if (!target) return;
+      const wasSleeping = (target.sleepLevel || "awake") !== "awake";
+      setState((prev) => selectBrowserTab(prev, tabId));
+      if (isNativeEngine && !isNewTabUrl(target.url)) {
+        if (wasSleeping) {
+          void wakeAndResyncNativeTab(tabId, target);
+        } else {
+          scheduleForcedNativeResync();
+        }
+      }
     };
     window.addEventListener(BROWSER_TABS_UPDATED_EVENT, onTabsUpdated);
     window.addEventListener("tedcub:browser-sleep-background", onSleepBg);
@@ -280,7 +339,7 @@ export function BrowserPaneTab({
       window.removeEventListener("tedcub:browser-sleep-background", onSleepBg);
       window.removeEventListener("tedcub:browser-focus-tab", onFocusTab);
     };
-  }, [isEn]);
+  }, [isEn, isNativeEngine, scheduleForcedNativeResync, wakeAndResyncNativeTab]);
 
   useEffect(() => {
     setInputVal(isNewTabUrl(activeTab.url) ? "" : activeTab.url);
@@ -291,8 +350,19 @@ export function BrowserPaneTab({
     if (!openRequestKey || openRequestKey === lastHandledReqKeyRef.current) return;
     lastHandledReqKeyRef.current = openRequestKey;
     if (!initialUrl || isNewTabUrl(initialUrl)) return;
-    setState((prev) => openOrFocusBrowserTab(prev, initialUrl, undefined, isEn).state);
-  }, [openRequestKey, initialUrl, isEn]);
+    const prevTabId = stateRef.current.activeTabId;
+    const result = openOrFocusBrowserTab(stateRef.current, initialUrl, undefined, isEn);
+    const matched = stateRef.current.tabs.find((t) => t.id === result.tabId);
+    const wasSleeping = Boolean(matched && (matched.sleepLevel || "awake") !== "awake");
+    setState(result.state);
+    if (isNativeEngine && result.reused && matched && !isNewTabUrl(matched.url)) {
+      if (wasSleeping) {
+        void wakeAndResyncNativeTab(matched.id, matched);
+      } else if (result.tabId !== prevTabId) {
+        scheduleForcedNativeResync();
+      }
+    }
+  }, [openRequestKey, initialUrl, isEn, isNativeEngine, scheduleForcedNativeResync, wakeAndResyncNativeTab]);
 
   useEffect(() => {
     saveBrowserDownloads(downloads);
@@ -480,15 +550,34 @@ export function BrowserPaneTab({
   useEffect(() => {
     if (!isNativeEngine || isNewTabUrl(activeTab.url)) return;
     const tabId = activeTab.id;
+    const isSleeping = (activeTab.sleepLevel || "awake") !== "awake";
     if (!ensuredNativeTabsRef.current.has(tabId)) {
       ensuredNativeTabsRef.current.add(tabId);
-      void shellBridge.browserEnsureTab?.({
-        tabId,
-        url: activeTab.url,
-        incognito: Boolean(activeTab.incognito),
-      });
+      lastSyncPayloadRef.current = null;
+      void shellBridge
+        .browserEnsureTab?.({
+          tabId,
+          url: activeTab.url,
+          incognito: Boolean(activeTab.incognito),
+        })
+        ?.finally(() => {
+          if (activeTabIdRef.current === tabId) {
+            scheduleForcedNativeResync();
+          }
+        });
+    } else if (isSleeping) {
+      setState((prev) => wakeBrowserTab(prev, tabId));
+      void wakeAndResyncNativeTab(tabId, activeTab);
     }
-  }, [isNativeEngine, activeTab.id, activeTab.url, activeTab.incognito]);
+  }, [
+    isNativeEngine,
+    activeTab.id,
+    activeTab.url,
+    activeTab.incognito,
+    activeTab.sleepLevel,
+    scheduleForcedNativeResync,
+    wakeAndResyncNativeTab,
+  ]);
 
   const nativeShouldShow =
     isNativeEngine &&
@@ -545,6 +634,7 @@ export function BrowserPaneTab({
     lastSyncPayloadRef.current = payload;
     void shellBridge.browserSyncState?.(payload);
   }, [isNativeEngine, nativeShouldShow, anchorMode]);
+  syncNativeViewportRef.current = syncNativeViewport;
 
   useEffect(() => {
     if (!isNativeEngine) return;
@@ -665,6 +755,16 @@ export function BrowserPaneTab({
       let scrollY: number | undefined;
       if (isNativeEngine && ensuredNativeTabsRef.current.has(tabId)) {
         const res = await shellBridge.browserSleepTab?.({ tabId, level });
+        // Abort if the user switched back to this tab (or closed it) while sleeping was in flight.
+        if (
+          stateRef.current.activeTabId === tabId ||
+          !stateRef.current.tabs.some((t) => t.id === tabId)
+        ) {
+          if (stateRef.current.activeTabId === tabId) {
+            void wakeAndResyncNativeTab(tabId);
+          }
+          return false;
+        }
         if (res && typeof res.scrollY === "number") {
           scrollY = res.scrollY;
         }
@@ -672,30 +772,29 @@ export function BrowserPaneTab({
           ensuredNativeTabsRef.current.delete(tabId);
         }
       }
+      if (
+        stateRef.current.activeTabId === tabId ||
+        !stateRef.current.tabs.some((t) => t.id === tabId)
+      ) {
+        return false;
+      }
       setState((prev) => sleepBrowserTab(prev, tabId, level, scrollY));
       return true;
     },
-    [isNativeEngine],
+    [isNativeEngine, wakeAndResyncNativeTab],
   );
 
   const handleWakeTab = useCallback(
     async (tabId: string): Promise<boolean> => {
       const target = stateRef.current.tabs.find((t) => t.id === tabId);
       if (!target) return false;
-      const prevLevel = target.sleepLevel || "awake";
       setState((prev) => wakeBrowserTab(prev, tabId));
-      if (isNativeEngine && !isNewTabUrl(target.url) && prevLevel !== "awake") {
-        ensuredNativeTabsRef.current.add(tabId);
-        await shellBridge.browserWakeTab?.({
-          tabId,
-          url: target.url,
-          scrollY: target.scrollY ?? 0,
-          incognito: Boolean(target.incognito),
-        });
+      if (isNativeEngine && !isNewTabUrl(target.url)) {
+        await wakeAndResyncNativeTab(tabId, target);
       }
       return true;
     },
-    [isNativeEngine],
+    [isNativeEngine, wakeAndResyncNativeTab],
   );
 
   const handleSleepAllBackground = useCallback(() => {
@@ -1367,17 +1466,15 @@ export function BrowserPaneTab({
       const target = stateRef.current.tabs.find((t) => t.id === tabId);
       const wasSleeping = Boolean(target && (target.sleepLevel || "awake") !== "awake");
       setState((prev) => selectBrowserTab(prev, tabId));
-      if (wasSleeping && target && isNativeEngine && !isNewTabUrl(target.url)) {
-        ensuredNativeTabsRef.current.add(tabId);
-        void shellBridge.browserWakeTab?.({
-          tabId,
-          url: target.url,
-          scrollY: target.scrollY ?? 0,
-          incognito: Boolean(target.incognito),
-        });
+      if (target && isNativeEngine && !isNewTabUrl(target.url)) {
+        if (wasSleeping) {
+          void wakeAndResyncNativeTab(tabId, target);
+        } else {
+          scheduleForcedNativeResync();
+        }
       }
     },
-    [isNativeEngine],
+    [isNativeEngine, scheduleForcedNativeResync, wakeAndResyncNativeTab],
   );
 
   // Scoped browser shortcuts when focus is inside the browser pane (and pane is visible).

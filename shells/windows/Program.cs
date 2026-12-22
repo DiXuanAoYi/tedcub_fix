@@ -2119,6 +2119,20 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                     catch { }
                 };
 
+                BrowserTabHost raceExisting;
+                if (_browserTabs.TryGetValue(tabId, out raceExisting))
+                {
+                    try { controller.Close(); } catch { }
+                    WakeBrowserHostIfSuspended(raceExisting);
+                    if (IsAllowedBrowserUrl(url))
+                    {
+                        try { raceExisting.Core.Navigate(url.Trim()); } catch { }
+                    }
+                    ApplyBrowserVisibilityAndBounds();
+                    ResolveBridge(id, true, true);
+                    return;
+                }
+
                 _browserTabs[tabId] = tabHost;
                 if (IsAllowedBrowserUrl(url))
                 {
@@ -2589,6 +2603,25 @@ Object.defineProperty(window, '__tedcubGetLogs', {
             }
             catch { }
 
+            // Re-check after awaiting ExecuteScriptAsync: user may have re-focused this tab mid-flight.
+            if (string.Equals(tabId, _activeBrowserTabId, StringComparison.Ordinal))
+            {
+                WakeBrowserHostIfSuspended(host);
+                ApplyBrowserVisibilityAndBounds();
+                Dictionary<string, object> refocusedErr = new Dictionary<string, object>();
+                refocusedErr["ok"] = false;
+                ResolveBridge(id, true, refocusedErr);
+                return;
+            }
+            BrowserTabHost currentHost;
+            if (!_browserTabs.TryGetValue(tabId, out currentHost) || !ReferenceEquals(currentHost, host))
+            {
+                Dictionary<string, object> staleErr = new Dictionary<string, object>();
+                staleErr["ok"] = false;
+                ResolveBridge(id, true, staleErr);
+                return;
+            }
+
             string currentUrl = host.LastUrl ?? "";
             string currentTitle = host.LastTitle ?? "";
             try { currentUrl = host.Core.Source ?? currentUrl; } catch { }
@@ -2661,6 +2694,10 @@ Object.defineProperty(window, '__tedcubGetLogs', {
             {
                 bool wasLight = string.Equals(host.SleepLevel, "light", StringComparison.Ordinal);
                 WakeBrowserHostIfSuspended(host);
+                if (string.Equals(tabId, _activeBrowserTabId, StringComparison.Ordinal))
+                {
+                    ApplyBrowserVisibilityAndBounds();
+                }
                 Dictionary<string, object> okRes = new Dictionary<string, object>();
                 okRes["ok"] = true;
                 okRes["restoredFrom"] = wasLight ? "suspended" : "active";

@@ -388,6 +388,51 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
     templateEn:
       "Perform selective upstream/downstream code alignment (upstream: [repo or path]; downstream: [repo or path]). Follow this 3-step gated workflow:\n\n## Step 1 | Read-Only Audit (no edits; present numbered list and wait for approval)\n1. Baseline & divergence: check fork divergence (or `LAST_SHA` in sync log), custom downstream features, and previously excluded/deleted items (prevent resurrection).\n2. Bidirectional audit: identify valuable upstream fixes/features AND real bugs already in downstream code (auth leaks, false success, uncaught errors, infinite retries on permanent failures, cross-platform encoding bugs). Rank P0/P1/P2 with file:line and trigger scenarios.\n3. Numbered 3-way decision list: state value, conflict risk, and rationale under [Adopt], [Keep Local Invariant], or [Skip/Excluded]. For overlapping features, pick the best option—never stack duplicates.\n\n## Step 2 | Batched Selective Port (start only after I approve item numbers)\n1. For customized files, inspect upstream diff and 3-way merge manually while listing invariants to protect (custom APIs, union types, existing guards). Preserve local behavior on conflicts and flag ambiguities—never silently overwrite.\n2. Textually clean ≠ semantically correct: adapt types, consumer hooks, and tests; never copy brittle platform command hacks or leave half-ported dead code.\n3. Apply low-to-high risk batches with focused unit tests; revert any batch immediately if it breaks invariants.\n\n## Step 3 | Gate Checks & Report\n1. Verify blast-radius: halt and explain if modified files exceed the approved scope.\n2. Run typecheck, targeted/full tests, build, and invariant checks (no resurrected dead files or invalid upstream fields).\n3. Report changes, verification output, and remaining risks. If a sync log exists (e.g. `SYNC-LOG.md`), record date, upstream SHA/version, and skipped items.\n\n## Red Lines\n- Never wholesale overwrite core modules, lockfiles, or build entries; never rebase or force-push unasked.\n- Always ask first before relaxing auth/security checks, adding heavy dependencies, or performing irreversible actions.",
   },
+  {
+    id: "gen_pre_release_blast_radius",
+    family: "general",
+    name: "发版风险·爆炸半径审计（模板A）",
+    nameEn: "Release Audit: Blast Radius (A)",
+    badge: "发版",
+    badgeEn: "Release",
+    hint: "只读（合入 gstack /review + blast-radius + ScrollLaunch），发版前先查回归风险",
+    hintEn: "Read-only audit (gstack /review + blast-radius + ScrollLaunch)",
+    builtin: true,
+    template:
+      "执行【只读 · 发版风险与爆炸半径审计】（目标基准：[填写 git tag/commit 或默认 HEAD~1..HEAD / 当前未提交 diff]）。\n严禁修改任何文件；每条结论必须附带具体 `文件:行号`、触发路径与最小修法。\n\n### 1. 爆炸半径映射（Blast Radius）\n- 列出本次改动直接涉及的文件与间接影响的调用方、持久化 Schema、IPC/HTTP 协议及前端状态。\n- 明确标注高危交叉点：并发/异步竞态、缓存键与失效逻辑、跨平台分支（Windows/macOS）、权限/SSRF 边界。\n\n### 2. 结构化缺陷审查（只报真实 bug 与回归）\n依次排查：\n1. **静默失败与假成功**：异常被吞、错误码失真、异步完成后未复检状态导致覆盖。\n2. **状态与缓存污染**：跨房间/跨用户串键、瞬时故障写入 LRU 缓存、未取消的 stale 请求。\n3. **边界与输入校验**：畸形 JSON、空值、超长字符串、Unicode、重复提交、原型污染。\n4. **回滚与升级兼容**：旧本地数据加载、热覆盖后未重启旧壳与新前端兼容性。\n\n### 3. 发版滚动风险清单\n- 按 `CRITICAL / HIGH / MEDIUM / LOW` 输出缺陷表；\n- 给出「必须阻断发版（No-Go）」项、「可带风险发版并补观测」项与「一键回滚方案」；\n- 末尾给出建议优先补跑的定向测试与验证命令。",
+    templateEn:
+      "Execute a [Read-Only Pre-Release Risk & Blast-Radius Audit] (target ref: [git tag/commit, default HEAD~1..HEAD or working diff]).\nDo NOT edit any files; every finding must include exact `file:line`, trigger path, and minimal fix.\n\n### 1. Blast-Radius Map\n- List directly modified files and indirectly affected callers, persisted schemas, IPC/HTTP contracts, and UI state.\n- Highlight high-risk seams: async/race windows, cache keys & invalidation, cross-platform branches (Windows/macOS), auth/SSRF boundaries.\n\n### 2. Defect Review (Real Bugs & Regressions Only)\nCheck systematically:\n1. **Silent failures & false success**: swallowed errors, wrong status codes, post-await state mutations without re-checking lifecycle.\n2. **State & cache poisoning**: cross-room/cross-tenant key collisions, transient errors stuck in LRU cache, uncanceled stale requests.\n3. **Boundaries & validation**: malformed JSON, null/empty, oversized strings, Unicode, duplicate submits, prototype pollution.\n4. **Rollback & upgrade compatibility**: legacy persisted state, mixed old-shell/new-web hot deploys.\n\n### 3. Release Risk Matrix\n- Output findings sorted by `CRITICAL / HIGH / MEDIUM / LOW`;\n- Separate Go/No-Go blockers from monitorable risks, include a 1-step rollback plan;\n- End with the minimal targeted tests and commands to run before shipping.",
+  },
+  {
+    id: "gen_pre_release_load_gate",
+    family: "general",
+    name: "零扣费压测·门槛设计（模板B）",
+    nameEn: "Zero-Cost Load Gate (B)",
+    badge: "发版",
+    badgeEn: "Release",
+    hint: "浓缩自 awesome-qa-prompt k6 模板，适配 Tedcub Mock 上游与基线对比",
+    hintEn: "Adapted from awesome-qa-prompt k6 template for zero-cost mock benchmarks",
+    builtin: true,
+    template:
+      "为当前服务/模块设计并执行一套【零扣费并发压测与逻辑漏洞门槛】（目标：[填写接口/预设，如 scripts/load-bench.mjs]）。\n严禁消耗真实 LLM Token；外部模型调用必须走本地 Mock 上游（含可控延迟与故障注入）。\n\n### 1. 负载模型与门槛（SLO Gates）\n- **并发去重（Dedup）**：N 并发相同请求 → 上游仅触发 1 次，命中缓存波次 0 次。\n- **混合稳态负载（Load）**：按真实读写比例压测指定时长，设定硬门槛：`errorRate`、`read.p95`、`nextSteps.p95` 与吞吐 `RPS`。\n- **尖峰与故障恢复（Spike/Fault）**：上游 100% 返回 500 时需返回结构化 `4xx/5xx { ok:false }`，恢复后首个请求必须立刻 200。\n- **长稳泄漏（Soak）**：持续采样进程 RSS，限制漂移上限 `maxRssGrowthMb`。\n\n### 2. 功能 Bug 与逻辑漏洞探针（Logic Probes）\n- 畸形/越界/原型污染输入 → 断言受控 `400`，无 `500` 崩溃；\n- 跨作用域（如不同 `roomId` / `isEn`）相同业务 ID → 断言缓存严格隔离；\n- 瞬时上游故障 → 断言失败结果未粘性污染 LRU 缓存。\n\n### 3. 基线对比与产出\n- 输出可复跑命令（含 `--json`、`--baseline`、`--html`、`--fail-on-regression`）；\n- 明确列出与上次基线的指标增量、回归红线触发项与瓶颈根因假设。",
+    templateEn:
+      "Design and execute a [Zero-Cost Load Test & Logic-Flaw Gate] (target: [endpoint/preset, e.g. scripts/load-bench.mjs]).\nNever spend real LLM tokens; route upstream calls to a local mock server with controllable latency and fault injection.\n\n### 1. Load Profile & SLO Gates\n- **In-flight dedup**: N identical concurrent calls → exactly 1 upstream call; cached wave → 0 calls.\n- **Mixed sustained load**: run realistic read/write mix with strict gates on `errorRate`, `read.p95`, `nextSteps.p95`, and `RPS`.\n- **Spike & fault recovery**: 100% upstream 500s must yield structured `4xx/5xx { ok:false }`; first request after recovery must return 200.\n- **Soak RSS stability**: sample RSS periodically and enforce `maxRssGrowthMb`.\n\n### 2. Functional Bug & Logic-Flaw Probes\n- Malformed / oversized / prototype-pollution payloads → controlled `400`, zero `500` crashes;\n- Cross-scope identical IDs (e.g. distinct `roomId` / `isEn`) → strict cache isolation;\n- Transient upstream fault → never poisoned into LRU cache.\n\n### 3. Baseline Diff & Deliverables\n- Provide reproducible commands (`--json`, `--baseline`, `--html`, `--fail-on-regression`);\n- Report metric deltas vs. the previous baseline, triggered regressions, and bottleneck hypotheses.",
+  },
+  {
+    id: "gen_pre_release_go_nogo",
+    family: "general",
+    name: "发版 Go/No-Go 综合验真（模板C）",
+    nameEn: "Release Go/No-Go Check (C)",
+    badge: "发版",
+    badgeEn: "Release",
+    hint: "浓缩自 gstack /qa + /ship + ReleaseReadinessReview，一锤定音放行发版",
+    hintEn: "Consolidated from gstack /qa + /ship + ReleaseReadinessReview",
+    builtin: true,
+    template:
+      "执行【发版前 Go/No-Go 综合验真】，未拿到真实命令输出与证据前禁止宣布可发版。\n\n### 1. 自动门禁矩阵（逐项跑通并贴摘要）\n- 类型检查：`npm run typecheck`\n- 全量单测：`npm test`\n- 服务端构建：`npm run build:server`\n- 前端构建：`npm run build:web`\n- 全量压测与逻辑探针：`npm run test:load:full`（若已有基线，附 `--baseline <上次报告.json> --html <报告.html>`）\n- 原生壳检查（如本批涉及 `shells/`）：列出改动平台与待人工重启/重建验收项。\n\n### 2. 端到端关键链路抽检\n- 核验本批改动对应的核心用户路径（成功路径 + 至少 1 条边界/失败恢复路径）；\n- 热覆盖部署时校验目标产物 SHA256 与源码构建产物完全一致，且未误杀运行中进程。\n\n### 3. 放行裁决（Go / No-Go）\n按固定格式收口：\n- **裁决**：`GO` / `CONDITIONAL GO` / `NO-GO`\n- **证据表**：每项门禁的命令、耗时、退出码、关键指标与基线对比\n- **阻断项 / 遗留风险**：若非全绿，写明原因、影响面与回滚步骤\n- **发布动作清单**：Git 提交 SHA、推送状态、热覆盖路径与用户重启提示。",
+    templateEn:
+      "Execute a [Pre-Release Go/No-Go Readiness Verification]. Never declare ready to ship without real command outputs and evidence.\n\n### 1. Automated Gate Matrix (Run & Summarize)\n- Typecheck: `npm run typecheck`\n- Full tests: `npm test`\n- Server build: `npm run build:server`\n- Web build: `npm run build:web`\n- Full load & logic probes: `npm run test:load:full` (pass `--baseline <prev.json> --html <report.html>` when available)\n- Native shell check (if `shells/` changed): list affected platforms and required rebuild/restart steps.\n\n### 2. Critical Path Sanity\n- Verify core user flows touched by this release (happy path + at least 1 edge/recovery path);\n- For hot deploys, verify SHA256 match between built artifacts and target runtime files without killing running processes.\n\n### 3. Final Verdict (Go / No-Go)\nClose with this exact structure:\n- **Verdict**: `GO` / `CONDITIONAL GO` / `NO-GO`\n- **Evidence Table**: command, duration, exit code, key metrics, and baseline delta\n- **Blockers / Residual Risks**: cause, blast radius, and rollback steps if not all green\n- **Ship Checklist**: git commit SHA, push status, hot-deploy path, and restart reminder.",
+  },
 
   // ===== DeepSeek：速度与深度拆成两套，避免互相矛盾的指令混在一起 =====
   {

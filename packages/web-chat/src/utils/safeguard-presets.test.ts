@@ -33,9 +33,9 @@ import {
   shouldRunSafeguard,
 } from "./safeguard-engine.js";
 
-test("BUILTIN_PROMPT_PRESETS contains all 38 bilingual presets across general + 4 model families", () => {
-  assert.equal(BUILTIN_PROMPT_PRESETS.length, 38);
-  assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "general").length, 22);
+test("BUILTIN_PROMPT_PRESETS contains all 41 bilingual presets across general + 4 model families", () => {
+  assert.equal(BUILTIN_PROMPT_PRESETS.length, 41);
+  assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "general").length, 25);
   assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "deepseek").length, 4);
   assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "codex").length, 3);
   assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "claude").length, 5);
@@ -103,6 +103,9 @@ test("BUILTIN_PROMPT_PRESETS contains all 38 bilingual presets across general + 
   assert.ok(generalNames.includes("长程测试·无人值守跑批"));
   assert.ok(generalNames.includes("10x 功能扩展与升维"));
   assert.ok(generalNames.includes("上下游对齐·择优合入"));
+  assert.ok(generalNames.includes("发版风险·爆炸半径审计（模板A）"));
+  assert.ok(generalNames.includes("零扣费压测·门槛设计（模板B）"));
+  assert.ok(generalNames.includes("发版 Go/No-Go 综合验真（模板C）"));
 
   // 验证升级后的核心提示词内容已落库（A1/A2/B5/B6）。
   const poteto100x = BUILTIN_PROMPT_PRESETS.find((p) => p.id === "gen_poteto_100x")!;
