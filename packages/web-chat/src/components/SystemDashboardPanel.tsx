@@ -204,7 +204,7 @@ export function SystemDashboardPanel({
   );
   const isHostCliMode = activeProvider
     ? activeProvider.kind === "external-agent"
-    : ["gemini-cli", "claude-cli", "codex-cli", "opencode-cli", "deepseek-harness"].includes(engineMode);
+    : ["gemini-cli", "claude-cli", "codebuddy-cli", "codex-cli", "opencode-cli", "deepseek-harness"].includes(engineMode);
 
   const signBadgeClass = (sign: TrailSign) => {
     if (sign === "x") return "bg-rose-100 text-rose-700";

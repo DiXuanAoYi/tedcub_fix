@@ -481,6 +481,8 @@ export class ChatSopEngine {
         return DEEPSEEK_HARNESS_DEFAULT_MODEL;
       case "claude-cli":
         return "claude-sonnet-4-5";
+      case "codebuddy-cli":
+        return "default";
       case "codex-cli":
         return "gpt-5.3-codex";
       case "opencode-cli":
@@ -1179,7 +1181,7 @@ export class ChatSopEngine {
           this.activateModuleAsDefault("zengate", this.moduleConfigs.zengate.defaultModel);
         } else {
           const cliFallback = (
-            ["gemini-cli", "claude-cli", "codex-cli", "opencode-cli", "deepseek-harness"] as const
+            ["gemini-cli", "claude-cli", "codebuddy-cli", "codex-cli", "opencode-cli", "deepseek-harness"] as const
           ).find((id) => this.moduleConfigs[id]?.enabled);
           if (cliFallback) {
             this.activateModuleAsDefault(cliFallback, this.moduleConfigs[cliFallback]?.defaultModel);
@@ -1452,6 +1454,7 @@ export class ChatSopEngine {
       "zengate",
       "gemini-cli",
       "claude-cli",
+      "codebuddy-cli",
       "codex-cli",
       "opencode-cli",
       "deepseek-harness",
@@ -2872,6 +2875,7 @@ export class ChatSopEngine {
 
     if (
       patch.mode === "claude-cli" ||
+      patch.mode === "codebuddy-cli" ||
       patch.mode === "codex-cli" ||
       patch.mode === "opencode-cli"
     ) {

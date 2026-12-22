@@ -268,6 +268,7 @@ test("corrupt or damaged llm config files never throw and invalid fields are dro
       "gemini-cli",
       "deepseek-harness",
       "claude-cli",
+      "codebuddy-cli",
       "codex-cli",
       "opencode-cli",
       "ninerouter",
