@@ -1,6 +1,15 @@
 import type { Hono } from "hono";
 import { isUncOrDevicePath } from "../lan-access.js";
 import {
+  cancelGitGateRun,
+  inspectGitGate,
+  promoteGitGateBaseline,
+  readGitGateHtmlReport,
+  startGitGateRun,
+  type GitGateMode,
+  type GitGateReportKind,
+} from "../git-gate-service.js";
+import {
   getGitStatus,
   gitCommit,
   gitDiscardFile,
@@ -226,5 +235,66 @@ export function registerGitRoutes(app: Hono, deps: GitRouteDeps): void {
     } catch (err) {
       return c.json({ ok: false, error: (err as Error)?.message || "Git Push 失败" }, 400);
     }
+  });
+
+  // ===== Release Gate Routes (strict whitelist scripts only) =====
+  app.get("/api/git/gate/status", (c) => {
+    const dir = (c.req.query("dir") || "").trim();
+    const roomId = (c.req.query("roomId") || "").trim();
+    const target = dir || (roomId ? deps.resolveDefaultWorkDir(roomId) : deps.defaultDir);
+    const guard = checkDirAllowed(target);
+    if (!guard.ok) return c.json({ ok: false, error: guard.error }, guard.status);
+    return c.json({ ok: true, gate: inspectGitGate(target) });
+  });
+
+  app.post("/api/git/gate/run", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { dir?: string; mode?: string };
+    const dir = typeof body.dir === "string" ? body.dir.trim() : "";
+    if (!dir) return c.json({ ok: false, error: "缺少 dir" }, 400);
+    const mode = body.mode === "full" ? "full" : body.mode === "quick" ? "quick" : null;
+    if (!mode) return c.json({ ok: false, error: "mode 必须是 quick 或 full" }, 400);
+    const guard = checkDirAllowed(dir);
+    if (!guard.ok) return c.json({ ok: false, error: guard.error }, guard.status);
+    const res = startGitGateRun(dir, mode as GitGateMode);
+    if (!res.ok) {
+      return c.json({ ok: false, error: res.error, gate: res.status }, res.code);
+    }
+    return c.json({ ok: true, gate: res.status }, 202);
+  });
+
+  app.post("/api/git/gate/cancel", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { dir?: string };
+    if (body.dir && body.dir.trim()) {
+      const guard = checkDirAllowed(body.dir.trim());
+      if (!guard.ok) return c.json({ ok: false, error: guard.error }, guard.status);
+    }
+    return c.json(cancelGitGateRun());
+  });
+
+  app.post("/api/git/gate/baseline", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { dir?: string };
+    const dir = typeof body.dir === "string" ? body.dir.trim() : "";
+    if (!dir) return c.json({ ok: false, error: "缺少 dir" }, 400);
+    const guard = checkDirAllowed(dir);
+    if (!guard.ok) return c.json({ ok: false, error: guard.error }, guard.status);
+    const res = promoteGitGateBaseline(dir);
+    if (!res.ok) return c.json({ ok: false, error: res.error }, 400);
+    return c.json({ ok: true, gate: res.status });
+  });
+
+  app.get("/api/git/gate/report", (c) => {
+    const dir = (c.req.query("dir") || "").trim();
+    const roomId = (c.req.query("roomId") || "").trim();
+    const kind = ((c.req.query("kind") || "latest").trim() || "latest") as GitGateReportKind;
+    const target = dir || (roomId ? deps.resolveDefaultWorkDir(roomId) : deps.defaultDir);
+    const guard = checkDirAllowed(target);
+    if (!guard.ok) return c.json({ ok: false, error: guard.error }, guard.status);
+    const res = readGitGateHtmlReport(target, kind);
+    if (!res.ok) return c.json({ ok: false, error: res.error }, res.status);
+    c.header(
+      "Content-Security-Policy",
+      "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src data:;",
+    );
+    return c.html(res.html);
   });
 }

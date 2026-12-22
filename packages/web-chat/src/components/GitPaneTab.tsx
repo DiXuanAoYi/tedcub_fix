@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { DiffViewerPane } from "./DiffViewerPane";
+import { GitReleaseGateCard, type GateHealthSignal } from "./GitReleaseGateCard";
 
 interface GitFileChange {
   path: string;
@@ -56,9 +57,10 @@ interface GitPaneTabProps {
   dir?: string;
   roomId?: string;
   isEn?: boolean;
+  onOpenArtifact?: (path: string, label?: string) => void;
 }
 
-export function GitPaneTab({ dir, roomId, isEn = false }: GitPaneTabProps) {
+export function GitPaneTab({ dir, roomId, isEn = false, onOpenArtifact }: GitPaneTabProps) {
   const [targetDir, setTargetDir] = useState(dir || "");
   const [status, setStatus] = useState<GitStatusSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
@@ -82,6 +84,11 @@ export function GitPaneTab({ dir, roomId, isEn = false }: GitPaneTabProps) {
   const [activeDiffFile, setActiveDiffFile] = useState<{ path: string; staged: boolean } | null>(null);
   const [diffData, setDiffData] = useState<{ added: number; removed: number; lines: DiffLineItem[] } | null>(null);
   const [showCommits, setShowCommits] = useState(false);
+  const [gateHealth, setGateHealth] = useState<GateHealthSignal>({
+    failed: false,
+    hasRegression: false,
+    running: false,
+  });
 
   const loadStatus = useCallback(
     async (explicitDir?: string) => {
@@ -758,8 +765,33 @@ export function GitPaneTab({ dir, roomId, isEn = false }: GitPaneTabProps) {
               </div>
             )}
 
+            {/* Release Gate Collapsible Card */}
+            <GitReleaseGateCard
+              dir={effectiveDir}
+              branch={status.branch}
+              roomId={roomId}
+              isEn={isEn}
+              onOpenArtifact={onOpenArtifact}
+              onNotice={setNotice}
+              onHealthChange={setGateHealth}
+            />
+
             {/* Commit & Push Box */}
             <div className="space-y-2 rounded-xl border border-slate-200/90 bg-white p-3">
+              {(gateHealth.failed || gateHealth.hasRegression) && (
+                <div className="flex items-start gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2 py-1.5 text-[10.5px] text-amber-800">
+                  <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                  <span>
+                    {gateHealth.failed
+                      ? isEn
+                        ? "Release gate failed. You can still push if this is an urgent hotfix."
+                        : "发版门禁未通过（如为紧急热修仍可直接 Push）。"
+                      : isEn
+                        ? "Load benchmark detected regression vs. baseline."
+                        : "压测发现相对基线的性能回归（建议排查后再 Push）。"}
+                  </span>
+                </div>
+              )}
               <div className="flex items-center justify-between text-[11px]">
                 <span className="font-semibold text-slate-700">
                   {isEn ? "Commit & Sync GitHub" : "提交并同步至 GitHub"}

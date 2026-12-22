@@ -308,6 +308,7 @@ export function AppRightColumn({
                   dir={tab.targetPath}
                   roomId={selectedRoom?.id}
                   isEn={language === "en"}
+                  onOpenArtifact={handleOpenArtifact}
                 />,
               );
             }
