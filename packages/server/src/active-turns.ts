@@ -96,10 +96,20 @@ export interface RoomTurnStatusEvent {
 
 export type GlobalTurnStatusSubscriber = (ev: RoomTurnStatusEvent) => void;
 
+export interface ActiveTurnFinishMeta {
+  status: ActiveTurnRun["status"];
+  durationMs: number;
+  source?: ActiveTurnRun["source"];
+  model?: string;
+  abortReason?: string;
+  error?: string;
+  textPreview?: string;
+}
+
 export interface ActiveTurnHubHooks {
   onRunBound?: (run: ActiveTurnRun) => void;
   onRunEvent?: (run: ActiveTurnRun, ev: HubTurnEvent) => void;
-  onRunFinished?: (roomId: string, runId?: string) => void;
+  onRunFinished?: (roomId: string, runId?: string, meta?: ActiveTurnFinishMeta) => void;
 }
 
 export interface ActiveTurnRun {
@@ -563,7 +573,16 @@ export class ActiveTurnHub {
     if (run.status !== "running") {
       if (run.roomId) {
         try {
-          this.hooks?.onRunFinished?.(run.roomId, run.runId);
+          const finishMeta: ActiveTurnFinishMeta = {
+            status: run.status,
+            durationMs: Math.max(0, (run.finishedAt ?? Date.now()) - run.startedAt),
+            ...(run.source ? { source: run.source } : {}),
+            ...(run.model ? { model: run.model } : {}),
+            ...(run.abortReason ? { abortReason: run.abortReason } : {}),
+            ...(ev.type === "error" ? { error: ev.message } : {}),
+            ...(run.text ? { textPreview: run.text.replace(/\s+/g, " ").trim().slice(0, 240) } : {}),
+          };
+          this.hooks?.onRunFinished?.(run.roomId, run.runId, finishMeta);
         } catch {
           // ignore persistence hook errors
         }
@@ -726,7 +745,14 @@ export class ActiveTurnHub {
     this.runsByRoom.delete(roomId);
     this.runsById.delete(run.runId);
     try {
-      this.hooks?.onRunFinished?.(roomId, run.runId);
+      this.hooks?.onRunFinished?.(roomId, run.runId, {
+        status: run.status,
+        durationMs: Math.max(0, (run.finishedAt ?? Date.now()) - run.startedAt),
+        ...(run.source ? { source: run.source } : {}),
+        ...(run.model ? { model: run.model } : {}),
+        abortReason: run.abortReason || "room_force_aborted",
+        ...(run.text ? { textPreview: run.text.replace(/\s+/g, " ").trim().slice(0, 240) } : {}),
+      });
     } catch {
       // ignore persistence hook errors
     }

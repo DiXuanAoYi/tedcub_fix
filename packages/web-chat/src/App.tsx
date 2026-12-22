@@ -4106,6 +4106,7 @@ export default function App() {
             {activeRail === "mission-control" && (
               <div className="absolute inset-0 z-30 flex flex-col overflow-hidden bg-white">
                 <MissionControlStage
+                  rooms={rooms}
                   onToggleMobileSidebar={() => setMobileSidebarOpen(true)}
                   onJumpToRoom={(roomId) => {
                     setActiveRail("chats");

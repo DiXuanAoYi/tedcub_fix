@@ -6,15 +6,18 @@ import {
   ArrowUpRight,
   Check,
   GitBranch,
+  LayoutTemplate,
   Loader2,
   Menu,
   OctagonX,
   Pause,
   Play,
   RefreshCw,
+  ScrollText,
   ShieldAlert,
   Sparkles,
   Square,
+  Webhook,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -22,10 +25,17 @@ import {
   api,
   type ApprovalDecision,
   type MissionControlSnapshot,
+  type VirtualRoom,
 } from "../api";
 import { useAppPreferences } from "../preferences";
+import { AuditLogSubPanel } from "./AuditLogSubPanel";
+import { TemplatesSubPanel } from "./TemplatesSubPanel";
+import { WebhooksHooksSubPanel } from "./WebhooksHooksSubPanel";
+
+type MissionControlTab = "overview" | "templates" | "automation" | "audit";
 
 interface MissionControlStageProps {
+  rooms?: VirtualRoom[];
   onToggleMobileSidebar: () => void;
   onJumpToRoom: (roomId: string) => void;
   onOpenScheduler: (opts?: { taskId?: string; roomId?: string }) => void;
@@ -54,6 +64,7 @@ function formatTimeShort(iso: string | null | undefined, isEn: boolean): string 
 }
 
 export const MissionControlStage = React.memo(function MissionControlStage({
+  rooms = [],
   onToggleMobileSidebar,
   onJumpToRoom,
   onOpenScheduler,
@@ -62,6 +73,7 @@ export const MissionControlStage = React.memo(function MissionControlStage({
   const { language } = useAppPreferences();
   const isEn = language === "en";
 
+  const [activeTab, setActiveTab] = useState<MissionControlTab>("overview");
   const [snapshot, setSnapshot] = useState<MissionControlSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -232,7 +244,7 @@ export const MissionControlStage = React.memo(function MissionControlStage({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          {s && s.runningCount > 0 && (
+          {activeTab === "overview" && s && s.runningCount > 0 && (
             confirmAbortAll ? (
               <div className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1">
                 <span className="text-[11px] font-medium text-rose-700">
@@ -265,33 +277,101 @@ export const MissionControlStage = React.memo(function MissionControlStage({
               </button>
             )
           )}
-          <button
-            type="button"
-            onClick={() => setAutoPoll((v) => !v)}
-            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11.5px] font-medium transition ${
-              autoPoll
-                ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-            }`}
-          >
-            {autoPoll ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
-            <span>{autoPoll ? (isEn ? "Live 4s" : "实时 4s") : isEn ? "Paused" : "已暂停刷新"}</span>
-          </button>
-          <button
-            type="button"
-            disabled={refreshing}
-            onClick={() => void loadSnapshot(false)}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11.5px] font-medium text-slate-700 transition hover:bg-slate-50"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
-            <span className="hidden sm:inline">{isEn ? "Refresh" : "刷新"}</span>
-          </button>
+          {activeTab === "overview" && (
+            <>
+              <button
+                type="button"
+                onClick={() => setAutoPoll((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11.5px] font-medium transition ${
+                  autoPoll
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                    : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                {autoPoll ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                <span>{autoPoll ? (isEn ? "Live 4s" : "实时 4s") : isEn ? "Paused" : "已暂停刷新"}</span>
+              </button>
+              <button
+                type="button"
+                disabled={refreshing}
+                onClick={() => void loadSnapshot(false)}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11.5px] font-medium text-slate-700 transition hover:bg-slate-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+                <span className="hidden sm:inline">{isEn ? "Refresh" : "刷新"}</span>
+              </button>
+            </>
+          )}
         </div>
       </header>
 
+      {/* Sub-navigation Tabs */}
+      <nav className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-slate-200/70 bg-white px-4 md:px-6">
+        {(
+          [
+            {
+              id: "overview" as const,
+              icon: Activity,
+              zh: "实时总览",
+              en: "Overview",
+            },
+            {
+              id: "templates" as const,
+              icon: LayoutTemplate,
+              zh: "剧本与模板库",
+              en: "Templates",
+            },
+            {
+              id: "automation" as const,
+              icon: Webhook,
+              zh: "Webhook 与 Hooks",
+              en: "Webhooks & Hooks",
+            },
+            {
+              id: "audit" as const,
+              icon: ScrollText,
+              zh: "统一审计日志",
+              en: "Audit Log",
+            },
+          ] as const
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`relative inline-flex shrink-0 items-center gap-1.5 px-3 py-2.5 text-[12.5px] font-medium transition ${
+                active ? "text-slate-900" : "text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              <span>{isEn ? tab.en : tab.zh}</span>
+              {active && (
+                <span className="absolute right-2 bottom-0 left-2 h-0.5 rounded-full bg-slate-900" />
+              )}
+            </button>
+          );
+        })}
+      </nav>
+
       {/* Body */}
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 md:px-6 md:py-5">
-        {loading && !snapshot ? (
+        {activeTab === "templates" ? (
+          <TemplatesSubPanel
+            isEn={isEn}
+            rooms={rooms}
+            onInstantiated={async (roomId) => {
+              await onRoomsChanged?.();
+              onJumpToRoom(roomId);
+            }}
+          />
+        ) : activeTab === "automation" ? (
+          <WebhooksHooksSubPanel isEn={isEn} />
+        ) : activeTab === "audit" ? (
+          <AuditLogSubPanel isEn={isEn} onJumpToRoom={onJumpToRoom} />
+        ) : loading && !snapshot ? (
           <div className="flex h-64 items-center justify-center gap-2 text-slate-500">
             <Loader2 className="h-5 w-5 animate-spin" />
             <span className="text-[13px]">{isEn ? "Loading Mission Control…" : "正在加载全局状态…"}</span>
@@ -725,9 +805,19 @@ export const MissionControlStage = React.memo(function MissionControlStage({
                   <h2 className="text-[13px] font-semibold text-slate-900">
                     {isEn ? "Recent Permission Audit" : "最近权限审计"}
                   </h2>
-                  <span className="text-[11px] text-slate-400">
-                    {snapshot?.recentAudit.length ?? 0}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] text-slate-400">
+                      {snapshot?.recentAudit.length ?? 0}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("audit")}
+                      className="inline-flex items-center gap-0.5 text-[11px] font-medium text-indigo-600 hover:text-indigo-700"
+                    >
+                      <span>{isEn ? "View all" : "查看全部审计"}</span>
+                      <ArrowUpRight className="h-3 w-3" />
+                    </button>
+                  </div>
                 </div>
                 <div className="max-h-60 divide-y divide-slate-100 overflow-y-auto">
                   {!snapshot?.recentAudit.length ? (

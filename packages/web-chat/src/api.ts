@@ -3070,7 +3070,309 @@ export const api = {
         body: JSON.stringify({}),
       },
     ),
+
+  listTemplates: (params?: { category?: string; q?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.category) qs.set("category", params.category);
+    if (params?.q) qs.set("q", params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return jsonFetch<{ templates: WorkflowTemplate[] }>(`/api/templates${suffix}`);
+  },
+
+  createTemplate: (payload: {
+    name: string;
+    description?: string;
+    category?: WorkflowTemplateCategory;
+    kind?: "direct" | "group";
+    icon?: string;
+    tags?: string[];
+    sopName?: string;
+    sopGoal?: string;
+    kickoffPrompt?: string;
+    personas: TemplatePersonaSpec[];
+  }) =>
+    jsonFetch<{ template: WorkflowTemplate }>("/api/templates", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateTemplate: (
+    id: string,
+    payload: Partial<{
+      name: string;
+      description: string;
+      category: WorkflowTemplateCategory;
+      kind: "direct" | "group";
+      icon: string;
+      tags: string[];
+      sopName: string;
+      sopGoal: string;
+      kickoffPrompt: string;
+      personas: TemplatePersonaSpec[];
+    }>,
+  ) =>
+    jsonFetch<{ template: WorkflowTemplate }>(`/api/templates/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteTemplate: (id: string) =>
+    jsonFetch<{ ok: boolean }>(`/api/templates/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+
+  saveTemplateFromRoom: (
+    roomId: string,
+    payload?: { name?: string; description?: string; category?: WorkflowTemplateCategory; kickoffPrompt?: string; tags?: string[] },
+  ) =>
+    jsonFetch<{ template: WorkflowTemplate }>(
+      `/api/templates/from-room/${encodeURIComponent(roomId)}`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload || {}),
+      },
+    ),
+
+  instantiateTemplate: (id: string, payload?: { name?: string; goal?: string }) =>
+    jsonFetch<{ room: VirtualRoom; kickoffPrompt: string; rooms: VirtualRoom[] }>(
+      `/api/templates/${encodeURIComponent(id)}/instantiate`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload || {}),
+      },
+    ),
+
+  getUnifiedAuditLogs: (params?: {
+    category?: string;
+    outcome?: string;
+    roomId?: string;
+    q?: string;
+    limit?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.category) qs.set("category", params.category);
+    if (params?.outcome) qs.set("outcome", params.outcome);
+    if (params?.roomId) qs.set("roomId", params.roomId);
+    if (params?.q) qs.set("q", params.q);
+    if (params?.limit) qs.set("limit", String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return jsonFetch<UnifiedAuditResponse>(`/api/audit-logs${suffix}`);
+  },
+
+  clearCustomAuditLogs: () =>
+    jsonFetch<{ ok: boolean }>("/api/audit-logs/clear", {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+
+  listWebhooks: () =>
+    jsonFetch<{ webhooks: PublicWebhookRule[]; availableEvents: LifecycleEventName[] }>("/api/webhooks"),
+
+  createWebhook: (payload: {
+    name: string;
+    url: string;
+    enabled?: boolean;
+    secret?: string;
+    events: LifecycleEventName[];
+    allowLoopback?: boolean;
+    timeoutMs?: number;
+  }) =>
+    jsonFetch<{ webhook: PublicWebhookRule }>("/api/webhooks", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateWebhook: (
+    id: string,
+    payload: Partial<{
+      name: string;
+      url: string;
+      enabled: boolean;
+      secret: string;
+      events: LifecycleEventName[];
+      allowLoopback: boolean;
+      timeoutMs: number;
+    }>,
+  ) =>
+    jsonFetch<{ webhook: PublicWebhookRule }>(`/api/webhooks/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteWebhook: (id: string) =>
+    jsonFetch<{ ok: boolean }>(`/api/webhooks/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+
+  testWebhook: (id: string) =>
+    jsonFetch<{ ok: boolean; status: number | null; durationMs: number; error?: string }>(
+      `/api/webhooks/${encodeURIComponent(id)}/test`,
+      {
+        method: "POST",
+        body: JSON.stringify({}),
+      },
+    ),
+
+  listHooks: () =>
+    jsonFetch<{ hooks: LifecycleHookRule[]; phases: HookPhase[] }>("/api/hooks"),
+
+  createHook: (payload: {
+    name: string;
+    phase: HookPhase;
+    command: string;
+    args?: string[];
+    cwd?: string;
+    enabled?: boolean;
+    timeoutMs?: number;
+  }) =>
+    jsonFetch<{ hook: LifecycleHookRule }>("/api/hooks", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateHook: (
+    id: string,
+    payload: Partial<{
+      name: string;
+      phase: HookPhase;
+      command: string;
+      args: string[];
+      cwd: string;
+      enabled: boolean;
+      timeoutMs: number;
+    }>,
+  ) =>
+    jsonFetch<{ hook: LifecycleHookRule }>(`/api/hooks/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteHook: (id: string) =>
+    jsonFetch<{ ok: boolean }>(`/api/hooks/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+
+  testHook: (id: string) =>
+    jsonFetch<{ ok: boolean; exitCode: number | null; durationMs: number; output: string; error?: string }>(
+      `/api/hooks/${encodeURIComponent(id)}/test`,
+      {
+        method: "POST",
+        body: JSON.stringify({}),
+      },
+    ),
 };
+
+export type WorkflowTemplateCategory =
+  | "engineering"
+  | "debugging"
+  | "audit"
+  | "content"
+  | "research"
+  | "custom";
+
+export interface TemplatePersonaSpec {
+  name: string;
+  avatar: string;
+  role: string;
+  bio?: string;
+  systemPrompt: string;
+  accentColor?: string;
+}
+
+export interface WorkflowTemplate {
+  id: string;
+  builtin: boolean;
+  name: string;
+  nameEn: string;
+  description: string;
+  descriptionEn: string;
+  category: WorkflowTemplateCategory;
+  kind: "direct" | "group";
+  icon: string;
+  tags: string[];
+  sopName?: string;
+  sopGoal: string;
+  kickoffPrompt: string;
+  personas: TemplatePersonaSpec[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type LifecycleEventName =
+  | "turn.started"
+  | "turn.completed"
+  | "turn.failed"
+  | "turn.aborted"
+  | "approval.requested"
+  | "template.instantiated";
+
+export type HookPhase = "pre_turn" | "post_turn" | "on_error" | "on_abort";
+
+export type UnifiedAuditCategory =
+  | "auth"
+  | "browser"
+  | "webhook"
+  | "hook"
+  | "turn"
+  | "template"
+  | "system";
+
+export type UnifiedAuditOutcome = "allow" | "deny" | "ok" | "error" | "info";
+
+export interface UnifiedAuditEntry {
+  id: string;
+  timestamp: string;
+  category: UnifiedAuditCategory;
+  action: string;
+  outcome: UnifiedAuditOutcome;
+  roomId?: string;
+  roomName?: string;
+  title: string;
+  detail?: string;
+  durationMs?: number;
+  meta?: Record<string, string | number | boolean | null>;
+}
+
+export interface UnifiedAuditResponse {
+  entries: UnifiedAuditEntry[];
+  total: number;
+  countsByCategory: Record<string, number>;
+  countsByOutcome: Record<string, number>;
+}
+
+export interface PublicWebhookRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  url: string;
+  hasSecret: boolean;
+  events: LifecycleEventName[];
+  roomIds?: string[];
+  allowLoopback?: boolean;
+  timeoutMs: number;
+  createdAt: string;
+  updatedAt: string;
+  lastTriggeredAt?: string;
+  lastStatus?: number | null;
+  lastError?: string | null;
+}
+
+export interface LifecycleHookRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  phase: HookPhase;
+  command: string;
+  args: string[];
+  cwd?: string;
+  roomIds?: string[];
+  timeoutMs: number;
+  createdAt: string;
+  updatedAt: string;
+  lastTriggeredAt?: string;
+  lastExitCode?: number | null;
+  lastError?: string | null;
+}
 
 export interface AbCompareTarget {
   mode?: string;

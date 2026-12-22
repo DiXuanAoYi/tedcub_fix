@@ -73,6 +73,10 @@ import { registerPromptNextStepsRoutes } from "./routes/prompt-next-steps-routes
 import { registerUsageDashboardRoutes } from "./routes/usage-dashboard-routes.js";
 import { registerForkCompareRoutes } from "./routes/fork-compare-routes.js";
 import { registerMissionControlRoutes } from "./routes/mission-control-routes.js";
+import { registerTemplatesRoutes } from "./routes/templates-routes.js";
+import { registerAuditWebhooksRoutes } from "./routes/audit-webhooks-routes.js";
+import { TemplateStore } from "./template-store.js";
+import { AuditTrailStore, WebhookAndHookManager } from "./audit-webhooks.js";
 import { registerTerminalRoutes } from "./routes/terminal-routes.js";
 import { registerUrlFetchRoutes } from "./routes/url-fetch-routes.js";
 import { registerScheduleRoutes } from "./routes/scheduled-routes.js";
@@ -339,7 +343,86 @@ app.onError((err, c) => {
   console.error("[server] unhandled route error:", err);
   return c.json({ ok: false, error: "Internal server error" }, 500);
 });
-const activeTurnHub = new ActiveTurnHub(createInflightTurnHooks(kernel));
+const templateStore = new TemplateStore(defaultDataDir);
+const auditStore = new AuditTrailStore(defaultDataDir);
+const webhookManager = new WebhookAndHookManager(
+  defaultDataDir,
+  auditStore,
+  (roomId) => (roomId ? kernel.getRoom(roomId)?.name : undefined),
+);
+const inflightTurnHooks = createInflightTurnHooks(kernel);
+const activeTurnHub = new ActiveTurnHub({
+  onRunBound: (run) => {
+    inflightTurnHooks.onRunBound?.(run);
+    if (run.roomId) {
+      webhookManager.dispatchEvent({
+        event: "turn.started",
+        roomId: run.roomId,
+        runId: run.runId,
+        source: run.source || "chat",
+        status: "running",
+        model: run.model,
+        textPreview: String(run.userText || "").replace(/\s+/g, " ").trim().slice(0, 240),
+      });
+    }
+  },
+  onRunEvent: (run, ev) => {
+    inflightTurnHooks.onRunEvent?.(run, ev);
+    if (ev.type === "permission_request" && run.roomId) {
+      webhookManager.dispatchEvent({
+        event: "approval.requested",
+        roomId: run.roomId,
+        runId: run.runId,
+        status: "waiting_approval",
+        textPreview: ev.request.title || ev.request.toolName,
+      });
+    }
+  },
+  onRunFinished: (roomId, runId, meta) => {
+    inflightTurnHooks.onRunFinished?.(roomId, runId, meta);
+    const roomName = kernel.getRoom(roomId)?.name || roomId;
+    const status = meta?.status || "done";
+    const event =
+      status === "error"
+        ? "turn.failed"
+        : status === "aborted"
+          ? "turn.aborted"
+          : "turn.completed";
+    auditStore.record({
+      category: "turn",
+      action: event,
+      outcome: status === "error" ? "error" : status === "aborted" ? "info" : "ok",
+      roomId,
+      roomName,
+      title:
+        status === "error"
+          ? `回合失败 · ${roomName}`
+          : status === "aborted"
+            ? `回合中止 · ${roomName}`
+            : `回合完成 · ${roomName}`,
+      detail: meta?.error || meta?.abortReason || meta?.textPreview || undefined,
+      durationMs: meta?.durationMs,
+      meta: {
+        runId: runId || null,
+        source: meta?.source || "chat",
+        model: meta?.model || null,
+      },
+    });
+    webhookManager.dispatchEvent({
+      event,
+      roomId,
+      roomName,
+      runId,
+      source: meta?.source || "chat",
+      status,
+      model: meta?.model,
+      durationMs: meta?.durationMs,
+      error: meta?.error,
+      abortReason: meta?.abortReason,
+      textPreview: meta?.textPreview,
+    });
+  },
+});
 const squadRunner = new SquadPipelineRunner({ kernel, engine, activeTurnHub });
 reconcileInterruptedTurns(kernel);
 const schedulerRunner = new SchedulerRunner({
@@ -1734,6 +1817,26 @@ registerMissionControlRoutes(app, {
   activeTurnHub,
   getTrafficLight: () => resourceGate.getSnapshot(),
   startedAtMs: serverStartedAtMs,
+});
+
+// SOP 剧本与团队模板库（Squad / Workflow Templates）
+registerTemplatesRoutes(app, {
+  kernel,
+  engine,
+  templateStore,
+  auditStore,
+  webhookManager,
+  emitRoomUpdated,
+});
+
+// 出站 Webhook + 轻量生命周期 Hooks + 统一审计日志页
+registerAuditWebhooksRoutes(app, {
+  kernel,
+  engine,
+  builtinBrowserHub,
+  auditStore,
+  webhookManager,
+  isLocalDesktopRequest,
 });
 
 // 输入框 `@` 上下文引用扩容：终端最近输出 / 网页正文抓取
