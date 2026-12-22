@@ -145,6 +145,7 @@ import {
   type WhitelistRoomEntry,
 } from "./process-guard.js";
 import {
+  detectDanglingInteractivePromptPromise,
   formatInteractivePromptFallbackText,
   interactivePromptSignature,
   isInteractivePromptToolName,
@@ -5448,6 +5449,92 @@ export class ChatSopEngine {
         });
         recordDiscardedUsage(cliRes);
         cliRes = await runSelectedCli(buildFreshCliPrompt(), undefined);
+      }
+
+      // Dangling interactive-prompt self-healing:
+      // External CLI models (e.g. `gemini-helium-high` via `agy acp`) occasionally finish a turn
+      // promising "below are the 2 questions to confirm:" with zero `ask_question` tool call.
+      // Run one bounded recovery turn asking specifically for the native tool call; if it still
+      // emits no structured card, surface real fallback questions/note instead of a broken colon.
+      if (
+        cliRes.ok &&
+        !cliRes.aborted &&
+        !turnSignal.aborted &&
+        !cliRes.interactivePrompt &&
+        cliRes.sessionId &&
+        detectDanglingInteractivePromptPromise(cliRes.text)
+      ) {
+        emitStep({
+          id: "dangling_prompt_recover_1",
+          kind: "sop",
+          title: isZhUi
+            ? "检测到提问卡漏发 · 自动补发 (1/1)"
+            : "Missing question card detected · auto-retrying (1/1)",
+          detail: isZhUi
+            ? "正文预告了确认项但未发出 ask_question 工具调用"
+            : "Closing text promised options without calling ask_question",
+          state: "done",
+        });
+        const retryPrompt = isZhUi
+          ? `[系统自动纠偏] 你上一条回复预告了需要用户确认的问题/选项，但没有真正调用 \`ask_question\`（或 \`ask_user_question\`）工具，也没有在正文列出问题。\n请立刻直接调用原生 \`ask_question\` 工具发出刚才提到的结构化选择题（每题 2–4 个选项，推荐项放第一条）。\n如果你确实无法触发工具调用，请直接用编号列表在正文把问题和选项完整写出来，不要只写一句“下面两个问题：”就结束。`
+          : `[System Auto-Correction] Your previous reply promised interactive confirmation questions/options, but emitted NO \`ask_question\` (or \`ask_user_question\`) tool call and did not list the questions in text.\nImmediately invoke the native \`ask_question\` tool with those structured questions (2-4 options each, recommended option first).\nIf you genuinely cannot emit the tool call, write the complete questions and options as a numbered list in plain text instead of ending with a dangling intro line.`;
+        const prevRes = cliRes;
+        try {
+          const retryRes = await runSelectedCli(retryPrompt, prevRes.sessionId, 0);
+          if (retryRes.aborted || turnSignal.aborted) {
+            cliRes = {
+              ...prevRes,
+              aborted: true,
+              durationMs: prevRes.durationMs + retryRes.durationMs,
+              inputTokens: Math.max(prevRes.inputTokens, retryRes.inputTokens),
+              outputTokens: prevRes.outputTokens + retryRes.outputTokens,
+              cacheReadTokens: prevRes.cacheReadTokens + retryRes.cacheReadTokens,
+              cacheWriteTokens: prevRes.cacheWriteTokens + retryRes.cacheWriteTokens,
+              steps: [...prevRes.steps, ...retryRes.steps],
+              rawToolCalls: [...(prevRes.rawToolCalls || []), ...(retryRes.rawToolCalls || [])],
+            };
+          } else {
+            const mergedPrompt = retryRes.interactivePrompt;
+            const retryText = (retryRes.text || "").trim();
+            const retryStillDangling = !mergedPrompt && detectDanglingInteractivePromptPromise(retryText);
+            let combinedText = prevRes.text;
+            if (mergedPrompt) {
+              // Keep the original explanation intact; only append retry text if it's genuinely extra prose
+              // (avoid echoing a full duplicate fallback block when prevRes already has rich context).
+              const fallbackText = formatInteractivePromptFallbackText(mergedPrompt, turnLocale).trim();
+              if (retryText && retryText !== fallbackText && !prevRes.text.includes(retryText)) {
+                combinedText = `${prevRes.text.trim()}\n\n${retryText}`;
+              }
+            } else if (retryText && !retryStillDangling) {
+              combinedText = `${prevRes.text.trim()}\n\n${retryText}`;
+            } else {
+              const note = isZhUi
+                ? "（提示：本轮模型未能发出交互确认卡，你可以直接回复想确认的方向或让我重新用纯文本列出选项。）"
+                : "(Note: the model did not emit an interactive question card this turn; reply with your preference or ask me to list the options as plain text.)";
+              combinedText = `${prevRes.text.trim()}\n\n${note}`;
+            }
+            cliRes = {
+              ...prevRes,
+              text: combinedText,
+              durationMs: prevRes.durationMs + retryRes.durationMs,
+              inputTokens: Math.max(prevRes.inputTokens, retryRes.inputTokens),
+              outputTokens: prevRes.outputTokens + retryRes.outputTokens,
+              cacheReadTokens: prevRes.cacheReadTokens + retryRes.cacheReadTokens,
+              cacheWriteTokens: prevRes.cacheWriteTokens + retryRes.cacheWriteTokens,
+              steps: [...prevRes.steps, ...retryRes.steps],
+              rawToolCalls: [...(prevRes.rawToolCalls || []), ...(retryRes.rawToolCalls || [])],
+              ...(mergedPrompt ? { interactivePrompt: mergedPrompt } : {}),
+            };
+          }
+        } catch {
+          const note = isZhUi
+            ? "（提示：自动补发交互确认卡失败，你可以直接让我用纯文本列出选项。）"
+            : "(Note: auto-retry for the interactive question card failed; ask me to list the options as plain text.)";
+          cliRes = {
+            ...prevRes,
+            text: `${prevRes.text.trim()}\n\n${note}`,
+          };
+        }
       }
 
       ttftMs = cliRes.ttftMs;

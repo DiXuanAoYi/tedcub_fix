@@ -1834,6 +1834,21 @@ export async function runAgyAcpTurn(
               state: "done",
             });
             opts.onStatus?.("等待你的选择与确认…");
+          } else if (!matched && String(u.status || "").toLowerCase() !== "pending") {
+            const rawPreview = (() => {
+              try {
+                return JSON.stringify(u.args || u.rawInput || u.parameters || {}).slice(0, 180);
+              } catch {
+                return "";
+              }
+            })();
+            upsertStep({
+              id: `agy_ask_err_${callIdKey || "prompt"}`,
+              kind: "status",
+              title: "交互确认卡参数解析失败",
+              detail: rawPreview || `${toolName} payload missing valid questions`,
+              state: "error",
+            });
           }
           return;
         }

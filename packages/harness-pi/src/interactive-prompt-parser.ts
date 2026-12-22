@@ -343,6 +343,82 @@ export function interactivePromptSignature(prompt: InteractivePromptPayload): st
 }
 
 /**
+ * Detects when an assistant ends its turn promising an interactive question/confirmation card
+ * (e.g. "下面两个问题你拍个板…" or "下面直接补上这两个确认项：") without emitting any tool call
+ * or actually printing the questions in plain text.
+ *
+ * Designed to be conservative so normal prose or already-listed plain-text questions never trigger
+ * an extra recovery turn.
+ */
+export function detectDanglingInteractivePromptPromise(text: string): boolean {
+  const raw = String(text || "").trim();
+  if (!raw) return false;
+
+  // Strip fenced code blocks so sample prose inside code snippets never triggers recovery.
+  const withoutCode = raw.replace(/```[\s\S]*?```/g, "").trim();
+  if (!withoutCode) return false;
+
+  // Look only at the closing tail (last 2 non-empty lines, max 260 chars).
+  const nonEmptyLines = withoutCode
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (nonEmptyLines.length === 0) return false;
+
+  // If the text already printed a plain-text list of questions (e.g. "1. ...？" or >=2 question marks
+  // in the closing section), it is not a dangling promise.
+  const tailWindow = nonEmptyLines.slice(-8).join("\n");
+  const hasPrintedQuestionList =
+    /(?:^|\n)\s*(?:\d+[.、)]|[-*•])\s+[^\n]*[?？]/.test(tailWindow) ||
+    (tailWindow.match(/[?？]/g)?.length ?? 0) >= 2;
+  if (hasPrintedQuestionList) return false;
+
+  const closing = nonEmptyLines.slice(-2).join(" ").slice(-260).trim();
+  if (!closing) return false;
+
+  // Skip completed/past-tense statements (e.g. "下面两个问题已经修好了").
+  if (/(?:已经|均已|全部|已)(?:修好|修复|解决|确认|补上|发出|完成|处理|排查)/.test(closing)) {
+    return false;
+  }
+
+  // Case 1: Explicit trailing colon promising confirmation/choice items or a card.
+  if (
+    /(?:补上|附上|发出来?|发起|弹出|给出|展示|列出|请(?:你|先)?(?:确认|选择|选定|拍(?:个)?板)).{0,18}(?:确认项|确认卡|提问卡|选择题|问题|选项|选择|方向|方案)?[^。！？\n]{0,16}[：:]\s*$/.test(
+      closing,
+    ) &&
+    /(?:确认项|确认卡|提问卡|选择题|问题|选项|关键选择|拍(?:个)?板|选定|推进方向)/.test(closing)
+  ) {
+    return true;
+  }
+
+  // Case 2: Closing sentence asks user to decide/pick "the N questions/choices below" without listing them.
+  if (
+    /(?:下面|以下|接下来|这里|等你).{0,10}(?:[一二两俩三四五\d]+\s*个)?(?:问题|确认项|选项|关键选择).{0,18}(?:拍(?:个)?板|确认|选择|定下来|选一下|选定|答复|回答)/.test(
+      closing,
+    ) ||
+    /(?:等你|请你?|请先).{0,6}(?:拍(?:个)?板|确认|选定|选择).{0,10}(?:[一二两俩三四五\d]+\s*个)?(?:问题|确认项|选项|关键选择)/.test(
+      closing,
+    )
+  ) {
+    return true;
+  }
+
+  // Case 3: English dangling card/question promise.
+  if (
+    /(?:below|here\s+(?:are|is)|let\s+me\s+(?:send|ask|present|add)).{0,36}(?:question|option|confirmation|choice|item)s?[^.!?\n]{0,16}:\s*$/i.test(
+      closing,
+    ) ||
+    /(?:please|just)\s+(?:confirm|choose|pick|select|decide)\s+(?:the\s+)?(?:(?:following|below)(?:\s+(?:\d+|two|three|four))?|\d+|two|three|four)\s+(?:question|option|item|confirmation|choice)s?\b/i.test(
+      closing,
+    )
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
  * Generates clean, readable chat-bubble text when an external runner (e.g. `agy acp` in plan mode)
  * invokes `ask_question` and ends its turn without emitting `agent_message_chunk` text.
  */
