@@ -28,14 +28,16 @@ function makeBackupApp() {
   return { app, calls, upserted };
 }
 
-test("settings routes: 登记备份/镜像/ASR 共 8 条", () => {
+test("settings routes: 登记备份/镜像/ASR 共 10 条", () => {
   const paths = makeBackupApp().app.routes.map((r) => `${r.method} ${r.path}`);
   assert.deepEqual(paths.sort(), [
     "GET /api/settings/asr",
     "GET /api/settings/backup",
     "GET /api/settings/github-mirrors",
     "POST /api/settings/asr/test",
+    "POST /api/settings/backup/export-encrypted",
     "POST /api/settings/backup/restore",
+    "POST /api/settings/backup/restore-encrypted",
     "POST /api/settings/github-mirrors/test",
     "PUT /api/settings/asr",
     "PUT /api/settings/github-mirrors",
@@ -75,7 +77,7 @@ test("GET /api/settings/backup 汇总四类配置并带附件头", async () => {
   assert.equal(res.status, 200);
   assert.match(res.headers.get("Content-Disposition") || "", /attachment; filename="tedcub-settings-backup-\d+\.json"/);
   const body = await res.json();
-  assert.equal(body.schema, "tedcub-settings-backup-v1");
+  assert.equal(body.schema, "tedcub-settings-backup-v2");
   assert.deepEqual(body.standaloneProviders, { providers: [{ id: "p1", name: "P1" }], activeStandaloneProviderId: "p1" });
   assert.deepEqual(body.asr, { activeProvider: "whisper", triggerMode: "manual" });
   assert.deepEqual(body.githubMirrors, { enabled: true, prefix: "https://mirror.example/" });

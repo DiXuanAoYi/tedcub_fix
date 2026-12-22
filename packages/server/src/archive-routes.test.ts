@@ -56,6 +56,8 @@ test("registerArchiveRoutes registers the full archive surface", () => {
     "POST /api/archive/trash/purge-batch",
     "POST /api/archive/clear-all-chats",
     "GET /api/archive/export",
+    "POST /api/archive/import",
+    "GET /api/rooms/:id/export",
   ];
   assert.equal(routes.length, expected.length);
   for (const item of expected) assert.ok(routes.includes(item), `missing route ${item}`);

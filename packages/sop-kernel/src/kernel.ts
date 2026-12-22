@@ -127,468 +127,50 @@ import type {
   WorkingContext,
 } from "./types.js";
 
-const MAX_ROOM_ASSETS_LRU = 12;
+import {
+  appendTrailSafeOp,
+  deleteTrailOp,
+  resolveCandidateTrailFilesOp,
+  smellTrailsOp,
+  updateTrailOp,
+  type TrailOpsContext,
+} from "./trail-ops.js";
+import {
+  ACCENT_PALETTE,
+  expandUserDirPath,
+  extractDecisionFromUserMessage,
+  isNoisyAssetPath,
+  makeId,
+  MAX_ROOM_ASSETS_LRU,
+  PLACEHOLDER_GOALS,
+  PLACEHOLDER_STEPS,
+  upsertRoomAssetLru,
+} from "./asset-helpers.js";
+import {
+  extractCandidatePathsFromToolArgs,
+  extractHardInhibitedTargets,
+  FILE_TOOL_RE,
+  matchesInhibitedTrailTarget,
+  resolveEffectiveToolContext,
+} from "./tool-guard.js";
+import {
+  normalizeSelfCheckMeta,
+  resolveSchedulePersonaFromRoom,
+} from "./schedule-helpers.js";
+import {
+  buildMemberReviewContextOp,
+  finishGroupReviewOp,
+  recordGroupReviewOpinionOp,
+  recordGroupReviewTopicOp,
+  type GroupReviewOpsContext,
+} from "./group-review-ops.js";
 
-export function isNoisyAssetPath(rawPath: string): boolean {
-  const norm = (rawPath || "").replace(/\\/g, "/").trim();
-  if (!norm) return true;
-  if (/[*?<>|;`${}()[\]"'\r\n]|%0?\d+[dsx]|\\$/.test(rawPath.trim())) return true;
-  const trimmedNoTrail = norm.length > 1 ? norm.replace(/\/+$/, "") : norm;
-  const homeNorm = path.resolve(os.homedir()).replace(/\\/g, "/").replace(/\/+$/, "");
-  if (
-    trimmedNoTrail === "/" ||
-    trimmedNoTrail === "/Users" ||
-    trimmedNoTrail === "/home" ||
-    trimmedNoTrail === homeNorm ||
-    /^\/(?:api|v[12]|oauth|graphql|dev|etc|proc|sys)(?:\/|$)/i.test(trimmedNoTrail) ||
-    trimmedNoTrail === "/System" ||
-    norm.startsWith("/System/") ||
-    trimmedNoTrail === "/Library" ||
-    norm.startsWith("/Library/") ||
-    trimmedNoTrail === `${homeNorm}/Library` ||
-    norm.startsWith(`${homeNorm}/Library/`) ||
-    trimmedNoTrail === "/opt/homebrew" ||
-    norm.startsWith("/opt/homebrew/") ||
-    trimmedNoTrail === "/Applications" ||
-    norm.startsWith("/Applications/") ||
-    norm.startsWith("/usr/") ||
-    norm.startsWith("/bin/") ||
-    norm.startsWith("/sbin/") ||
-    norm.startsWith("/private/tmp/") ||
-    trimmedNoTrail === `${homeNorm}/.tedcub` ||
-    trimmedNoTrail === `${homeNorm}/.gemini` ||
-    trimmedNoTrail === `${homeNorm}/.antigravity` ||
-    norm.includes("/.gemini/") ||
-    norm.includes("/.antigravity/") ||
-    norm.includes("/.config/") ||
-    norm.includes("/.local/") ||
-    norm.includes("/.cache/") ||
-    norm.includes("/.npm/") ||
-    norm.includes("/.cargo/")
-  ) {
-    return true;
-  }
-  return (
-    norm.includes("/.gemini/antigravity/brain/") ||
-    norm.includes("/scratch/") ||
-    norm.includes("/.tedcub/") ||
-    norm.includes("/node_modules/") ||
-    norm.includes("/.git/") ||
-    norm.includes("/_tmp") ||
-    norm.includes("/tmp/") ||
-    norm.startsWith("/tmp/") ||
-    /\/(?:_?tmp|temp|cache|frames?)[-_/.]/i.test(norm) ||
-    /\.(?:tmp|part|crdownload|lock|log|pyc)$/i.test(norm) ||
-    /(?:^|\/)(?:frame|chunk|seg|L\d+)[_-]\d+\.(?:png|jpg|jpeg|webp|mp3|wav|pcm|mp4)$/i.test(norm)
-  );
-}
-
-function upsertRoomAssetLru(room: VirtualRoom, filePath: string, now: string): void {
-  if (isNoisyAssetPath(filePath)) return;
-  const existingIdx = room.assets.findIndex((a) => a.location === filePath);
-  if (existingIdx >= 0) {
-    const [existing] = room.assets.splice(existingIdx, 1);
-    existing.addedAt = now;
-    room.assets.push(existing);
-    return;
-  }
-  const kind: LogicalAsset["kind"] =
-    fs.existsSync(filePath) && fs.statSync(filePath).isDirectory() ? "folder" : "file";
-  room.assets.push({
-    id: makeId("asset"),
-    label: path.basename(filePath) || filePath,
-    location: filePath,
-    kind,
-    addedAt: now,
-  });
-  while (room.assets.length > MAX_ROOM_ASSETS_LRU) {
-    // Prefer evicting the oldest non-folder file first so project root folders stay anchored
-    const evictIdx = room.assets.findIndex((a) => a.kind !== "folder");
-    room.assets.splice(evictIdx >= 0 ? evictIdx : 0, 1);
-  }
-}
-
-const PLACEHOLDER_GOALS = new Set([
-  "等待明确本轮协作主题",
-  "Awaiting collaboration topic",
-]);
-const PLACEHOLDER_STEPS = new Set([
-  "等待破冰",
-  "Awaiting topic",
-]);
-
-function makeId(prefix: string): string {
-  return `${prefix}_${crypto.randomBytes(4).toString("hex")}`;
-}
-
-/**
- * Extracts a structured decision from either interactive choice drawer submissions
- * (`已确认以下选择：` / `Confirmed my choices:`) or explicit decision cues (`决定：`, `拍板：`, etc.).
- */
-export function extractDecisionFromUserMessage(userText: string): string | null {
-  const text = (userText || "").trim();
-  if (!text) return null;
-
-  // 1. Structured interactive choice drawer submissions (both multi-line and single-line inline)
-  const headerMatch = text.match(/^(?:已确认以下选择|Confirmed my choices)\s*[：:]\s*(.*)$/im);
-  if (headerMatch && /^(?:已确认以下选择|Confirmed my choices)\s*[：:]/i.test(text)) {
-    const firstLineRemainder = (headerMatch[1] || "").trim();
-    const lines = [
-      ...(firstLineRemainder ? [firstLineRemainder] : []),
-      ...text
-        .split(/\r?\n/)
-        .slice(1)
-        .map((l) => l.trim())
-        .filter(Boolean),
-    ];
-    const items: string[] = [];
-    for (const line of lines) {
-      // Match `1. **Question**：Answer`, `1) Question: Answer`, `- **Question**: Answer`, or `• Question: Answer`
-      const m = line.match(/^(?:(?:\d+[.)]|[-*•])\s*)?(?:\*\*(.+?)\*\*|([^：:•\-*]+?))\s*[：:]\s*(.+)$/);
-      if (m) {
-        const q = (m[1] || m[2] || "").replace(/[？?（(].*$/, "").trim().slice(0, 18);
-        const ans = (m[3] || "").trim();
-        if (ans) {
-          items.push(q ? `${q}→${ans}` : ans);
-        }
-      } else {
-        const cleaned = line.replace(/^(?:\d+[.)]|[-*•])+\s*/, "").trim();
-        if (cleaned) items.push(cleaned);
-      }
-    }
-    if (items.length > 0) {
-      return items.join("；").slice(0, 180);
-    }
-  }
-
-  // 2. Explicit decision / preference declarations
-  const cnMatch = text.match(/(?:决定|记住|约定|偏好|拍板|定案|确认采用)[：:]\s*(.+)/);
-  if (cnMatch?.[1]) {
-    return cnMatch[1].trim().slice(0, 160);
-  }
-  const enMatch = text.match(/(?:^|\n)\s*(?:decision|decided|confirmed|preference)[：:]\s*(.+)/i);
-  if (enMatch?.[1]) {
-    return enMatch[1].trim().slice(0, 160);
-  }
-  return null;
-}
-
-const INTERNAL_SAFE_MCP_SERVER_RE = /^(?:tedcub-memory|tedcub|sop-md|sop_md)$/i;
-
-const LOCAL_ONLY_FILE_TOOL_RE =
-  /^(?:read|view|write|edit|create|replace|multi_replace|patch|save|register_asset|register_logical_asset|write_to_file|read_file|write_file|edit_file|replace_file_content|multi_replace_file_content|list_dir|find_by_name|grep_search)$/i;
-
-const ADVISORY_SAFE_TOOL_RE =
-  /^(?:read_page|find|tabs_context|tab_close|tab_activate|wait|say|ping|read_console_messages|read_network_requests|form_input|computer|click|double_click|right_click|drag|type_text|press_key|hotkey|set_value|scroll|get_accessibility_tree|list_apps|list_windows|get_window_state|get_desktop_state|get_cursor_position|list_resources|read_resource|update_steps|update_focus|ask_question|manage_task|manage_subagents|schedule|search_web|run_workflow|search_chat_history|query_chat_dataset|get_hot_context|register_asset|register_logical_asset|update_sop_state|append_trail|tedcub_[a-z0-9_]+|sop_[a-z0-9_]+)$/i;
-
-const BROWSER_NAV_TOOL_RE = /^(?:navigate|tab_new|open_url|open_browser_url|goto)$/i;
-const BROWSER_SCRIPT_TOOL_RE = /^(?:javascript_eval|browser_batch|execute_browser_javascript)$/i;
-const SHELL_TOOL_RE = /^(?:run_command|bash|shell|execute|terminal|exec)$/i;
-const GENERIC_TOOL_NAME_RE = /^(?:|other|unknown|tool|action|operation)$/i;
-const SHELL_NETWORK_CMD_RE =
-  /^(?:(?:[a-z_][a-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+)*(?:env|nohup|time|timeout\s+\S+|nice\s+\S+|command|exec)\s+)*(?:curl|wget|http|xh|fetch|open|xdg-open|lynx|w3m|ab|wrk|hey|playwright|puppeteer|gh)\b/i;
-const INLINE_SCRIPT_RUNNER_RE =
-  /\b(?:node|tsx|python|python3|ruby|perl|php|deno|bun)\b[^\n]*?(?:\s-[a-z]*[ec]\b|\s--eval\b|<<)/i;
-const INLINE_HTTP_CLIENT_RE =
-  /\b(?:fetch\s*\(|axios\b|got\s*\(|undici\b|superagent\b|https?\.request\s*\(|https?\.get\s*\(|urllib\.request\b|requests\.(?:get|post|put|patch|delete|head|request)\s*\(|httpx\.|aiohttp\.|net::http\b|faraday\.|playwright\b|puppeteer\b)/i;
-
-function splitShellSegments(cmd: string): string[] {
-  const segments: string[] = [];
-  let cur = "";
-  let inSingle = false;
-  let inDouble = false;
-  for (let i = 0; i < cmd.length; i += 1) {
-    const ch = cmd[i]!;
-    const next = cmd[i + 1] || "";
-    if (inSingle) {
-      cur += ch;
-      if (ch === "'") inSingle = false;
-      continue;
-    }
-    if (inDouble) {
-      cur += ch;
-      if (ch === "\\" && i + 1 < cmd.length) {
-        cur += cmd[i + 1]!;
-        i += 1;
-      } else if (ch === '"') {
-        inDouble = false;
-      }
-      continue;
-    }
-    if (ch === "'") {
-      inSingle = true;
-      cur += ch;
-      continue;
-    }
-    if (ch === '"') {
-      inDouble = true;
-      cur += ch;
-      continue;
-    }
-    if ((ch === "&" && next === "&") || (ch === "|" && next === "|")) {
-      if (cur.trim()) segments.push(cur.trim());
-      cur = "";
-      i += 1;
-      continue;
-    }
-    if (ch === ";" || ch === "|" || ch === "\n") {
-      if (cur.trim()) segments.push(cur.trim());
-      cur = "";
-      continue;
-    }
-    cur += ch;
-  }
-  if (cur.trim()) segments.push(cur.trim());
-  return segments;
-}
-
-function stripQuotedShellStrings(segment: string): string {
-  let out = "";
-  let inSingle = false;
-  let inDouble = false;
-  for (let i = 0; i < segment.length; i += 1) {
-    const ch = segment[i]!;
-    if (inSingle) {
-      if (ch === "'") inSingle = false;
-      continue;
-    }
-    if (inDouble) {
-      if (ch === "\\" && i + 1 < segment.length) {
-        i += 1;
-      } else if (ch === '"') {
-        inDouble = false;
-      }
-      continue;
-    }
-    if (ch === "'") {
-      inSingle = true;
-      out += " ";
-      continue;
-    }
-    if (ch === '"') {
-      inDouble = true;
-      out += " ";
-      continue;
-    }
-    out += ch;
-  }
-  return out;
-}
-
-function shellCommandTargetsInhibitedSlug(cmdText: string, tgt: string): boolean {
-  const escaped = tgt.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const flagRe = new RegExp(
-    `(?:--(?:target|channel|platform|endpoint|site|host|provider|dest)|\\b(?:target|channel|platform|endpoint)\\s*=)\\s*=*\\s*["']?${escaped}(?![a-z0-9_-])`,
-    "i",
-  );
-  const segments = splitShellSegments(cmdText);
-  const toCheck = segments.length > 0 ? segments : [cmdText];
-  for (const seg of toCheck) {
-    const segLower = seg.toLowerCase();
-    // 1. Direct network / browser / open shell command targeting the inhibited domain URL (e.g. curl https://reddit.com/...)
-    if (SHELL_NETWORK_CMD_RE.test(seg) && matchesDomainOrUrlTarget(segLower, tgt)) {
-      return true;
-    }
-    // 2. Explicit CLI publishing/channel flag targeting the inhibited slug (e.g. --endpoint=legacy-spam-gateway, --target reddit)
-    //    For inline script runners (`node -e '...'`, `python3 -c '...'`), ignore quoted test-fixture string bodies.
-    const isInlineScript = INLINE_SCRIPT_RUNNER_RE.test(seg);
-    const flagSurface = isInlineScript ? stripQuotedShellStrings(seg).toLowerCase() : segLower;
-    if (flagRe.test(flagSurface)) {
-      return true;
-    }
-    // 3. Inline script explicitly invoking an HTTP/browser client against the inhibited domain URL
-    if (isInlineScript && INLINE_HTTP_CLIENT_RE.test(seg) && matchesDomainOrUrlTarget(segLower, tgt)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function resolveEffectiveToolContext(
-  toolName: string,
-  args: Record<string, unknown>,
-): {
-  effectiveToolName: string;
-  effectiveServerName: string;
-  effectiveArgs: Record<string, unknown>;
-  serializedArgsLower: string;
-} {
-  let effectiveToolName = toolName.trim();
-  let effectiveServerName = "";
-  let effectiveArgs: unknown = args;
-
-  if (effectiveToolName === "call_mcp_tool") {
-    const rawServer = args.ServerName ?? args.serverName ?? args.server_name ?? args.server;
-    if (typeof rawServer === "string" && rawServer.trim()) {
-      effectiveServerName = rawServer.trim();
-    }
-    const rawTool = args.ToolName ?? args.toolName ?? args.tool_name ?? args.name;
-    if (typeof rawTool === "string" && rawTool.trim()) {
-      effectiveToolName = rawTool.trim();
-    }
-    const rawNestedArgs = args.Arguments ?? args.arguments ?? args.args;
-    if (rawNestedArgs !== undefined) {
-      effectiveArgs = rawNestedArgs;
-    }
-  } else if (effectiveToolName.startsWith("mcp__")) {
-    const parts = effectiveToolName.split("__");
-    if (parts.length >= 3) {
-      effectiveServerName = parts[1] || "";
-      effectiveToolName = parts.slice(2).join("__");
-    }
-  } else if (effectiveToolName.includes(":")) {
-    const idx = effectiveToolName.indexOf(":");
-    effectiveServerName = effectiveToolName.slice(0, idx).trim();
-    effectiveToolName = effectiveToolName.slice(idx + 1).trim();
-  }
-
-  const effectiveArgsObj =
-    effectiveArgs && typeof effectiveArgs === "object" && !Array.isArray(effectiveArgs)
-      ? (effectiveArgs as Record<string, unknown>)
-      : {};
-
-  // Defensive fallback: if an ACP/CLI permission event passed a generic kind ("other"/"")
-  // while carrying a shell command payload, classify it as a shell tool rather than falling into blunt substring matching.
-  if (
-    GENERIC_TOOL_NAME_RE.test(effectiveToolName) &&
-    typeof (effectiveArgsObj.CommandLine ?? effectiveArgsObj.command ?? effectiveArgsObj.cmd) === "string" &&
-    String(effectiveArgsObj.CommandLine ?? effectiveArgsObj.command ?? effectiveArgsObj.cmd).trim().length > 0
-  ) {
-    effectiveToolName = "run_command";
-  }
-
-  return {
-    effectiveToolName,
-    effectiveServerName,
-    effectiveArgs: effectiveArgsObj,
-    serializedArgsLower: JSON.stringify(effectiveArgs ?? {}).toLowerCase(),
-  };
-}
-
-function extractHardInhibitedTargets(
-  routing: { inhibited?: Array<{ target: string; status?: string; latest?: string }> } | undefined,
-  fallbackTargets: string[] | undefined,
-  trails: TrailEntry[],
-): string[] {
-  if (Array.isArray(routing?.inhibited) && routing.inhibited.length > 0) {
-    return routing.inhibited
-      .filter((r) => {
-        if (typeof r.latest === "string" && /\[\d{4}-\d{2}-\d{2}\s+x\]/.test(r.latest)) {
-          return true;
-        }
-        if (typeof r.status === "string" && /\b(?:HARD INHIBITED|OLD INHIBIT)\b/i.test(r.status)) {
-          return true;
-        }
-        return false;
-      })
-      .map((r) => r.target);
-  }
-  const hardSet = new Set(trails.filter((t) => t.sign === "x").map((t) => t.target.toLowerCase()));
-  if (hardSet.size > 0 && Array.isArray(fallbackTargets) && fallbackTargets.length > 0) {
-    return fallbackTargets.filter((t) => hardSet.has(t.toLowerCase()));
-  }
-  return Array.from(new Set(trails.filter((t) => t.sign === "x").map((t) => t.target)));
-}
-
-function matchesDomainOrUrlTarget(textLower: string, slugLower: string): boolean {
-  const escaped = slugLower.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  // Match explicit URL host containing the inhibited target (e.g. https://www.linkedin.com, https://old.reddit.com, https://forbidden-spam-channel.example.com)
-  const urlHostRe = new RegExp(
-    `https?:\\/\\/(?:[a-z0-9-]+\\.)*${escaped}(?:\\.[a-z0-9-]+|\\/|:\\d|$|\\s|["'\\)])`,
-    "i",
-  );
-  return urlHostRe.test(textLower);
-}
-
-function matchesInhibitedTrailTarget(
-  toolName: string,
-  effectiveArgs: Record<string, unknown>,
-  serializedArgsLower: string,
-  rawTarget: string,
-  serverName = "",
-): boolean {
-  const tgt = rawTarget.trim().toLowerCase();
-  if (!tgt) return false;
-
-  const isPathTarget = tgt.includes("/") || tgt.startsWith("~") || tgt.startsWith(".");
-
-  // Internal Tedcub memory & SOP servers are strictly read/audit/state tools — never block on external platform slugs
-  if (!isPathTarget && serverName && INTERNAL_SAFE_MCP_SERVER_RE.test(serverName)) {
-    return false;
-  }
-
-  // Pure local file tools & read-only/internal/form-input tools should not be blocked by external social/channel slugs
-  if (!isPathTarget && (LOCAL_ONLY_FILE_TOOL_RE.test(toolName) || ADVISORY_SAFE_TOOL_RE.test(toolName))) {
-    return false;
-  }
-
-  // Unwrapped call_mcp_tool without resolved ToolName yet (partial streaming frame): never false-block on platform slugs
-  if (!isPathTarget && toolName === "call_mcp_tool") {
-    return false;
-  }
-
-  if (!isPathTarget && BROWSER_NAV_TOOL_RE.test(toolName)) {
-    const urlStr = String(
-      effectiveArgs.url ?? effectiveArgs.Url ?? effectiveArgs.uri ?? effectiveArgs.href ?? "",
-    ).toLowerCase();
-    if (!urlStr) return false;
-    return matchesDomainOrUrlTarget(urlStr, tgt);
-  }
-
-  if (!isPathTarget && BROWSER_SCRIPT_TOOL_RE.test(toolName)) {
-    // Allow operating on legitimate websites (e.g., filling a "linkedin" field on workatastartup.com with GitHub URL);
-    // only block if the browser script explicitly navigates/fetches the inhibited platform domain itself.
-    return matchesDomainOrUrlTarget(serializedArgsLower, tgt);
-  }
-
-  if (!isPathTarget && SHELL_TOOL_RE.test(toolName)) {
-    const cmdText = String(
-      effectiveArgs.CommandLine ??
-        effectiveArgs.command ??
-        effectiveArgs.cmd ??
-        effectiveArgs.target ??
-        serializedArgsLower,
-    );
-    return shellCommandTargetsInhibitedSlug(cmdText, tgt);
-  }
-
-  if (/^[a-z0-9][a-z0-9._-]*$/.test(tgt)) {
-    const escaped = tgt.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    // Short slugs (<=3 chars, e.g. `hn`) require strict identifier/domain boundary (not inside `technology` or `probe_hn_zed.py`)
-    const rx =
-      tgt.length <= 3
-        ? new RegExp(`(?<![a-z0-9_-])${escaped}(?![a-z0-9_-])`, "i")
-        : new RegExp(`(?<![a-z0-9_])${escaped}(?![a-z0-9_])`, "i");
-    return rx.test(serializedArgsLower);
-  }
-
-  return serializedArgsLower.includes(tgt);
-}
-
-const ACCENT_PALETTE = [
-  "#2563EB",
-  "#7C3AED",
-  "#059669",
-  "#D97706",
-  "#DC2626",
-  "#0891B2",
-  "#4F46E5",
-  "#DB2777",
-];
+export { extractDecisionFromUserMessage, isNoisyAssetPath };
 
 /**
  * Zero built-in job-title presets by design:
  * Every persona emerges organically from real conversations (or user creation).
  */
-function expandUserDirPath(raw: string): string {
-  const trimmed = raw.trim();
-  if (trimmed === "~") return os.homedir();
-  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
-    return path.resolve(os.homedir(), trimmed.slice(2));
-  }
-  return path.resolve(trimmed);
-}
-
 export const DEFAULT_PERSONAS: Persona[] = [];
 
 export class SopKernel {
@@ -3289,44 +2871,21 @@ export class SopKernel {
 
   // ==================== Real Upstream SOP.md Core Hooks ====================
 
+  private getTrailOpsContext(): TrailOpsContext {
+    return {
+      hub: this.hub,
+      storage: this.storage,
+      upstream: this.upstream,
+      sopHubDir: this.config.sopHubDir ?? undefined,
+      getRoomEvidence: (roomId) => this.roomExecutionEvidence.get(roomId),
+    };
+  }
+
   /**
    * Real upstream `cmd_smell` across hub (if connected) + local sandbox workspace.
    */
   smellTrails(filter?: string): TrailEntry[] {
-    const hubConnected = this.hub.isConnected() && Boolean(this.config.sopHubDir);
-    let hubTrails: TrailEntry[] = [];
-    if (hubConnected && this.config.sopHubDir) {
-      const viaCore = this.upstream.smellAsTrailEntries(this.config.sopHubDir, "hub", filter);
-      hubTrails = viaCore ?? this.hub.getSnapshot().trails;
-    }
-
-    const localViaCore = this.upstream.smellAsTrailEntries(
-      this.storage.getDataDir(),
-      "local",
-      filter,
-    );
-    const localRaw = localViaCore ?? this.storage.readTrails();
-    const localTrails = localRaw.filter((t) =>
-      hubConnected ? t.target !== "legacy-spam-channel" && t.target !== "sop-native-middleware" : true,
-    );
-
-    const seen = new Set<string>();
-    const merged: TrailEntry[] = [];
-    for (const t of [...hubTrails, ...localTrails]) {
-      const key = `${t.target.toLowerCase()}::${t.source || ""}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      merged.push(t);
-    }
-
-    if (!filter?.trim()) return merged;
-    const q = filter.trim().toLowerCase();
-    return merged.filter(
-      (t) =>
-        t.target.toLowerCase().includes(q) ||
-        t.note.toLowerCase().includes(q) ||
-        (t.status || "").toLowerCase().includes(q),
-    );
+    return smellTrailsOp(this.getTrailOpsContext(), filter);
   }
 
   /**
@@ -3354,161 +2913,28 @@ export class SopKernel {
     error?: string;
     governance?: TrailGovernanceResult;
   } {
-    const cleanTarget = target.trim();
-    const cleanNote = note.trim();
-    const mergedEvidence: TrailExecutionEvidence | undefined =
-      options?.evidence || options?.roomId
-        ? {
-            ...(options?.roomId ? this.roomExecutionEvidence.get(options.roomId) : undefined),
-            ...(options?.evidence ?? undefined),
-          }
-        : undefined;
-
-    const activeInhibitedTargets =
-      sign === "+" && !options?.force
-        ? this.smellTrails()
-            .filter((t) => t.bucket === "inhibited" || t.sign === "x")
-            .map((t) => t.target)
-        : [];
-
-    const gov = validateTrailCandidate({
-      sign,
-      target: cleanTarget,
-      note: cleanNote,
-      evidence: mergedEvidence,
-      activeInhibitedTargets,
-      allowLocalPaths: options?.allowLocalPaths,
-      force: options?.force,
-    });
-    if (!gov.allowed) {
-      return {
-        ok: false,
-        ruleId: gov.ruleId,
-        error: gov.reason,
-        governance: gov,
-      };
-    }
-
-    const targetWs =
-      options?.targetHub && this.hub.isConnected() && this.config.sopHubDir
-        ? this.config.sopHubDir
-        : this.storage.getDataDir();
-
-    const upstreamEvidence = mergedEvidence
-      ? {
-          ...(mergedEvidence.lastToolName !== undefined ? { last_tool_name: mergedEvidence.lastToolName } : {}),
-          ...(mergedEvidence.lastToolOk !== undefined ? { last_tool_ok: mergedEvidence.lastToolOk } : {}),
-          ...(mergedEvidence.lastVerifyPassed !== undefined
-            ? { last_verify_passed: mergedEvidence.lastVerifyPassed }
-            : {}),
-          ...(mergedEvidence.andonActive !== undefined ? { andon_active: mergedEvidence.andonActive } : {}),
-          ...(mergedEvidence.requireVerifiedForPositive !== undefined
-            ? { require_verified_for_positive: mergedEvidence.requireVerifiedForPositive }
-            : {}),
-        }
-      : undefined;
-
-    const coreRes = this.upstream.appendTrailSync(targetWs, {
-      sign,
-      target: cleanTarget,
-      note: cleanNote,
-      until: options?.until,
-      req: options?.req,
-      local: !options?.targetHub,
-      evidence: upstreamEvidence,
-      force: options?.force,
-      allowLocalPaths: options?.allowLocalPaths,
-    });
-
-    // If upstream explicitly rejected on a governance rule, never bypass via local fallback!
-    if (!coreRes.ok && coreRes.ruleId) {
-      return {
-        ok: false,
-        ruleId: coreRes.ruleId,
-        error: coreRes.error || "Blocked by upstream SOP.md governance.",
-      };
-    }
-
-    const entry: TrailEntry = {
-      sign,
-      target: cleanTarget,
-      note: cleanNote,
-      timestamp: new Date().toISOString().slice(0, 10),
-      until: options?.until,
-      req: options?.req,
-      source: options?.targetHub ? "hub" : "local",
-    };
-
-    if (!coreRes.ok) {
-      // Fallback to direct local append ONLY when python core is unavailable (after TS governance passed)
-      this.storage.appendTrail(entry);
-    }
-    return { ok: true, entry, governance: gov };
+    return appendTrailSafeOp(this.getTrailOpsContext(), sign, target, note, options);
   }
 
   private resolveCandidateTrailFiles(source?: "hub" | "local"): Array<{
     filePath: string;
     source: "hub" | "local";
   }> {
-    const files: Array<{ filePath: string; source: "hub" | "local" }> = [];
-    const hubFile =
-      this.hub.isConnected() && this.config.sopHubDir
-        ? path.join(this.config.sopHubDir, "trails.log")
-        : null;
-    if (source === "hub") {
-      if (hubFile) files.push({ filePath: hubFile, source: "hub" });
-      return files;
-    }
-    if (source === "local") {
-      files.push({ filePath: this.storage.getTrailsPath(), source: "local" });
-      return files;
-    }
-    files.push({ filePath: this.storage.getTrailsPath(), source: "local" });
-    if (hubFile) files.push({ filePath: hubFile, source: "hub" });
-    return files;
+    return resolveCandidateTrailFilesOp(this.getTrailOpsContext(), source);
   }
 
   deleteTrail(
     target: string,
     options?: { sign?: TrailSign; timestamp?: string; source?: "hub" | "local" },
   ): { removed: boolean; trails: TrailEntry[] } {
-    let removed = false;
-    for (const candidate of this.resolveCandidateTrailFiles(options?.source)) {
-      if (
-        removeTrailFromFile(candidate.filePath, target, {
-          sign: options?.sign,
-          timestamp: options?.timestamp,
-        })
-      ) {
-        removed = true;
-        break;
-      }
-    }
-    return { removed, trails: this.smellTrails() };
+    return deleteTrailOp(this.getTrailOpsContext(), target, options);
   }
 
   updateTrail(
     match: { target: string; sign?: TrailSign; timestamp?: string; source?: "hub" | "local" },
     patch: { sign?: TrailSign; note?: string; until?: string; req?: string[] },
   ): { entry: TrailEntry | null; trails: TrailEntry[] } {
-    let entry: TrailEntry | null = null;
-    for (const candidate of this.resolveCandidateTrailFiles(match.source)) {
-      const updated = updateTrailInFile(
-        candidate.filePath,
-        {
-          target: match.target,
-          sign: match.sign,
-          timestamp: match.timestamp,
-        },
-        patch,
-        candidate.source,
-      );
-      if (updated) {
-        entry = updated;
-        break;
-      }
-    }
-    return { entry, trails: this.smellTrails() };
+    return updateTrailOp(this.getTrailOpsContext(), match, patch);
   }
 
   /**
@@ -4284,36 +3710,10 @@ export class SopKernel {
       };
     }
 
-    const candidatePaths: string[] = [];
-    for (const key of [
-      "path",
-      "file",
-      "filePath",
-      "AbsolutePath",
-      "Path",
-      "TargetFile",
-      "DirectoryPath",
-      "SearchPath",
-    ]) {
-      const val = args[key];
-      if (typeof val === "string" && val.trim()) {
-        candidatePaths.push(val.trim());
-      }
-    }
-    if (Array.isArray(args.paths)) {
-      for (const item of args.paths) {
-        if (typeof item === "string" && item.trim()) {
-          candidatePaths.push(item.trim());
-        }
-      }
-    }
-
-    const FILE_TOOL_RE =
-      /^(?:read|view|write|edit|create|replace|multi_replace|patch|save|register_asset|write_to_file|read_file|write_file|edit_file|list_dir|find_by_name|grep_search|run_command|bash|shell)/i;
+    const uniquePaths = extractCandidatePathsFromToolArgs(args);
 
     let registeredAsset: LogicalAsset | undefined;
-    if (candidatePaths.length > 0 && FILE_TOOL_RE.test(toolName)) {
-      const uniquePaths = Array.from(new Set(candidatePaths));
+    if (uniquePaths.length > 0 && FILE_TOOL_RE.test(toolName)) {
       const room = this.storage.loadRoom(roomId);
       const partner =
         room?.personas.find((p) => p.id === room.activePersonaId)?.name ||
@@ -4625,6 +4025,18 @@ export class SopKernel {
 
   // ==================== Group Parallel Review (📢 群会审) ====================
 
+  private getGroupReviewOpsContext(): GroupReviewOpsContext {
+    return {
+      storage: this.storage,
+      hub: this.hub,
+      requireRoom: (roomId) => this.requireRoom(roomId),
+      requireActiveSegment: (room) => this.requireActiveSegment(room),
+      ensureDirectRoomForPersona: (personaId, parentGroupId, options) =>
+        this.ensureDirectRoomForPersona(personaId, parentGroupId, options),
+      smellTrails: (filter) => this.smellTrails(filter),
+    };
+  }
+
   recordGroupReviewTopic(
     groupId: string,
     topic: string,
@@ -4632,43 +4044,14 @@ export class SopKernel {
     sopActivation?: SopActivationSummary,
     options?: { model?: string; provider?: string },
   ): { topicMessage: ChatMessage; group: VirtualRoom } {
-    const group = this.requireRoom(groupId);
-    if (group.kind !== "group") {
-      throw new Error("仅群聊支持发起群会审");
-    }
-    const now = new Date().toISOString();
-    const tokens = estimateTokens(topic);
-    const topicMessage: ChatMessage = {
-      id: makeId("msg"),
-      segmentId: group.activeSegmentId,
-      role: "user",
-      content: topic,
-      createdAt: now,
-      estimatedTokens: tokens,
-      meta: {
-        kind: "group_review_topic",
-        reviewId,
-        sopActivation,
-        ...(options?.model ? { model: options.model } : {}),
-        ...(options?.provider ? { provider: options.provider } : {}),
-      },
-    };
-    this.storage.appendMessage(groupId, topicMessage);
-    const activeSeg = this.requireActiveSegment(group);
-    activeSeg.messageCount += 1;
-    activeSeg.estimatedTokens += tokens;
-    const summary = buildTopicSummary(topic, 26);
-    if (summary && !activeSeg.topicSummary) {
-      activeSeg.topicSummary = `会审：${summary}`;
-    }
-    group.latestTopicSummary = `📢 会审：${summary || topic.slice(0, 22)}`;
-    group.lastMessagePreview = formatMessagePreview(topicMessage, true) || group.lastMessagePreview;
-    group.runState.currentStep = `群会审进行中：${summary || "评审议题"}`;
-    group.runState.updatedAt = now;
-    group.updatedAt = now;
-    this.storage.saveRoom(group);
-
-    return { topicMessage, group };
+    return recordGroupReviewTopicOp(
+      this.getGroupReviewOpsContext(),
+      groupId,
+      topic,
+      reviewId,
+      sopActivation,
+      options,
+    );
   }
 
   recordGroupReviewOpinion(
@@ -4683,56 +4066,13 @@ export class SopKernel {
       provider?: string;
     },
   ): ChatMessage {
-    const group = this.requireRoom(groupId);
-    const now = new Date().toISOString();
-    const tokens = estimateTokens(params.content);
-    const opinionMessage: ChatMessage = {
-      id: makeId("msg"),
-      segmentId: group.activeSegmentId,
-      role: "assistant",
-      personaId: params.persona.id,
-      personaName: params.persona.name,
-      personaAvatar: params.persona.avatar,
-      content: params.content,
-      createdAt: now,
-      estimatedTokens: tokens,
-      meta: {
-        kind: "group_review_opinion",
-        reviewId: params.reviewId,
-        personaRole: params.persona.role,
-        reviewStatus: params.status,
-        durationMs: params.durationMs,
-        ...(params.model ? { model: params.model } : {}),
-        ...(params.provider ? { provider: params.provider } : {}),
-      },
-    };
-    this.storage.appendMessage(groupId, opinionMessage);
-    const activeSeg = this.requireActiveSegment(group);
-    activeSeg.messageCount += 1;
-    activeSeg.estimatedTokens += tokens;
-    group.lastMessagePreview = formatMessagePreview(opinionMessage, true) || group.lastMessagePreview;
-    group.updatedAt = now;
-    this.storage.saveRoom(group);
-    return opinionMessage;
+    return recordGroupReviewOpinionOp(this.getGroupReviewOpsContext(), groupId, params);
   }
 
   finishGroupReview(groupId: string, topic: string): VirtualRoom {
-    const group = this.requireRoom(groupId);
-    const now = new Date().toISOString();
-    const summary = buildTopicSummary(topic, 26);
-    group.runState.currentStep = `群会审已完成：${summary || "议题评审"}`;
-    group.runState.updatedAt = now;
-    group.updatedAt = now;
-    this.storage.saveRoom(group);
-    return group;
+    return finishGroupReviewOp(this.getGroupReviewOpsContext(), groupId, topic);
   }
 
-  /**
-   * Builds an isolated, lightweight WorkingContext for a single member participating in
-   * a parallel Group Review (`📢 群会审`): combines their persona + their own recent context
-   * + the group's shared SOP anchor + activated SOP guardrails + optional tailored focus angle.
-   * No cross-member looping.
-   */
   buildMemberReviewContext(
     groupId: string,
     personaId: string,
@@ -4744,77 +4084,7 @@ export class SopKernel {
       participatingNames?: string[];
     },
   ): WorkingContext {
-    const group = this.requireRoom(groupId);
-    const persona = group.personas.find((p) => p.id === personaId);
-    if (!persona) throw new Error(`Member ${personaId} not in group ${groupId}`);
-
-    const directRoom = this.ensureDirectRoomForPersona(persona.id, group.archived ? undefined : group.id, {
-      repackIfUnsetOnly: true,
-      skipRepack: Boolean(group.archived),
-    });
-    const directMsgs = this.storage.loadSegmentMessages(directRoom.id, directRoom.activeSegmentId);
-    const trails = this.smellTrails();
-    const hubSnapshot = this.hub.getSnapshot();
-    const reviewLocale: AppLocale = options?.locale ?? "en";
-    const isZh = reviewLocale === "zh-CN";
-
-    const baseCtx = buildWorkingContext({
-      room: directRoom,
-      persona,
-      activeSegmentMessages: directMsgs,
-      previousSegmentTail: [],
-      trails,
-      windowTurns: 3,
-      maxActiveMessages: 6,
-      hubSnapshot,
-      sopActivation: options?.sopActivation,
-      sopPromptBlock: options?.sopPromptBlock,
-      personaNeedsInit: false,
-      parentGroup: group,
-      locale: reviewLocale,
-    });
-
-    const participants =
-      options?.participatingNames && options.participatingNames.length > 0
-        ? options.participatingNames
-        : group.personas.map((p) => p.name);
-    const otherNames = participants.filter((n) => n !== persona.name);
-    const focusClean = (options?.focus || "").trim();
-
-    const reviewInstruction = isZh
-      ? [
-          "",
-          "=== 📢 群会审模式（单轮独立评审，审完即止） ===",
-          `用户正在协作群「${group.name}」发起一轮并行交叉会审，参与评审成员：${participants.join("、")}。`,
-          ...(focusClean
-            ? [
-                `本轮主控分配给你的专属审阅焦点：「${focusClean}」。`,
-                `请你严格围绕这一专属焦点展开，立足自己「${persona.name}（${persona.role}）」的专业视角与人设，给出 1 份独立、直击要害、可执行的评审意见（核心判断 / 风险盲区 / 具体改进建议）${otherNames.length > 0 ? `，避免重复其他成员（${otherNames.join("、")}）负责的方向` : ""}。`,
-              ]
-            : [
-                `请你严格立足自己「${persona.name}（${persona.role}）」的专业视角与人设，结合你自己的上下文记忆与群共享 SOP 锚点，给出 1 份独立、直击要害、可执行的评审意见（建议包含：核心判断 / 风险或盲区 / 具体改进建议）。`,
-              ]),
-          "注意：不要与其他成员寒暄或互相追问，输出完你的独立评审意见即止，保持精炼高信息密度（简体中文）。",
-        ].join("\n")
-      : [
-          "",
-          "=== Group Cross-Review Mode (Single-Turn Independent Review) ===",
-          `The user started a parallel cross-review in group "${group.name}". Participating members: ${participants.join(", ")}.`,
-          ...(focusClean
-            ? [
-                `Your assigned focus angle for this review: "${focusClean}".`,
-                `Stay strictly on your assigned lane as "${persona.name} (${persona.role})" and deliver 1 independent, concise, actionable review (key judgment / risks or blind spots / concrete recommendations)${otherNames.length > 0 ? ` without duplicating what ${otherNames.join(", ")} cover` : ""}.`,
-              ]
-            : [
-                `Respond strictly from your persona's expertise as "${persona.name} (${persona.role})", drawing on your own context memory and the shared group SOP anchor. Deliver 1 independent, concise, actionable review (key judgment / risks or blind spots / concrete recommendations).`,
-              ]),
-          "Rule: Do not greet or cross-question other members; stop after your independent review. Reply concisely in English (matching the user's language).",
-        ].join("\n");
-
-    return {
-      ...baseCtx,
-      systemPrompt: `${baseCtx.systemPrompt}\n${reviewInstruction}`,
-    };
+    return buildMemberReviewContextOp(this.getGroupReviewOpsContext(), groupId, personaId, options);
   }
 
   getActiveSegmentMeta(roomId: string) {
@@ -5417,31 +4687,13 @@ export class SopKernel {
     fallbackName?: string,
     fallbackAvatar?: string,
   ): { personaId?: string; personaName?: string; personaAvatar?: string } {
-    const trimmedId = requestedPersonaId?.trim() || undefined;
-    const inRoomMatch = trimmedId ? room.personas.find((p) => p.id === trimmedId) : undefined;
-    // Never cross-bind a foreign persona onto a direct room (prevents pointer drift when another room schedules for it).
-    const allPersonas =
-      trimmedId && !inRoomMatch && room.kind !== "direct" ? this.storage.loadPersonas() : [];
-    const matched =
-      inRoomMatch ||
-      (trimmedId && room.kind !== "direct"
-        ? allPersonas.find((p) => p.id === trimmedId)
-        : undefined) ||
-      room.personas.find((p) => p.id === room.primaryPersonaId) ||
-      room.personas.find((p) => p.id === room.activePersonaId) ||
-      room.personas[0];
-    if (matched) {
-      return {
-        personaId: matched.id,
-        personaName: matched.name,
-        personaAvatar: matched.avatar,
-      };
-    }
-    return {
-      personaId: trimmedId,
-      personaName: fallbackName?.trim() || room.name,
-      personaAvatar: fallbackAvatar?.trim() || undefined,
-    };
+    return resolveSchedulePersonaFromRoom(
+      room,
+      () => this.storage.loadPersonas(),
+      requestedPersonaId,
+      fallbackName,
+      fallbackAvatar,
+    );
   }
 
   /**
@@ -5475,67 +4727,7 @@ export class SopKernel {
     raw: ScheduledTaskSelfCheckMeta | undefined,
     fallbackNowIso: string,
   ): ScheduledTaskSelfCheckMeta | undefined {
-    if (!raw || typeof raw !== "object") return undefined;
-    const pid =
-      typeof raw.pid === "number" && Number.isInteger(raw.pid) && raw.pid > 0
-        ? raw.pid
-        : undefined;
-    const logPath =
-      typeof raw.logPath === "string" && raw.logPath.trim()
-        ? raw.logPath.trim().slice(0, 500)
-        : undefined;
-    const attempt =
-      typeof raw.attempt === "number" && Number.isFinite(raw.attempt) && raw.attempt >= 1
-        ? Math.min(48, Math.round(raw.attempt))
-        : 1;
-    const maxAttempts =
-      typeof raw.maxAttempts === "number" && Number.isFinite(raw.maxAttempts) && raw.maxAttempts >= 1
-        ? Math.min(48, Math.max(attempt, Math.round(raw.maxAttempts)))
-        : 24;
-    const estimatedSeconds =
-      typeof raw.estimatedSeconds === "number" &&
-      Number.isFinite(raw.estimatedSeconds) &&
-      raw.estimatedSeconds > 0
-        ? Math.round(raw.estimatedSeconds)
-        : undefined;
-    const jobStartedAt =
-      typeof raw.jobStartedAt === "string" && Number.isFinite(Date.parse(raw.jobStartedAt))
-        ? raw.jobStartedAt
-        : fallbackNowIso;
-    const waitForResource =
-      raw.waitForResource === "heavy" || raw.waitForResource === "scan"
-        ? raw.waitForResource
-        : undefined;
-    const recoveryKind =
-      raw.recoveryKind === "resource_defer" ||
-      raw.recoveryKind === "transient_network" ||
-      raw.recoveryKind === "timeout_stall" ||
-      raw.recoveryKind === "mid_task_drop" ||
-      raw.recoveryKind === "unexpected_error"
-        ? raw.recoveryKind
-        : undefined;
-    const goalContinuation = raw.goalContinuation === true ? true : undefined;
-    const originObjective =
-      typeof raw.originObjective === "string" && raw.originObjective.trim()
-        ? raw.originObjective.trim().slice(0, 260)
-        : undefined;
-    const lastFailureReason =
-      typeof raw.lastFailureReason === "string" && raw.lastFailureReason.trim()
-        ? raw.lastFailureReason.trim().slice(0, 260)
-        : undefined;
-    return {
-      ...(pid !== undefined ? { pid } : {}),
-      ...(logPath !== undefined ? { logPath } : {}),
-      attempt,
-      maxAttempts,
-      jobStartedAt,
-      ...(estimatedSeconds !== undefined ? { estimatedSeconds } : {}),
-      ...(waitForResource ? { waitForResource } : {}),
-      ...(recoveryKind ? { recoveryKind } : {}),
-      ...(goalContinuation ? { goalContinuation } : {}),
-      ...(originObjective ? { originObjective } : {}),
-      ...(lastFailureReason ? { lastFailureReason } : {}),
-    };
+    return normalizeSelfCheckMeta(raw, fallbackNowIso);
   }
 
   createScheduledTask(input: CreateScheduledTaskInput): ScheduledTask {
