@@ -5,10 +5,11 @@ import { fileURLToPath } from "node:url";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const packagesDir = path.join(repoRoot, "packages");
+const scriptsDir = path.join(repoRoot, "scripts");
 const EXCLUDED_DIRS = new Set(["node_modules", "dist"]);
 
-/** Recursively collect `*.test.ts` files under `dir`, skipping node_modules and dist. */
-function collectTestFiles(dir) {
+/** Recursively collect test files matching `suffix` under `dir`, skipping node_modules and dist. */
+function collectTestFiles(dir, suffix = ".test.ts") {
   const files = [];
   if (!fs.existsSync(dir)) return files;
   const entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -17,15 +18,18 @@ function collectTestFiles(dir) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       if (EXCLUDED_DIRS.has(entry.name)) continue;
-      files.push(...collectTestFiles(full));
-    } else if (entry.isFile() && entry.name.endsWith(".test.ts")) {
+      files.push(...collectTestFiles(full, suffix));
+    } else if (entry.isFile() && entry.name.endsWith(suffix)) {
       files.push(full);
     }
   }
   return files;
 }
 
-const files = collectTestFiles(packagesDir);
+const files = [
+  ...collectTestFiles(packagesDir, ".test.ts"),
+  ...collectTestFiles(scriptsDir, ".test.mjs"),
+];
 if (files.length === 0) {
   console.error(`[run-tests] No packages/**/*.test.ts files found under ${packagesDir}`);
   process.exit(1);
