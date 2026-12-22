@@ -744,6 +744,12 @@ export function buildKickoffPromptFromWorkflow(wf: WorkflowPlaybook): string {
   return lines.join("\n");
 }
 
+function isFailureFallbackNode(node: WorkflowNode): boolean {
+  if (node.kind !== "persona_step") return false;
+  const hay = `${node.id} ${node.title || ""} ${node.subtitle || ""}`;
+  return /(^|[_-])fix($|[_-])|失败回退|修复报错/i.test(hay);
+}
+
 function matchTraceToNode(
   trace: TurnTrace,
   nodes: WorkflowNode[],
@@ -753,16 +759,15 @@ function matchTraceToNode(
   const personaLower = String(trace.personaName || "").trim().toLowerCase();
   const personaSteps = nodes.filter((n) => n.kind === "persona_step");
 
-  // 1. Exact or substring match on personaName
+  // 1. Exact match first, then substring match on personaName
   if (personaLower) {
-    const exact = nodes.find(
-      (n) =>
-        n.personaName &&
-        (n.personaName.toLowerCase() === personaLower ||
-          personaLower.includes(n.personaName.toLowerCase()) ||
-          n.personaName.toLowerCase().includes(personaLower)),
-    );
+    const exact = nodes.find((n) => n.personaName && n.personaName.trim().toLowerCase() === personaLower);
     if (exact) return { nodeId: exact.id, reason: "persona" };
+    const partial = nodes.find((n) => {
+      const p = n.personaName?.trim().toLowerCase();
+      return Boolean(p && (personaLower.includes(p) || p.includes(personaLower)));
+    });
+    if (partial) return { nodeId: partial.id, reason: "persona" };
   }
 
   // 2. Match SOP unit activation ref
@@ -785,17 +790,26 @@ function matchTraceToNode(
     if (approvalNode) return { nodeId: approvalNode.id, reason: "approval" };
   }
 
-  // 4. Tool action node when turn is heavy on tool executions
+  // 4. Route errored turns to a failure-recovery node when available
+  if (trace.status === "error") {
+    const recoveryNode = personaSteps.find((n) => isFailureFallbackNode(n));
+    if (recoveryNode) return { nodeId: recoveryNode.id, reason: "fallback" };
+  }
+
+  // 5. Tool action node when turn is heavy on tool executions
   if ((trace.toolEvents || []).length >= 2) {
     const toolNode = nodes.find((n) => n.kind === "tool_action");
     if (toolNode) return { nodeId: toolNode.id, reason: "tool" };
   }
 
-  // 5. Fallback round-robin across persona steps (or all non-trigger nodes)
+  // 6. Fallback round-robin across persona steps (excluding failure-fallback-only nodes for healthy turns)
+  const normalPersonaSteps = personaSteps.filter((n) => !isFailureFallbackNode(n));
   const pool =
-    personaSteps.length > 0
-      ? personaSteps
-      : nodes.filter((n) => n.kind !== "trigger" && n.kind !== "output");
+    trace.status !== "error" && normalPersonaSteps.length > 0
+      ? normalPersonaSteps
+      : personaSteps.length > 0
+        ? personaSteps
+        : nodes.filter((n) => n.kind !== "trigger" && n.kind !== "output");
   if (pool.length > 0) {
     return { nodeId: pool[stepIdx % pool.length].id, reason: "fallback" };
   }
@@ -809,9 +823,9 @@ export function buildWorkflowReplayReport(
   wf: WorkflowPlaybook,
   allTraces: TurnTrace[],
   rooms: VirtualRoom[],
-  options?: { scope?: "linked" | "room" | "all"; roomId?: string; days?: number; maxSteps?: number },
+  options?: { scope?: "linked" | "room" | "all" | "auto"; roomId?: string; days?: number; maxSteps?: number },
 ): WorkflowReplayReport {
-  const scope = options?.scope || "linked";
+  const requestedScope = options?.scope || "linked";
   const targetRoomId = options?.roomId?.trim() || null;
   const days = options?.days !== undefined && Number.isFinite(options.days) ? Math.max(0, options.days) : 30;
   const maxSteps = Math.max(10, Math.min(200, options?.maxSteps ?? 120));
@@ -862,6 +876,12 @@ export function buildWorkflowReplayReport(
   const roomCandidates = Array.from(candMap.values()).sort(
     (a, b) => Number(b.linked) - Number(a.linked) || b.runs - a.runs,
   );
+
+  // Resolve "auto" scope: prefer linked rooms when they actually have traces, otherwise fall back to all
+  const hasLinkedTraces =
+    linkedRoomSet.size > 0 && timeFiltered.some((t) => linkedRoomSet.has(t.roomId));
+  const scope: "linked" | "room" | "all" =
+    requestedScope === "auto" ? (hasLinkedTraces ? "linked" : "all") : requestedScope;
 
   // Filter traces according to scope
   const matchedTraces = timeFiltered
@@ -1186,7 +1206,7 @@ export const BUILTIN_WORKFLOW_PLAYBOOKS: readonly WorkflowPlaybook[] = [
         subtitle: "失败回退路径",
         x: 1370,
         y: 305,
-        personaName: "高致远",
+        personaName: "修复工程师",
         personaAvatar: "🔧",
         accentColor: "#d97706",
         model: "deepseek-chat",
@@ -1273,7 +1293,7 @@ export const BUILTIN_WORKFLOW_PLAYBOOKS: readonly WorkflowPlaybook[] = [
         subtitle: "精准补丁 + 边界保护",
         x: 865,
         y: 190,
-        personaName: "高致远",
+        personaName: "修复工程师",
         personaAvatar: "🛠️",
         accentColor: "#059669",
         model: "deepseek-chat",

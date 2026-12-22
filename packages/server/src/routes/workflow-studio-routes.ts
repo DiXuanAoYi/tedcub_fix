@@ -327,9 +327,9 @@ export function registerWorkflowStudioRoutes(app: Hono, deps: WorkflowStudioRout
     const wf = workflowStore.getById(c.req.param("id"));
     if (!wf) return c.json({ error: "剧本不存在" }, 404);
 
-    const rawScope = (c.req.query("scope") || "linked").trim().toLowerCase();
-    const scope: "linked" | "room" | "all" =
-      rawScope === "room" || rawScope === "all" ? rawScope : "linked";
+    const rawScope = (c.req.query("scope") || "auto").trim().toLowerCase();
+    const scope: "linked" | "room" | "all" | "auto" =
+      rawScope === "room" || rawScope === "all" || rawScope === "linked" ? rawScope : "auto";
     const roomId = c.req.query("roomId")?.trim() || undefined;
     const rawDays = Number(c.req.query("days"));
     const days = Number.isFinite(rawDays) && rawDays >= 0 ? Math.min(365, Math.floor(rawDays)) : 30;

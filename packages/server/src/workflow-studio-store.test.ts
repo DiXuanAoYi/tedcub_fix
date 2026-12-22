@@ -299,5 +299,97 @@ test("registerWorkflowStudioRoutes enforces local desktop write protection and r
 
     const workflowAudits = auditStore.list(200).filter((e) => e.category === "workflow");
     assert.ok(workflowAudits.length >= 2);
+
+    // Omitting scope defaults to "auto": built-in unlinked workflow falls back to "all"
+    const builtinAutoRes = await app.request("/api/workflows/builtin_wf_feature_delivery/replay?days=30");
+    assert.equal(builtinAutoRes.status, 200);
+    const builtinAutoJson = (await builtinAutoRes.json()) as {
+      report: { scope: string; summary: { totalRuns: number } };
+    };
+    assert.equal(builtinAutoJson.report.scope, "all");
+    assert.equal(builtinAutoJson.report.summary.totalRuns, 1);
+
+    // Explicit scope=linked stays strict and returns 0 when unlinked
+    const builtinLinkedRes = await app.request(
+      "/api/workflows/builtin_wf_feature_delivery/replay?scope=linked&days=30",
+    );
+    assert.equal(builtinLinkedRes.status, 200);
+    const builtinLinkedJson = (await builtinLinkedRes.json()) as {
+      report: { scope: string; summary: { totalRuns: number } };
+    };
+    assert.equal(builtinLinkedJson.report.scope, "linked");
+    assert.equal(builtinLinkedJson.report.summary.totalRuns, 0);
   });
+});
+
+test("built-in workflow replay avoids hijacking partner turns into n_fix and routes errors to recovery node", () => {
+  const wf = BUILTIN_WORKFLOW_PLAYBOOKS.find((p) => p.id === "builtin_wf_feature_delivery")!;
+  const room = makeRoom({ id: "room_live" });
+  const traces: TurnTrace[] = [
+    makeTrace({
+      traceId: "ok_1",
+      roomId: "room_live",
+      personaName: "高致远 · Tedcub 稳定修复",
+      status: "ok",
+    }),
+    makeTrace({
+      traceId: "err_1",
+      roomId: "room_live",
+      personaName: "高致远 · Tedcub 稳定修复",
+      status: "error",
+      error: "tsc failed",
+    }),
+  ];
+
+  // Auto scope selects "all" when no room is linked to the built-in playbook
+  const report = buildWorkflowReplayReport(wf, traces, [room], { scope: "auto", days: 30 });
+  assert.equal(report.scope, "all");
+  assert.equal(report.summary.totalRuns, 2);
+  const okStep = report.timeline.find((s) => s.traceId === "ok_1")!;
+  const errStep = report.timeline.find((s) => s.traceId === "err_1")!;
+  assert.notEqual(okStep.mappedNodeId, "n_fix");
+  assert.equal(errStep.mappedNodeId, "n_fix");
+
+  // Also ensure none of the built-in playbooks hardcode personal partner name "高致远"
+  for (const builtin of BUILTIN_WORKFLOW_PLAYBOOKS) {
+    for (const node of builtin.nodes) {
+      assert.notEqual(node.personaName, "高致远", `builtin ${builtin.id}/${node.id} should use role name`);
+    }
+  }
+});
+
+test("buildWorkflowReplayReport prefers exact personaName match over substring match and auto selects linked when available", () => {
+  const room = makeRoom({ id: "room_linked_auto", runState: { goal: "g", activeSopName: "custom.sop", phase: "active", steps: [], updatedAt: new Date().toISOString() } as any });
+  const otherRoom = makeRoom({ id: "room_other" });
+  const now = new Date().toISOString();
+  const wf = {
+    ...BUILTIN_WORKFLOW_PLAYBOOKS[0],
+    id: "custom_exact_match",
+    builtin: false,
+    sopName: "custom.sop",
+    linkedRoomIds: ["room_linked_auto"],
+    nodes: [
+      { id: "t", kind: "trigger" as const, title: "开始", x: 0, y: 0 },
+      { id: "p_short", kind: "persona_step" as const, title: "工程师", personaName: "工程师", x: 200, y: 0 },
+      { id: "p_exact", kind: "persona_step" as const, title: "修复工程师", personaName: "修复工程师", x: 400, y: 0 },
+      { id: "o", kind: "output" as const, title: "结束", x: 600, y: 0 },
+    ],
+    edges: [
+      { id: "e1", source: "t", target: "p_short", branch: "default" as const },
+      { id: "e2", source: "p_short", target: "p_exact", branch: "default" as const },
+      { id: "e3", source: "p_exact", target: "o", branch: "default" as const },
+    ],
+    createdAt: now,
+    updatedAt: now,
+  };
+  const traces: TurnTrace[] = [
+    makeTrace({ traceId: "linked_1", roomId: "room_linked_auto", personaName: "修复工程师", status: "ok" }),
+    makeTrace({ traceId: "other_1", roomId: "room_other", personaName: "工程师", status: "ok" }),
+  ];
+
+  const report = buildWorkflowReplayReport(wf, traces, [room, otherRoom], { scope: "auto", days: 30 });
+  assert.equal(report.scope, "linked");
+  assert.equal(report.summary.totalRuns, 1);
+  assert.equal(report.timeline[0].mappedNodeId, "p_exact");
+  assert.equal(report.timeline[0].matchReason, "persona");
 });

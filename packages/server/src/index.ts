@@ -121,10 +121,11 @@ function readAppVersionMeta(): {
   build: string;
   displayVersion: string;
 } {
-  let version = "0.1.41";
-  let build = "049";
+  let version = "1.1.0";
+  let build = "052";
   try {
-    const raw = JSON.parse(fs.readFileSync(path.join(prototypeRoot, "package.json"), "utf8")) as {
+    const rawText = fs.readFileSync(path.join(prototypeRoot, "package.json"), "utf8").replace(/^\uFEFF/, "");
+    const raw = JSON.parse(rawText) as {
       version?: string;
       tedcubBuild?: string;
     };
