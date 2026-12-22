@@ -1010,23 +1010,127 @@ export interface WorkspaceTreeNode {
   children?: WorkspaceTreeNode[];
 }
 
+export interface UsageAlertConfig {
+  enabled: boolean;
+  dailyCostUsd: number;
+  monthlyCostUsd: number;
+  failureRatePct: number;
+  minSamplesForRate: number;
+  windowHours: number;
+  warnRatio: number;
+  emitAuditLog: boolean;
+  updatedAt: string;
+}
+
+export interface UsageAlertItem {
+  id: string;
+  kind: "daily_cost" | "monthly_cost" | "failure_rate";
+  severity: "warn" | "danger";
+  current: number;
+  threshold: number;
+  ratio: number;
+  unit: "usd" | "pct";
+  windowLabel: string;
+  message: string;
+  messageEn: string;
+}
+
+export interface UsageAlertMetrics {
+  windowHours: number;
+  windowTurns: number;
+  windowFailedTurns: number;
+  windowFailureRatePct: number;
+  windowCostUsd: number;
+  windowCostCny: number;
+  monthCostUsd: number;
+  monthCostCny: number;
+  monthTurns: number;
+  evaluatedAt: string;
+}
+
+export interface ConcurrencyPrecondition {
+  expectedUpdatedAt?: string;
+  expectedVersion?: string;
+  ifMatch?: string;
+}
+
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+  currentEtag?: string;
+  currentUpdatedAt?: string;
+  data?: Record<string, unknown>;
+
+  constructor(
+    message: string,
+    status: number,
+    meta?: {
+      code?: string;
+      currentEtag?: string;
+      currentUpdatedAt?: string;
+      data?: Record<string, unknown>;
+    },
+  ) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = meta?.code;
+    this.currentEtag = meta?.currentEtag;
+    this.currentUpdatedAt = meta?.currentUpdatedAt;
+    this.data = meta?.data;
+  }
+}
+
+export function isConflictError(err: unknown): err is ApiError {
+  return (
+    err instanceof ApiError &&
+    (err.status === 409 || err.code === "CONFLICT_PRECONDITION_FAILED")
+  );
+}
+
+function buildConcurrencyHeaders(precondition?: ConcurrencyPrecondition): Record<string, string> {
+  if (!precondition) return {};
+  const tag = precondition.ifMatch || precondition.expectedVersion;
+  if (tag && tag.trim()) {
+    return { "If-Match": tag.trim() };
+  }
+  return {};
+}
+
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  const mergedHeaders: HeadersInit = {
+    "Content-Type": "application/json",
+    ...(init?.headers && !(init.headers instanceof Headers) && !Array.isArray(init.headers)
+      ? init.headers
+      : {}),
+  };
   const res = await fetch(url, {
     cache: "no-store",
-    headers: { "Content-Type": "application/json" },
     ...init,
+    headers: mergedHeaders,
   });
   if (!res.ok) {
     const errText = await res.text();
     try {
-      const parsed = JSON.parse(errText);
+      const parsed = JSON.parse(errText) as Record<string, unknown>;
       if (res.status === 401 && parsed?.lanAuthRequired && typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("tedcub:lan-auth-required"));
       }
-      throw new Error(parsed.error || errText || `HTTP ${res.status}`);
+      const message =
+        typeof parsed.error === "string" && parsed.error
+          ? parsed.error
+          : errText || `HTTP ${res.status}`;
+      throw new ApiError(message, res.status, {
+        code: typeof parsed.code === "string" ? parsed.code : undefined,
+        currentEtag: typeof parsed.currentEtag === "string" ? parsed.currentEtag : undefined,
+        currentUpdatedAt:
+          typeof parsed.currentUpdatedAt === "string" ? parsed.currentUpdatedAt : undefined,
+        data: parsed,
+      });
     } catch (e) {
+      if (e instanceof ApiError) throw e;
       if (e instanceof Error && e.message !== errText) throw e;
-      throw new Error(errText || `HTTP ${res.status}`);
+      throw new ApiError(errText || `HTTP ${res.status}`, res.status);
     }
   }
   return (await res.json()) as T;
@@ -1398,12 +1502,19 @@ export const api = {
       latestTopicSummary?: string;
       primaryPersonaId?: string;
       squadState?: RoomSquadState | null;
+      expectedUpdatedAt?: string;
+      expectedVersion?: string;
     },
+    concurrency?: ConcurrencyPrecondition,
   ) =>
-    jsonFetch<{ room: VirtualRoom; rooms: VirtualRoom[]; personas: Persona[] }>(`/api/rooms/${roomId}`, {
-      method: "PATCH",
-      body: JSON.stringify(payload),
-    }),
+    jsonFetch<{ room: VirtualRoom; etag?: string; rooms: VirtualRoom[]; personas: Persona[] }>(
+      `/api/rooms/${roomId}`,
+      {
+        method: "PATCH",
+        headers: buildConcurrencyHeaders(concurrency),
+        body: JSON.stringify(payload),
+      },
+    ),
 
   updateRoomGoal: (
     roomId: string,
@@ -3109,12 +3220,19 @@ export const api = {
       sopGoal: string;
       kickoffPrompt: string;
       personas: TemplatePersonaSpec[];
+      expectedUpdatedAt: string;
+      expectedVersion: string;
     }>,
+    concurrency?: ConcurrencyPrecondition,
   ) =>
-    jsonFetch<{ template: WorkflowTemplate }>(`/api/templates/${encodeURIComponent(id)}`, {
-      method: "PUT",
-      body: JSON.stringify(payload),
-    }),
+    jsonFetch<{ template: WorkflowTemplate; etag?: string }>(
+      `/api/templates/${encodeURIComponent(id)}`,
+      {
+        method: "PUT",
+        headers: buildConcurrencyHeaders(concurrency),
+        body: JSON.stringify(payload),
+      },
+    ),
 
   deleteTemplate: (id: string) =>
     jsonFetch<{ ok: boolean }>(`/api/templates/${encodeURIComponent(id)}`, {
@@ -3384,14 +3502,50 @@ export const api = {
       },
     ),
 
-  updateWorkflow: (id: string, patch: Partial<CreateWorkflowPayload>) =>
-    jsonFetch<{ workflow: WorkflowPlaybook; validation: WorkflowValidationResult }>(
+  updateWorkflow: (
+    id: string,
+    patch: Partial<CreateWorkflowPayload> & {
+      expectedUpdatedAt?: string;
+      expectedVersion?: string;
+    },
+    concurrency?: ConcurrencyPrecondition,
+  ) =>
+    jsonFetch<{ workflow: WorkflowPlaybook; validation: WorkflowValidationResult; etag?: string }>(
       `/api/workflows/${encodeURIComponent(id)}`,
       {
         method: "PUT",
+        headers: buildConcurrencyHeaders(concurrency),
         body: JSON.stringify(patch),
       },
     ),
+
+  getUsageAlerts: () =>
+    jsonFetch<{
+      ok: boolean;
+      config: UsageAlertConfig;
+      etag?: string;
+      alerts: UsageAlertItem[];
+      metrics: UsageAlertMetrics;
+    }>("/api/usage/alerts"),
+
+  updateUsageAlerts: (
+    patch: Partial<UsageAlertConfig> & {
+      expectedUpdatedAt?: string;
+      expectedVersion?: string;
+    },
+    concurrency?: ConcurrencyPrecondition,
+  ) =>
+    jsonFetch<{
+      ok: boolean;
+      config: UsageAlertConfig;
+      etag?: string;
+      alerts: UsageAlertItem[];
+      metrics: UsageAlertMetrics;
+    }>("/api/usage/alerts", {
+      method: "PUT",
+      headers: buildConcurrencyHeaders(concurrency),
+      body: JSON.stringify(patch),
+    }),
 
   deleteWorkflow: (id: string) =>
     jsonFetch<{ ok: boolean }>(`/api/workflows/${encodeURIComponent(id)}`, {

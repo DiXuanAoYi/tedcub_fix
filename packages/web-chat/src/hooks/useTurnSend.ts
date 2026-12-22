@@ -6,6 +6,7 @@ import { type AppLanguage } from "../i18n";
 import { type UiPluginStateMap } from "../plugins";
 import { extractGroupReviewFromMessage, extractSquadPlanFromMessage, getActiveSquadGroupForRoom, getPausedSquadRecordForRoom, getSquadDispatchRecord, isAutoConjuredHostPersona, isEphemeralSquadPersona, isShortExecuteConfirmation, pauseSquadFlowForSteer, recordSquadFollowUpForGroup, resolveExplicitMentionInGroupClient, resolveGroupDefaultSpeakerClient, resolveGroupLeadPersonaClient, resolveGroupReviewTargets, type SquadDelegateSpec, type SquadDispatchRunRecord, type SquadLiveFlowSnapshot, type SquadPlanSpec, type SquadRemoveSpec } from "../plugins/squad-board";
 import { getComposerDraftKey, isSystemSquadDispatchText } from "../utils/composer-drafts";
+import { enqueueOfflineMessage } from "../utils/offline-send-queue";
 import { findDirectRoomForPersona, isManagerRoom } from "../utils/manager-registry";
 import { type LiveRoomTurnStatus, type UnreadRoomStatus } from "../utils/room-status";
 import { requestContextUsageRefresh } from "../utils/context-usage";
@@ -97,6 +98,13 @@ export interface UseTurnSendOptions {
  * 函数体逐字搬移。入参中 handleExecuteSquadPlan / handleResumeSquadFlow 在原文件中声明于本段之后，
  * 故调用点顺延到 handleResumeSquadFlow 声明之后；App 中对其余引用（均在所在函数体内延迟执行或末尾 JSX）无 TDZ 风险。
  */
+function isLikelyOfflineFetchError(err: unknown): boolean {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return true;
+  if (!(err instanceof TypeError)) return false;
+  const msg = err.message || "";
+  return /failed to fetch|networkerror|load failed|network request failed/i.test(msg);
+}
+
 export function useTurnSend(options: UseTurnSendOptions) {
   const { activeSquadLiveFlow, activeStreamAbortRef, activeTurnRoomIdRef, activeTurnRunIdRef, appendSystemNotice, applyLlmSwitchedEvent, attachments, cacheRoomSegmentWindow, clearLastRewindForRoom, clearLiveRoomTurnStatus, clearStopFallbackTimer, clearUnreadRoomStatus, composerRef, createClientRunId, detachedStreamsRef, draftAuthPreset, finalizeLiveTaskPlan, handleExecuteSquadPlan, handleResumeSquadFlow, handleStopGeneration, health, inputText, invalidateRoomMessagesCache, language, liveRoomRunIdsRef, loadRoomMessages, loadSeqRef, markedTerminalRunIdsRef, markLiveRoomTurnStarted, markUnreadRoomStatus, messages, nextSegId, nextSegIdRef, paginationMetaRef, pausedSquadRecord, pendingRoomNoticesRef, pendingSegmentRestoreRef, reconcileFreshRoomList, recordMarkedRunId, reviewRunning, rooms, roomsRef, runParallelGroupReview, selectedRoom, sending, setActiveRoomId, setBackgroundRunningRoomIds, setDraftAttachmentsForKey, setDraftAuthPreset, setDraftMode, setDraftNotices, setDraftTextForKey, setLastRewindByRoom, setLiveReview, setLiveRoomTurnStatuses, setLiveTaskPlan, setMessages, setPendingApprovals, setPersonas, setReviewRunning, setSending, setStopping, setStreamingPersona, setStreamingStartedAt, setStreamingSteps, setStreamingText, setTraces, setTrails, setViewingSegmentRoomId, skipNextLoadRoomIdRef, steerCancelledByStopRef, steerInterruptInProgressRef, syncSegmentPaginationState, uiPlugins, upsertFreshRoom, upsertStreamStep, viewingSegmentId, viewingSegmentRoomId, viewingSegmentRoomIdRef } = options;
 
@@ -104,7 +112,11 @@ export function useTurnSend(options: UseTurnSendOptions) {
     overrideText?: string,
     overrideAttachments?: ChatAttachment[],
     overrideRoom?: VirtualRoom,
-    options?: { forceNewDraft?: boolean },
+    options?: {
+      forceNewDraft?: boolean;
+      fromOfflineQueue?: boolean;
+      onOfflineQueueResult?: (ok: boolean, error?: string) => void;
+    },
   ) => {
     const text = (overrideText ?? inputText).trim();
     const outgoingAttachments =
@@ -132,7 +144,42 @@ export function useTurnSend(options: UseTurnSendOptions) {
         (targetRoomForTurn.kind === "group" || targetRoomForTurn.personas.length > 1),
     );
 
+    const fromOfflineQueue = Boolean(options?.fromOfflineQueue);
+    const onOfflineQueueResult = options?.onOfflineQueueResult;
+    const isBrowserOffline = typeof navigator !== "undefined" && navigator.onLine === false;
+
+    if (isBrowserOffline) {
+      if (fromOfflineQueue) {
+        onOfflineQueueResult?.(false, "offline");
+        return;
+      }
+      enqueueOfflineMessage({
+        roomId: isDraftTurn ? null : targetRoomForTurn?.id ?? null,
+        roomName: targetRoomForTurn?.name,
+        text,
+        attachments: outgoingAttachments,
+        lastError: "offline",
+      });
+      if (overrideText === undefined) {
+        setDraftTextForKey(sourceDraftKey, "");
+      }
+      if (overrideAttachments === undefined) {
+        setDraftAttachmentsForKey(sourceDraftKey, []);
+      }
+      appendSystemNotice(
+        language === "en"
+          ? "Offline — message queued locally and will send automatically once reconnected."
+          : "当前处于离线状态 — 消息已暂存至离线队列，联网后将自动补发。",
+        isDraftTurn ? undefined : targetRoomForTurn?.id,
+      );
+      return;
+    }
+
     const isMidFlightInterrupt = sending || reviewRunning || Boolean(activeSquadLiveFlow);
+    if (fromOfflineQueue && isMidFlightInterrupt) {
+      onOfflineQueueResult?.(false, "busy");
+      return;
+    }
     let steerContinuation = false;
     let syncedMessagesBeforeSend: ChatMessage[] | null = null;
     let effectiveTargetRoom: VirtualRoom | null = targetRoomForTurn;
@@ -556,6 +603,7 @@ export function useTurnSend(options: UseTurnSendOptions) {
     } = { current: null };
 
     const restoreFailedInput = () => {
+      if (fromOfflineQueue) return;
       const restoreKey = getComposerDraftKey(targetRoomId, !targetRoomId);
       if (!localStreamedText.trim() && text) {
         setDraftTextForKey(restoreKey, text);
@@ -672,6 +720,7 @@ export function useTurnSend(options: UseTurnSendOptions) {
         room?: VirtualRoom;
       }) => {
         handledTerminalEvent = true;
+        onOfflineQueueResult?.(false, "aborted");
         if (targetRoomId) {
           const isSuperseded =
             Boolean(liveRoomRunIdsRef.current[targetRoomId]) &&
@@ -743,6 +792,7 @@ export function useTurnSend(options: UseTurnSendOptions) {
         trace: TurnTrace;
       }) => {
         handledTerminalEvent = true;
+        onOfflineQueueResult?.(true);
         const isSupersededOnDone =
           Boolean(liveRoomRunIdsRef.current[res.room.id]) &&
           liveRoomRunIdsRef.current[res.room.id] !== currentRunId;
@@ -897,6 +947,7 @@ export function useTurnSend(options: UseTurnSendOptions) {
       },
       onError: async (msg: string) => {
         handledTerminalEvent = true;
+        onOfflineQueueResult?.(false, msg);
         if (targetRoomId) {
           const isSuperseded =
             Boolean(liveRoomRunIdsRef.current[targetRoomId]) &&
@@ -1006,19 +1057,24 @@ export function useTurnSend(options: UseTurnSendOptions) {
             const gotNewAssistantReply =
               lastMsg?.role === "assistant" && lastMsg.id !== prevLastMsgId;
             if (!gotNewAssistantReply) {
+              onOfflineQueueResult?.(false, "stream_interrupted");
               restoreFailedInput();
               appendSystemNotice(
                 "连接意外中断，未收到完整回复；已同步最新记录，可直接重试",
                 targetRoomId,
               );
+            } else {
+              onOfflineQueueResult?.(true);
             }
           } catch {
             setMessages((prev) => prev.filter((m) => m.id !== tempId));
+            onOfflineQueueResult?.(false, "stream_interrupted");
             restoreFailedInput();
             appendSystemNotice("与后端连接意外中断，刚才的消息已退回输入框", targetRoomId);
           }
         } else {
           setMessages((prev) => prev.filter((m) => m.id !== tempId));
+          onOfflineQueueResult?.(false, "stream_interrupted");
           restoreFailedInput();
           appendSystemNotice("连接意外中断，未收到回复，内容已退回输入框");
         }
@@ -1039,6 +1095,7 @@ export function useTurnSend(options: UseTurnSendOptions) {
             syncSegmentPaginationState(targetRoomId, latestSeg);
             const lastMsg = latestSeg.messages[latestSeg.messages.length - 1];
             if (lastMsg?.role === "assistant" && lastMsg.id !== prevLastMsgId) {
+              onOfflineQueueResult?.(true);
               return;
             }
           } catch {
@@ -1047,12 +1104,31 @@ export function useTurnSend(options: UseTurnSendOptions) {
         } else {
           setMessages((prev) => prev.filter((m) => m.id !== tempId));
         }
-        restoreFailedInput();
-        appendSystemNotice(
-          `发送失败：${(err as Error).message}`,
-          targetRoomId || undefined,
-          currentRunId ? `run_err:${currentRunId}` : undefined,
-        );
+        const errMsg = (err as Error).message;
+        if (fromOfflineQueue) {
+          onOfflineQueueResult?.(false, errMsg);
+        } else if (!localStreamedText.trim() && isLikelyOfflineFetchError(err)) {
+          enqueueOfflineMessage({
+            roomId: targetRoomId || null,
+            roomName: effectiveTargetRoom?.name,
+            text,
+            attachments: outgoingAttachments,
+            lastError: errMsg,
+          });
+          appendSystemNotice(
+            language === "en"
+              ? "Network unavailable — message saved to offline queue and will auto-send when reconnected."
+              : "网络连接中断 — 消息已自动转存至离线队列，联网后将自动补发。",
+            targetRoomId || undefined,
+          );
+        } else {
+          restoreFailedInput();
+          appendSystemNotice(
+            `发送失败：${errMsg}`,
+            targetRoomId || undefined,
+            currentRunId ? `run_err:${currentRunId}` : undefined,
+          );
+        }
       }
     } finally {
       if (activeStreamAbortRef.current === streamController) {

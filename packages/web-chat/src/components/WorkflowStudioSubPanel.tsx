@@ -31,6 +31,7 @@ import {
 import { toast } from "sonner";
 import {
   api,
+  isConflictError,
   type VirtualRoom,
   type WorkflowEdge,
   type WorkflowEdgeBranch,
@@ -302,6 +303,7 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
         linkedRoomIds: draft.linkedRoomIds,
         nodes: draft.nodes,
         edges: draft.edges,
+        expectedUpdatedAt: draft.updatedAt,
       });
       setDraft(structuredClone(res.workflow));
       setValidation(res.validation);
@@ -309,7 +311,19 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
       setWorkflows((prev) => prev.map((w) => (w.id === res.workflow.id ? res.workflow : w)));
       toast.success(isEn ? "Workflow saved" : "剧本已保存");
     } catch (err) {
-      toast.error((err as Error).message || (isEn ? "Save failed" : "保存失败"));
+      if (isConflictError(err)) {
+        toast.error(
+          isEn
+            ? "Playbook was modified in another window — keeping your draft. Refresh or duplicate to resolve."
+            : "该剧本已被其他窗口修改，已保留当前草稿；请刷新版本或另存副本以避免覆盖",
+        );
+        void api
+          .listWorkflows()
+          .then((listRes) => setWorkflows(listRes.workflows))
+          .catch(() => {});
+      } else {
+        toast.error((err as Error).message || (isEn ? "Save failed" : "保存失败"));
+      }
     } finally {
       setSaving(false);
     }

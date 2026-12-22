@@ -91,6 +91,11 @@ import {
 } from "./components/CommandPalette";
 import { UsageDashboard } from "./components/UsageDashboard";
 import { NetworkStatusBanner } from "./components/NetworkStatusBanner";
+import {
+  loadOfflineQueue,
+  markOfflineMessageAttempt,
+  removeOfflineMessage,
+} from "./utils/offline-send-queue";
 import { UndoDeleteToast, type UndoDeletePayload } from "./components/UndoDeleteToast";
 import { LanAuthGate } from "./components/LanAuthGate";
 import { MobileNavDrawer } from "./components/MobileNavDrawer";
@@ -3146,6 +3151,68 @@ export default function App() {
     sending,
   });
 
+  const handleFlushOfflineQueue = useCallback(async () => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    if (sending || reviewRunning || Boolean(activeSquadLiveFlow)) return;
+    const items = loadOfflineQueue();
+    if (items.length === 0) return;
+
+    for (const item of items) {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) break;
+      let targetRoom: VirtualRoom | undefined;
+      if (item.roomId) {
+        targetRoom = roomsRef.current.find((r) => r.id === item.roomId);
+        if (!targetRoom) {
+          try {
+            const res = await api.getRoom(item.roomId);
+            targetRoom = res.room;
+            upsertFreshRoom(res.room);
+          } catch (err) {
+            const status = (err as { status?: number })?.status;
+            if (status === 404) {
+              removeOfflineMessage(item.id);
+              appendSystemNotice(
+                language === "en"
+                  ? `Dropped queued message for deleted room (${item.roomName || item.roomId}).`
+                  : `已跳过一条离线队列消息：目标会话「${item.roomName || item.roomId}」已不存在。`,
+              );
+              continue;
+            }
+            markOfflineMessageAttempt(item.id, (err as Error)?.message || "network_error");
+            break;
+          }
+        }
+      }
+
+      let delivered = false;
+      let failureMsg: string | undefined;
+      await handleSend(item.text, item.attachments, targetRoom, {
+        forceNewDraft: !item.roomId,
+        fromOfflineQueue: true,
+        onOfflineQueueResult: (ok, errMsg) => {
+          delivered = ok;
+          failureMsg = errMsg;
+        },
+      });
+
+      if (delivered) {
+        removeOfflineMessage(item.id);
+      } else {
+        markOfflineMessageAttempt(item.id, failureMsg || "send_failed");
+        break;
+      }
+    }
+  }, [
+    activeSquadLiveFlow,
+    appendSystemNotice,
+    handleSend,
+    language,
+    reviewRunning,
+    roomsRef,
+    sending,
+    upsertFreshRoom,
+  ]);
+
   // Global shortcuts: Cmd+\ or Cmd+Shift+\ toggles between Left Sidebar and Right Pane;
   // Cmd/Ctrl + (= / + / - / 0) scales UI & chat typography cleanly without cluttering chat chrome.
   useEffect(() => {
@@ -4485,7 +4552,7 @@ export default function App() {
         }
       />
 
-      <NetworkStatusBanner isEn={language === "en"} />
+      <NetworkStatusBanner isEn={language === "en"} onFlushQueue={handleFlushOfflineQueue} />
 
       <UndoDeleteToast
         payload={undoDeletePayload}

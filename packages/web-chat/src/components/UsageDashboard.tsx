@@ -1,5 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { BarChart3, Coins, Gauge, Loader2, RefreshCw, Wallet, X } from "lucide-react";
+import { AlertTriangle, BarChart3, Coins, Gauge, Loader2, RefreshCw, ShieldAlert, Wallet, X } from "lucide-react";
+import {
+  api,
+  isConflictError,
+  type UsageAlertConfig,
+  type UsageAlertItem,
+  type UsageAlertMetrics,
+} from "../api";
 import { formatTokenCount } from "../utils/composer-assists";
 
 /**
@@ -78,6 +85,9 @@ interface DashboardPayload {
     apiEquivalentCny: number;
   };
   usdToCnyRate: number;
+  alertConfig?: UsageAlertConfig | null;
+  alerts?: UsageAlertItem[];
+  alertMetrics?: UsageAlertMetrics | null;
   error?: string;
 }
 
@@ -127,6 +137,27 @@ export function UsageDashboard({ open, onClose, isZh }: UsageDashboardProps) {
     const v = loadBudgetUsd();
     return v > 0 ? String(v) : "";
   });
+  const [alertConfig, setAlertConfig] = useState<UsageAlertConfig | null>(null);
+  const [alerts, setAlerts] = useState<UsageAlertItem[]>([]);
+  const [alertMetrics, setAlertMetrics] = useState<UsageAlertMetrics | null>(null);
+  const [dailyDraft, setDailyDraft] = useState("");
+  const [failRateDraft, setFailRateDraft] = useState("");
+  const [alertsEnabledDraft, setAlertsEnabledDraft] = useState(true);
+  const [alertSaving, setAlertSaving] = useState(false);
+  const [alertMsg, setAlertMsg] = useState<string | null>(null);
+
+  const syncAlertState = useCallback((cfg: UsageAlertConfig | null | undefined, items?: UsageAlertItem[], metrics?: UsageAlertMetrics | null) => {
+    if (cfg) {
+      setAlertConfig(cfg);
+      setAlertsEnabledDraft(cfg.enabled);
+      setBudgetUsd(cfg.monthlyCostUsd);
+      setBudgetDraft(cfg.monthlyCostUsd > 0 ? String(cfg.monthlyCostUsd) : "");
+      setDailyDraft(cfg.dailyCostUsd > 0 ? String(cfg.dailyCostUsd) : "");
+      setFailRateDraft(cfg.failureRatePct > 0 ? String(cfg.failureRatePct) : "");
+    }
+    if (Array.isArray(items)) setAlerts(items);
+    if (metrics !== undefined) setAlertMetrics(metrics);
+  }, []);
 
   const load = useCallback(async (rangeDays: number) => {
     setLoading(true);
@@ -136,12 +167,13 @@ export function UsageDashboard({ open, onClose, isZh }: UsageDashboardProps) {
       const json = (await res.json()) as DashboardPayload;
       if (!json?.ok) throw new Error(json?.error || (isZh ? "加载失败" : "Failed to load"));
       setData(json);
+      syncAlertState(json.alertConfig, json.alerts, json.alertMetrics);
     } catch (err) {
       setError((err as Error)?.message || (isZh ? "加载失败" : "Failed to load"));
     } finally {
       setLoading(false);
     }
-  }, [isZh]);
+  }, [isZh, syncAlertState]);
 
   useEffect(() => {
     if (!open) return;
@@ -171,11 +203,47 @@ export function UsageDashboard({ open, onClose, isZh }: UsageDashboardProps) {
   const budgetTone =
     budgetUsd <= 0 ? "idle" : budgetRatio >= 1 ? "danger" : budgetRatio >= 0.8 ? "warn" : "ok";
 
-  const applyBudget = () => {
-    const v = Number(budgetDraft);
-    const next = Number.isFinite(v) && v > 0 ? Math.min(100000, v) : 0;
-    setBudgetUsd(next);
-    saveBudgetUsd(next);
+  const applyBudget = async () => {
+    const parseThreshold = (raw: string, max: number) => {
+      const n = Number(raw);
+      return Number.isFinite(n) && n > 0 ? Math.min(max, n) : 0;
+    };
+    const nextMonthly = parseThreshold(budgetDraft, 100000);
+    const nextDaily = parseThreshold(dailyDraft, 100000);
+    const nextFailRate = parseThreshold(failRateDraft, 100);
+    setBudgetUsd(nextMonthly);
+    saveBudgetUsd(nextMonthly);
+
+    if (!alertConfig) {
+      setAlertMsg(isZh ? "已保存本地月度预算" : "Saved local monthly budget");
+      return;
+    }
+    setAlertSaving(true);
+    setAlertMsg(null);
+    try {
+      const res = await api.updateUsageAlerts({
+        enabled: alertsEnabledDraft,
+        monthlyCostUsd: nextMonthly,
+        dailyCostUsd: nextDaily,
+        failureRatePct: nextFailRate,
+        expectedUpdatedAt: alertConfig.updatedAt,
+      });
+      syncAlertState(res.config, res.alerts, res.metrics);
+      setAlertMsg(isZh ? "告警阈值已保存到服务端" : "Alert thresholds saved");
+    } catch (err) {
+      if (isConflictError(err)) {
+        setAlertMsg(
+          isZh
+            ? "告警配置已被其他窗口更新，已刷新最新值"
+            : "Alert config changed elsewhere; reloaded latest",
+        );
+        void load(days);
+      } else {
+        setAlertMsg((err as Error).message || (isZh ? "保存失败" : "Save failed"));
+      }
+    } finally {
+      setAlertSaving(false);
+    }
   };
 
   if (!open) return null;
@@ -406,12 +474,42 @@ export function UsageDashboard({ open, onClose, isZh }: UsageDashboardProps) {
                 )}
               </div>
 
-              {/* Month-to-date budget */}
+              {/* Active server-side alerts banner */}
+              {alerts.length > 0 && (
+                <div className="mb-3 space-y-1.5">
+                  {alerts.map((al) => (
+                    <div
+                      key={al.id}
+                      className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-[11.5px] ${
+                        al.severity === "danger"
+                          ? "border-rose-200 bg-rose-50 text-rose-800"
+                          : "border-amber-200 bg-amber-50 text-amber-800"
+                      }`}
+                    >
+                      {al.severity === "danger" ? (
+                        <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      )}
+                      <div className="flex-1">
+                        <span className="font-semibold">
+                          {isZh ? al.message : al.messageEn}
+                        </span>
+                      </div>
+                      <span className="shrink-0 rounded bg-white/70 px-1.5 py-0.5 text-[10px] font-medium tabular-nums">
+                        {al.windowLabel}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Month-to-date budget & alert thresholds */}
               <div
                 className={`mt-3 rounded-xl border p-3 ${
-                  budgetTone === "danger"
+                  budgetTone === "danger" || alerts.some((a) => a.severity === "danger")
                     ? "border-rose-200 bg-rose-50/70"
-                    : budgetTone === "warn"
+                    : budgetTone === "warn" || alerts.length > 0
                       ? "border-amber-200 bg-amber-50/70"
                       : "border-slate-200/80"
                 }`}
@@ -419,31 +517,98 @@ export function UsageDashboard({ open, onClose, isZh }: UsageDashboardProps) {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-slate-800">
                     <Wallet className="h-3.5 w-3.5" />
-                    {isZh ? "本月预算提醒" : "Monthly budget"}
+                    {isZh ? "成本与失败率告警阈值" : "Cost & error-rate alert thresholds"}
                   </div>
-                  <div className="flex items-center gap-1.5 text-[11px]">
-                    <span className="text-slate-500">{isZh ? "月预算 $" : "Budget $"}</span>
-                    <input
-                      type="number"
-                      min={0}
-                      step={1}
-                      value={budgetDraft}
-                      onChange={(e) => setBudgetDraft(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") applyBudget();
-                      }}
-                      placeholder={isZh ? "不设置" : "off"}
-                      className="w-20 rounded-md border border-slate-200 bg-white px-2 py-1 text-right text-[11px] text-slate-900 outline-none focus:border-blue-400"
-                    />
+                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    <label className="inline-flex cursor-pointer items-center gap-1 text-slate-600">
+                      <input
+                        type="checkbox"
+                        checked={alertsEnabledDraft}
+                        onChange={(e) => setAlertsEnabledDraft(e.target.checked)}
+                        className="h-3 w-3 accent-slate-900"
+                      />
+                      {isZh ? "启用" : "On"}
+                    </label>
+                    <label className="inline-flex items-center gap-1 text-slate-500">
+                      <span>{isZh ? "24h $" : "24h $"}</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={0.5}
+                        value={dailyDraft}
+                        onChange={(e) => setDailyDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") void applyBudget();
+                        }}
+                        placeholder={isZh ? "关闭" : "off"}
+                        className="w-16 rounded-md border border-slate-200 bg-white px-1.5 py-1 text-right text-[11px] text-slate-900 outline-none focus:border-blue-400"
+                      />
+                    </label>
+                    <label className="inline-flex items-center gap-1 text-slate-500">
+                      <span>{isZh ? "月 $" : "Mo $"}</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={1}
+                        value={budgetDraft}
+                        onChange={(e) => setBudgetDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") void applyBudget();
+                        }}
+                        placeholder={isZh ? "关闭" : "off"}
+                        className="w-16 rounded-md border border-slate-200 bg-white px-1.5 py-1 text-right text-[11px] text-slate-900 outline-none focus:border-blue-400"
+                      />
+                    </label>
+                    <label className="inline-flex items-center gap-1 text-slate-500">
+                      <span>{isZh ? "失败率 %" : "Err %"}</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={failRateDraft}
+                        onChange={(e) => setFailRateDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") void applyBudget();
+                        }}
+                        placeholder={isZh ? "关闭" : "off"}
+                        className="w-14 rounded-md border border-slate-200 bg-white px-1.5 py-1 text-right text-[11px] text-slate-900 outline-none focus:border-blue-400"
+                      />
+                    </label>
                     <button
                       type="button"
-                      onClick={applyBudget}
-                      className="rounded-md bg-slate-900 px-2 py-1 text-[10.5px] font-medium text-white transition hover:bg-slate-800"
+                      disabled={alertSaving}
+                      onClick={() => void applyBudget()}
+                      className="rounded-md bg-slate-900 px-2.5 py-1 text-[10.5px] font-medium text-white transition hover:bg-slate-800 disabled:opacity-60"
                     >
-                      {isZh ? "保存" : "Save"}
+                      {alertSaving ? (isZh ? "保存中…" : "Saving…") : isZh ? "保存" : "Save"}
                     </button>
                   </div>
                 </div>
+                {alertMetrics && (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px] text-slate-500">
+                    <span>
+                      {isZh
+                        ? `近 ${alertMetrics.windowHours}h：${formatUsd(alertMetrics.windowCostUsd)} · ${alertMetrics.windowTurns} 轮`
+                        : `${alertMetrics.windowHours}h: ${formatUsd(alertMetrics.windowCostUsd)} · ${alertMetrics.windowTurns} turns`}
+                    </span>
+                    <span
+                      className={
+                        alertConfig &&
+                        alertConfig.failureRatePct > 0 &&
+                        alertMetrics.windowTurns >= alertConfig.minSamplesForRate &&
+                        alertMetrics.windowFailureRatePct >= alertConfig.failureRatePct
+                          ? "font-semibold text-rose-600"
+                          : ""
+                      }
+                    >
+                      {isZh
+                        ? `失败率 ${alertMetrics.windowFailureRatePct.toFixed(1)}% (${alertMetrics.windowFailedTurns}/${alertMetrics.windowTurns})`
+                        : `Error rate ${alertMetrics.windowFailureRatePct.toFixed(1)}% (${alertMetrics.windowFailedTurns}/${alertMetrics.windowTurns})`}
+                    </span>
+                    {alertMsg && <span className="font-medium text-blue-700">{alertMsg}</span>}
+                  </div>
+                )}
                 <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
                   <span>
                     {isZh ? "本月已用 " : "Spent this month "}

@@ -16,6 +16,7 @@ import {
 import { toast } from "sonner";
 import {
   api,
+  isConflictError,
   type TemplatePersonaSpec,
   type VirtualRoom,
   type WorkflowTemplate,
@@ -54,6 +55,7 @@ const DEFAULT_PERSONA: TemplatePersonaSpec = {
 
 interface TemplateFormState {
   editingId: string | null;
+  expectedUpdatedAt?: string;
   name: string;
   description: string;
   category: WorkflowTemplateCategory;
@@ -155,6 +157,7 @@ export const TemplatesSubPanel = React.memo(function TemplatesSubPanel({
   const openEdit = (tpl: WorkflowTemplate) => {
     setForm({
       editingId: tpl.id,
+      expectedUpdatedAt: tpl.updatedAt,
       name: tpl.name,
       description: tpl.description,
       category: tpl.category,
@@ -222,7 +225,10 @@ export const TemplatesSubPanel = React.memo(function TemplatesSubPanel({
         })),
       };
       if (form.editingId) {
-        await api.updateTemplate(form.editingId, payload);
+        await api.updateTemplate(form.editingId, {
+          ...payload,
+          ...(form.expectedUpdatedAt ? { expectedUpdatedAt: form.expectedUpdatedAt } : {}),
+        });
         toast.success(isEn ? "Template updated" : "模板已更新");
       } else {
         await api.createTemplate(payload);
@@ -231,7 +237,16 @@ export const TemplatesSubPanel = React.memo(function TemplatesSubPanel({
       setShowEditor(false);
       await loadTemplates();
     } catch (err) {
-      toast.error((err as Error)?.message || (isEn ? "Save failed" : "保存失败"));
+      if (isConflictError(err)) {
+        toast.error(
+          isEn
+            ? "Template was updated in another window — list refreshed. Review and save again."
+            : "该模板已被其他窗口修改，已刷新最新列表；你的编辑已保留，请核对后重试",
+        );
+        void loadTemplates();
+      } else {
+        toast.error((err as Error)?.message || (isEn ? "Save failed" : "保存失败"));
+      }
     } finally {
       setSaving(false);
     }

@@ -3,6 +3,12 @@ import type { SopKernel, VirtualRoom } from "@chat-sop/sop-kernel";
 import type { ChatSopEngine } from "@chat-sop/harness-pi";
 import type { AuditTrailStore, WebhookAndHookManager } from "../audit-webhooks.js";
 import type { TemplateStore, WorkflowTemplateCategory } from "../template-store.js";
+import {
+  buildConflictPayload,
+  checkConcurrencyPrecondition,
+  computeEntityEtag,
+  setConcurrencyHeaders,
+} from "../concurrency.js";
 
 export interface TemplatesRouteDeps {
   kernel: SopKernel;
@@ -30,6 +36,14 @@ export function registerTemplatesRoutes(app: Hono, deps: TemplatesRouteDeps): vo
     const q = c.req.query("q") || undefined;
     const templates = templateStore.list({ category, q });
     return c.json({ templates });
+  });
+
+  app.get("/api/templates/:id", (c) => {
+    const tpl = templateStore.getById(c.req.param("id"));
+    if (!tpl) return c.json({ error: "模板不存在" }, 404);
+    const etag = computeEntityEtag(tpl.id, tpl.updatedAt, tpl);
+    setConcurrencyHeaders(c, etag, tpl.updatedAt);
+    return c.json({ template: tpl, etag });
   });
 
   app.post("/api/templates", async (c) => {
@@ -75,6 +89,23 @@ export function registerTemplatesRoutes(app: Hono, deps: TemplatesRouteDeps): vo
     } catch {
       return c.json({ error: "Invalid JSON payload" }, 400);
     }
+    const existing = templateStore.getById(id);
+    if (existing) {
+      const currentEtag = computeEntityEtag(existing.id, existing.updatedAt, existing);
+      const check = checkConcurrencyPrecondition({
+        ifMatchHeader: c.req.header("if-match"),
+        body,
+        currentEtag,
+        currentUpdatedAt: existing.updatedAt,
+      });
+      if (!check.ok) {
+        setConcurrencyHeaders(c, currentEtag, existing.updatedAt);
+        return c.json(
+          buildConflictPayload({ entityLabel: "模板", check, extra: { template: existing } }),
+          409,
+        );
+      }
+    }
     try {
       const template = templateStore.update(id, {
         name: typeof body.name === "string" ? body.name : undefined,
@@ -90,7 +121,9 @@ export function registerTemplatesRoutes(app: Hono, deps: TemplatesRouteDeps): vo
         kickoffPrompt: typeof body.kickoffPrompt === "string" ? body.kickoffPrompt : undefined,
         personas: Array.isArray(body.personas) ? (body.personas as any) : undefined,
       });
-      return c.json({ template });
+      const etag = computeEntityEtag(template.id, template.updatedAt, template);
+      setConcurrencyHeaders(c, etag, template.updatedAt);
+      return c.json({ template, etag });
     } catch (err) {
       const msg = (err as Error).message;
       return c.json({ error: msg }, msg.includes("不存在") ? 404 : 400);

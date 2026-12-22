@@ -5,6 +5,12 @@ import type { ChatSopEngine } from "@chat-sop/harness-pi";
 import type { AuditTrailStore } from "../audit-webhooks.js";
 import type { TemplateStore } from "../template-store.js";
 import {
+  buildConflictPayload,
+  checkConcurrencyPrecondition,
+  computeEntityEtag,
+  setConcurrencyHeaders,
+} from "../concurrency.js";
+import {
   autoLayoutWorkflow,
   buildKickoffPromptFromWorkflow,
   buildWorkflowReplayReport,
@@ -226,12 +232,14 @@ export function registerWorkflowStudioRoutes(app: Hono, deps: WorkflowStudioRout
   });
 
   app.get("/api/workflows/:id", (c) => {
-    c.header("Cache-Control", "no-store");
     const wf = workflowStore.getById(c.req.param("id"));
     if (!wf) return c.json({ error: "剧本不存在" }, 404);
+    const etag = computeEntityEtag(wf.id, wf.updatedAt, wf);
+    setConcurrencyHeaders(c, etag, wf.updatedAt);
     return c.json({
       workflow: wf,
       validation: validateWorkflowGraph(wf.nodes, wf.edges),
+      etag,
     });
   });
 
@@ -245,6 +253,23 @@ export function registerWorkflowStudioRoutes(app: Hono, deps: WorkflowStudioRout
       body = (await c.req.json()) as Record<string, unknown>;
     } catch {
       return c.json({ error: "Invalid JSON payload" }, 400);
+    }
+    const existing = workflowStore.getById(id);
+    if (existing && !existing.builtin) {
+      const currentEtag = computeEntityEtag(existing.id, existing.updatedAt, existing);
+      const check = checkConcurrencyPrecondition({
+        ifMatchHeader: c.req.header("if-match"),
+        body,
+        currentEtag,
+        currentUpdatedAt: existing.updatedAt,
+      });
+      if (!check.ok) {
+        setConcurrencyHeaders(c, currentEtag, existing.updatedAt);
+        return c.json(
+          buildConflictPayload({ entityLabel: "剧本", check, extra: { workflow: existing } }),
+          409,
+        );
+      }
     }
     try {
       const workflow = workflowStore.update(id, {
@@ -270,7 +295,9 @@ export function registerWorkflowStudioRoutes(app: Hono, deps: WorkflowStudioRout
         detail: `${workflow.nodes.length} 节点 · ${workflow.edges.length} 连线${validation.ok ? "" : ` · ${validation.issues.filter((i) => i.level === "error").length} 个错误`}`,
         meta: { workflowId: workflow.id, valid: validation.ok },
       });
-      return c.json({ workflow, validation });
+      const etag = computeEntityEtag(workflow.id, workflow.updatedAt, workflow);
+      setConcurrencyHeaders(c, etag, workflow.updatedAt);
+      return c.json({ workflow, validation, etag });
     } catch (err) {
       const msg = (err as Error).message;
       const status = msg.includes("不存在") ? 404 : msg.includes("内置") ? 403 : 400;

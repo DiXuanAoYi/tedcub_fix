@@ -12,6 +12,12 @@ import {
 import type { ActiveTurnHub, ActiveTurnRun } from "../active-turns.js";
 import type { SchedulerRunner } from "../scheduler-runner.js";
 import type { SleepGuard } from "../sleep-guard.js";
+import {
+  buildConflictPayload,
+  checkConcurrencyPrecondition,
+  computeEntityEtag,
+  setConcurrencyHeaders,
+} from "../concurrency.js";
 
 export interface RoomsRouteDeps {
   kernel: SopKernel;
@@ -367,12 +373,27 @@ app.get("/api/rooms/turn-events", (c) => {
 app.get("/api/rooms/:id", (c) => {
   const room = kernel.getRoom(c.req.param("id"));
   if (!room) return c.json({ error: "Room not found" }, 404);
-  return c.json({ room });
+  const etag = computeEntityEtag(room.id, room.updatedAt, room);
+  setConcurrencyHeaders(c, etag, room.updatedAt);
+  return c.json({ room, etag });
 });
 
 app.patch("/api/rooms/:id", async (c) => {
   const roomId = c.req.param("id");
-  const body = await c.req.json();
+  const body = (await c.req.json()) as Record<string, unknown>;
+  const existing = kernel.getRoom(roomId);
+  if (!existing) return c.json({ error: "Room not found" }, 404);
+  const currentEtag = computeEntityEtag(existing.id, existing.updatedAt, existing);
+  const check = checkConcurrencyPrecondition({
+    ifMatchHeader: c.req.header("if-match"),
+    body,
+    currentEtag,
+    currentUpdatedAt: existing.updatedAt,
+  });
+  if (!check.ok) {
+    setConcurrencyHeaders(c, currentEtag, existing.updatedAt);
+    return c.json(buildConflictPayload({ entityLabel: "会话", check, extra: { room: existing } }), 409);
+  }
   try {
     const room = kernel.updateRoom(roomId, {
       name: typeof body.name === "string" ? body.name : undefined,
@@ -391,15 +412,15 @@ app.patch("/api/rooms/:id", async (c) => {
         body.squadState === null
           ? null
           : body.squadState && typeof body.squadState === "object"
-            ? body.squadState
+            ? (body.squadState as any)
             : undefined,
       preferredLlm:
         body.preferredLlm === null
           ? null
           : body.preferredLlm && typeof body.preferredLlm === "object"
             ? {
-                mode: String(body.preferredLlm.mode || ""),
-                model: String(body.preferredLlm.model || ""),
+                mode: String((body.preferredLlm as Record<string, unknown>).mode || ""),
+                model: String((body.preferredLlm as Record<string, unknown>).model || ""),
               }
             : undefined,
     });
@@ -407,8 +428,14 @@ app.patch("/api/rooms/:id", async (c) => {
       terminateRoomBackgroundWork(roomId, "room_archived", { force: true });
     }
     if (body.preferredLlm !== undefined) {
-      if (body.preferredLlm && typeof body.preferredLlm === "object" && body.preferredLlm.mode) {
-        engine.resetChannelCooldown(normalizeEngineMode(String(body.preferredLlm.mode)));
+      if (
+        body.preferredLlm &&
+        typeof body.preferredLlm === "object" &&
+        (body.preferredLlm as Record<string, unknown>).mode
+      ) {
+        engine.resetChannelCooldown(
+          normalizeEngineMode(String((body.preferredLlm as Record<string, unknown>).mode)),
+        );
       }
       void engine.maybeStopIdleManagedOllama();
     }
@@ -418,7 +445,9 @@ app.patch("/api/rooms/:id", async (c) => {
         : undefined,
     );
     emitRoomUpdated(room);
-    return c.json({ room, rooms: kernel.listRooms(), personas: kernel.listPersonas() });
+    const etag = computeEntityEtag(room.id, room.updatedAt, room);
+    setConcurrencyHeaders(c, etag, room.updatedAt);
+    return c.json({ room, etag, rooms: kernel.listRooms(), personas: kernel.listPersonas() });
   } catch (err) {
     return c.json({ error: (err as Error).message }, 404);
   }

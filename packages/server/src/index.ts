@@ -71,6 +71,7 @@ import { registerWorkspaceTreeRoutes } from "./routes/workspace-tree-routes.js";
 import { registerPromptOptimizeRoutes } from "./routes/prompt-optimize-routes.js";
 import { registerPromptNextStepsRoutes } from "./routes/prompt-next-steps-routes.js";
 import { registerUsageDashboardRoutes } from "./routes/usage-dashboard-routes.js";
+import { UsageAlertStore } from "./usage-alerts.js";
 import { registerForkCompareRoutes } from "./routes/fork-compare-routes.js";
 import { registerMissionControlRoutes } from "./routes/mission-control-routes.js";
 import { registerTemplatesRoutes } from "./routes/templates-routes.js";
@@ -356,6 +357,7 @@ app.onError((err, c) => {
 });
 const templateStore = new TemplateStore(defaultDataDir);
 const auditStore = new AuditTrailStore(defaultDataDir);
+const usageAlertStore = new UsageAlertStore(defaultDataDir);
 const localPluginManager = new LocalPluginManager(defaultDataDir);
 const workflowStore = new WorkflowStudioStore(defaultDataDir);
 const scopedApiKeyManager = new ScopedApiKeyManager(defaultDataDir);
@@ -1827,8 +1829,8 @@ registerPromptOptimizeRoutes(app, { engine });
 // 回复后「推荐下一步」：调用当前激活 API 通道模型生成 3 条智能推荐（失败时前端回退模板）
 registerPromptNextStepsRoutes(app, { engine });
 
-// 用量与成本看板（每日趋势 / 每房间排行 / 缓存命中 / 月度预算）
-registerUsageDashboardRoutes(app, { kernel });
+// 用量与成本看板（每日趋势 / 每房间排行 / 缓存命中 / 月度预算 / 服务端成本与失败率告警）
+registerUsageDashboardRoutes(app, { kernel, alertStore: usageAlertStore, auditStore });
 
 // 会话无损分叉（Message Fork）与 A/B 多模型对比模式
 registerForkCompareRoutes(app, {
