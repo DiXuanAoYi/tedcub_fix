@@ -589,7 +589,7 @@ export class SchedulerRunner {
     }
 
     const triggerText = buildScheduledExecuteTriggerText(task, Date.now(), options.earlyWakeReason);
-    const activeModel = this.deps.engine.getActiveModelInfo().model;
+    const activeModel = this.deps.engine.getRoomActiveModelInfo(task.roomId).model;
     const run = this.deps.activeTurnHub.createRun(task.roomId, triggerText, undefined, activeModel, {
       source: "schedule",
     });

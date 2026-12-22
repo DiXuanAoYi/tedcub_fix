@@ -639,7 +639,7 @@ app.post("/api/groups/:id/review/stream", async (c) => {
       ? group.personas.filter((p) => memberPersonaIds.includes(p.id))
       : group.personas;
 
-  const activeModel = engine.getActiveModelInfo().model;
+  const activeModel = engine.getRoomActiveModelInfo(groupId).model;
   const run = activeTurnHub.createRun(groupId, topic, undefined, activeModel, {
     kind: "group_review",
     runId: clientRunId,

@@ -11,6 +11,7 @@ import {
   type RawAgyToolCallEvent,
 } from "./gemini-cli.js";
 import { extractRawPathsFromToolInput } from "./agy-acp-client.js";
+import { ReasoningTagStreamFilter } from "./reasoning-stream-filter.js";
 import { InTurnWatermark } from "./turn-watermark.js";
 import { extractCacheWriteTokens, normalizeCodexUsage } from "./usage-accounting.js";
 import {
@@ -746,24 +747,54 @@ export async function runExternalCliTurn(
     opts.onStep?.({ ...(stepMap.get(step.id) || step) });
   };
 
+  const reasoningFilter = new ReasoningTagStreamFilter();
+  let inlineThinkingBuf = "";
+  const emitThinkingChunk = (thinkChunk: string) => {
+    if (!thinkChunk) return;
+    inlineThinkingBuf += thinkChunk;
+    upsertStep({
+      id: "ext_cli_inline_thinking",
+      kind: "thinking",
+      title: isZh ? "模型思考过程" : "Model reasoning",
+      outputPreview: inlineThinkingBuf.slice(-2400),
+      state: "active",
+    });
+  };
   const emitDelta = (chunk: string) => {
     if (!chunk) return;
     lastActivityAt = Date.now();
+    const filtered = reasoningFilter.push(chunk);
+    if (filtered.thinking) emitThinkingChunk(filtered.thinking);
+    if (!filtered.text) return;
     if (ttftMs === null) ttftMs = Date.now() - startedAt;
-    streamedText += chunk;
-    opts.onDelta?.(chunk);
+    streamedText += filtered.text;
+    opts.onDelta?.(filtered.text);
   };
 
   const emitFullTextDiff = (nextFull: string) => {
     if (!nextFull) return;
     lastActivityAt = Date.now();
-    if (nextFull.startsWith(streamedText)) {
-      const diff = nextFull.slice(streamedText.length);
-      if (diff) emitDelta(diff);
-    } else if (!streamedText) {
-      emitDelta(nextFull);
+    const cleanFilter = new ReasoningTagStreamFilter();
+    const first = cleanFilter.push(nextFull);
+    const tail = cleanFilter.flush();
+    const cleanFull = `${first.text}${tail.text}`;
+    const cleanThink = `${first.thinking}${tail.thinking}`;
+    if (cleanThink && !inlineThinkingBuf) {
+      emitThinkingChunk(cleanThink);
     }
-    finalText = nextFull;
+    if (cleanFull.startsWith(streamedText)) {
+      const diff = cleanFull.slice(streamedText.length);
+      if (diff) {
+        if (ttftMs === null) ttftMs = Date.now() - startedAt;
+        streamedText += diff;
+        opts.onDelta?.(diff);
+      }
+    } else if (!streamedText && cleanFull) {
+      if (ttftMs === null) ttftMs = Date.now() - startedAt;
+      streamedText += cleanFull;
+      opts.onDelta?.(cleanFull);
+    }
+    finalText = cleanFull;
   };
 
   const handleJsonLine = (line: string) => {
@@ -1119,6 +1150,14 @@ export async function runExternalCliTurn(
       opts.signal?.removeEventListener("abort", onAbort);
 
       if (lineBuf.trim()) handleJsonLine(lineBuf);
+
+      const flushed = reasoningFilter.flush();
+      if (flushed.thinking) emitThinkingChunk(flushed.thinking);
+      if (flushed.text) {
+        if (ttftMs === null) ttftMs = Date.now() - startedAt;
+        streamedText += flushed.text;
+        opts.onDelta?.(flushed.text);
+      }
 
       const resolvedText = (finalText || streamedText || (!sawStructuredEvent ? plainStdoutFallback : "")).trim();
       const ok = !aborted && !timedOut && !errMsg && code === 0;

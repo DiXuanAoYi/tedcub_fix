@@ -613,6 +613,7 @@ export async function runAgyCliTurn(opts: AgyCliRunOptions): Promise<AgyCliRunRe
   return await new Promise<AgyCliRunResult>((resolve) => {
     let stdoutBuf = "";
     let stderrText = "";
+    let streamErrorText = "";
     let fullText = "";
     let ttftMs: number | null = null;
     let conversationId = opts.existingSessionId || "";
@@ -999,7 +1000,9 @@ export async function runAgyCliTurn(opts: AgyCliRunOptions): Promise<AgyCliRunRe
             cacheWriteTokens = extractCacheWriteTokens(r.usage) || cacheWriteTokens;
           }
           if (r.status && r.status !== "SUCCESS" && r.error) {
-            stderrText += `\n${String(r.error)}`;
+            const errStr = String(r.error);
+            stderrText += `\n${errStr}`;
+            streamErrorText += `\n${errStr}`;
           }
           // Close any lingering active thinking step
           for (const [k, s] of stepsMap.entries()) {
@@ -1012,7 +1015,9 @@ export async function runAgyCliTurn(opts: AgyCliRunOptions): Promise<AgyCliRunRe
             }
           }
         } else if (obj.event === "error") {
-          stderrText += `\n${String(obj.error || obj.message || JSON.stringify(obj))}`;
+          const errStr = String(obj.error || obj.message || JSON.stringify(obj));
+          stderrText += `\n${errStr}`;
+          streamErrorText += `\n${errStr}`;
         }
       } catch {
         // ignore non-JSON line
@@ -1107,11 +1112,13 @@ export async function runAgyCliTurn(opts: AgyCliRunOptions): Promise<AgyCliRunRe
         return;
       }
 
-      if (code !== 0 && !fullText.trim()) {
-        const cleanErr = stderrText.trim().slice(-400) || `agy CLI 退出码 ${code}`;
+      if (code !== 0 || streamErrorText.trim()) {
+        const cleanErr =
+          (streamErrorText.trim() || stderrText.trim()).slice(-400) || `agy CLI 退出码 ${code}`;
         resolve({
           ok: false,
-          text: "",
+          ...(fullText.trim() ? { abortedMidTask: true } : {}),
+          text: fullText.trim(),
           sessionId: conversationId,
           resumed,
           ttftMs,

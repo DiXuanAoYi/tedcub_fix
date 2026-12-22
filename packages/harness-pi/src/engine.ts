@@ -93,6 +93,10 @@ import { resolveBuiltinSkillsDir } from "./capabilities.js";
 import { createDemoStreamFn } from "./demo-stream.js";
 import { sanitizeErrorMessage } from "./error-redaction.js";
 import {
+  isContextOverflowError,
+  parseContextWindowFromError,
+} from "./context-window.js";
+import {
   buildSteerCueBlock,
   shouldTriggerSteerAutoContinue,
   type SteerCheckpoint,
@@ -3427,6 +3431,30 @@ export class ChatSopEngine {
     return this.resolveModelInfoFromConfig(this.llmConfig);
   }
 
+  /**
+   * Synchronously resolves the target room's effective model & provider (honoring room-level
+   * `preferredLlm` overrides) so concurrent multi-room snapshots attribute runs accurately.
+   */
+  getRoomActiveModelInfo(roomId?: string | null): { model: string; provider: EngineMode } {
+    if (!roomId) return this.getActiveModelInfo();
+    const room = this.kernel.getRoom(roomId);
+    const roomPref = room?.preferredLlm;
+    if (roomPref?.mode) {
+      const prefMode = roomPref.mode as EngineMode;
+      const slot = this.moduleConfigs[prefMode];
+      if (slot?.enabled || prefMode === this.llmConfig.mode) {
+        const model =
+          roomPref.model?.trim() ||
+          slot?.defaultModel?.trim() ||
+          this.getDefaultModelForMode(prefMode);
+        if (model) {
+          return { model, provider: prefMode };
+        }
+      }
+    }
+    return this.getActiveModelInfo();
+  }
+
   private resolveModelInfoFromConfig(cfg: LlmRuntimeConfig): { model: string; provider: EngineMode } {
     if (isExternalCliMode(cfg.mode)) {
       return {
@@ -6262,10 +6290,39 @@ export class ChatSopEngine {
         };
         try {
           const prePromptMessages = [...agent.state.messages];
+          let didOverflowRecovery = false;
           try {
             await agent.prompt(piTurnPrompt);
           } catch (firstErr) {
             if (
+              !didOverflowRecovery &&
+              !piTimedOut &&
+              !turnSignal.aborted &&
+              !piAndonTrippedReason &&
+              isContextOverflowError(firstErr instanceof Error ? firstErr.message : String(firstErr ?? ""))
+            ) {
+              didOverflowRecovery = true;
+              const rawErrText = firstErr instanceof Error ? firstErr.message : String(firstErr ?? "");
+              const parsedLimit = parseContextWindowFromError(rawErrText);
+              const fallbackTarget = Math.max(4096, Math.floor((parsedLimit ?? 32_768) * 0.55));
+              const compacted = foldStaleToolResults(
+                evictStaleImageFrames(
+                  prePromptMessages as unknown as Array<{ role?: string; toolName?: string; content?: unknown }>,
+                  1,
+                ),
+                fallbackTarget,
+                2,
+              );
+              agent.state.messages = compacted as unknown as typeof agent.state.messages;
+              onEvent?.({
+                type: "status",
+                text: isZhUi
+                  ? `检测到上下文窗口超限${parsedLimit ? `（上限 ${parsedLimit.toLocaleString()} tokens）` : ""}，已自动折叠早期工具输出并单次重试…`
+                  : `Context window overflow detected${parsedLimit ? ` (limit ${parsedLimit.toLocaleString()} tokens)` : ""}; compacting older tool outputs and retrying once…`,
+              });
+              touchPiActivity();
+              await agent.prompt(piTurnPrompt);
+            } else if (
               !piTimedOut &&
               !turnSignal.aborted &&
               !piAndonTrippedReason &&

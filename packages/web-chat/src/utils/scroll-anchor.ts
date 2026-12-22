@@ -465,3 +465,52 @@ export function shouldShowBackToLatestHeadButton(params: {
   const topGapPx = params.topGapPx ?? HEAD_ANCHOR_TOP_GAP_PX;
   return params.latestHeadTop < params.containerTop + topGapPx - 24;
 }
+
+/**
+ * Advance a monotonic critically damped spring one frame toward `target` (never overshoots).
+ * Produces C1-smooth launch and settle curves so fast streaming glides like a calm waterfall
+ * instead of snapping or bouncing on every line wrap.
+ */
+export function stepCriticallyDampedChase(params: {
+  current: number;
+  velocity: number;
+  target: number;
+  dtSeconds: number;
+  omega?: number;
+  epsilon?: number;
+  velocityEpsilon?: number;
+}): { value: number; velocity: number; settled: boolean } {
+  const omega = params.omega ?? 8.5;
+  const epsilon = params.epsilon ?? 0.45;
+  const velocityEpsilon = params.velocityEpsilon ?? 4.0;
+  const dt = Math.min(0.05, Math.max(0.001, params.dtSeconds));
+  const diff = params.target - params.current;
+
+  if (diff <= 0) {
+    return { value: params.target, velocity: 0, settled: true };
+  }
+  if (diff <= epsilon && Math.abs(params.velocity) <= velocityEpsilon) {
+    return { value: params.target, velocity: 0, settled: true };
+  }
+
+  const x0 = params.current - params.target;
+  const v0 = Math.max(0, params.velocity);
+  const exp = Math.exp(-omega * dt);
+  const c = v0 + omega * x0;
+  let nextValue = params.target + (x0 + c * dt) * exp;
+  let nextVelocity = Math.max(0, (v0 - omega * c * dt) * exp);
+
+  if (nextValue >= params.target) {
+    return { value: params.target, velocity: 0, settled: true };
+  }
+  if (nextValue < params.current) {
+    nextValue = params.current;
+    nextVelocity = 0;
+  }
+
+  const remaining = params.target - nextValue;
+  const settled = remaining <= epsilon && nextVelocity <= velocityEpsilon;
+  return settled
+    ? { value: params.target, velocity: 0, settled: true }
+    : { value: nextValue, velocity: nextVelocity, settled: false };
+}

@@ -2185,7 +2185,7 @@ export class SquadPipelineRunner {
             });
           };
 
-          const activeModel = this.deps.engine.getActiveModelInfo().model;
+          const activeModel = this.deps.engine.getRoomActiveModelInfo(subRoomId).model;
           const run = this.deps.activeTurnHub.createRun(
             subRoomId,
             subPrompt,
@@ -2625,7 +2625,7 @@ export class SquadPipelineRunner {
           });
         };
 
-        const activeModel = this.deps.engine.getActiveModelInfo().model;
+        const activeModel = this.deps.engine.getRoomActiveModelInfo(latestGroup.id).model;
         const wrapRun = this.deps.activeTurnHub.createRun(
           latestGroup.id,
           internalSynthPrompt,

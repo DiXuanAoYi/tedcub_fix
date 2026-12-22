@@ -128,6 +128,7 @@ import {
   shouldStopAutoChaseOnScroll,
   shouldStopAutoChaseOnWheel,
   shouldUseSmoothScroll,
+  stepCriticallyDampedChase,
   type ReadingAnchor,
   type UnreadEntrySignal,
 } from "../utils/scroll-anchor";
@@ -640,12 +641,14 @@ export function ChatStage({
     rafId: number | null;
     virtualTop: number;
     lastWrittenTop: number;
+    velocity: number;
     lastTs: number | null;
   }>({
     active: false,
     rafId: null,
     virtualTop: 0,
     lastWrittenTop: 0,
+    velocity: 0,
     lastTs: null,
   });
 
@@ -656,6 +659,7 @@ export function ChatStage({
       chase.rafId = null;
     }
     chase.active = false;
+    chase.velocity = 0;
     chase.lastTs = null;
   }, []);
 
@@ -763,6 +767,7 @@ export function ChatStage({
       chase.active = true;
       chase.virtualTop = el.scrollTop;
       chase.lastWrittenTop = el.scrollTop;
+      chase.velocity = 0;
       chase.lastTs = null;
     }
     if (chase.rafId !== null) return;
@@ -799,9 +804,17 @@ export function ChatStage({
       }
 
       const diff = target - chase.virtualTop;
-      if (diff <= 0.45) {
+      const spring = stepCriticallyDampedChase({
+        current: chase.virtualTop,
+        velocity: chase.velocity,
+        target,
+        dtSeconds: dt,
+        omega: diff > 160 ? 11.5 : 8.5,
+      });
+      if (spring.settled) {
         chase.virtualTop = target;
         chase.lastWrittenTop = target;
+        chase.velocity = 0;
         if (Math.abs(container.scrollTop - target) >= 0.4) {
           container.scrollTop = target;
         }
@@ -830,9 +843,8 @@ export function ChatStage({
         return;
       }
 
-      const lambda = diff > 160 ? 16 : 11.5;
-      const alpha = 1 - Math.exp(-lambda * dt);
-      chase.virtualTop += diff * alpha;
+      chase.virtualTop = spring.value;
+      chase.velocity = spring.velocity;
       chase.lastWrittenTop = chase.virtualTop;
       container.scrollTop = chase.virtualTop;
       lastScrollTopRef.current = container.scrollTop;

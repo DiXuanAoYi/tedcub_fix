@@ -48,10 +48,10 @@ export type AutoRecoveryDecision =
     };
 
 const PERMANENT_NON_RECOVERABLE_RE =
-  /\b(?:400|401|402|403|404)\b|invalid[_\s-]?api[_\s-]?key|authentication failed|unauthorized|forbidden|insufficient[_\s-]?(?:quota|balance|credits|funds)|billing|credit balance|model[_\s-]?not[_\s-]?found|unknown model|enoent|command not found|未安装|未配置\s*api\s*key|密钥无效|余额不足|权限不足|用户拒绝/i;
+  /\b(?:400|401|402|403|404|410|530)\b|cloudflare tunnel error|origin dns error|error\s*1033|errorcode\s*:\s*1033|error\s*1016|invalid[_\s-]?api[_\s-]?key|authentication failed|unauthorized|forbidden|not logged in|please run \/login|insufficient[_\s-]?(?:quota|balance|credits|funds)|billing|credit balance|model[_\s-]?not[_\s-]?found|unknown model|was retired on|x509|osstatus\s*-?\d+|failed to verify certificate|certificate verify failed|self[-\s]signed certificate|unable to verify the first certificate|unknown authority|certificate has expired|hostname mismatch|\b(?:AUTH_REQUIRED|UNAUTHORIZED_401|FORBIDDEN_403|BAD_REQUEST_400|NOT_FOUND_404|MODEL_RETIRED_410|TLS_ERROR|SERVICE_NOT_RUNNING|CLI_NOT_INSTALLED)\b|enoent|command not found|econnrefused|未安装|未登录|未运行|未配置\s*api\s*key|密钥无效|余额不足|权限不足|用户拒绝/i;
 
 const TRANSIENT_NETWORK_RE =
-  /\b(?:408|429|500|502|503|504|52\d)\b|upstream|connect error|disconnect|reset before headers|econnreset|etimedout|enotfound|econnrefused|socket hang up|fetch failed|network|tls|ssl|rate.?limit|overloaded|temporarily unavailable|too many requests|服务繁忙|网络波动|探活未通/i;
+  /\b(?:408|429|500|502|503|504|52\d)\b|\b(?:RATE_LIMITED_429|UPSTREAM_502|UPSTREAM_5XX|NETWORK_UNREACHABLE)\b|(?:tls|ssl)\s+handshake\s+timeout|(?:tls|ssl)\s+connection\s+reset|unexpected\s+eof|upstream|connect error|disconnect|reset before headers|econnreset|etimedout|enotfound|socket hang up|fetch failed|network|rate.?limit|overloaded|temporarily unavailable|too many requests|服务繁忙|网络波动|探活未通/i;
 
 /**
  * Max-token truncation is a terminal output limit, not a transient outage. Retrying the same

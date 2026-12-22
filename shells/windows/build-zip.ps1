@@ -139,7 +139,8 @@ $EmbeddedPkg = [ordered]@{
   type         = "module"
   dependencies = $RuntimeDeps
 }
-$EmbeddedPkg | ConvertTo-Json -Depth 5 | Set-Content -Path (Join-Path $AppDir "package.json") -Encoding UTF8
+$EmbeddedPkgJson = $EmbeddedPkg | ConvertTo-Json -Depth 5
+[System.IO.File]::WriteAllText((Join-Path $AppDir "package.json"), $EmbeddedPkgJson, [System.Text.UTF8Encoding]::new($false))
 
 Write-Host "[tedcub-win-zip] Installing lean server runtime dependencies into app/node_modules..."
 Push-Location $AppDir

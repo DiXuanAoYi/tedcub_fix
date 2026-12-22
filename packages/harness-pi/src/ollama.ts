@@ -199,6 +199,33 @@ function scoreLocalChatModel(m: RawOllamaTagModel): number {
   return score;
 }
 
+export async function fetchOllamaRunningContextWindows(
+  host = getOllamaHost(),
+): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  try {
+    const res = await fetch(`${host}/api/ps`, { signal: AbortSignal.timeout(800) });
+    if (!res.ok) return out;
+    const payload = (await res.json()) as {
+      models?: Array<{ name?: string; model?: string; context_length?: number }>;
+    };
+    for (const m of Array.isArray(payload.models) ? payload.models : []) {
+      const ctx =
+        typeof m.context_length === "number" && Number.isFinite(m.context_length) && m.context_length >= 2048
+          ? Math.floor(m.context_length)
+          : null;
+      if (!ctx) continue;
+      for (const rawName of [m.name, m.model]) {
+        const clean = String(rawName || "").trim().toLowerCase();
+        if (clean) out.set(clean, ctx);
+      }
+    }
+  } catch {
+    // non-fatal: `/api/ps` is unavailable on older Ollama builds
+  }
+  return out;
+}
+
 async function fetchOllamaTags(host: string): Promise<{
   ok: boolean;
   models: ZenGateModelInfo[];
@@ -206,7 +233,10 @@ async function fetchOllamaTags(host: string): Promise<{
   cloudModelCount: number;
 }> {
   try {
-    const res = await fetch(`${host}/api/tags`, { signal: AbortSignal.timeout(1500) });
+    const [res, runningCtx] = await Promise.all([
+      fetch(`${host}/api/tags`, { signal: AbortSignal.timeout(1500) }),
+      fetchOllamaRunningContextWindows(host),
+    ]);
     if (!res.ok) return { ok: false, models: [], localModelCount: 0, cloudModelCount: 0 };
     const payload = (await res.json()) as { models?: RawOllamaTagModel[] };
     const rawList = Array.isArray(payload.models) ? payload.models : [];
@@ -222,11 +252,15 @@ async function fetchOllamaTags(host: string): Promise<{
     const cloudModelCount = chatCandidates.length - localModelCount;
 
     const sorted = [...chatCandidates].sort((a, b) => scoreLocalChatModel(b) - scoreLocalChatModel(a));
-    const models: ZenGateModelInfo[] = sorted.map((m) => ({
-      id: String(m.name || m.model || "").trim(),
-      contextWindow: isRemoteCloudProxyModel(m) ? 128000 : 32768,
-      state: "ready",
-    }));
+    const models: ZenGateModelInfo[] = sorted.map((m) => {
+      const id = String(m.name || m.model || "").trim();
+      const liveCtx = runningCtx.get(id.toLowerCase());
+      return {
+        id,
+        contextWindow: liveCtx ?? (isRemoteCloudProxyModel(m) ? 128000 : 32768),
+        state: "ready",
+      };
+    });
 
     return { ok: true, models, localModelCount, cloudModelCount };
   } catch {
@@ -347,6 +381,9 @@ export async function ensureOllamaRunning(options?: {
         detached: true,
         windowsHide: true,
         stdio: ["ignore", logFd, logFd],
+      });
+      child.on("error", () => {
+        // Prevent uncaught async ENOENT/EACCES from crashing the core server.
       });
       if (child.pid) {
         recordManagedServicePid("ollama", child.pid, 11434);

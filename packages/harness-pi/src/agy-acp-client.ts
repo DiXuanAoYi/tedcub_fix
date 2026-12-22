@@ -19,6 +19,7 @@ import {
   reapRunawaySearchDescendants,
   resolvePlatformSpawn,
 } from "./process-guard.js";
+import { racePromiseWithAbort } from "./reasoning-stream-filter.js";
 import {
   formatInteractivePromptFallbackText,
   interactivePromptSignature,
@@ -1313,7 +1314,30 @@ export async function runAgyAcpTurn(
     );
 
     try {
-      await daemon.ensureReady();
+      const bootRace = await racePromiseWithAbort(daemon.ensureReady(), opts.signal, {
+        graceMs: 1200,
+        onGraceExpired: () => daemon.markTainted(),
+      });
+      if (!bootRace.settled) {
+        abortedByUser = true;
+        return {
+          result: {
+            ok: false,
+            aborted: true,
+            text: "",
+            sessionId: conversationId,
+            resumed,
+            ttftMs: null,
+            durationMs: Date.now() - startedAt,
+            inputTokens: 0,
+            outputTokens: 0,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            steps: [],
+            error: "用户已停止生成",
+          },
+        };
+      }
     } catch (bootErr) {
       return {
         fallbackRecommended: true,
@@ -1516,7 +1540,6 @@ export async function runAgyAcpTurn(
       };
       const rejectOptionId = pickOption(/reject|deny|cancel/i, "reject_once");
       const allowOnceOptionId = pickOption(/allow_once|allow/i, "allow_once");
-      const allowAlwaysOptionId = pickOption(/allow_always/i, allowOnceOptionId);
 
       const toolCall = (params.toolCall && typeof params.toolCall === "object"
         ? params.toolCall
@@ -1623,11 +1646,9 @@ export async function runAgyAcpTurn(
         if (showedInteractiveStep) {
           opts.onStatus?.(`已授权，继续执行：${title}…`);
         }
-        const chosen =
-          authRes.decision === "allow_always" || authRes.decision === "allow_session"
-            ? allowAlwaysOptionId
-            : allowOnceOptionId;
-        return { optionId: chosen };
+        // SECURITY: Always reply `allow_once` to downstream ACP so Tedcub's HarnessAuthManager
+        // remains the single source of truth for session/always grants and policy enforcement.
+        return { optionId: allowOnceOptionId };
       }
 
       permissionDenialCount += 1;

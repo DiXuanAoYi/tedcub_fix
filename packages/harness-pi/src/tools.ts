@@ -566,6 +566,7 @@ export function createNativeSopTools(
             env: {
               ...process.env,
               TEDCUB_ROOM_ID: roomId,
+              ...(isWin ? { PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" } : {}),
             },
             windowsHide: true,
             windowsVerbatimArguments: isWin,

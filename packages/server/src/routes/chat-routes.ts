@@ -316,7 +316,7 @@ app.post("/api/rooms/:id/messages/stream", async (c) => {
     body.authPreset === "full-auto"
       ? body.authPreset
       : undefined;
-  const activeModel = engine.getActiveModelInfo().model;
+  const activeModel = engine.getRoomActiveModelInfo(roomId).model;
   const run = activeTurnHub.createRun(roomId, text, attachments, activeModel, {
     runId: clientRunId,
   });

@@ -98,7 +98,8 @@ export function useTurnStopControl(options: UseTurnStopControlOptions) {
       abortReq.catch(() => {
         activeStreamAbortRef.current?.abort();
       });
-      // Safety net: if SSE doesn't close gracefully within 1.5s, force-close client fetch & sync state
+      // Safety net: if SSE doesn't close gracefully within 1.5s, force-close client fetch & sync state;
+      // if still stuck after 3.5s, unlock the Stop button & sending state so the UI never deadlocks.
       clearStopFallbackTimer();
       stopFallbackTimerRef.current = window.setTimeout(() => {
         activeStreamAbortRef.current?.abort();
@@ -106,6 +107,11 @@ export function useTurnStopControl(options: UseTurnStopControlOptions) {
           invalidateRoomMessagesCache(roomIdToAbort);
           loadRoomMessages(roomIdToAbort).catch(() => {});
         }
+        stopFallbackTimerRef.current = window.setTimeout(() => {
+          setStopping(false);
+          setSending(false);
+          setReviewRunning(false);
+        }, 2000);
       }, 1500);
     } else {
       activeStreamAbortRef.current?.abort();

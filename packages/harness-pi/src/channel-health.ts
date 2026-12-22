@@ -176,7 +176,7 @@ const POLICY_DENIED_RE =
   /命中\s*(?:trails|SOP)[^\n]*(?:红线|拦截|门禁)|安全策略直接拦截|未获授权|deny_policy|permissionDenied|\[x\]\s*[a-z0-9_-]+/i;
 
 const HARD_UNAVAILABLE_RE =
-  /\b401\b|\b403\b|\b410\b|unauthorized|forbidden|invalid.{0,12}api.?key|authentication|was retired|not installed|未安装|未检测到|not running|未运行|ENOENT|EACCES|EPERM|no chat models pulled|缺少.{0,6}api.?key/i;
+  /\b401\b|\b403\b|\b410\b|\b530\b|cloudflare tunnel error|origin dns error|error\s*1033|errorcode\s*:\s*1033|error\s*1016|x509|osstatus\s*-?\d+|failed to verify certificate|certificate verify failed|self[-\s]signed certificate|unable to verify the first certificate|unknown authority|certificate has expired|hostname mismatch|unauthorized|forbidden|invalid.{0,12}api.?key|authentication|was retired|not installed|未安装|未检测到|not running|未运行|ENOENT|EACCES|EPERM|no chat models pulled|缺少.{0,6}api.?key/i;
 
 const RETRYABLE_HTTP_STATUS = new Set([408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524]);
 
@@ -301,7 +301,7 @@ function formatProbeError(err: unknown, secret?: string): string {
     : err.message || "network error";
   // fetch TypeErrors echo the invalid header value (which may be the API key) — never
   // let that reach probe results, health records or turn banners.
-  return sanitizeErrorMessage(raw, secrets);
+  return sanitizeErrorMessage(summarizeChannelErrorDetail(raw), secrets);
 }
 
 export class ChannelHealthMonitor {
@@ -430,7 +430,10 @@ export class ChannelHealthMonitor {
     }
     const rec = this.getOrCreate(mode);
     const ts = this.now();
-    const cleanErr = sanitizeErrorMessage(errorMessage || "", options?.secrets).slice(0, 200);
+    const cleanErr = sanitizeErrorMessage(
+      summarizeChannelErrorDetail(errorMessage || ""),
+      options?.secrets,
+    ).slice(0, 200);
 
     rec.failureCount += 1;
     rec.consecutiveFailures += 1;
@@ -899,16 +902,19 @@ export class ChannelHealthMonitor {
           probedAt,
         });
       }
-      if (resp.status === 401 || resp.status === 403 || resp.status === 410) {
+      if (resp.status === 401 || resp.status === 403 || resp.status === 410 || resp.status === 530) {
         return finish({
           ok: false,
-          reachable: true,
+          reachable: resp.status !== 530,
           retryable: false,
-          stage: "auth",
+          stage: resp.status === 530 ? "http_status" : "auth",
           httpStatus: resp.status,
           targetUrl: probeUrl,
           latencyMs,
-          error: `HTTP ${resp.status} (鉴权或端点失效)`,
+          error:
+            resp.status === 530
+              ? "HTTP 530 (Cloudflare 隧道或源站离线)"
+              : `HTTP ${resp.status} (鉴权或端点失效)`,
           probedAt,
         });
       }
@@ -1263,4 +1269,68 @@ export class ChannelHealthMonitor {
       statusLabelEn,
     };
   }
+}
+
+/**
+ * Strip noisy HTML error pages (e.g. Cloudflare 530/502/504 boilerplate) down to a concise
+ * single-line diagnostic so chat bubbles, traces, and error classifiers never drown in HTML/JS.
+ */
+export function summarizeChannelErrorDetail(raw: string | null | undefined): string {
+  const collapsed = String(raw || "").replace(/\s+/g, " ").trim();
+  if (!collapsed) return "";
+  if (!/<!doctype\s+html|<html\b/i.test(collapsed)) {
+    return collapsed;
+  }
+
+  const htmlStart = collapsed.search(/<!doctype\s+html|<html\b/i);
+  const prefix = htmlStart > 0 ? collapsed.slice(0, htmlStart).trim() : "";
+  const html = htmlStart >= 0 ? collapsed.slice(htmlStart) : collapsed;
+
+  const titleMatch = html.match(/<title[^>]*>(.*?)<\/title>/i);
+  const rawTitle = titleMatch
+    ? titleMatch[1].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()
+    : "";
+
+  const cfErrCodeMatch =
+    html.match(
+      /<span[^>]*data-translate=["']error["'][^>]*>[^<]*<\/span>\s*<span[^>]*>\s*(\d{3,4})\s*<\/span>/i,
+    ) ||
+    html.match(/errorCode\s*:\s*(\d{3,4})/i) ||
+    html.match(/\bError\s*(\d{3,4})\b/i);
+  const cfRayMatch = html.match(/Ray ID\s*:\s*([a-z0-9-]+)/i);
+  const isCfTunnel1033 =
+    /cloudflare tunnel error/i.test(rawTitle) ||
+    /cloudflare tunnel error/i.test(html) ||
+    cfErrCodeMatch?.[1] === "1033";
+
+  const parts: string[] = [];
+  if (prefix) parts.push(prefix);
+  if (rawTitle) {
+    parts.push(rawTitle);
+  } else if (isCfTunnel1033) {
+    parts.push("Cloudflare Tunnel error");
+  }
+  if (cfErrCodeMatch && !parts.join(" ").includes(`Error ${cfErrCodeMatch[1]}`)) {
+    parts.push(`Error ${cfErrCodeMatch[1]}`);
+  }
+  if (cfRayMatch) {
+    parts.push(`Ray ID: ${cfRayMatch[1]}`);
+  }
+
+  let summary = parts.join(" · ").trim();
+  if (!summary) {
+    summary = html
+      .replace(/<script[\s\S]*?<\/script>/gi, " ")
+      .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+  if (isCfTunnel1033) {
+    summary = `${summary} — tunnel origin offline`;
+  }
+  if (summary.length > 260) {
+    summary = `${summary.slice(0, 257).trimEnd()}...`;
+  }
+  return summary;
 }
