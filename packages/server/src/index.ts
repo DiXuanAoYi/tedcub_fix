@@ -71,6 +71,8 @@ import { registerWorkspaceTreeRoutes } from "./routes/workspace-tree-routes.js";
 import { registerPromptOptimizeRoutes } from "./routes/prompt-optimize-routes.js";
 import { registerPromptNextStepsRoutes } from "./routes/prompt-next-steps-routes.js";
 import { registerUsageDashboardRoutes } from "./routes/usage-dashboard-routes.js";
+import { registerForkCompareRoutes } from "./routes/fork-compare-routes.js";
+import { registerMissionControlRoutes } from "./routes/mission-control-routes.js";
 import { registerTerminalRoutes } from "./routes/terminal-routes.js";
 import { registerUrlFetchRoutes } from "./routes/url-fetch-routes.js";
 import { registerScheduleRoutes } from "./routes/scheduled-routes.js";
@@ -1716,6 +1718,23 @@ registerPromptNextStepsRoutes(app, { engine });
 
 // 用量与成本看板（每日趋势 / 每房间排行 / 缓存命中 / 月度预算）
 registerUsageDashboardRoutes(app, { kernel });
+
+// 会话无损分叉（Message Fork）与 A/B 多模型对比模式
+registerForkCompareRoutes(app, {
+  kernel,
+  engine,
+  emitRoomUpdated,
+  normalizeEngineMode,
+});
+
+// Mission Control 全局任务控制台（运行队列 / 待审批 / 续跑目标 / 定时任务 / 分支谱系 / 审计）
+registerMissionControlRoutes(app, {
+  kernel,
+  engine,
+  activeTurnHub,
+  getTrafficLight: () => resourceGate.getSnapshot(),
+  startedAtMs: serverStartedAtMs,
+});
 
 // 输入框 `@` 上下文引用扩容：终端最近输出 / 网页正文抓取
 registerTerminalRoutes(app);

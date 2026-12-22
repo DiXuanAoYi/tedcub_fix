@@ -78,6 +78,8 @@ export interface AppCenterColumnProps {
   handleQuickSelectAuthPreset: (preset: PermissionProfilePreset) => Promise<void>;
   handleQuickSelectModel: (modelId: string, mode?: LlmProviderMode) => Promise<void>;
   handleRequestRewindToMessage: (msg: ChatMessage, mode: "after" | "before") => void;
+  handleForkAtMessage?: (msg: ChatMessage, mode: "after" | "before") => void;
+  handleCompareAtMessage?: (msg: ChatMessage) => void;
   handleRequestStopWithConfirm: () => void;
   handleResolveApproval: (requestId: string, decision: ApprovalDecision) => Promise<void>;
   handleSavePersonaProfile: (personaId: string, payload: { name: string; avatar: string; bio: string; role?: string; }) => Promise<void>;
@@ -191,6 +193,8 @@ export function AppCenterColumn({
   handleQuickSelectAuthPreset,
   handleQuickSelectModel,
   handleRequestRewindToMessage,
+  handleForkAtMessage,
+  handleCompareAtMessage,
   handleRequestStopWithConfirm,
   handleResolveApproval,
   handleSavePersonaProfile,
@@ -441,6 +445,9 @@ export function AppCenterColumn({
               onRequestStopByEsc={handleRequestStopWithConfirm}
               onResolveApproval={handleResolveApproval}
               onRewindToMessage={handleRequestRewindToMessage}
+              onForkAtMessage={handleForkAtMessage}
+              onCompareAtMessage={handleCompareAtMessage}
+              onOpenForkOrigin={(sourceRoomId) => handleSelectRoom(sourceRoomId)}
               onContinueAborted={(msg) => void handleContinueAborted(msg)}
               onLoadOlderSegment={handleLoadOlderSegment}
               onLoadNextSegment={handleLoadNextSegment}

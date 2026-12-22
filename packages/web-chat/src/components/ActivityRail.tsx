@@ -1,5 +1,5 @@
 import React from "react";
-import { AlarmClock, Gauge, MessageCircle, RefreshCw, Settings, Users } from "lucide-react";
+import { Activity, AlarmClock, Gauge, MessageCircle, RefreshCw, Settings, Users } from "lucide-react";
 import type { HealthInfo } from "../api";
 import { useAppPreferences } from "../preferences";
 import type { ScheduleIndicatorState } from "../plugins/scheduler";
@@ -104,6 +104,18 @@ export const ActivityRail = React.memo(function ActivityRail({
           : `${t("rail.schedules")}（今日 ${todayScheduleCount} 项待触发）`
         : t("rail.schedules");
 
+  const pendingApprovalsCount = health?.auth?.pendingCount ?? 0;
+  const missionControlTooltip =
+    pendingApprovalsCount > 0
+      ? language === "en"
+        ? `${t("rail.missionControl")} (${pendingApprovalsCount} pending approval)`
+        : `${t("rail.missionControl")}（${pendingApprovalsCount} 项待审批）`
+      : typingCount > 0
+        ? language === "en"
+          ? `${t("rail.missionControl")} (${typingCount} running)`
+          : `${t("rail.missionControl")}（${typingCount} 个运行中）`
+        : t("rail.missionControl");
+
   const navBtnCls = (active: boolean) =>
     `tedcub-rail-btn relative flex h-9 w-9 items-center justify-center rounded-[10px] transition outline-none focus:outline-none ${
       active ? "tedcub-rail-btn--active" : ""
@@ -192,6 +204,29 @@ export const ActivityRail = React.memo(function ActivityRail({
           className={navBtnCls(activeRail === "token-opt" && !schedulerActive)}
         >
           <Gauge className="h-[19px] w-[19px]" />
+        </button>
+
+        {/* 5. Mission Control (global task orchestration & supervision console) */}
+        <button
+          type="button"
+          onClick={() => onSelectRail("mission-control")}
+          title={missionControlTooltip}
+          aria-label={missionControlTooltip}
+          aria-pressed={activeRail === "mission-control" && !schedulerActive}
+          className={navBtnCls(activeRail === "mission-control" && !schedulerActive)}
+        >
+          <Activity className="h-[19px] w-[19px]" />
+          {pendingApprovalsCount > 0 ? (
+            <span
+              className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-amber-500 ring-2 ring-white/80"
+              aria-hidden="true"
+            />
+          ) : typingCount > 0 ? (
+            <span
+              className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-emerald-500"
+              aria-hidden="true"
+            />
+          ) : null}
         </button>
       </div>
 

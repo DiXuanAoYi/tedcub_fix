@@ -3022,4 +3022,180 @@ export const api = {
       method: "POST",
       body: JSON.stringify({}),
     }),
+
+  forkRoom: (
+    roomId: string,
+    payload: {
+      messageId: string;
+      mode?: "after" | "before";
+      name?: string;
+      label?: string;
+      preferredLlm?: { mode: string; model: string };
+    },
+  ) =>
+    jsonFetch<{
+      room: VirtualRoom;
+      copiedCount: number;
+      sourceSegmentId: string;
+      rooms: VirtualRoom[];
+    }>(`/api/rooms/${encodeURIComponent(roomId)}/fork`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  compareModelsInRoom: (
+    roomId: string,
+    payload: {
+      prompt: string;
+      messageId?: string;
+      includeContext?: boolean;
+      targets: AbCompareTarget[];
+    },
+    signal?: AbortSignal,
+  ) =>
+    jsonFetch<AbCompareResponse>(`/api/rooms/${encodeURIComponent(roomId)}/compare`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+      signal,
+    }),
+
+  getMissionControlSnapshot: () =>
+    jsonFetch<MissionControlSnapshot>("/api/mission-control/snapshot"),
+
+  missionControlAbortAll: () =>
+    jsonFetch<{ ok: boolean; abortedCount: number; runIds: string[] }>(
+      "/api/mission-control/abort-all",
+      {
+        method: "POST",
+        body: JSON.stringify({}),
+      },
+    ),
 };
+
+export interface AbCompareTarget {
+  mode?: string;
+  model?: string;
+  label?: string;
+}
+
+export interface AbCompareResultItem {
+  slot: string;
+  label: string;
+  ok: boolean;
+  mode: string;
+  model: string;
+  text: string;
+  durationMs: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  truncated?: boolean;
+  error?: string;
+}
+
+export interface AbCompareResponse {
+  ok: boolean;
+  roomId: string;
+  prompt: string;
+  contextIncluded: boolean;
+  results: AbCompareResultItem[];
+}
+
+export interface MissionControlActiveRun {
+  roomId: string;
+  roomName: string;
+  roomIcon: string;
+  roomKind: string;
+  runId: string;
+  kind: "chat" | "group_review";
+  source: "chat" | "schedule" | "dispatch";
+  status: "running" | "waiting_approval";
+  startedAt: number;
+  elapsedMs: number;
+  model?: string;
+  personaName?: string;
+  userTextPreview: string;
+  stepCount: number;
+  pendingApprovalCount: number;
+}
+
+export interface MissionControlPendingApproval extends PendingApprovalRequest {
+  roomName: string;
+  ageMs: number;
+}
+
+export interface MissionControlGoalRoom {
+  roomId: string;
+  name: string;
+  icon: string;
+  kind: string;
+  goal: string;
+  status: RoomGoalStatus;
+  autoContinue: boolean;
+  hopsUsed: number;
+  maxHops: number;
+  pauseReason: string;
+  updatedAt: string;
+}
+
+export interface MissionControlScheduledTaskItem {
+  id: string;
+  title: string;
+  mode: ScheduledTaskMode;
+  kind: ScheduledTaskKind;
+  status: ScheduledTaskStatus;
+  roomId: string;
+  roomName: string;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  lastError: string | null;
+  runCount: number;
+}
+
+export interface MissionControlForkedRoom {
+  roomId: string;
+  name: string;
+  icon: string;
+  sourceRoomId: string;
+  sourceRoomName: string;
+  sourceMessageId: string;
+  copiedMessageCount: number;
+  forkedAt: string;
+  label: string;
+  preferredModel: string;
+}
+
+export interface MissionControlSnapshot {
+  timestamp: string;
+  uptimeMs: number;
+  pid: number;
+  activeMode: string;
+  activeModel: string;
+  trafficLight: TrafficLightSnapshot;
+  summary: {
+    runningCount: number;
+    waitingApprovalCount: number;
+    pendingApprovalCount: number;
+    goalActiveCount: number;
+    goalPausedCount: number;
+    scheduleActiveCount: number;
+    scheduleErrorCount: number;
+    scheduleDueSoonCount: number;
+    forkedCount: number;
+    totalRooms: number;
+  };
+  activeRuns: MissionControlActiveRun[];
+  pendingApprovals: MissionControlPendingApproval[];
+  goalRooms: MissionControlGoalRoom[];
+  scheduleCounts: {
+    total: number;
+    active: number;
+    paused: number;
+    completed: number;
+    error: number;
+    dueSoon: number;
+  };
+  scheduledTasks: MissionControlScheduledTaskItem[];
+  forkedRooms: MissionControlForkedRoom[];
+  recentAudit: AuthAuditEntry[];
+}

@@ -13,6 +13,7 @@ import {
   ChevronUp,
   Clock,
   Coffee,
+  Columns2,
   Copy,
   FileText,
   Folder,
@@ -204,6 +205,9 @@ interface ChatStageProps {
   onRequestStopByEsc?: () => void;
   onResolveApproval?: (requestId: string, decision: ApprovalDecision) => Promise<void>;
   onRewindToMessage: (msg: ChatMessage, mode: "after" | "before") => void;
+  onForkAtMessage?: (msg: ChatMessage, mode: "after" | "before") => void;
+  onCompareAtMessage?: (msg: ChatMessage) => void;
+  onOpenForkOrigin?: (sourceRoomId: string) => void;
   onContinueAborted: (msg: ChatMessage) => void;
   onLoadOlderSegment: () => void;
   onLoadNextSegment: () => void;
@@ -745,6 +749,8 @@ const ChatMessageList = React.memo(function ChatMessageList({
   onOpenSquadBoard,
   onExecuteSquadPlan,
   onRewindToMessage,
+  onForkAtMessage,
+  onCompareAtMessage,
   onContinueAborted,
 }: {
   messages: ChatMessage[];
@@ -771,6 +777,8 @@ const ChatMessageList = React.memo(function ChatMessageList({
     selectedRemovals?: SquadRemoveSpec[],
   ) => Promise<void>;
   onRewindToMessage: (msg: ChatMessage, mode: "after" | "before") => void;
+  onForkAtMessage?: (msg: ChatMessage, mode: "after" | "before") => void;
+  onCompareAtMessage?: (msg: ChatMessage) => void;
   onContinueAborted: (msg: ChatMessage) => void;
 }) {
   const { language, t } = useAppPreferences();
@@ -1347,17 +1355,49 @@ ${msg.meta!.fileMutations!.map((f) => `${f.action}: ${f.path}`).join("\n")}
                     );
                   })()}
 
-                  {/* Unified Rewind button on both User and AI messages */}
+                  {/* Unified Rewind / Fork / A/B Compare buttons on messages */}
                   {!isTempMsg && !sending && !reviewRunning && (
-                    <button
-                      type="button"
-                      onClick={() => onRewindToMessage(msg, "before")}
-                      title={t("chat.rewindTitle")}
-                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-slate-400 opacity-0 transition hover:bg-slate-200/60 hover:text-slate-700 group-hover/msg:opacity-100"
-                    >
-                      <RotateCcw className="h-3 w-3" />
-                      <span>{t("chat.rewind")}</span>
-                    </button>
+                    <>
+                      {onForkAtMessage && (
+                        <button
+                          type="button"
+                          onClick={() => onForkAtMessage(msg, "after")}
+                          title={
+                            language === "en"
+                              ? "Fork conversation from this message into a new room"
+                              : "从此消息无损分叉出新会话（原会话不受影响）"
+                          }
+                          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-slate-400 opacity-0 transition hover:bg-violet-50 hover:text-violet-700 group-hover/msg:opacity-100"
+                        >
+                          <GitBranch className="h-3 w-3" />
+                          <span>{language === "en" ? "Fork" : "分叉"}</span>
+                        </button>
+                      )}
+                      {onCompareAtMessage && (
+                        <button
+                          type="button"
+                          onClick={() => onCompareAtMessage(msg)}
+                          title={
+                            language === "en"
+                              ? "Compare two models side by side on this message"
+                              : "用两个模型并行 A/B 对比评测此消息"
+                          }
+                          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-slate-400 opacity-0 transition hover:bg-indigo-50 hover:text-indigo-700 group-hover/msg:opacity-100"
+                        >
+                          <Columns2 className="h-3 w-3" />
+                          <span>{language === "en" ? "A/B" : "对比"}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onRewindToMessage(msg, "before")}
+                        title={t("chat.rewindTitle")}
+                        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-slate-400 opacity-0 transition hover:bg-slate-200/60 hover:text-slate-700 group-hover/msg:opacity-100"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        <span>{t("chat.rewind")}</span>
+                      </button>
+                    </>
                   )}
 
                   {/* Aborted AI reply shortcut: Continue generation right away */}
@@ -1431,6 +1471,9 @@ export function ChatStage({
   onRequestStopByEsc,
   onResolveApproval,
   onRewindToMessage,
+  onForkAtMessage,
+  onCompareAtMessage,
+  onOpenForkOrigin,
   onContinueAborted,
   onLoadOlderSegment,
   onLoadNextSegment,
@@ -2911,6 +2954,22 @@ export function ChatStage({
             >
               {room.name}
             </h1>
+            {room.forkOrigin && (
+              <button
+                type="button"
+                data-no-drag="true"
+                onClick={() => onOpenForkOrigin?.(room.forkOrigin!.sourceRoomId)}
+                title={
+                  language === "en"
+                    ? `Forked from ${room.forkOrigin.sourceRoomName} (${room.forkOrigin.copiedMessageCount} msgs) · Click to open source`
+                    : `分叉自「${room.forkOrigin.sourceRoomName}」（${room.forkOrigin.copiedMessageCount} 条）· 点击跳回原会话`
+                }
+                className="inline-flex max-w-[140px] shrink-0 items-center gap-1 rounded-md border border-violet-200/80 bg-violet-50/80 px-1.5 py-0.5 text-[10.5px] font-medium text-violet-700 transition hover:bg-violet-100"
+              >
+                <GitBranch className="h-2.5 w-2.5 shrink-0" />
+                <span className="truncate">{room.forkOrigin.sourceRoomName}</span>
+              </button>
+            )}
             {isGroup && (
               <button
                 type="button"
@@ -3117,6 +3176,8 @@ export function ChatStage({
             onOpenSquadBoard={onOpenSquadBoard}
             onExecuteSquadPlan={onExecuteSquadPlan}
             onRewindToMessage={onRewindToMessage}
+            onForkAtMessage={onForkAtMessage}
+            onCompareAtMessage={onCompareAtMessage}
             onContinueAborted={onContinueAborted}
           />
 

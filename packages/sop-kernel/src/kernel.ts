@@ -57,6 +57,13 @@ import {
   resolveNormalizedScheduleInput,
 } from "./scheduler.js";
 import {
+  buildForkOrigin,
+  buildForkRoomName,
+  cloneMessagesForFork,
+  sanitizeForkGoalState,
+  type ForkBoundaryMode,
+} from "./room-fork.js";
+import {
   formatMessagePreview,
   LocalSopStorage,
   removeTrailFromFile,
@@ -2865,6 +2872,125 @@ export class SopKernel {
     };
     this.storage.saveRoom(room);
     return room;
+  }
+
+  /**
+   * Public read-only helper exposing bounded message loading up to a target message id.
+   */
+  getRoomMessagesUpTo(
+    roomId: string,
+    targetMessageId: string,
+    options?: {
+      mode?: "after" | "before";
+      minCreatedTsExclusive?: number | null;
+      sameSegmentOnly?: boolean;
+    },
+  ): { found: boolean; segmentId: string | null; messages: ChatMessage[] } {
+    return this.storage.loadRoomMessagesUpTo(roomId, targetMessageId, options);
+  }
+
+  /**
+   * Losslessly forks a conversation at a specific message into a brand-new independent room.
+   * The source room's messages, drafts, segments, and rewind pre-images remain completely untouched.
+   */
+  forkRoomAtMessage(
+    sourceRoomId: string,
+    targetMessageId: string,
+    options?: {
+      mode?: ForkBoundaryMode;
+      name?: string;
+      label?: string;
+      preferredLlm?: { mode: string; model: string };
+    },
+  ): { room: VirtualRoom; copiedCount: number; sourceSegmentId: string } {
+    const sourceRoom = this.requireRoom(sourceRoomId);
+    const mode: ForkBoundaryMode = options?.mode === "before" ? "before" : "after";
+    const loaded = this.storage.loadRoomMessagesUpTo(sourceRoomId, targetMessageId, {
+      mode,
+      minCreatedTsExclusive: sourceRoom.clearedTs,
+    });
+    if (!loaded.found || !loaded.segmentId) {
+      throw new Error(`Fork target message not found in room: ${targetMessageId}`);
+    }
+
+    const now = new Date().toISOString();
+    const targetSegId = "seg_001";
+    const clonedMessages = cloneMessagesForFork(loaded.messages, {
+      targetSegmentId: targetSegId,
+      makeId: () => makeId("msg"),
+    });
+    const totalTokens = clonedMessages.reduce(
+      (sum, m) => sum + (Number.isFinite(m.estimatedTokens) ? m.estimatedTokens : 0),
+      0,
+    );
+    const isGroup = sourceRoom.kind === "group" || sourceRoom.personas.length > 1;
+    const lastMsg = clonedMessages[clonedMessages.length - 1];
+    const lastMessagePreview = lastMsg ? formatMessagePreview(lastMsg, isGroup) || undefined : undefined;
+    const latestTopicSummary = sourceRoom.latestTopicSummary;
+
+    const forkedRoom: VirtualRoom = {
+      id: makeId("room"),
+      kind: sourceRoom.kind || (isGroup ? "group" : "direct"),
+      primaryPersonaId: sourceRoom.primaryPersonaId,
+      parentGroupId: sourceRoom.parentGroupId,
+      userInitiatedDirect: sourceRoom.kind === "direct" ? true : sourceRoom.userInitiatedDirect,
+      pinned: false,
+      preventSleep: false,
+      forkOrigin: buildForkOrigin({
+        sourceRoom,
+        sourceSegmentId: loaded.segmentId,
+        sourceMessageId: targetMessageId,
+        mode,
+        copiedMessageCount: clonedMessages.length,
+        label: options?.label,
+        nowIso: now,
+      }),
+      ...(sourceRoom.authState ? { authState: structuredClone(sourceRoom.authState) } : {}),
+      ...(sourceRoom.goalState
+        ? { goalState: sanitizeForkGoalState(sourceRoom.goalState, now) }
+        : {}),
+      ...(options?.preferredLlm
+        ? { preferredLlm: { mode: options.preferredLlm.mode, model: options.preferredLlm.model } }
+        : sourceRoom.preferredLlm
+          ? { preferredLlm: { ...sourceRoom.preferredLlm } }
+          : {}),
+      ...(latestTopicSummary ? { latestTopicSummary } : {}),
+      ...(lastMessagePreview ? { lastMessagePreview } : {}),
+      name: buildForkRoomName(sourceRoom.name, options?.name, options?.label),
+      description: sourceRoom.description,
+      icon: sourceRoom.icon,
+      personas: sourceRoom.personas.map((p) => ({ ...p })),
+      activePersonaId: sourceRoom.activePersonaId,
+      activeSegmentId: targetSegId,
+      segments: [
+        {
+          segmentId: targetSegId,
+          index: 1,
+          messageCount: clonedMessages.length,
+          estimatedTokens: totalTokens,
+          startedAt: clonedMessages[0]?.createdAt || now,
+        },
+      ],
+      runState: {
+        ...structuredClone(sourceRoom.runState),
+        status: "idle",
+        updatedAt: now,
+      },
+      assets: sourceRoom.assets.map((a) => ({ ...a })),
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    this.storage.saveRoom(forkedRoom);
+    for (const msg of clonedMessages) {
+      this.storage.appendMessage(forkedRoom.id, msg);
+    }
+
+    return {
+      room: forkedRoom,
+      copiedCount: clonedMessages.length,
+      sourceSegmentId: loaded.segmentId,
+    };
   }
 
   addPersona(

@@ -3474,6 +3474,180 @@ export class ChatSopEngine {
   }
 
   /**
+   * Single-model read-only evaluation used by A/B Multi-Model Compare mode.
+   * Never mutates room history, active model selection, or global provider config.
+   */
+  async runModelCompareSingle(options: {
+    prompt: string;
+    contextTranscript?: string;
+    override?: { mode?: EngineMode; model?: string };
+    roomId?: string;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+  }): Promise<{
+    ok: boolean;
+    mode: EngineMode;
+    model: string;
+    text: string;
+    durationMs: number;
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    truncated?: boolean;
+    error?: string;
+  }> {
+    const startedAt = Date.now();
+    const prompt = String(options.prompt || "").trim();
+    const fallbackMode = options.override?.mode || this.llmConfig.mode;
+    const fallbackModel = options.override?.model?.trim() || this.llmConfig.model;
+    if (!prompt) {
+      return {
+        ok: false,
+        mode: fallbackMode,
+        model: fallbackModel,
+        text: "",
+        durationMs: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        error: "对比提示词不能为空",
+      };
+    }
+
+    let llmConfig: LlmRuntimeConfig;
+    try {
+      llmConfig = await this.resolveTurnLlmConfig(options.roomId, options.override);
+    } catch (err) {
+      return {
+        ok: false,
+        mode: fallbackMode,
+        model: fallbackModel,
+        text: "",
+        durationMs: Date.now() - startedAt,
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+
+    if (!isLiveModelApiConfig(llmConfig)) {
+      return {
+        ok: false,
+        mode: llmConfig.mode,
+        model: llmConfig.model,
+        text: "",
+        durationMs: Date.now() - startedAt,
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        error: `通道「${llmConfig.mode}」不支持直接 A/B API 对比，请选择已启用的 API 模型通道`,
+      };
+    }
+
+    const contextTranscript = String(options.contextTranscript || "").trim();
+    const systemPrompt = [
+      "你是参加 A/B 多模型对比评测的助手。请直接、准确、完整地回答用户的提问。",
+      "与用户保持相同语言，不要提及自己是对比评测中的 A 或 B。",
+    ].join("\n");
+    const fullUserPrompt = contextTranscript
+      ? `【近期会话上下文（仅供参考）】\n${contextTranscript}\n\n【当前需要回答的问题】\n${prompt}`
+      : prompt;
+
+    const model = buildPiModel(llmConfig);
+    const agent = new Agent({
+      sessionId: `ab-compare:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`,
+      initialState: {
+        systemPrompt,
+        model,
+        thinkingLevel: "off",
+        tools: [],
+        messages: [],
+      },
+      getApiKey: () => llmConfig.apiKey,
+      streamFn: streamSimple,
+    });
+
+    const timeoutMs =
+      typeof options.timeoutMs === "number" && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+        ? options.timeoutMs
+        : 90_000;
+    const timeoutController = new AbortController();
+    const timer = setTimeout(() => timeoutController.abort(), timeoutMs);
+    const onAbort = () => {
+      try {
+        agent.abort();
+      } catch {
+        // ignore
+      }
+    };
+    timeoutController.signal.addEventListener("abort", onAbort, { once: true });
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+
+    try {
+      if (options.signal?.aborted) {
+        throw new Error("对比请求已取消");
+      }
+      await agent.prompt(fullUserPrompt);
+      if (options.signal?.aborted) {
+        throw new Error("对比请求已取消");
+      }
+      const assistants = agent.state.messages.filter(
+        (m): m is AssistantMessage => m.role === "assistant",
+      );
+      const last = assistants[assistants.length - 1];
+      if (!last) {
+        throw new Error("模型未返回内容");
+      }
+      if (last.errorMessage) {
+        throw new Error(sanitizeErrorMessage(last.errorMessage, [llmConfig.apiKey]));
+      }
+      const text = last.content
+        .filter((c): c is { type: "text"; text: string } => c.type === "text")
+        .map((c) => c.text)
+        .join("\n")
+        .trim();
+      const inputTokens =
+        (last.usage?.input || 0) + (last.usage?.cacheRead || 0) + (last.usage?.cacheWrite || 0);
+      const outputTokens = last.usage?.output || 0;
+      const truncated = (last as { stopReason?: string }).stopReason === "length";
+      return {
+        ok: true,
+        mode: llmConfig.mode,
+        model: llmConfig.model,
+        text,
+        durationMs: Date.now() - startedAt,
+        inputTokens,
+        outputTokens,
+        totalTokens: inputTokens + outputTokens,
+        ...(truncated ? { truncated: true } : {}),
+      };
+    } catch (err) {
+      const msg =
+        timeoutController.signal.aborted && !options.signal?.aborted
+          ? `请求超时（>${Math.round(timeoutMs / 1000)}s）`
+          : (err as Error)?.name === "AbortError"
+            ? "对比请求已取消"
+            : sanitizeErrorMessage(err instanceof Error ? err.message : String(err), [llmConfig.apiKey]);
+      return {
+        ok: false,
+        mode: llmConfig.mode,
+        model: llmConfig.model,
+        text: "",
+        durationMs: Date.now() - startedAt,
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        error: msg,
+      };
+    } finally {
+      clearTimeout(timer);
+      timeoutController.signal.removeEventListener("abort", onAbort);
+      options.signal?.removeEventListener("abort", onAbort);
+    }
+  }
+
+  /**
    * 回复后「推荐下一步」：调用当前激活的 API 通道模型，基于本轮提问 + 回复摘要 + 改动文件生成 3 条可一键发送的下一步指令。
    * 前端先渲染零延迟的模板推荐（已按本轮文件名具体化），本接口返回后再替换为智能推荐；失败时前端静默保留模板。
    */

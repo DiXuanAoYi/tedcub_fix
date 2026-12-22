@@ -1060,6 +1060,72 @@ export class LocalSopStorage {
     return rows.map((r) => this.rowToMessage(r));
   }
 
+  /**
+   * Loads active messages in `roomId` up to (or strictly before) `targetMessageId`,
+   * preserving exact chronological `(created_ts, rowid)` ordering across segments if needed.
+   */
+  loadRoomMessagesUpTo(
+    roomId: string,
+    targetMessageId: string,
+    options?: {
+      mode?: "after" | "before";
+      minCreatedTsExclusive?: number | null;
+      sameSegmentOnly?: boolean;
+    },
+  ): { found: boolean; segmentId: string | null; messages: ChatMessage[] } {
+    const refRow = this.db
+      .prepare(
+        `SELECT rowid AS _rowid, segment_id, created_ts
+         FROM messages
+         WHERE room_id = ? AND id = ? AND deleted_at IS NULL
+         LIMIT 1`,
+      )
+      .get(roomId, targetMessageId) as
+      | { _rowid?: number; segment_id?: string; created_ts?: number }
+      | undefined;
+
+    if (!refRow || typeof refRow._rowid !== "number" || typeof refRow.created_ts !== "number") {
+      return { found: false, segmentId: null, messages: [] };
+    }
+
+    const mode = options?.mode === "before" ? "before" : "after";
+    const refSeg = String(refRow.segment_id || "");
+    const clauses = ["room_id = ?", "deleted_at IS NULL"];
+    const params: Array<string | number> = [roomId];
+
+    if (options?.sameSegmentOnly && refSeg) {
+      clauses.push("segment_id = ?");
+      params.push(refSeg);
+    }
+    if (
+      typeof options?.minCreatedTsExclusive === "number" &&
+      Number.isFinite(options.minCreatedTsExclusive)
+    ) {
+      clauses.push("created_ts > ?");
+      params.push(options.minCreatedTsExclusive);
+    }
+    if (mode === "before") {
+      clauses.push("(created_ts < ? OR (created_ts = ? AND rowid < ?))");
+    } else {
+      clauses.push("(created_ts < ? OR (created_ts = ? AND rowid <= ?))");
+    }
+    params.push(refRow.created_ts, refRow.created_ts, refRow._rowid);
+
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM messages
+         WHERE ${clauses.join(" AND ")}
+         ORDER BY created_ts ASC, rowid ASC`,
+      )
+      .all(...params) as Record<string, any>[];
+
+    return {
+      found: true,
+      segmentId: refSeg || null,
+      messages: rows.map((r) => this.rowToMessage(r)),
+    };
+  }
+
   loadRoomMessages(
     roomId: string,
     limit = 50,

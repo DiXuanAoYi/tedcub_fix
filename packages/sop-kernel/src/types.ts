@@ -429,12 +429,25 @@ export interface RoomGoalState {
   updatedAt: string;
 }
 
+export interface RoomForkOrigin {
+  sourceRoomId: string;
+  sourceRoomName: string;
+  sourceSegmentId: string;
+  sourceMessageId: string;
+  forkedAt: string;
+  mode: "after" | "before";
+  copiedMessageCount: number;
+  label?: string;
+}
+
 export interface VirtualRoom {
   id: string;
   kind?: ChatRoomKind;
   primaryPersonaId?: string;
   /** When a direct persona chat is packed into a Semantic Packing Group, points to that group's room id. */
   parentGroupId?: string;
+  /** Metadata pointing back to the source room/message when created via lossless Message Fork. */
+  forkOrigin?: RoomForkOrigin;
   /** True when the user explicitly opened or chatted in this 1-on-1 room (keeps auto squad sub-rooms out of Sidebar). */
   userInitiatedDirect?: boolean;
   /** Current direct supervisor room id for an employee room (set on create/dispatch/handoff). */

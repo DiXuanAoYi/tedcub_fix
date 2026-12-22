@@ -194,6 +194,8 @@ import {
   useAppPreferences,
 } from "./preferences";
 import { TokenOptimizationStage } from "./components/TokenOptimizationStage";
+import { MissionControlStage } from "./components/MissionControlStage";
+import { AbCompareModal } from "./components/AbCompareModal";
 import {
   findDirectRoomForPersona,
   isManagerRoom,
@@ -2441,6 +2443,64 @@ export default function App() {
   });
 
 
+  const [abCompareState, setAbCompareState] = useState<{
+    open: boolean;
+    message: ChatMessage | null;
+    initialPrompt: string;
+  }>({ open: false, message: null, initialPrompt: "" });
+
+  const handleForkAtMessage = useCallback(
+    async (
+      msg: ChatMessage | null,
+      mode: "after" | "before",
+      extra?: { label?: string; preferredLlm?: { mode: string; model: string } },
+    ) => {
+      if (!selectedRoom || !msg) return;
+      try {
+        const res = await api.forkRoom(selectedRoom.id, {
+          messageId: msg.id,
+          mode,
+          label: extra?.label,
+          preferredLlm: extra?.preferredLlm,
+        });
+        reconcileFreshRoomList(res.rooms);
+        setActiveRail("chats");
+        handleSelectRoom(res.room.id);
+        toast.success(
+          language === "en"
+            ? `Forked "${res.room.name}" (${res.copiedCount} msgs)`
+            : `已无损分叉出新会话「${res.room.name}」（${res.copiedCount} 条消息）`,
+        );
+      } catch (err) {
+        toast.error(
+          (err as Error)?.message || (language === "en" ? "Fork failed" : "会话分叉失败"),
+        );
+      }
+    },
+    [selectedRoom, reconcileFreshRoomList, handleSelectRoom, language],
+  );
+
+  const handleCompareAtMessage = useCallback(
+    (msg: ChatMessage) => {
+      let promptText = String(msg.content || "").trim();
+      if (msg.role === "assistant") {
+        const idx = messages.findIndex((m) => m.id === msg.id);
+        for (let i = idx - 1; i >= 0; i -= 1) {
+          if (messages[i]?.role === "user" && String(messages[i].content || "").trim()) {
+            promptText = String(messages[i].content || "").trim();
+            break;
+          }
+        }
+      }
+      setAbCompareState({
+        open: true,
+        message: msg,
+        initialPrompt: promptText,
+      });
+    },
+    [messages],
+  );
+
   // ==================== AI Conversation Control: Rewind / Undo / Continue / Regenerate ====================
 
   const { handleRequestRewindToMessage, handleConfirmRewind } = useRewindActions({
@@ -3946,7 +4006,7 @@ export default function App() {
             typingCount={typingRoomIds.length}
             attentionCount={attentionCount}
             schedulerEnabled={uiPlugins.scheduler}
-            schedulerActive={activeRail !== "token-opt" && isPreviewOpen && isSchedulerOpen}
+            schedulerActive={activeRail !== "token-opt" && activeRail !== "mission-control" && isPreviewOpen && isSchedulerOpen}
             scheduleIndicator={scheduleIndicator}
             health={health}
             appUpdateState={appUpdateState}
@@ -3966,7 +4026,7 @@ export default function App() {
           attentionCount={attentionCount}
           typingCount={typingRoomIds.length}
           schedulerEnabled={uiPlugins.scheduler}
-          schedulerActive={activeRail !== "token-opt" && isPreviewOpen && isSchedulerOpen}
+          schedulerActive={activeRail !== "token-opt" && activeRail !== "mission-control" && isPreviewOpen && isSchedulerOpen}
           scheduleIndicator={scheduleIndicator}
           hasAppUpdate={hasAppUpdateForBadge}
           health={health}
@@ -4040,6 +4100,24 @@ export default function App() {
                   }}
                   onOpenModelSettings={() => openSettingsWindow("model")}
                   onStartCalibration={handleStartTokenCalibration}
+                />
+              </div>
+            )}
+            {activeRail === "mission-control" && (
+              <div className="absolute inset-0 z-30 flex flex-col overflow-hidden bg-white">
+                <MissionControlStage
+                  onToggleMobileSidebar={() => setMobileSidebarOpen(true)}
+                  onJumpToRoom={(roomId) => {
+                    setActiveRail("chats");
+                    handleSelectRoom(roomId);
+                  }}
+                  onOpenScheduler={(opts) => {
+                    setActiveRail("chats");
+                    handleOpenScheduler(opts);
+                  }}
+                  onRoomsChanged={async () => {
+                    await refreshAll();
+                  }}
                 />
               </div>
             )}
@@ -4124,6 +4202,8 @@ export default function App() {
               handleQuickSelectAuthPreset={handleQuickSelectAuthPreset}
               handleQuickSelectModel={handleQuickSelectModel}
               handleRequestRewindToMessage={handleRequestRewindToMessage}
+              handleForkAtMessage={(msg, mode) => void handleForkAtMessage(msg, mode)}
+              handleCompareAtMessage={handleCompareAtMessage}
               handleRequestStopWithConfirm={handleRequestStopWithConfirm}
               handleResolveApproval={handleResolveApproval}
               handleSavePersonaProfile={handleSavePersonaProfile}
@@ -4387,6 +4467,22 @@ export default function App() {
       />
 
       <UsageDashboard open={usageDashOpen} onClose={() => setUsageDashOpen(false)} isZh={uiZh} />
+
+      <AbCompareModal
+        open={abCompareState.open}
+        room={selectedRoom}
+        targetMessage={abCompareState.message}
+        initialPrompt={abCompareState.initialPrompt}
+        health={health}
+        onClose={() => setAbCompareState((prev) => ({ ...prev, open: false }))}
+        onSelectModelForRoom={handleQuickSelectModel}
+        onForkWithModel={(msg, opts) =>
+          handleForkAtMessage(msg || messages[messages.length - 1] || null, opts.mode, {
+            label: opts.label,
+            preferredLlm: opts.preferredLlm,
+          })
+        }
+      />
 
       <NetworkStatusBanner isEn={language === "en"} />
 

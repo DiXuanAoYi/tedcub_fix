@@ -175,6 +175,8 @@ const ZH_CN = {
   "rail.schedules.short": "定时",
   "rail.tokenOpt": "Token 优化",
   "rail.tokenOpt.short": "Token",
+  "rail.missionControl": "任务控制台",
+  "rail.missionControl.short": "控制台",
   "rail.settings": "设置",
 
   "contacts.title": "通讯录",
@@ -410,6 +412,8 @@ const EN: Record<I18nKey, string> = {
   "rail.schedules.short": "Schedule",
   "rail.tokenOpt": "Token Optimization",
   "rail.tokenOpt.short": "Tokens",
+  "rail.missionControl": "Mission Control",
+  "rail.missionControl.short": "Control",
   "rail.settings": "Settings",
 
   "contacts.title": "Contacts",

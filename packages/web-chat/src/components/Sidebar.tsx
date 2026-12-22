@@ -9,6 +9,7 @@ import {
   ChevronRight,
   ChevronUp,
   EyeOff,
+  GitBranch,
   Loader2,
   MessageSquareText,
   Pin,
@@ -215,6 +216,18 @@ const SidebarRoomItem = React.memo(function SidebarRoomItem({
             <span className="truncate text-[13.5px] font-medium text-slate-900">
               {room.name}
             </span>
+            {room.forkOrigin && (
+              <span
+                title={
+                  language === "en"
+                    ? `Forked from ${room.forkOrigin.sourceRoomName}`
+                    : `分叉自「${room.forkOrigin.sourceRoomName}」`
+                }
+                className="inline-flex shrink-0 items-center text-violet-500"
+              >
+                <GitBranch className="h-3 w-3" />
+              </span>
+            )}
             {isGroup && (
               <span className="shrink-0 text-[10.5px] text-slate-400">
                 ({room.personas.length})

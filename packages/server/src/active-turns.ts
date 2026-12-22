@@ -854,4 +854,50 @@ export class ActiveTurnHub {
     }
     return out;
   }
+
+  /** Detailed view of currently running turns for Mission Control. */
+  listActiveRunDetails(): Array<{
+    roomId: string;
+    runId: string;
+    kind: "chat" | "group_review";
+    source: "chat" | "schedule" | "dispatch";
+    status: "running" | "waiting_approval";
+    startedAt: number;
+    model?: string;
+    personaName?: string;
+    userTextPreview: string;
+    stepCount: number;
+    pendingApprovalCount: number;
+  }> {
+    const out: Array<{
+      roomId: string;
+      runId: string;
+      kind: "chat" | "group_review";
+      source: "chat" | "schedule" | "dispatch";
+      status: "running" | "waiting_approval";
+      startedAt: number;
+      model?: string;
+      personaName?: string;
+      userTextPreview: string;
+      stepCount: number;
+      pendingApprovalCount: number;
+    }> = [];
+    for (const [roomId, run] of this.runsByRoom.entries()) {
+      if (run.status !== "running") continue;
+      out.push({
+        roomId,
+        runId: run.runId,
+        kind: run.kind,
+        source: run.source || "chat",
+        status: run.pendingApprovals.length > 0 ? "waiting_approval" : "running",
+        startedAt: run.startedAt,
+        ...(run.model ? { model: run.model } : {}),
+        ...(run.persona?.name ? { personaName: run.persona.name } : {}),
+        userTextPreview: String(run.userText || "").replace(/\s+/g, " ").trim().slice(0, 120),
+        stepCount: run.steps.length,
+        pendingApprovalCount: run.pendingApprovals.length,
+      });
+    }
+    return out.sort((a, b) => a.startedAt - b.startedAt);
+  }
 }
