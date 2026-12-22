@@ -229,6 +229,45 @@ def _handle_command(cmd, params):
             scene.render.image_settings.file_format = prev_fmt
             scene.render.resolution_x, scene.render.resolution_y = prev_x, prev_y
         return {"output_path": os.path.abspath(out), "exists": os.path.isfile(out)}
+    if cmd == "raycast_screen_point":
+        u = float(params.get("u", 0.5))
+        v = float(params.get("v", 0.5))
+        scene = bpy.context.scene
+        depsgraph = bpy.context.evaluated_depsgraph_get()
+        origin = None
+        direction = None
+        cam = scene.camera
+        if cam is not None:
+            frame = cam.data.view_frame(scene=scene)
+            frame_world = [cam.matrix_world @ corner for corner in frame]
+            # view_frame order in Blender: top-right, bottom-right, bottom-left, top-left
+            tr, br, bl, tl = frame_world[0], frame_world[1], frame_world[2], frame_world[3]
+            top = tl.lerp(tr, max(0.0, min(1.0, u)))
+            bottom = bl.lerp(br, max(0.0, min(1.0, u)))
+            target = top.lerp(bottom, max(0.0, min(1.0, v)))
+            origin = cam.matrix_world.translation
+            direction = (target - origin).normalized()
+        if origin is None or direction is None:
+            return {"hit": False, "reason": "no_active_camera"}
+        hit, loc, normal, face_index, obj, matrix = scene.ray_cast(depsgraph, origin, direction)
+        if not hit or obj is None:
+            return {"hit": False, "reason": "miss"}
+        mat_name = None
+        if obj.type == "MESH" and obj.data and hasattr(obj.data, "polygons") and 0 <= face_index < len(obj.data.polygons):
+            slot_idx = obj.data.polygons[face_index].material_index
+            if 0 <= slot_idx < len(obj.material_slots) and obj.material_slots[slot_idx].material:
+                mat_name = obj.material_slots[slot_idx].material.name
+        elif obj.active_material:
+            mat_name = obj.active_material.name
+        return {
+            "hit": True,
+            "object_name": obj.name,
+            "object_type": obj.type,
+            "material_name": mat_name,
+            "face_index": int(face_index),
+            "location": [round(float(x), 4) for x in loc],
+            "normal": [round(float(x), 4) for x in normal],
+        }
     raise ValueError(f"Unknown command: {cmd}")
 
 

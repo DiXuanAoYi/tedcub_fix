@@ -2841,6 +2841,105 @@ export const api = {
       }>;
     }>(`/api/artifacts/siblings?path=${encodeURIComponent(filePath)}`),
 
+  getArtifactAnnotations: (filePath: string) =>
+    jsonFetch<{
+      ok: boolean;
+      path: string;
+      kind: "image" | "svg" | "diff" | "video" | "pdf";
+      currentFingerprint: string | null;
+      storedFingerprint: string | null;
+      width: number | null;
+      height: number | null;
+      counts: {
+        total: number;
+        open: number;
+        pendingReview: number;
+        resolved: number;
+        stale: number;
+      };
+      annotations: Array<{
+        id: string;
+        kind: "image" | "svg" | "diff" | "video" | "pdf";
+        status: "open" | "pending_review" | "resolved";
+        comment: string;
+        tag?: string;
+        createdAt: number;
+        updatedAt?: number;
+        versionFingerprint?: string;
+        reviewNote?: string;
+        side?: "a" | "b" | "old" | "new" | "mixed";
+        stale?: boolean;
+        payload: Record<string, unknown>;
+      }>;
+    }>(`/api/artifacts/annotations?path=${encodeURIComponent(filePath)}`),
+
+  saveArtifactAnnotations: (payload: {
+    path: string;
+    kind: "image" | "svg" | "diff" | "video" | "pdf";
+    fingerprint?: string | null;
+    width?: number;
+    height?: number;
+    annotations: Array<{
+      id: string;
+      kind: "image" | "svg" | "diff" | "video" | "pdf";
+      status: "open" | "pending_review" | "resolved";
+      comment: string;
+      tag?: string;
+      createdAt: number;
+      updatedAt?: number;
+      versionFingerprint?: string;
+      reviewNote?: string;
+      side?: "a" | "b" | "old" | "new" | "mixed";
+      payload: Record<string, unknown>;
+    }>;
+  }) =>
+    jsonFetch<{
+      ok: boolean;
+      path: string;
+      currentFingerprint: string | null;
+      storedFingerprint: string | null;
+      counts: {
+        total: number;
+        open: number;
+        pendingReview: number;
+        resolved: number;
+        stale: number;
+      };
+    }>("/api/artifacts/annotations", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
+  getArtifactAnnotationsSummary: (paths: string[]) =>
+    jsonFetch<{
+      ok: boolean;
+      summary: Record<
+        string,
+        {
+          total: number;
+          open: number;
+          pendingReview: number;
+          resolved: number;
+          stale: number;
+        }
+      >;
+    }>(`/api/artifacts/annotations/summary?paths=${encodeURIComponent(paths.join("\n"))}`),
+
+  resolveArtifactElement: (payload: { path?: string; u: number; v: number }) =>
+    jsonFetch<{
+      ok: boolean;
+      source?: string;
+      objectName?: string | null;
+      materialName?: string | null;
+      location?: number[] | null;
+      normal?: number[] | null;
+      reason?: string;
+      message?: string;
+    }>("/api/artifacts/resolve-element", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
   getArtifactVideoFrameUrl: (filePath: string, timeSec: number, width = 160) =>
     `/api/artifacts/video-frame?path=${encodeURIComponent(filePath)}&t=${encodeURIComponent(
       (Math.round(Math.max(0, timeSec) * 2) / 2).toFixed(2),

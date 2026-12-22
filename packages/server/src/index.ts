@@ -102,6 +102,13 @@ import { registerContextRoutes } from "./routes/context-routes.js";
 import { registerContextUsageRoutes } from "./routes/context-usage-routes.js";
 import { registerAuthPolicyRoutes } from "./routes/auth-policy-routes.js";
 import { registerArtifactRoutes } from "./routes/artifacts-routes.js";
+import { registerArtifactAnnotationRoutes } from "./routes/artifact-annotation-routes.js";
+import {
+  ArtifactAnnotationsStore,
+  computeFileFingerprint,
+  formatVisualReviewText,
+  type ArtifactAnnotationKind,
+} from "./artifact-annotations-store.js";
 import { registerAgent2ApiRoutes } from "./routes/agent2api-routes.js";
 import { registerAndroidEmulatorRoutes } from "./routes/android-emulator-routes.js";
 import { registerBlenderStudioRoutes } from "./routes/blender-studio-routes.js";
@@ -1396,6 +1403,54 @@ registerArtifactRoutes(app, {
   },
 });
 
+const artifactAnnotationsStore = new ArtifactAnnotationsStore(defaultDataDir);
+registerArtifactAnnotationRoutes(app, {
+  store: artifactAnnotationsStore,
+  resolveLocalPath: (rawPath) => {
+    const trimmed = String(rawPath || "").trim();
+    const uploadMatch = trimmed.match(/\/api\/uploads\/([^/?#]+)$/);
+    if (uploadMatch) {
+      try {
+        return kernel.resolveUploadPath(decodeURIComponent(uploadMatch[1]));
+      } catch {
+        return null;
+      }
+    }
+    if (path.isAbsolute(trimmed)) return path.resolve(trimmed);
+    return null;
+  },
+  blenderRaycast: async ({ u, v }) => {
+    const status = await blenderStudioPlugin.getStatus();
+    if (!status.enabled || !status.live?.online) {
+      return {
+        ok: false,
+        reason: "bridge_offline",
+        message: "Blender 实时视口桥接未连接；请在 Blender 中启动 Tedcub Live Bridge 后再定位 3D 物体。",
+      };
+    }
+    const res = await blenderStudioPlugin.sendLiveCommand("raycast_screen_point", { u, v });
+    if (!res.ok) {
+      return { ok: false, reason: "bridge_error", message: res.error || "射线查询失败" };
+    }
+    const data = (res.data || {}) as Record<string, unknown>;
+    if (!data.hit) {
+      return {
+        ok: false,
+        reason: String(data.reason || "miss"),
+        message: data.reason === "no_active_camera" ? "当前 Blender 场景没有活动相机。" : "该坐标未命中任何 3D 物体。",
+      };
+    }
+    return {
+      ok: true,
+      source: "blender_live",
+      objectName: typeof data.object_name === "string" ? data.object_name : null,
+      materialName: typeof data.material_name === "string" ? data.material_name : null,
+      location: Array.isArray(data.location) ? (data.location as number[]) : null,
+      normal: Array.isArray(data.normal) ? (data.normal as number[]) : null,
+    };
+  },
+});
+
 // ==================== Pi Layer Capabilities (Read-Only Surface) & Safe Artifact Preview ====================
 app.get("/api/pi/capabilities", async (c) => {
   const iosStatus = await iosSimulatorPlugin.getStatus().catch(() => null);
@@ -1610,6 +1665,61 @@ const runtimeHost = {
   blenderStudio: {
     isAvailable: () => blenderStudioPlugin.isAvailable(),
     execute: (args: Record<string, unknown>) => blenderStudioPlugin.executeTool(args),
+  },
+  visualReview: {
+    isAvailable: () => true,
+    execute: async (args: Record<string, unknown>) => {
+      const action = String(args.action || "").trim();
+      if (action === "list_files") {
+        const files = artifactAnnotationsStore.listFiles({
+          kind: typeof args.kind === "string" ? (args.kind as ArtifactAnnotationKind) : undefined,
+          onlyUnresolved: args.onlyUnresolved !== false,
+        });
+        if (files.length === 0) {
+          return { ok: true, text: "当前没有包含视觉/代码批注的文件。" };
+        }
+        const lines = files.map(
+          (f) =>
+            `- ${f.filePath} [${f.kind}] 待处理=${f.counts.open} 待复核=${f.counts.pendingReview} 已解决=${f.counts.resolved}`,
+        );
+        return { ok: true, text: lines.join("\n") };
+      }
+      const targetPath = String(args.path || "").trim();
+      if (!targetPath) {
+        return { ok: false, text: "缺少 path 参数。" };
+      }
+      const fp = path.isAbsolute(targetPath) ? computeFileFingerprint(targetPath) : null;
+      if (action === "get_annotations") {
+        const { record } = artifactAnnotationsStore.get(targetPath, fp);
+        return { ok: true, text: formatVisualReviewText(record, fp) };
+      }
+      if (action === "mark_pending_review" || action === "resolve" || action === "reopen") {
+        const status =
+          action === "mark_pending_review"
+            ? "pending_review"
+            : action === "resolve"
+              ? "resolved"
+              : "open";
+        const ids = Array.isArray(args.ids)
+          ? args.ids.map((v) => String(v)).filter(Boolean)
+          : undefined;
+        const res = artifactAnnotationsStore.updateStatus({
+          filePath: targetPath,
+          ids,
+          status,
+          reviewNote: typeof args.reviewNote === "string" ? args.reviewNote : undefined,
+          currentFingerprint: fp,
+        });
+        if (res.updated === 0) {
+          return { ok: false, text: `未找到可更新的批注记录（${targetPath}）。` };
+        }
+        return {
+          ok: true,
+          text: `已将 ${res.updated} 条批注更新为「${status}」。\n${formatVisualReviewText(res.record, fp)}`,
+        };
+      }
+      return { ok: false, text: `未知 action: ${action}` };
+    },
   },
 };
 engine.setRuntimeHost(runtimeHost);

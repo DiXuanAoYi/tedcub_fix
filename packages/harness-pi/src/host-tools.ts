@@ -34,6 +34,13 @@ export interface BlenderStudioHost {
   execute(args: Record<string, unknown>): Promise<{ ok: boolean; text: string }>;
 }
 
+export interface VisualReviewHost {
+  /** Always available when the server annotation store is mounted. */
+  isAvailable(): boolean;
+  /** Inspect or update persisted visual/code review annotations. */
+  execute(args: Record<string, unknown>): Promise<{ ok: boolean; text: string }>;
+}
+
 export interface RuntimeHost {
   /** Pre-build the core bundle (refuse on errors) and restart once every room is idle. */
   requestRestartWhenIdle?(requestedByRoomId?: string): Promise<{ ok: boolean; text: string }>;
@@ -43,6 +50,8 @@ export interface RuntimeHost {
   webSearch?: WebSearchHost | null;
   /** Built-in Blender AI Studio (headless bpy + optional live viewport bridge + 3D API slots). */
   blenderStudio?: BlenderStudioHost | null;
+  /** Closed-loop visual/code annotation review store (get/list/mark_pending_review/resolve). */
+  visualReview?: VisualReviewHost | null;
 }
 
 export interface HostToolContext {
@@ -294,11 +303,45 @@ const blenderStudioTool: HostToolSpec = {
   execute: async (ctx, args) => ctx.runtimeHost!.blenderStudio!.execute(args),
 };
 
+const visualReviewTool: HostToolSpec = {
+  name: "tedcub_visual_review",
+  label: "视觉批注闭环评审",
+  description:
+    "Read and update persisted visual/code review annotations created in Tedcub's right-pane Image, SVG, Diff, Video, or PDF viewers. Actions: list_files (find files with open/pending_review annotations), get_annotations (read coordinates, tags, comments, and stale version status for a file), mark_pending_review (after you edit code or re-render a Blender image, mark addressed pins as pending_review with a reviewNote so the user can verify them in A/B compare), resolve (mark pins resolved), reopen (reopen pins).",
+  inputSchema: {
+    type: "object",
+    properties: {
+      action: {
+        type: "string",
+        enum: ["list_files", "get_annotations", "mark_pending_review", "resolve", "reopen"],
+      },
+      path: { type: "string", description: "Absolute file path or /api/uploads/... URL" },
+      kind: { type: "string", enum: ["image", "svg", "diff", "video", "pdf"] },
+      ids: {
+        type: "array",
+        items: { type: "string" },
+        description: "Optional annotation IDs to update (omit to update all annotations on the file)",
+      },
+      reviewNote: {
+        type: "string",
+        description: "Short note explaining what changed for pending_review/resolve",
+      },
+      onlyUnresolved: { type: "boolean", description: "Filter list_files to unresolved items only" },
+    },
+    required: ["action"],
+  },
+  minProfile: "work",
+  isAvailable: (ctx) => Boolean(ctx.runtimeHost?.visualReview?.isAvailable()),
+  unavailableText: "当前运行时未挂载视觉批注存储。",
+  execute: async (ctx, args) => ctx.runtimeHost!.visualReview!.execute(args),
+};
+
 export const HOST_TOOLS: readonly HostToolSpec[] = [
   restartCoreTool,
   builtinBrowserTool,
   webSearchTool,
   blenderStudioTool,
+  visualReviewTool,
 ];
 
 const PROFILE_RANK = { chat: 0, work: 1, full: 2 } as const;

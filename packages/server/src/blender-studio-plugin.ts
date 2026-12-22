@@ -667,7 +667,7 @@ export class BlenderStudioPluginManager {
   }
 
   async sendLiveCommand(
-    command: "ping" | "scene_info" | "execute_python" | "viewport_screenshot" | "import_model" | "render_current",
+    command: "ping" | "scene_info" | "execute_python" | "viewport_screenshot" | "import_model" | "render_current" | "raycast_screen_point",
     params: Record<string, unknown> = {},
     timeoutMs = 30_000,
   ): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string; traceback?: string }> {

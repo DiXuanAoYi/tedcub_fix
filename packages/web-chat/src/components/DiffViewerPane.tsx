@@ -11,6 +11,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { api } from "../api";
 import {
   computeDiffSignature,
   createRangeAnnotation,
@@ -64,6 +65,31 @@ function saveFileAnnotations(filePath: string, list: DiffLineAnnotation[]): void
     window.localStorage.setItem(ANNOTATIONS_STORAGE_KEY, JSON.stringify(all));
   } catch {
     // ignore storage quota errors
+  }
+  if (filePath && !/^(?:data:|blob:|https?:)/i.test(filePath)) {
+    void api
+      .saveArtifactAnnotations({
+        path: filePath,
+        kind: "diff",
+        annotations: list.map((a) => ({
+          id: a.id,
+          kind: "diff" as const,
+          status: "open" as const,
+          comment: a.comment,
+          createdAt: a.createdAt || Date.now(),
+          side: a.side === "old" || a.side === "new" || a.side === "mixed" ? a.side : undefined,
+          payload: {
+            lineNumber: a.lineNumber,
+            lineText: a.lineText,
+            startIdx: a.startIdx,
+            endIdx: a.endIdx,
+            rangeLabel: a.rangeLabel,
+            contextSnippet: a.contextSnippet,
+            diffSignature: a.diffSignature,
+          },
+        })),
+      })
+      .catch(() => {});
   }
 }
 
@@ -276,7 +302,8 @@ export function DiffViewerPane({
   };
 
   useEffect(() => {
-    setAnnotations(loadAllAnnotations()[filePath] ?? []);
+    const localList = loadAllAnnotations()[filePath] ?? [];
+    setAnnotations(localList);
     setDraftTarget(null);
     setDraftComment("");
     setRangeAnchor(null);
@@ -284,6 +311,57 @@ export function DiffViewerPane({
     setRangeComment("");
     setTextSelRange(null);
     setHoveredAnnId(null);
+
+    if (!filePath || /^(?:data:|blob:|https?:)/i.test(filePath)) return;
+    let cancelled = false;
+    void api
+      .getArtifactAnnotations(filePath)
+      .then((res) => {
+        if (cancelled || !res.ok) return;
+        const serverItems: DiffLineAnnotation[] = (res.annotations || [])
+          .filter((r) => r.kind === "diff")
+          .map((r) => {
+            const p = r.payload || {};
+            return {
+              id: r.id,
+              filePath,
+              side:
+                r.side === "old" || r.side === "new" || r.side === "mixed"
+                  ? r.side
+                  : "new",
+              lineNumber: typeof p.lineNumber === "number" ? p.lineNumber : 1,
+              lineText: typeof p.lineText === "string" ? p.lineText : "",
+              comment: r.comment || "",
+              createdAt: r.createdAt || Date.now(),
+              startIdx: typeof p.startIdx === "number" ? p.startIdx : undefined,
+              endIdx: typeof p.endIdx === "number" ? p.endIdx : undefined,
+              rangeLabel: typeof p.rangeLabel === "string" ? p.rangeLabel : undefined,
+              contextSnippet:
+                typeof p.contextSnippet === "string"
+                  ? p.contextSnippet
+                  : typeof p.snippet === "string"
+                    ? p.snippet
+                    : "",
+              diffSignature: typeof p.diffSignature === "string" ? p.diffSignature : "",
+            };
+          });
+        if (serverItems.length > 0) {
+          setAnnotations(serverItems);
+          try {
+            const all = loadAllAnnotations();
+            all[filePath] = serverItems;
+            window.localStorage.setItem(ANNOTATIONS_STORAGE_KEY, JSON.stringify(all));
+          } catch {
+            // ignore
+          }
+        } else if (localList.length > 0) {
+          saveFileAnnotations(filePath, localList);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [filePath]);
 
   useEffect(() => {

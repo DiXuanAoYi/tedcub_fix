@@ -1,6 +1,11 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Check, Columns2, Copy, Expand, Grid } from "lucide-react";
-import { api } from "../api";
+import { Check, Columns2, Copy, Expand, Grid, Pencil } from "lucide-react";
+import { api, type ChatAttachment } from "../api";
+import {
+  getImageTransformCss,
+  useImageAnnotationSession,
+} from "../hooks/useImageAnnotationSession";
+import { getAnnotationBounds } from "../utils/image-annotations";
 import {
   copyImageToClipboard,
   getImageBackdropLabel,
@@ -12,6 +17,9 @@ import {
   parseSvgIntrinsicDimensions,
   resolveSvgNaturalSize,
 } from "../utils/preview-viewport";
+import { ImageAnnotationOverlay } from "./ImageAnnotationOverlay";
+import { ImageAnnotationSidebar } from "./ImageAnnotationSidebar";
+import { ImageAnnotationToolbar } from "./ImageAnnotationToolbar";
 import { ImageCompareView, type ImageSiblingOption } from "./ImageCompareView";
 import { ImageLightboxModal } from "./ImageLightboxModal";
 import {
@@ -36,6 +44,8 @@ interface SvgPreviewViewportProps {
   openingFolder?: boolean;
   /** 同一会话内的媒体翻页（原抽屉顶栏内容），合并进工具栏右侧 */
   mediaNav?: PreviewMediaNavInfo;
+  /** 将合成带标注 PNG 或局部裁剪图连同坐标回传到对话输入框 */
+  onCiteMedia?: (payload: { text: string; attachment?: ChatAttachment }) => void;
 }
 
 // 外层滚动区 p-3（24）+ 内层画布 p-4（32）+ 边框（2）
@@ -61,6 +71,7 @@ export function SvgPreviewViewport({
   onOpenFolder,
   openingFolder = false,
   mediaNav,
+  onCiteMedia,
 }: SvgPreviewViewportProps) {
   const [viewMode, setViewMode] = useState<"preview" | "source">("preview");
   // fit = 始终自动贴合窗口；manual = 用户指定绝对缩放比（1 = 100% 原始像素）
@@ -95,7 +106,7 @@ export function SvgPreviewViewport({
       .getArtifactSiblings(artifactPath)
       .then((res) => {
         if (cancelled || !res.ok || res.kind !== "image") return;
-        const others = res.siblings
+        const others: ImageSiblingOption[] = res.siblings
           .filter((s) => !s.isCurrent)
           .map(({ name: sName, path: sPath, rawUrl, ext }) => ({
             name: sName,
@@ -108,6 +119,18 @@ export function SvgPreviewViewport({
           setComparePath((prev) =>
             prev && others.some((o) => o.path === prev) ? prev : others[0].path,
           );
+          void api
+            .getArtifactAnnotationsSummary(others.map((o) => o.path))
+            .then((sumRes) => {
+              if (cancelled || !sumRes.ok) return;
+              setSiblings((prev) =>
+                prev.map((s) => {
+                  const info = sumRes.summary[s.path];
+                  return info ? { ...s, unresolvedCount: info.open + info.pendingReview } : s;
+                }),
+              );
+            })
+            .catch(() => {});
         }
       })
       .catch(() => {});
@@ -142,6 +165,36 @@ export function SvgPreviewViewport({
   }, [src, svgCode]);
 
   const prevDataUriRef = useRef(dataUri);
+  const frameRef = useRef<HTMLDivElement | null>(null);
+
+  const session = useImageAnnotationSession({
+    src: dataUri,
+    name,
+    artifactPath,
+    kind: "svg",
+    naturalWidth: natural?.w ?? 0,
+    naturalHeight: natural?.h ?? 0,
+    isEn,
+    onCiteMedia,
+  });
+
+  const handleFocusAnnotation = useCallback(
+    (item: (typeof session.annotations)[number]) => {
+      session.setSelectedId(item.id);
+      const el = scrollRef.current;
+      const frame = frameRef.current;
+      if (!el || !frame) return;
+      const b = getAnnotationBounds(item);
+      const cx = frame.offsetLeft + frame.offsetWidth * (b.x + b.w / 2);
+      const cy = frame.offsetTop + frame.offsetHeight * (b.y + b.h / 2);
+      el.scrollTo({
+        left: Math.max(0, cx - el.clientWidth / 2),
+        top: Math.max(0, cy - el.clientHeight / 2),
+        behavior: "smooth",
+      });
+    },
+    [session],
+  );
 
   const measureViewport = useCallback(() => {
     const el = scrollRef.current;
@@ -368,6 +421,33 @@ export function SvgPreviewViewport({
                           : "复制图"}
                 </span>
               </button>
+              {!compareOpen && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    session.setAnnotateOpen((v) => {
+                      const next = !v;
+                      if (!next) session.setTool("pan");
+                      return next;
+                    });
+                  }}
+                  title={isEn ? "Toggle annotation & critique tools" : "开启/收起图面标注与取证工具"}
+                  aria-label={isEn ? "Annotate SVG" : "标注 SVG"}
+                  className={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 font-medium transition ${
+                    session.annotateOpen
+                      ? "bg-slate-900 text-white"
+                      : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  }`}
+                >
+                  <Pencil className="h-3 w-3" />
+                  <span className="hidden min-[440px]:inline">{isEn ? "Annotate" : "标注"}</span>
+                  {session.unresolvedCount > 0 && (
+                    <span className="rounded-full bg-rose-500 px-1 text-[9.5px] font-bold leading-tight text-white">
+                      {session.unresolvedCount}
+                    </span>
+                  )}
+                </button>
+              )}
               {compareSibling && (
                 <button
                   type="button"
@@ -398,6 +478,34 @@ export function SvgPreviewViewport({
         }
       />
 
+      {viewMode === "preview" && !compareOpen && session.annotateOpen && (
+        <ImageAnnotationToolbar
+          tool={session.tool}
+          onToolChange={session.setTool}
+          color={session.color}
+          onColorChange={session.setColor}
+          strokeWidth={session.strokeWidth}
+          onStrokeWidthChange={session.setStrokeWidth}
+          canUndo={session.canUndo}
+          canRedo={session.canRedo}
+          onUndo={session.undo}
+          onRedo={session.redo}
+          onRotate={session.rotate}
+          flipX={session.transform.flipX}
+          onToggleFlip={session.toggleFlip}
+          pixelGrid={session.pixelGrid}
+          onTogglePixelGrid={session.togglePixelGrid}
+          sidebarOpen={session.sidebarOpen}
+          onToggleSidebar={() => session.setSidebarOpen((v) => !v)}
+          unresolvedCount={session.unresolvedCount}
+          totalCount={session.annotations.length}
+          sending={session.sending}
+          canSend={session.unresolvedCount > 0}
+          onSend={() => void session.sendToAgent()}
+          isEn={isEn}
+        />
+      )}
+
       {viewMode === "preview" && compareOpen && compareSibling && dataUri ? (
         <ImageCompareView
           primarySrc={compareSwapped ? compareSibling.rawUrl : dataUri}
@@ -407,6 +515,8 @@ export function SvgPreviewViewport({
           siblings={siblings}
           backdrop={backdrop}
           isEn={isEn}
+          annotations={session.annotations}
+          onCommitAnnotations={session.commitAnnotations}
           onSelectCompare={(nextPath) => {
             setComparePath(nextPath);
             setCompareSwapped(false);
@@ -415,75 +525,164 @@ export function SvgPreviewViewport({
           onClose={() => setCompareOpen(false)}
         />
       ) : (
-      <div ref={scrollRef} className="relative min-h-0 flex-1 overflow-auto p-3">
-        {viewMode === "source" ? (
+        <div className="relative flex min-h-0 flex-1 overflow-hidden">
           <div
-            className="relative min-h-full rounded-lg border border-slate-200/80 bg-white p-3.5 shadow-xs"
-            onMouseUp={() => {
-              const sel = window.getSelection()?.toString().trim() || "";
-              setSelectedQuote(sel.length >= 2 ? sel.slice(0, 1200) : "");
+            ref={scrollRef}
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (viewMode === "preview") session.handleShortcutKey(e);
             }}
+            className="relative min-h-0 flex-1 overflow-auto p-3 outline-none"
           >
-            {selectedQuote && (
-              <div className="sticky top-2 z-20 mb-2 flex justify-end">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const snippet = `关于 \`${name}\` SVG 源码片段：\n\`\`\`svg\n${selectedQuote}\n\`\`\`\n`;
-                    window.dispatchEvent(
-                      new CustomEvent("tedcub:insert-composer-quote", {
-                        detail: { text: snippet },
-                      }),
-                    );
-                    setSelectedQuote("");
-                  }}
-                  className="rounded-full bg-slate-900 px-3 py-1 text-[11px] font-medium text-white shadow-md"
-                >
-                  {isEn ? "Quote to Chat →" : "引用选中代码到对话框 →"}
-                </button>
+            {viewMode === "source" ? (
+              <div
+                className="relative min-h-full rounded-lg border border-slate-200/80 bg-white p-3.5 shadow-xs"
+                onMouseUp={() => {
+                  const sel = window.getSelection()?.toString().trim() || "";
+                  setSelectedQuote(sel.length >= 2 ? sel.slice(0, 1200) : "");
+                }}
+              >
+                {selectedQuote && (
+                  <div className="sticky top-2 z-20 mb-2 flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const snippet = `关于 \`${name}\` SVG 源码片段：\n\`\`\`svg\n${selectedQuote}\n\`\`\`\n`;
+                        window.dispatchEvent(
+                          new CustomEvent("tedcub:insert-composer-quote", {
+                            detail: { text: snippet },
+                          }),
+                        );
+                        setSelectedQuote("");
+                      }}
+                      className="rounded-full bg-slate-900 px-3 py-1 text-[11px] font-medium text-white shadow-md"
+                    >
+                      {isEn ? "Quote to Chat →" : "引用选中代码到对话框 →"}
+                    </button>
+                  </div>
+                )}
+                <pre className="whitespace-pre-wrap break-all font-mono text-[11.5px] leading-relaxed text-slate-800">
+                  {resolvedSource ?? (isEn ? "Loading SVG source…" : "正在加载 SVG 源码…")}
+                </pre>
+              </div>
+            ) : (
+              <div
+                className={`flex min-h-full items-center justify-center rounded-xl border border-slate-200/80 p-4 shadow-xs ${
+                  natural ? "w-max min-w-full" : "w-full"
+                }`}
+                style={getImageBackdropStyle(backdrop)}
+              >
+                {dataUri ? (
+                  <div
+                    ref={frameRef}
+                    className="relative shrink-0"
+                    style={{
+                      transform: getImageTransformCss(session.transform),
+                      transformOrigin: "center center",
+                    }}
+                  >
+                    <img
+                      ref={imgRef}
+                      key={dataUri}
+                      src={dataUri}
+                      alt={name}
+                      draggable={false}
+                      onLoad={(e) => {
+                        measureViewport();
+                        syncImageNatural(e.currentTarget);
+                      }}
+                      onError={() => setNatural((prev) => prev ?? { w: 1200, h: 800 })}
+                      style={
+                        natural
+                          ? {
+                              width: Math.max(1, Math.round(natural.w * effectiveScale)),
+                              height: Math.max(1, Math.round(natural.h * effectiveScale)),
+                              maxWidth: "none",
+                              maxHeight: "none",
+                              imageRendering: session.pixelGrid ? "pixelated" : undefined,
+                            }
+                          : {
+                              maxWidth: "100%",
+                              maxHeight: "100%",
+                              imageRendering: session.pixelGrid ? "pixelated" : undefined,
+                            }
+                      }
+                      className="block shrink-0 select-none"
+                    />
+                    {session.pixelGrid && (
+                      <div
+                        className="pointer-events-none absolute inset-0"
+                        style={{
+                          backgroundImage:
+                            "linear-gradient(to right, rgba(148,163,184,0.28) 1px, transparent 1px), linear-gradient(to bottom, rgba(148,163,184,0.28) 1px, transparent 1px)",
+                          backgroundSize: `${Math.max(4, Math.round(effectiveScale * 4))}px ${Math.max(4, Math.round(effectiveScale * 4))}px`,
+                        }}
+                      />
+                    )}
+                    {(session.annotateOpen || session.annotations.length > 0) && (
+                      <ImageAnnotationOverlay
+                        src={dataUri}
+                        annotations={session.annotations}
+                        tool={session.tool}
+                        color={session.color}
+                        strokeWidth={session.strokeWidth}
+                        naturalWidth={natural?.w ?? 0}
+                        naturalHeight={natural?.h ?? 0}
+                        interactive={session.annotateOpen}
+                        hoveredId={session.hoveredId}
+                        selectedId={session.selectedId}
+                        onHoverChange={session.setHoveredId}
+                        onSelectChange={session.setSelectedId}
+                        onCommitAnnotations={session.commitAnnotations}
+                        onCropComplete={session.handleCropComplete}
+                        onColorPick={session.handleColorPick}
+                        onResolveElement={
+                          artifactPath && !/^(?:data:|https?:)/i.test(artifactPath)
+                            ? session.handleResolveElement
+                            : undefined
+                        }
+                        isEn={isEn}
+                      />
+                    )}
+                  </div>
+                ) : (
+                  <span className="text-xs text-slate-400">{isEn ? "Empty SVG" : "暂无 SVG 内容"}</span>
+                )}
               </div>
             )}
-            <pre className="whitespace-pre-wrap break-all font-mono text-[11.5px] leading-relaxed text-slate-800">
-              {resolvedSource ?? (isEn ? "Loading SVG source…" : "正在加载 SVG 源码…")}
-            </pre>
           </div>
-        ) : (
-          <div
-            className={`flex min-h-full items-center justify-center rounded-xl border border-slate-200/80 p-4 shadow-xs ${
-              natural ? "w-max min-w-full" : "w-full"
-            }`}
-            style={getImageBackdropStyle(backdrop)}
-          >
-            {dataUri ? (
-              <img
-                ref={imgRef}
-                key={dataUri}
-                src={dataUri}
-                alt={name}
-                draggable={false}
-                onLoad={(e) => {
-                  measureViewport();
-                  syncImageNatural(e.currentTarget);
-                }}
-                onError={() => setNatural((prev) => prev ?? { w: 1200, h: 800 })}
-                style={
-                  natural
-                    ? {
-                        width: Math.max(1, Math.round(natural.w * effectiveScale)),
-                        height: Math.max(1, Math.round(natural.h * effectiveScale)),
-                        maxWidth: "none",
-                        maxHeight: "none",
-                      }
-                    : { maxWidth: "100%", maxHeight: "100%" }
-                }
-                className="shrink-0 select-none"
-              />
-            ) : (
-              <span className="text-xs text-slate-400">{isEn ? "Empty SVG" : "暂无 SVG 内容"}</span>
-            )}
-          </div>
-        )}
-      </div>
+
+          {viewMode === "preview" && session.sidebarOpen && (
+            <ImageAnnotationSidebar
+              annotations={session.annotations}
+              naturalWidth={natural?.w ?? 0}
+              naturalHeight={natural?.h ?? 0}
+              hoveredId={session.hoveredId}
+              selectedId={session.selectedId}
+              staleCount={session.staleCount}
+              sending={session.sending}
+              canSend={session.unresolvedCount > 0}
+              onHoverChange={session.setHoveredId}
+              onFocusItem={handleFocusAnnotation}
+              onCycleStatus={session.cycleStatus}
+              onDeleteItem={session.deleteItem}
+              onClearAll={session.clearAll}
+              onMigrateStale={session.migrateStale}
+              onSend={() => void session.sendToAgent()}
+              onDownloadPng={() => void session.downloadPng()}
+              onCopyMarkdown={() => void session.copyMarkdown()}
+              onExportJson={session.exportJson}
+              onClose={() => session.setSidebarOpen(false)}
+              isEn={isEn}
+            />
+          )}
+
+          {session.toast && (
+            <div className="pointer-events-none fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-full bg-slate-900/92 px-3.5 py-1.5 text-[11px] font-medium text-white shadow-lg">
+              {session.toast}
+            </div>
+          )}
+        </div>
       )}
 
       {lightboxOpen && dataUri && (
@@ -495,6 +694,7 @@ export function SvgPreviewViewport({
           backdrop={backdrop}
           isEn={isEn}
           mediaNav={mediaNav}
+          annotations={session.annotations}
           onBackdropChange={setBackdrop}
           onClose={() => setLightboxOpen(false)}
         />

@@ -2263,6 +2263,7 @@ export function ArtifactTabContent({
             onOpenFolder={mergedOpenFolder}
             openingFolder={openingFolder}
             mediaNav={mergedMediaNav}
+            onCiteMedia={onCiteMedia}
           />
         ) : artifact.previewKind === "image" ? (
           <ImageReadOnlyPreview
@@ -2281,6 +2282,7 @@ export function ArtifactTabContent({
             openingFolder={openingFolder}
             externalHref={isRemoteHttpImageTarget ? displayPath : undefined}
             mediaNav={mergedMediaNav}
+            onCiteMedia={onCiteMedia}
           />
         ) : artifact.previewKind === "video" ? (
           <VideoPreviewPlayer
