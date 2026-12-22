@@ -1,6 +1,8 @@
 import React from "react";
-import { EyeOff, Globe, RotateCcw, Search } from "lucide-react";
+import { Bookmark, Clock, EyeOff, Globe, Layers, RotateCcw, Search } from "lucide-react";
 import { extractBrowserHostLabel, type BrowserTabsState } from "../../utils/browser-tabs";
+import type { BrowserBookmarkRecord } from "../../utils/browser-bookmarks";
+import type { BrowserHistoryEntry } from "../../utils/browser-history";
 
 const DEFAULT_SHORTCUTS = [
   { label: "GitHub 仓库", labelEn: "GitHub Repo", url: "https://github.com/DiXuanAoYi/tedcub_fix" },
@@ -19,8 +21,13 @@ interface BrowserNewTabViewProps {
   incognito: boolean;
   query: string;
   recentlyClosed: BrowserTabsState["recentlyClosed"];
+  bookmarks?: BrowserBookmarkRecord[];
+  history?: BrowserHistoryEntry[];
+  stashedCount?: number;
   onChangeQuery: (val: string) => void;
   onNavigate: (urlOrQuery: string) => void;
+  onOpenBookmarks?: () => void;
+  onOpenTabManager?: () => void;
 }
 
 export function BrowserNewTabView({
@@ -29,9 +36,18 @@ export function BrowserNewTabView({
   incognito,
   query,
   recentlyClosed,
+  bookmarks = [],
+  history = [],
+  stashedCount = 0,
   onChangeQuery,
   onNavigate,
+  onOpenBookmarks,
+  onOpenTabManager,
 }: BrowserNewTabViewProps) {
+  const topBookmarks = bookmarks.slice(0, 6);
+  const topHistory = [...history]
+    .sort((a, b) => (b.visitCount || 1) - (a.visitCount || 1) || b.visitedAt - a.visitedAt)
+    .slice(0, 4);
   return (
     <div
       className={`flex h-full w-full flex-col items-center overflow-y-auto rounded-lg border px-6 py-10 ${
@@ -125,6 +141,83 @@ export function BrowserNewTabView({
             ))}
           </div>
         </div>
+
+        {(topBookmarks.length > 0 || stashedCount > 0) && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-[11px] font-medium opacity-75">
+              <span className="inline-flex items-center gap-1">
+                <Bookmark className="h-3 w-3 text-amber-500" />
+                {isEn ? "Bookmarks" : "收藏夹精选"}
+              </span>
+              <div className="flex items-center gap-2">
+                {stashedCount > 0 && onOpenTabManager && (
+                  <button
+                    type="button"
+                    onClick={onOpenTabManager}
+                    className="inline-flex items-center gap-1 text-[10.5px] text-indigo-600 hover:underline"
+                  >
+                    <Layers className="h-3 w-3" />
+                    {isEn ? `${stashedCount} stashed` : `${stashedCount} 个已收纳`}
+                  </button>
+                )}
+                {onOpenBookmarks && (
+                  <button
+                    type="button"
+                    onClick={onOpenBookmarks}
+                    className="text-[10.5px] text-amber-600 hover:underline"
+                  >
+                    {isEn ? "Manage" : "管理全部"}
+                  </button>
+                )}
+              </div>
+            </div>
+            {topBookmarks.length > 0 && (
+              <div className="grid grid-cols-2 gap-1.5">
+                {topBookmarks.map((b) => (
+                  <button
+                    key={b.id}
+                    type="button"
+                    onClick={() => onNavigate(b.url)}
+                    className={`truncate rounded-lg border px-2.5 py-1.5 text-left text-[11px] transition ${
+                      incognito
+                        ? "border-slate-700 bg-slate-800/70 hover:border-slate-500"
+                        : "border-slate-200/80 bg-white hover:border-amber-300 hover:bg-amber-50/40"
+                    }`}
+                  >
+                    <div className="truncate font-medium">{b.title || b.url}</div>
+                    <div className="truncate text-[9.5px] opacity-55">
+                      {extractBrowserHostLabel(b.url, isEn)}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {!incognito && topHistory.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="inline-flex items-center gap-1 text-[11px] font-medium opacity-75">
+              <Clock className="h-3 w-3 text-slate-400" />
+              {isEn ? "Frequent sites" : "高频访问"}
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {topHistory.map((h) => (
+                <button
+                  key={h.url}
+                  type="button"
+                  onClick={() => onNavigate(h.url)}
+                  className="truncate rounded-lg border border-slate-200/80 bg-slate-50/60 px-2.5 py-1.5 text-left text-[11px] transition hover:border-slate-300 hover:bg-white"
+                >
+                  <div className="truncate font-medium">{h.title || h.url}</div>
+                  <div className="truncate text-[9.5px] opacity-55">
+                    {extractBrowserHostLabel(h.url, isEn)} · {h.visitCount}×
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {recentlyClosed.length > 0 && !incognito && (
           <div>

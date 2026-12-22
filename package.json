@@ -1,8 +1,8 @@
 {
   "name": "tedcub",
-  "version": "1.2.0",
-  "tedcubBuild": "053",
-  "tedcubReleaseNote": "v1.2.0 (build 053)：内置浏览器全面增强（打开下载目录与休眠唤醒兜底修复、标签页右键菜单复制/静音/关闭右侧、Ctrl+点击后台打开开关、按域名缩放记忆、历史记录、地址栏纯净链接复制与一键引用、下载链接复制与重下）；视觉标注工作室（图像/SVG/Diff 标注、A/B 对比、后端持久化）；Blender AI Studio；回合内软水位落盘闸门、接力棒行号与重复读统计及只读空转熔断",
+  "version": "1.2.1",
+  "tedcubBuild": "054",
+  "tedcubReleaseNote": "v1.2.1 (build 054)：内置浏览器 10x 升级（收藏夹与 HTML 导入导出、地址栏星标收藏、标签页管理器/暂存恢复与去重、Omnibox 下拉建议、Ctrl+Shift+A 标签速搜、阅读模式、站内快捷动作、真实 Favicon 与拖拽排序、服务端状态同步）；Blender AI Studio 9 项全量升级（自动清洗体检、360° 转盘渲染与四通道诊断图、6 套摄影棚打光配方与 10 种 PBR 材质预设、Poly Haven CC0 白名单缓存拉取、右栏交互式 WebGL GLB 3D 预览器、自动减面+Smart UV 导出、本地 ComfyUI 3D 适配器、批注射线反查闭环、params_schema.json 参数化微调重渲卡片）",
   "description": "Tedcub — Bring-Your-Own-AI SOP-native desktop chat OS powered by Pi Agent Core & SOP.md.",
   "license": "MIT",
   "private": true,

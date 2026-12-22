@@ -1398,6 +1398,7 @@ export interface ArtifactMeta {
     | "audio"
     | "docx"
     | "spreadsheet"
+    | "model3d"
     | "json"
     | "code"
     | "text"

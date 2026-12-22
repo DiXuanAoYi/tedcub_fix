@@ -1,19 +1,47 @@
 import React, { useEffect, useState } from "react";
 import {
+  Activity,
   Box,
   ChevronDown,
   ChevronUp,
   Download,
+  Layers,
   Loader2,
   Play,
   Plug,
   RefreshCw,
+  Rotate3d,
+  SlidersHorizontal,
   Sparkles,
   Wrench,
 } from "lucide-react";
+import { GlbPreviewViewport } from "./GlbPreviewViewport";
 
 type BlenderPreset = "product_studio" | "mech_part" | "arch_room";
-type ExternalProviderId = "tripo" | "hunyuan3d" | "meshy" | "custom";
+type ExternalProviderId = "tripo" | "hunyuan3d" | "meshy" | "comfyui" | "custom";
+
+interface BlenderParamFieldSchema {
+  key: string;
+  label: string;
+  type: "number" | "boolean" | "color" | "select" | "text";
+  min?: number;
+  max?: number;
+  step?: number;
+  default?: number | boolean | string;
+  options?: Array<{ label: string; value: string }>;
+}
+
+interface BlenderParamsSchemaPayload {
+  schema: BlenderParamFieldSchema[];
+  values: Record<string, number | boolean | string>;
+}
+
+interface PresetMeta {
+  id: string;
+  label: string;
+  labelEn: string;
+  description?: string;
+}
 
 interface External3DProviderStatus {
   id: ExternalProviderId;
@@ -34,6 +62,8 @@ interface BlenderJobRecord {
   renders: string[];
   blendFile?: string;
   glbFile?: string;
+  videoFile?: string;
+  paramsSchema?: BlenderParamsSchemaPayload;
   error?: string;
   result?: Record<string, unknown>;
 }
@@ -50,6 +80,9 @@ interface BlenderStudioStatus {
   defaultEngine: "CYCLES" | "EEVEE";
   cyclesDevice: "AUTO" | "OPTIX" | "CUDA" | "CPU";
   livePort: number;
+  ffmpegAvailable?: boolean;
+  lightingPresets?: PresetMeta[];
+  materialPresets?: PresetMeta[];
   gpu: {
     name: string;
     memoryMb?: number;
@@ -81,10 +114,35 @@ export function BlenderStudioCard({ isZh }: { isZh: boolean }) {
   const [preset, setPreset] = useState<BlenderPreset>("product_studio");
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewMeta, setPreviewMeta] = useState<string>("");
+  const [previewMode, setPreviewMode] = useState<"image" | "glb">("image");
+  const [activeJob, setActiveJob] = useState<BlenderJobRecord | null>(null);
+  const [paramDrafts, setParamDrafts] = useState<Record<string, number | boolean | string>>({});
+  const [lightingPreset, setLightingPreset] = useState("apple_soft");
   const [showProviders, setShowProviders] = useState(false);
   const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
   const [endpointDrafts, setEndpointDrafts] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+
+  const selectJobForPreview = (job: BlenderJobRecord) => {
+    setActiveJob(job);
+    if (job.paramsSchema) {
+      const defaults: Record<string, number | boolean | string> = {};
+      for (const field of job.paramsSchema.schema) {
+        defaults[field.key] =
+          job.paramsSchema.values[field.key] ??
+          field.default ??
+          (field.type === "boolean" ? false : field.type === "number" ? field.min ?? 0 : "");
+      }
+      setParamDrafts(defaults);
+    }
+    if (job.renders.length > 0) {
+      const firstImg = fileBasename(job.renders[0]);
+      setPreviewUrl(
+        `/api/plugins/blender-studio/jobs/${encodeURIComponent(job.id)}/file?name=${encodeURIComponent(firstImg)}&t=${Date.now()}`,
+      );
+      setPreviewMeta(`${job.title} · ${(job.durationMs / 1000).toFixed(1)}s`);
+    }
+  };
 
   const applyStatus = (next: BlenderStudioStatus) => {
     setStatus(next);
@@ -94,13 +152,9 @@ export function BlenderStudioCard({ isZh }: { isZh: boolean }) {
       nextEndpoints[p.id] = p.endpoint || "";
     }
     setEndpointDrafts(nextEndpoints);
-    const latestWithRender = next.recentJobs.find((j) => j.status === "ok" && j.renders.length > 0);
-    if (latestWithRender && !previewUrl) {
-      const firstImg = fileBasename(latestWithRender.renders[0]);
-      setPreviewUrl(
-        `/api/plugins/blender-studio/jobs/${encodeURIComponent(latestWithRender.id)}/file?name=${encodeURIComponent(firstImg)}`,
-      );
-      setPreviewMeta(`${latestWithRender.title} · ${(latestWithRender.durationMs / 1000).toFixed(1)}s`);
+    const latestWithRender = next.recentJobs.find((j) => j.status === "ok" && (j.renders.length > 0 || j.glbFile));
+    if (latestWithRender && !activeJob) {
+      selectJobForPreview(latestWithRender);
     }
   };
 
@@ -166,16 +220,7 @@ export function BlenderStudioCard({ isZh }: { isZh: boolean }) {
         return;
       }
       const job = data.job as BlenderJobRecord;
-      if (job.renders.length > 0) {
-        const firstImg = fileBasename(job.renders[0]);
-        setPreviewUrl(
-          `/api/plugins/blender-studio/jobs/${encodeURIComponent(job.id)}/file?name=${encodeURIComponent(firstImg)}&t=${Date.now()}`,
-        );
-        const runtime = (job.result?.runtime as { device?: string } | undefined)?.device;
-        setPreviewMeta(
-          `${preset} · ${(job.durationMs / 1000).toFixed(1)}s${runtime ? ` · ${runtime}` : ""}`,
-        );
-      }
+      selectJobForPreview(job);
       setNotice({
         kind: "ok",
         text: isZh
@@ -185,6 +230,34 @@ export function BlenderStudioCard({ isZh }: { isZh: boolean }) {
       await loadStatus();
     } catch (err) {
       setNotice({ kind: "err", text: (err as Error)?.message || "Render failed" });
+    } finally {
+      setRendering(false);
+    }
+  };
+
+  const runJobAction = async (
+    endpoint: string,
+    payload: Record<string, unknown>,
+    okLabel: string,
+  ) => {
+    setRendering(true);
+    setNotice(null);
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok || !data.job) {
+        setNotice({ kind: "err", text: data.error || data.job?.error || (isZh ? "任务失败" : "Action failed") });
+        return;
+      }
+      selectJobForPreview(data.job as BlenderJobRecord);
+      setNotice({ kind: "ok", text: okLabel });
+      await loadStatus();
+    } catch (err) {
+      setNotice({ kind: "err", text: (err as Error)?.message || "Action failed" });
     } finally {
       setRendering(false);
     }
@@ -491,24 +564,202 @@ export function BlenderStudioCard({ isZh }: { isZh: boolean }) {
         </div>
       </div>
 
-      {/* Inline render preview */}
-      {previewUrl && (
+      {/* Inline render / 3D GLB preview */}
+      {(previewUrl || activeJob?.glbFile) && (
         <div className="mt-3 overflow-hidden rounded-lg border border-slate-200 bg-slate-950">
-          <img
-            src={previewUrl}
-            alt="Blender preview"
-            className="max-h-56 w-full object-contain"
-          />
-          <div className="flex items-center justify-between bg-slate-900 px-2.5 py-1 text-[10.5px] text-slate-300">
+          {previewMode === "glb" && activeJob?.glbFile ? (
+            <div className="h-64 w-full">
+              <GlbPreviewViewport
+                src={`/api/plugins/blender-studio/jobs/${encodeURIComponent(activeJob.id)}/file?name=${encodeURIComponent(fileBasename(activeJob.glbFile))}`}
+                name={fileBasename(activeJob.glbFile)}
+                isEn={!isZh}
+              />
+            </div>
+          ) : (
+            previewUrl && (
+              <img
+                src={previewUrl}
+                alt="Blender preview"
+                className="max-h-56 w-full object-contain"
+              />
+            )
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900 px-2.5 py-1 text-[10.5px] text-slate-300">
             <span className="truncate font-mono">{previewMeta}</span>
-            <a
-              href={previewUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="shrink-0 text-sky-300 hover:underline"
+            <div className="flex items-center gap-2">
+              {activeJob?.glbFile && (
+                <button
+                  type="button"
+                  onClick={() => setPreviewMode((m) => (m === "glb" ? "image" : "glb"))}
+                  className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-orange-300 hover:bg-white/20"
+                >
+                  {previewMode === "glb" ? (isZh ? "看渲染图" : "Image") : isZh ? "交互 3D" : "3D GLB"}
+                </button>
+              )}
+              {previewUrl && (
+                <a
+                  href={previewUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="shrink-0 text-sky-300 hover:underline"
+                >
+                  {isZh ? "查看原图" : "Open"}
+                </a>
+              )}
+            </div>
+          </div>
+          {activeJob?.blendFile && (
+            <div className="flex flex-wrap items-center gap-1.5 border-t border-white/10 bg-slate-900/90 px-2.5 py-1.5 text-[10.5px]">
+              <button
+                type="button"
+                disabled={rendering}
+                onClick={() =>
+                  void runJobAction(
+                    "/api/plugins/blender-studio/audit",
+                    { blendPath: activeJob.blendFile, groundSnap: true },
+                    isZh ? "几何体检与自动清洗完成" : "Audit complete",
+                  )
+                }
+                className="inline-flex items-center gap-1 rounded bg-white/10 px-2 py-0.5 text-slate-100 hover:bg-white/20 disabled:opacity-50"
+              >
+                <Activity className="h-3 w-3 text-emerald-400" />
+                <span>{isZh ? "体检清洗" : "Audit"}</span>
+              </button>
+              <button
+                type="button"
+                disabled={rendering}
+                onClick={() =>
+                  void runJobAction(
+                    "/api/plugins/blender-studio/turntable",
+                    { blendPath: activeJob.blendFile, frames: 12, lightingPreset },
+                    isZh ? "360° 转盘渲染完成" : "Turntable complete",
+                  )
+                }
+                className="inline-flex items-center gap-1 rounded bg-white/10 px-2 py-0.5 text-slate-100 hover:bg-white/20 disabled:opacity-50"
+              >
+                <Rotate3d className="h-3 w-3 text-sky-400" />
+                <span>{isZh ? "360° 转盘" : "Turntable"}</span>
+              </button>
+              <button
+                type="button"
+                disabled={rendering}
+                onClick={() =>
+                  void runJobAction(
+                    "/api/plugins/blender-studio/diagnostics",
+                    { blendPath: activeJob.blendFile, passes: ["clay", "wireframe", "ao", "normal"] },
+                    isZh ? "四通道诊断图已生成" : "Diagnostics ready",
+                  )
+                }
+                className="inline-flex items-center gap-1 rounded bg-white/10 px-2 py-0.5 text-slate-100 hover:bg-white/20 disabled:opacity-50"
+              >
+                <Layers className="h-3 w-3 text-violet-400" />
+                <span>{isZh ? "诊断四通道" : "Diagnostics"}</span>
+              </button>
+              <button
+                type="button"
+                disabled={rendering}
+                onClick={() =>
+                  void runJobAction(
+                    "/api/plugins/blender-studio/optimize",
+                    { blendPath: activeJob.blendFile, targetTris: 15000, applySmartUv: true },
+                    isZh ? "自动减面与 UV 导出完成" : "Optimize complete",
+                  )
+                }
+                className="inline-flex items-center gap-1 rounded bg-white/10 px-2 py-0.5 text-slate-100 hover:bg-white/20 disabled:opacity-50"
+              >
+                <Wrench className="h-3 w-3 text-amber-400" />
+                <span>{isZh ? "减面优化" : "Optimize"}</span>
+              </button>
+              {status?.lightingPresets && status.lightingPresets.length > 0 && (
+                <select
+                  value={lightingPreset}
+                  onChange={(e) => setLightingPreset(e.target.value)}
+                  className="ml-auto rounded border border-white/15 bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-100"
+                >
+                  {status.lightingPresets.map((lp) => (
+                    <option key={lp.id} value={lp.id}>
+                      {isZh ? lp.label : lp.labelEn}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Parametric Asset Tweak Card (North Star 9) */}
+      {activeJob?.paramsSchema && activeJob.paramsSchema.schema.length > 0 && (
+        <div className="mt-3 rounded-lg border border-orange-200/80 bg-orange-50/40 p-2.5 text-[11px]">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="inline-flex items-center gap-1 font-semibold text-slate-800">
+              <SlidersHorizontal className="h-3.5 w-3.5 text-orange-500" />
+              <span>{isZh ? "参数化资产微调" : "Parametric Tweaks"}</span>
+            </span>
+            <button
+              type="button"
+              disabled={rendering}
+              onClick={() =>
+                void runJobAction(
+                  `/api/plugins/blender-studio/jobs/${encodeURIComponent(activeJob.id)}/rerun-params`,
+                  { params: paramDrafts },
+                  isZh ? "已按新参数完成重渲" : "Re-rendered with new params",
+                )
+              }
+              className="rounded-md bg-orange-500 px-2 py-0.5 text-[10.5px] font-medium text-white hover:bg-orange-600 disabled:opacity-50"
             >
-              {isZh ? "查看原图" : "Open"}
-            </a>
+              {isZh ? "按参数重渲" : "Re-render"}
+            </button>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {activeJob.paramsSchema.schema.map((field) => (
+              <label key={field.key} className="flex flex-col gap-0.5 text-slate-700">
+                <div className="flex items-center justify-between">
+                  <span>{field.label}</span>
+                  <span className="font-mono text-[10px] text-slate-500">{String(paramDrafts[field.key] ?? "")}</span>
+                </div>
+                {field.type === "number" ? (
+                  <input
+                    type="range"
+                    min={field.min ?? 0}
+                    max={field.max ?? 100}
+                    step={field.step ?? 0.1}
+                    value={Number(paramDrafts[field.key] ?? field.default ?? 0)}
+                    onChange={(e) =>
+                      setParamDrafts((prev) => ({ ...prev, [field.key]: Number(e.target.value) }))
+                    }
+                    className="accent-orange-500"
+                  />
+                ) : field.type === "boolean" ? (
+                  <input
+                    type="checkbox"
+                    checked={Boolean(paramDrafts[field.key])}
+                    onChange={(e) =>
+                      setParamDrafts((prev) => ({ ...prev, [field.key]: e.target.checked }))
+                    }
+                    className="h-3.5 w-3.5 accent-orange-500"
+                  />
+                ) : field.type === "color" ? (
+                  <input
+                    type="color"
+                    value={String(paramDrafts[field.key] || "#3b82f6")}
+                    onChange={(e) =>
+                      setParamDrafts((prev) => ({ ...prev, [field.key]: e.target.value }))
+                    }
+                    className="h-6 w-12 rounded border border-slate-200"
+                  />
+                ) : (
+                  <input
+                    type="text"
+                    value={String(paramDrafts[field.key] ?? "")}
+                    onChange={(e) =>
+                      setParamDrafts((prev) => ({ ...prev, [field.key]: e.target.value }))
+                    }
+                    className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10.5px]"
+                  />
+                )}
+              </label>
+            ))}
           </div>
         </div>
       )}
@@ -522,8 +773,8 @@ export function BlenderStudioCard({ isZh }: { isZh: boolean }) {
         >
           <span>
             {isZh
-              ? "外部文生 3D / 图生 3D API 插槽（可选：Tripo / Hunyuan3D / Meshy）"
-              : "External Text/Image-to-3D API Slots (Optional)"}
+              ? "外部文生 3D / 图生 3D API 插槽（Tripo / Hunyuan3D / Meshy / 本地 ComfyUI 3D）"
+              : "External & Local ComfyUI 3D Slots (Optional)"}
           </span>
           {showProviders ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
         </button>

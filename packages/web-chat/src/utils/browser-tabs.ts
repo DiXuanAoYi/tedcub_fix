@@ -18,6 +18,7 @@ export interface BrowserTabRecord {
   incognito?: boolean;
   pinned?: boolean;
   muted?: boolean;
+  profile?: "default" | "work" | "personal" | "test";
   canGoBack?: boolean;
   canGoForward?: boolean;
   isLoading?: boolean;
@@ -1032,4 +1033,45 @@ export function clearDomainZoom(domain: string | null | undefined): void {
   } catch {
     // ignore storage errors
   }
+}
+
+export function reorderBrowserTab(
+  state: BrowserTabsState,
+  fromTabId: string,
+  toIndex: number,
+): BrowserTabsState {
+  const fromIdx = state.tabs.findIndex((t) => t.id === fromTabId);
+  if (fromIdx < 0) return state;
+  const clamped = Math.max(0, Math.min(state.tabs.length - 1, Math.round(toIndex)));
+  if (fromIdx === clamped) return state;
+  const copy = state.tabs.slice();
+  const [moved] = copy.splice(fromIdx, 1);
+  copy.splice(clamped, 0, moved);
+  return {
+    ...state,
+    tabs: sortTabsPinnedFirst(copy),
+  };
+}
+
+export function extractFaviconUrl(url?: string | null): string | null {
+  if (!url || isNewTabUrl(url)) return null;
+  try {
+    const u = new URL(url);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+    if (isLocalOriginUrl(url)) return null;
+    return `${u.origin}/favicon.ico`;
+  } catch {
+    return null;
+  }
+}
+
+export function setBrowserTabProfile(
+  state: BrowserTabsState,
+  tabId: string,
+  profile: "default" | "work" | "personal" | "test",
+): BrowserTabsState {
+  return {
+    ...state,
+    tabs: state.tabs.map((t) => (t.id === tabId ? { ...t, profile } : t)),
+  };
 }

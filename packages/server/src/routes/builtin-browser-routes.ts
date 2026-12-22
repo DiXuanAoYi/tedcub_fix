@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import type { Context, Hono } from "hono";
 import type { BuiltinBrowserHub } from "../builtin-browser-hub.js";
 import type { WebSearchService } from "../web-search-service.js";
@@ -191,5 +194,52 @@ export function registerBuiltinBrowserRoutes(app: Hono, deps: BuiltinBrowserRout
     }
     const result = await webSearchService.testConnection();
     return c.json(result);
+  });
+
+  // Persistent built-in browser state store (bookmarks, history, tabStash, domainZoom, shortcuts).
+  const resolveBrowserStatePath = () => {
+    const baseDir = process.env.TEDCUB_DATA_DIR?.trim() || path.join(os.homedir(), ".tedcub");
+    return path.join(baseDir, "builtin-browser-state.json");
+  };
+
+  app.get("/api/browser/state", (c) => {
+    if (!isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "Only desktop localhost can read browser state" }, 403);
+    }
+    const filePath = resolveBrowserStatePath();
+    try {
+      if (!fs.existsSync(filePath)) return c.json({ ok: true, state: null });
+      const raw = fs.readFileSync(filePath, "utf8");
+      const parsed = JSON.parse(raw);
+      return c.json({ ok: true, state: parsed && typeof parsed === "object" ? parsed : null });
+    } catch {
+      return c.json({ ok: true, state: null });
+    }
+  });
+
+  app.put("/api/browser/state", async (c) => {
+    if (!isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "Only desktop localhost can persist browser state" }, 403);
+    }
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body || typeof body !== "object") {
+      return c.json({ ok: false, error: "Invalid JSON payload" }, 400);
+    }
+    const filePath = resolveBrowserStatePath();
+    try {
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      const serialized = JSON.stringify({
+        bookmarks: Array.isArray(body.bookmarks) ? body.bookmarks.slice(0, 1000) : [],
+        history: Array.isArray(body.history) ? body.history.slice(0, 500) : [],
+        tabStash: body.tabStash && typeof body.tabStash === "object" ? body.tabStash : { items: [], snapshots: [] },
+        domainZoom: body.domainZoom && typeof body.domainZoom === "object" ? body.domainZoom : {},
+        shortcuts: Array.isArray(body.shortcuts) ? body.shortcuts.slice(0, 24) : undefined,
+        updatedAt: Date.now(),
+      });
+      fs.writeFileSync(filePath, serialized, "utf8");
+      return c.json({ ok: true, updatedAt: Date.now() });
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error).message || "Failed to save state" }, 500);
+    }
   });
 }

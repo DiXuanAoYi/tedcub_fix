@@ -5,11 +5,19 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { Hono } from "hono";
-import { buildBlenderBridgeAddonSource } from "./blender-bridge-addon.js";
+import {
+  BLENDER_LIGHTING_PRESETS,
+  BLENDER_MATERIAL_PRESETS,
+  buildBlenderBridgeAddonSource,
+  buildTedcubPreludeSource,
+} from "./blender-bridge-addon.js";
 import {
   BlenderStudioPluginManager,
   normalizeBlenderExecutableInput,
+  validateComfyUiEndpoint,
+  validatePolyHavenUrl,
 } from "./blender-studio-plugin.js";
+import { classifyPreviewKind } from "./artifact-preview-paths.js";
 import { registerBlenderStudioRoutes } from "./routes/blender-studio-routes.js";
 import { listHostTools } from "@chat-sop/harness-pi";
 
@@ -197,4 +205,90 @@ test("blender-studio: host tool hides when unavailable and appears for work/full
     "work",
   );
   assert.ok(work.some((t) => t.name === "tedcub_blender"));
+});
+
+test("blender-studio: 10x prelude includes cleanup, turntable, diagnostics, optimize, presets, and params schema", () => {
+  assert.equal(BLENDER_LIGHTING_PRESETS.length, 6);
+  assert.equal(BLENDER_MATERIAL_PRESETS.length, 10);
+  const prelude = buildTedcubPreludeSource({ jobDir: "/tmp/bj_test" });
+  for (const fn of [
+    "tc_apply_lighting_preset",
+    "tc_apply_material_preset",
+    "tc_cleanup_and_audit",
+    "tc_render_turntable",
+    "tc_render_diagnostics",
+    "tc_optimize_asset",
+    "tc_save_params_schema",
+  ]) {
+    assert.ok(prelude.includes(`def ${fn}(`), `missing prelude helper ${fn}`);
+  }
+});
+
+test("blender-studio: Poly Haven allowlist and ComfyUI endpoint validation enforce security guards", () => {
+  assert.equal(
+    validatePolyHavenUrl("https://api.polyhaven.com/assets?t=hdris").hostname,
+    "api.polyhaven.com",
+  );
+  assert.equal(
+    validatePolyHavenUrl("https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/studio.hdr").hostname,
+    "dl.polyhaven.org",
+  );
+  assert.throws(() => validatePolyHavenUrl("http://api.polyhaven.com/assets"));
+  assert.throws(() => validatePolyHavenUrl("https://evil.example.com/a.hdr"));
+
+  assert.equal(validateComfyUiEndpoint("http://127.0.0.1:8188").port, "8188");
+  assert.throws(() => validateComfyUiEndpoint("file:///etc/passwd"));
+  assert.throws(() => validateComfyUiEndpoint("http://169.254.169.254/latest/meta-data/"));
+});
+
+test("blender-studio: list_presets, comfyui provider status, model3d classification, and new routes guard", async () => {
+  assert.equal(classifyPreviewKind(".glb"), "model3d");
+  assert.equal(classifyPreviewKind(".gltf"), "model3d");
+
+  const dir = makeTempDir("tedcub-blender-10x-");
+  try {
+    const mgr = new BlenderStudioPluginManager(dir);
+    mgr.updateConfig({
+      external3dProviders: {
+        comfyui: { enabled: true, endpoint: "http://127.0.0.1:8188" },
+      },
+    });
+    const status = await mgr.getStatus();
+    assert.equal(status.lightingPresets.length, 6);
+    assert.equal(status.materialPresets.length, 10);
+    const comfy = status.external3dProviders.find((p) => p.id === "comfyui");
+    assert.equal(comfy?.configured, true);
+    assert.equal(comfy?.enabled, true);
+
+    const presetsRes = await mgr.executeTool({ action: "list_presets" });
+    assert.equal(presetsRes.ok, true);
+    const parsed = JSON.parse(presetsRes.text);
+    assert.equal(parsed.lightingPresets.length, 6);
+    assert.equal(parsed.materialPresets.length, 10);
+
+    const app = new Hono();
+    registerBlenderStudioRoutes(app, {
+      blenderStudioPlugin: mgr,
+      isLocalDesktopRequest: (c) => c.req.header("x-local") === "1",
+    });
+
+    for (const route of [
+      "/api/plugins/blender-studio/audit",
+      "/api/plugins/blender-studio/turntable",
+      "/api/plugins/blender-studio/diagnostics",
+      "/api/plugins/blender-studio/optimize",
+      "/api/plugins/blender-studio/polyhaven",
+      "/api/plugins/blender-studio/annotation-raycast",
+      "/api/plugins/blender-studio/jobs/bj_1/rerun-params",
+    ]) {
+      const res = await app.request(route, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      assert.equal(res.status, 403, `${route} must require local desktop request`);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

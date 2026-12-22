@@ -14,6 +14,64 @@ export type BlenderPresetId =
   | "arch_room"
   | "turntable_preview";
 
+export type BlenderLightingPresetId =
+  | "ecommerce_white"
+  | "dark_rim"
+  | "apple_soft"
+  | "neon_cyber"
+  | "arch_daylight"
+  | "miniature_warm";
+
+export type BlenderMaterialPresetId =
+  | "brushed_aluminum"
+  | "anodized_black"
+  | "matte_ceramic"
+  | "clear_glass"
+  | "frosted_acrylic"
+  | "warm_brass"
+  | "soft_plastic"
+  | "oak_wood"
+  | "polished_marble"
+  | "car_paint";
+
+export interface BlenderLightingPresetMeta {
+  id: BlenderLightingPresetId;
+  label: string;
+  labelEn: string;
+  description: string;
+}
+
+export interface BlenderMaterialPresetMeta {
+  id: BlenderMaterialPresetId;
+  label: string;
+  labelEn: string;
+  color: [number, number, number];
+  metallic: number;
+  roughness: number;
+}
+
+export const BLENDER_LIGHTING_PRESETS: BlenderLightingPresetMeta[] = [
+  { id: "ecommerce_white", label: "白底电商", labelEn: "E-commerce White", description: "纯净高调白底棚拍，柔和均匀阴影" },
+  { id: "dark_rim", label: "暗调轮廓光", labelEn: "Dark Rim", description: "暗黑背景 + 强轮廓逆光，突出工业质感" },
+  { id: "apple_soft", label: "苹果柔光", labelEn: "Apple Soft", description: "大面积柔光箱 + 轻微冷暖渐变，消费电子级高光" },
+  { id: "neon_cyber", label: "霓虹赛博", labelEn: "Neon Cyber", description: "青紫双色高对比边光，适合科技/潮玩资产" },
+  { id: "arch_daylight", label: "建筑日光", labelEn: "Arch Daylight", description: "偏暖斜射日光 + 天空冷补光，室内外通用" },
+  { id: "miniature_warm", label: "微缩暖灯", labelEn: "Miniature Warm", description: "温暖聚光氛围，适合盲盒/桌面摆件" },
+];
+
+export const BLENDER_MATERIAL_PRESETS: BlenderMaterialPresetMeta[] = [
+  { id: "brushed_aluminum", label: "拉丝铝", labelEn: "Brushed Aluminum", color: [0.76, 0.79, 0.82], metallic: 0.94, roughness: 0.28 },
+  { id: "anodized_black", label: "阳极氧化黑", labelEn: "Anodized Black", color: [0.09, 0.1, 0.12], metallic: 0.85, roughness: 0.3 },
+  { id: "matte_ceramic", label: "哑光陶瓷", labelEn: "Matte Ceramic", color: [0.88, 0.86, 0.82], metallic: 0.0, roughness: 0.42 },
+  { id: "clear_glass", label: "清透玻璃", labelEn: "Clear Glass", color: [0.95, 0.98, 1.0], metallic: 0.0, roughness: 0.03 },
+  { id: "frosted_acrylic", label: "磨砂亚克力", labelEn: "Frosted Acrylic", color: [0.92, 0.95, 0.98], metallic: 0.0, roughness: 0.32 },
+  { id: "warm_brass", label: "拉丝黄铜", labelEn: "Warm Brass", color: [0.84, 0.67, 0.34], metallic: 0.96, roughness: 0.22 },
+  { id: "soft_plastic", label: "类肤塑料", labelEn: "Soft Plastic", color: [0.22, 0.48, 0.86], metallic: 0.0, roughness: 0.38 },
+  { id: "oak_wood", label: "橡木", labelEn: "Oak Wood", color: [0.42, 0.27, 0.16], metallic: 0.0, roughness: 0.48 },
+  { id: "polished_marble", label: "抛光大理石", labelEn: "Polished Marble", color: [0.86, 0.85, 0.83], metallic: 0.0, roughness: 0.12 },
+  { id: "car_paint", label: "汽车金属漆", labelEn: "Car Paint", color: [0.76, 0.12, 0.16], metallic: 0.65, roughness: 0.18 },
+];
+
 export function buildBlenderBridgeAddonSource(defaultPort = DEFAULT_BLENDER_LIVE_PORT): string {
   const safePort = Number.isInteger(defaultPort) && defaultPort > 1024 && defaultPort < 65535
     ? defaultPort
@@ -755,6 +813,408 @@ def tc_scene_stats():
 
 def tc_emit_result(payload):
     print("TEDCUB_RESULT_JSON:" + _tc_json.dumps(payload, ensure_ascii=False))
+
+
+def tc_apply_lighting_preset(preset_id="apple_soft", target=(0.0, 0.0, 0.5), scale=1.0):
+    scene = _tc_bpy.context.scene
+    if scene.world is None:
+        scene.world = _tc_bpy.data.worlds.new("TedcubWorld")
+    if getattr(scene.world, "node_tree", None) is None and hasattr(scene.world, "use_nodes"):
+        scene.world.use_nodes = True
+    bg = next((n for n in scene.world.node_tree.nodes if n.type == "BACKGROUND"), None)
+    # Remove existing studio lights created by Tedcub helpers
+    for obj in list(scene.objects):
+        if obj.type == "LIGHT" and obj.name.startswith(("KeyLight", "FillLight", "RimLight", "SunLight", "AccentLight")):
+            _tc_bpy.data.objects.remove(obj, do_unlink=True)
+
+    recipes = {
+        "ecommerce_white": {
+            "bg": (0.94, 0.95, 0.96, 1.0),
+            "bg_strength": 1.15,
+            "lights": [
+                ("KeyLight", "AREA", (2.8, -3.0, 3.8), 160.0, 3.8, (1.0, 0.99, 0.97)),
+                ("FillLight", "AREA", (-3.4, -2.4, 2.8), 120.0, 4.4, (0.96, 0.98, 1.0)),
+                ("RimLight", "AREA", (0.0, 3.4, 3.2), 110.0, 3.6, (1.0, 1.0, 1.0)),
+            ],
+        },
+        "dark_rim": {
+            "bg": (0.015, 0.018, 0.024, 1.0),
+            "bg_strength": 0.25,
+            "lights": [
+                ("KeyLight", "AREA", (3.0, -2.4, 2.8), 140.0, 1.8, (0.98, 0.94, 0.88)),
+                ("FillLight", "AREA", (-3.6, -1.2, 1.8), 32.0, 3.2, (0.68, 0.8, 1.0)),
+                ("RimLight", "AREA", (-0.8, 3.2, 2.6), 240.0, 1.6, (0.88, 0.95, 1.0)),
+            ],
+        },
+        "apple_soft": {
+            "bg": (0.11, 0.12, 0.14, 1.0),
+            "bg_strength": 0.65,
+            "lights": [
+                ("KeyLight", "AREA", (2.6, -3.2, 3.4), 190.0, 3.2, (1.0, 0.98, 0.95)),
+                ("FillLight", "AREA", (-3.6, -2.0, 2.4), 95.0, 4.2, (0.88, 0.93, 1.0)),
+                ("RimLight", "AREA", (0.8, 3.5, 2.8), 165.0, 2.6, (0.96, 0.98, 1.0)),
+            ],
+        },
+        "neon_cyber": {
+            "bg": (0.01, 0.012, 0.03, 1.0),
+            "bg_strength": 0.2,
+            "lights": [
+                ("KeyLight", "AREA", (3.2, -2.2, 2.4), 210.0, 1.6, (0.12, 0.9, 1.0)),
+                ("FillLight", "AREA", (-3.2, -2.0, 2.2), 190.0, 1.8, (0.92, 0.18, 0.96)),
+                ("RimLight", "AREA", (0.0, 3.6, 2.8), 180.0, 2.2, (0.45, 0.65, 1.0)),
+            ],
+        },
+        "arch_daylight": {
+            "bg": (0.58, 0.72, 0.9, 1.0),
+            "bg_strength": 0.95,
+            "lights": [
+                ("SunLight", "SUN", (4.5, -3.5, 6.0), 3.4, 0.08, (1.0, 0.94, 0.84)),
+                ("FillLight", "AREA", (-4.0, -2.2, 3.8), 90.0, 5.0, (0.76, 0.87, 1.0)),
+            ],
+        },
+        "miniature_warm": {
+            "bg": (0.07, 0.055, 0.045, 1.0),
+            "bg_strength": 0.45,
+            "lights": [
+                ("KeyLight", "AREA", (2.5, -2.6, 3.2), 175.0, 2.2, (1.0, 0.84, 0.64)),
+                ("FillLight", "AREA", (-2.8, -1.8, 2.0), 55.0, 3.0, (0.95, 0.88, 0.78)),
+                ("AccentLight", "AREA", (0.4, 2.8, 2.4), 120.0, 2.0, (1.0, 0.72, 0.42)),
+            ],
+        },
+    }
+    recipe = recipes.get(preset_id, recipes["apple_soft"])
+    if bg:
+        bg.inputs[0].default_value = recipe["bg"]
+        bg.inputs[1].default_value = recipe["bg_strength"]
+
+    created = []
+    for name, ltype, loc, energy, size, color in recipe["lights"]:
+        ldata = _tc_bpy.data.lights.new(name=name, type=ltype)
+        ldata.color = color
+        if ltype == "SUN":
+            ldata.energy = energy
+            ldata.angle = size
+        else:
+            ldata.energy = energy * (scale ** 2)
+            ldata.size = size * scale
+        lobj = _tc_bpy.data.objects.new(name=name, object_data=ldata)
+        lobj.location = (loc[0] * scale + target[0], loc[1] * scale + target[1], loc[2] * scale + target[2])
+        scene.collection.objects.link(lobj)
+        tc_look_at(lobj, target)
+        created.append(lobj.name)
+    return {"preset": preset_id if preset_id in recipes else "apple_soft", "lights": created}
+
+
+def tc_apply_material_preset(preset_id="matte_ceramic", obj_or_name=None, color=None):
+    presets = {
+        "brushed_aluminum": ((0.76, 0.79, 0.82, 1.0), 0.94, 0.28, 0.0, 0.0),
+        "anodized_black": ((0.09, 0.10, 0.12, 1.0), 0.85, 0.30, 0.1, 0.0),
+        "matte_ceramic": ((0.88, 0.86, 0.82, 1.0), 0.0, 0.42, 0.15, 0.0),
+        "clear_glass": ((0.95, 0.98, 1.0, 1.0), 0.0, 0.03, 0.0, 0.98),
+        "frosted_acrylic": ((0.92, 0.95, 0.98, 1.0), 0.0, 0.32, 0.1, 0.82),
+        "warm_brass": ((0.84, 0.67, 0.34, 1.0), 0.96, 0.22, 0.0, 0.0),
+        "soft_plastic": ((0.22, 0.48, 0.86, 1.0), 0.0, 0.38, 0.25, 0.0),
+        "oak_wood": ((0.42, 0.27, 0.16, 1.0), 0.0, 0.48, 0.08, 0.0),
+        "polished_marble": ((0.86, 0.85, 0.83, 1.0), 0.0, 0.12, 0.6, 0.0),
+        "car_paint": ((0.76, 0.12, 0.16, 1.0), 0.65, 0.18, 0.9, 0.0),
+    }
+    key = preset_id if preset_id in presets else "matte_ceramic"
+    base_color, metallic, roughness, coat, transmission = presets[key]
+    if color is not None:
+        base_color = (color[0], color[1], color[2], 1.0) if len(color) == 3 else color
+    mat = tc_make_material(f"TC_{key}", color=base_color, metallic=metallic, roughness=roughness, coat=coat)
+    if transmission > 0:
+        bsdf = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if bsdf:
+            tc_set_bsdf_input(bsdf, ["Transmission Weight", "Transmission"], float(transmission))
+            tc_set_bsdf_input(bsdf, "IOR", 1.49 if "acrylic" in key else 1.52)
+    if obj_or_name is not None:
+        obj = _tc_bpy.data.objects.get(obj_or_name) if isinstance(obj_or_name, str) else obj_or_name
+        if obj and obj.type == "MESH" and obj.data is not None:
+            if len(obj.data.materials) == 0:
+                obj.data.materials.append(mat)
+            else:
+                obj.data.materials[0] = mat
+    return mat
+
+
+def tc_cleanup_and_audit(normalize_scale=False, target_size=None, ground_snap=True, fix_origin=False, merge_distance=0.0, recalc_normals=True, exclude_names=None):
+    skip = set(exclude_names or {"StudioFloor", "StudioBackdrop"})
+    meshes = [o for o in _tc_bpy.context.scene.objects if o.type == "MESH" and o.name not in skip]
+    applied_fixes = []
+    unapplied_scale = []
+    zero_area_faces = 0
+    total_verts = 0
+    total_polys = 0
+    total_tris = 0
+
+    for obj in meshes:
+        if any(abs(s - 1.0) > 1e-4 for s in obj.scale):
+            unapplied_scale.append(obj.name)
+            try:
+                _tc_bpy.ops.object.select_all(action="DESELECT")
+                obj.select_set(True)
+                _tc_bpy.context.view_layer.objects.active = obj
+                _tc_bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+                applied_fixes.append(f"apply_scale:{obj.name}")
+            except Exception:
+                pass
+        if fix_origin:
+            try:
+                _tc_bpy.ops.object.select_all(action="DESELECT")
+                obj.select_set(True)
+                _tc_bpy.context.view_layer.objects.active = obj
+                _tc_bpy.ops.object.origin_set(type="ORIGIN_GEOMETRY", center="BOUNDS")
+                applied_fixes.append(f"fix_origin:{obj.name}")
+            except Exception:
+                pass
+        if merge_distance and merge_distance > 0:
+            try:
+                import bmesh
+                bm = bmesh.new()
+                bm.from_mesh(obj.data)
+                res = bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=float(merge_distance))
+                if recalc_normals:
+                    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+                bm.to_mesh(obj.data)
+                bm.free()
+                obj.data.update()
+                applied_fixes.append(f"merge_doubles:{obj.name}")
+            except Exception:
+                pass
+        elif recalc_normals:
+            try:
+                import bmesh
+                bm = bmesh.new()
+                bm.from_mesh(obj.data)
+                bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+                bm.to_mesh(obj.data)
+                bm.free()
+                obj.data.update()
+            except Exception:
+                pass
+
+    center, size, radius = tc_scene_bounds(exclude_names=skip)
+    if normalize_scale and target_size and max(size) > 1e-6:
+        factor = float(target_size) / max(size)
+        for obj in meshes:
+            obj.scale = tuple(s * factor for s in obj.scale)
+            obj.location = tuple(c * factor for c in obj.location)
+        applied_fixes.append(f"normalize_scale:{round(factor, 4)}")
+        _tc_bpy.context.view_layer.update()
+        center, size, radius = tc_scene_bounds(exclude_names=skip)
+
+    floating_objects = []
+    min_z = None
+    obj_min_zs = {}
+    for obj in meshes:
+        zs = [(obj.matrix_world @ _tc_Vector(c)).z for c in obj.bound_box]
+        omz = min(zs)
+        obj_min_zs[obj.name] = omz
+        min_z = omz if min_z is None else min(min_z, omz)
+
+    if min_z is not None and abs(min_z) > 0.005:
+        if ground_snap:
+            for obj in meshes:
+                obj.location.z -= min_z
+            _tc_bpy.context.view_layer.update()
+            applied_fixes.append(f"ground_snap:{round(-min_z, 4)}")
+        else:
+            floating_objects = [name for name, z in obj_min_zs.items() if z > 0.05]
+
+    for obj in meshes:
+        if not obj.data:
+            continue
+        total_verts += len(obj.data.vertices)
+        total_polys += len(obj.data.polygons)
+        total_tris += sum(max(1, len(p.vertices) - 2) for p in obj.data.polygons)
+        zero_area_faces += sum(1 for p in obj.data.polygons if p.area < 1e-8)
+
+    missing_textures = []
+    for img in _tc_bpy.data.images:
+        if img.source == "FILE" and img.filepath and not img.packed_file:
+            abs_p = _tc_bpy.path.abspath(img.filepath)
+            if not _tc_os.path.isfile(abs_p):
+                missing_textures.append(img.filepath)
+
+    return {
+        "mesh_count": len(meshes),
+        "total_vertices": total_verts,
+        "total_polygons": total_polys,
+        "total_triangles": total_tris,
+        "bounds_size": [round(float(x), 4) for x in size],
+        "floating_objects": floating_objects,
+        "unapplied_scale_objects": unapplied_scale,
+        "zero_area_faces": zero_area_faces,
+        "missing_textures": missing_textures,
+        "applied_fixes": applied_fixes,
+        "healthy": len(missing_textures) == 0 and zero_area_faces == 0 and len(floating_objects) == 0,
+    }
+
+
+def tc_render_turntable(frames=12, elevation=0.22, target=None, distance=None, width=768, height=512, prefix="turn"):
+    scene = _tc_bpy.context.scene
+    center, _size, radius = tc_scene_bounds(exclude_names={"StudioFloor", "StudioBackdrop"})
+    tgt = target if target is not None else center
+    dist = distance if distance is not None else max(radius * 3.2, 2.2)
+    cam = tc_ensure_camera()
+    scene.render.resolution_x = int(width)
+    scene.render.resolution_y = int(height)
+    count = max(4, min(int(frames), 36))
+    outputs = []
+    for i in range(count):
+        ang = (i / float(count)) * _tc_math.tau
+        cam.location = (
+            tgt[0] + _tc_math.sin(ang) * dist,
+            tgt[1] - _tc_math.cos(ang) * dist,
+            tgt[2] + elevation * dist,
+        )
+        tc_look_at(cam, tgt)
+        out_path = _tc_os.path.join(TEDCUB_JOB_DIR, f"{prefix}_{i:03d}.png")
+        scene.render.filepath = out_path
+        _tc_bpy.ops.render.render(write_still=True)
+        outputs.append(out_path)
+    return outputs
+
+
+def tc_render_diagnostics(passes=("clay", "wireframe", "ao", "normal"), view="hero", width=960, height=540, prefix="diag"):
+    scene = _tc_bpy.context.scene
+    center, _size, radius = tc_scene_bounds(exclude_names={"StudioFloor", "StudioBackdrop"})
+    dist = max(radius * 3.2, 2.2)
+    cam = tc_ensure_camera()
+    presets = {
+        "hero": (0.72, -0.82, 0.48),
+        "front": (0.0, -1.0, 0.14),
+        "side": (0.98, -0.18, 0.16),
+        "top": (0.0, -0.12, 1.0),
+    }
+    vec = _tc_Vector(presets.get(view, presets["hero"])).normalized()
+    cam.location = (center[0] + vec.x * dist, center[1] + vec.y * dist, center[2] + vec.z * dist)
+    tc_look_at(cam, center)
+    scene.render.resolution_x = int(width)
+    scene.render.resolution_y = int(height)
+
+    prev_override = scene.view_layer.material_override if hasattr(scene, "view_layer") else None
+    vl = _tc_bpy.context.view_layer
+    prev_override = vl.material_override
+    outputs = {}
+    try:
+        for p in passes:
+            pname = str(p).lower()
+            mat = None
+            if pname == "clay":
+                mat = tc_make_material("TC_Diag_Clay", color=(0.76, 0.74, 0.72, 1.0), metallic=0.0, roughness=0.58)
+            elif pname == "wireframe":
+                mat = _tc_bpy.data.materials.get("TC_Diag_Wire") or _tc_bpy.data.materials.new("TC_Diag_Wire")
+                if getattr(mat, "node_tree", None) is None and hasattr(mat, "use_nodes"):
+                    mat.use_nodes = True
+                nt = mat.node_tree
+                nt.nodes.clear()
+                out = nt.nodes.new("ShaderNodeOutputMaterial")
+                mix = nt.nodes.new("ShaderNodeMixShader")
+                wf = nt.nodes.new("ShaderNodeWireframe")
+                wf.inputs["Size"].default_value = 0.015
+                base = nt.nodes.new("ShaderNodeBsdfDiffuse")
+                base.inputs["Color"].default_value = (0.86, 0.88, 0.9, 1.0)
+                line = nt.nodes.new("ShaderNodeEmission")
+                line.inputs["Color"].default_value = (0.05, 0.07, 0.12, 1.0)
+                nt.links.new(wf.outputs["Fac"], mix.inputs["Fac"])
+                nt.links.new(base.outputs["BSDF"], mix.inputs[1])
+                nt.links.new(line.outputs["Emission"], mix.inputs[2])
+                nt.links.new(mix.outputs["Shader"], out.inputs["Surface"])
+            elif pname == "ao":
+                mat = _tc_bpy.data.materials.get("TC_Diag_AO") or _tc_bpy.data.materials.new("TC_Diag_AO")
+                if getattr(mat, "node_tree", None) is None and hasattr(mat, "use_nodes"):
+                    mat.use_nodes = True
+                nt = mat.node_tree
+                nt.nodes.clear()
+                out = nt.nodes.new("ShaderNodeOutputMaterial")
+                ao = nt.nodes.new("ShaderNodeAmbientOcclusion")
+                ao.samples = 8
+                em = nt.nodes.new("ShaderNodeEmission")
+                nt.links.new(ao.outputs["AO"], em.inputs["Color"])
+                nt.links.new(em.outputs["Emission"], out.inputs["Surface"])
+            elif pname == "normal":
+                mat = _tc_bpy.data.materials.get("TC_Diag_Normal") or _tc_bpy.data.materials.new("TC_Diag_Normal")
+                if getattr(mat, "node_tree", None) is None and hasattr(mat, "use_nodes"):
+                    mat.use_nodes = True
+                nt = mat.node_tree
+                nt.nodes.clear()
+                out = nt.nodes.new("ShaderNodeOutputMaterial")
+                geo = nt.nodes.new("ShaderNodeNewGeometry")
+                em = nt.nodes.new("ShaderNodeEmission")
+                nt.links.new(geo.outputs["Normal"], em.inputs["Color"])
+                nt.links.new(em.outputs["Emission"], out.inputs["Surface"])
+            else:
+                continue
+            vl.material_override = mat
+            out_path = _tc_os.path.join(TEDCUB_JOB_DIR, f"{prefix}_{pname}.png")
+            scene.render.filepath = out_path
+            _tc_bpy.ops.render.render(write_still=True)
+            outputs[pname] = out_path
+    finally:
+        vl.material_override = prev_override
+    return outputs
+
+
+def tc_optimize_asset(target_tris=20000, apply_smart_uv=True, export_name="optimized", exclude_names=None):
+    skip = set(exclude_names or {"StudioFloor", "StudioBackdrop"})
+    meshes = [o for o in _tc_bpy.context.scene.objects if o.type == "MESH" and o.name not in skip]
+    before_tris = sum(sum(max(1, len(p.vertices) - 2) for p in o.data.polygons) for o in meshes if o.data)
+    before_verts = sum(len(o.data.vertices) for o in meshes if o.data)
+
+    if before_tris > int(target_tris) and before_tris > 0:
+        ratio = max(0.05, min(1.0, float(target_tris) / float(before_tris)))
+        for obj in meshes:
+            try:
+                _tc_bpy.ops.object.select_all(action="DESELECT")
+                obj.select_set(True)
+                _tc_bpy.context.view_layer.objects.active = obj
+                mod = obj.modifiers.new(name="TC_Decimate", type="DECIMATE")
+                mod.ratio = ratio
+                _tc_bpy.ops.object.modifier_apply(modifier=mod.name)
+            except Exception:
+                pass
+
+    uv_applied = []
+    if apply_smart_uv:
+        for obj in meshes:
+            try:
+                _tc_bpy.ops.object.select_all(action="DESELECT")
+                obj.select_set(True)
+                _tc_bpy.context.view_layer.objects.active = obj
+                _tc_bpy.ops.object.mode_set(mode="EDIT")
+                _tc_bpy.ops.mesh.select_all(action="SELECT")
+                _tc_bpy.ops.uv.smart_project(angle_limit=_tc_math.radians(66.0), island_margin=0.02)
+                _tc_bpy.ops.object.mode_set(mode="OBJECT")
+                uv_applied.append(obj.name)
+            except Exception:
+                try:
+                    _tc_bpy.ops.object.mode_set(mode="OBJECT")
+                except Exception:
+                    pass
+
+    after_tris = sum(sum(max(1, len(p.vertices) - 2) for p in o.data.polygons) for o in meshes if o.data)
+    after_verts = sum(len(o.data.vertices) for o in meshes if o.data)
+    exports = tc_export_outputs(save_blend=True, export_glb=True, basename=export_name)
+    return {
+        "target_tris": int(target_tris),
+        "before_tris": before_tris,
+        "after_tris": after_tris,
+        "before_verts": before_verts,
+        "after_verts": after_verts,
+        "reduction_pct": round((1.0 - (after_tris / max(1, before_tris))) * 100.0, 1),
+        "uv_applied": uv_applied,
+        "exports": exports,
+    }
+
+
+def tc_save_params_schema(schema, values=None, filename="params_schema.json"):
+    payload = {"schema": schema, "values": values or {}}
+    out_path = _tc_os.path.join(TEDCUB_JOB_DIR, filename)
+    with open(out_path, "w", encoding="utf-8") as fh:
+        _tc_json.dump(payload, fh, ensure_ascii=False, indent=2)
+    return out_path
 `;
 }
 

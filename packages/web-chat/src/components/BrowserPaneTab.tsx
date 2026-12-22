@@ -12,6 +12,7 @@ import {
   RefreshCw,
   Settings,
   Square,
+  Star,
 } from "lucide-react";
 import {
   shellBridge,
@@ -48,10 +49,12 @@ import {
   isLocalOriginUrl,
   isNewTabUrl,
   isTedcubSelfOriginUrl,
+  loadDomainZoomMap,
   navigateBrowserTab,
   normalizeBrowserInput,
   openOrFocusBrowserTab,
   reopenLastClosedBrowserTab,
+  reorderBrowserTab,
   selectBrowserTab,
   selectTabsToAutoSleep,
   serializeBrowserTabsState,
@@ -76,6 +79,32 @@ import {
   saveBrowserHistory,
   type BrowserHistoryEntry,
 } from "../utils/browser-history";
+import { BrowserBookmarksPopover } from "./browser/BrowserBookmarksPopover";
+import {
+  isUrlBookmarked,
+  loadBrowserBookmarks,
+  removeBrowserBookmark,
+  saveBrowserBookmarks,
+  toggleBrowserBookmark,
+  updateBrowserBookmarkMeta,
+  type BrowserBookmarkRecord,
+} from "../utils/browser-bookmarks";
+import { BrowserTabManagerPopover } from "./browser/BrowserTabManagerPopover";
+import {
+  clearStashedCategory,
+  loadTabStashState,
+  removeStashedTab,
+  removeTabSnapshot,
+  saveTabStashState,
+  stashTabsIntoCategory,
+  takeTabSnapshot,
+  type BrowserTabStashState,
+} from "../utils/browser-tab-stash";
+import { BrowserOmniboxDropdown } from "./browser/BrowserOmniboxDropdown";
+import { buildOmniboxSuggestions, type OmniboxSuggestion } from "../utils/browser-omnibox";
+import { BrowserTabSearchModal } from "./browser/BrowserTabSearchModal";
+import { BrowserReaderOverlay, type ReaderArticle } from "./browser/BrowserReaderOverlay";
+import { fetchServerBrowserState, pushServerBrowserState } from "../utils/browser-state-sync";
 import {
   BrowserSiteDataPopover,
   type BrowserCookieImportActionOptions,
@@ -197,6 +226,18 @@ export function BrowserPaneTab({
   const [historyEntries, setHistoryEntries] = useState<BrowserHistoryEntry[]>(() =>
     loadBrowserHistory(),
   );
+  const [bookmarksOpen, setBookmarksOpen] = useState(false);
+  const [bookmarks, setBookmarks] = useState<BrowserBookmarkRecord[]>(() =>
+    loadBrowserBookmarks(),
+  );
+  const [tabManagerOpen, setTabManagerOpen] = useState(false);
+  const [stashState, setStashState] = useState<BrowserTabStashState>(() => loadTabStashState());
+  const [omniboxOpen, setOmniboxOpen] = useState(false);
+  const [omniboxIdx, setOmniboxIdx] = useState(-1);
+  const [tabSearchOpen, setTabSearchOpen] = useState(false);
+  const [readerOpen, setReaderOpen] = useState(false);
+  const [readerLoading, setReaderLoading] = useState(false);
+  const [readerArticle, setReaderArticle] = useState<ReaderArticle | null>(null);
   const [copiedCleanUrl, setCopiedCleanUrl] = useState(false);
   const [downloadsOpen, setDownloadsOpen] = useState(false);
   const [downloads, setDownloads] = useState<BrowserDownloadRecord[]>(() =>
@@ -228,6 +269,7 @@ export function BrowserPaneTab({
   const lastHandledReqKeyRef = useRef<string | undefined>(openRequestKey);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const historyPopoverRef = useRef<HTMLDivElement | null>(null);
+  const tabManagerPopoverRef = useRef<HTMLDivElement | null>(null);
   const downloadsPopoverRef = useRef<HTMLDivElement | null>(null);
   const downloadsOpenRef = useRef(false);
   downloadsOpenRef.current = downloadsOpen;
@@ -627,6 +669,11 @@ export function BrowserPaneTab({
     !docHidden &&
     !sitePopoverOpen &&
     !historyOpen &&
+    !bookmarksOpen &&
+    !tabManagerOpen &&
+    !tabSearchOpen &&
+    !readerOpen &&
+    !omniboxOpen &&
     !downloadsOpen &&
     !quickSearchOpen &&
     !contextMenu &&
@@ -916,6 +963,52 @@ export function BrowserPaneTab({
   }, [historyEntries]);
 
   useEffect(() => {
+    saveBrowserBookmarks(bookmarks);
+  }, [bookmarks]);
+
+  useEffect(() => {
+    saveTabStashState(stashState);
+  }, [stashState]);
+
+  // One-time hydration from server persistence (`/api/browser/state`) + debounced push.
+  const serverSyncLoadedRef = useRef(false);
+  useEffect(() => {
+    let cancelled = false;
+    void fetchServerBrowserState().then((remote) => {
+      if (cancelled) return;
+      serverSyncLoadedRef.current = true;
+      if (!remote) return;
+      if (Array.isArray(remote.bookmarks) && remote.bookmarks.length > 0) {
+        setBookmarks((prev) => (prev.length === 0 ? remote.bookmarks : prev));
+      }
+      if (Array.isArray(remote.history) && remote.history.length > 0) {
+        setHistoryEntries((prev) => (prev.length === 0 ? remote.history : prev));
+      }
+      if (remote.tabStash && Array.isArray(remote.tabStash.items)) {
+        setStashState((prev) =>
+          prev.items.length === 0 && prev.snapshots.length === 0 ? remote.tabStash : prev,
+        );
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!serverSyncLoadedRef.current) return;
+    const timer = window.setTimeout(() => {
+      void pushServerBrowserState({
+        bookmarks,
+        history: historyEntries,
+        tabStash: stashState,
+        domainZoom: loadDomainZoomMap(),
+      });
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [bookmarks, historyEntries, stashState]);
+
+  useEffect(() => {
     if (activeTab.incognito || isNewTabUrl(activeTab.url)) return;
     setHistoryEntries((prev) => recordBrowserHistoryVisit(prev, activeTab.url, activeTab.title));
   }, [activeTab.url, activeTab.title, activeTab.incognito]);
@@ -1078,6 +1171,166 @@ export function BrowserPaneTab({
       text: `[${label}](${clean})`,
     });
   }, [activeTab.title, activeTab.url]);
+
+  const currentBookmarked = useMemo(
+    () => isUrlBookmarked(bookmarks, activeTab.url),
+    [bookmarks, activeTab.url],
+  );
+
+  const handleToggleCurrentBookmark = useCallback(() => {
+    if (isNewTabUrl(activeTab.url)) return;
+    setBookmarks((prev) =>
+      toggleBrowserBookmark(prev, activeTab.url, activeTab.title).list,
+    );
+  }, [activeTab.url, activeTab.title]);
+
+  const handleStashScope = useCallback(
+    (scope: "current" | "background" | "right", category: string) => {
+      const curState = stateRef.current;
+      const curIdx = curState.tabs.findIndex((t) => t.id === curState.activeTabId);
+      const targets = curState.tabs.filter((t, idx) => {
+        if (isNewTabUrl(t.url) || t.incognito) return false;
+        if (scope === "current") return t.id === curState.activeTabId;
+        if (t.pinned) return false;
+        if (scope === "right") return curIdx >= 0 && idx > curIdx;
+        return t.id !== curState.activeTabId;
+      });
+      if (targets.length === 0) return;
+      setStashState((prev) =>
+        stashTabsIntoCategory(
+          prev,
+          targets.map((t) => ({ url: t.url, title: t.title })),
+          category,
+        ).state,
+      );
+      let nextState = curState;
+      const closedIds: string[] = [];
+      for (const t of targets) {
+        const res = closeBrowserTab(nextState, t.id, isEn);
+        nextState = res.state;
+        if (res.closedTab) closedIds.push(res.closedTab.id);
+      }
+      setState(nextState);
+      if (isNativeEngine) {
+        for (const id of closedIds) {
+          ensuredNativeTabsRef.current.delete(id);
+          void shellBridge.browserCloseTab?.(id);
+        }
+      }
+    },
+    [isEn, isNativeEngine],
+  );
+
+  const omniboxSuggestions = useMemo(
+    () =>
+      omniboxOpen
+        ? buildOmniboxSuggestions({
+            query: inputVal,
+            tabs: state.tabs,
+            bookmarks,
+            history: historyEntries,
+            limit: 8,
+          })
+        : [],
+    [omniboxOpen, inputVal, state.tabs, bookmarks, historyEntries],
+  );
+
+  const handleSelectOmniboxSuggestion = useCallback(
+    (s: OmniboxSuggestion) => {
+      setOmniboxOpen(false);
+      setOmniboxIdx(-1);
+      if (s.kind === "tab" && s.tabId) {
+        setState((prev) => selectBrowserTab(prev, s.tabId!));
+      } else {
+        navigateActiveTab(s.url);
+      }
+    },
+    [navigateActiveTab],
+  );
+
+  const handleOpenReader = useCallback(async () => {
+    setReaderOpen(true);
+    setReaderLoading(true);
+    setReaderArticle(null);
+    if (!isNativeEngine || isNewTabUrl(activeTab.url)) {
+      setReaderLoading(false);
+      return;
+    }
+    try {
+      const res = await shellBridge.browserExecScript?.({
+        tabId: activeTab.id,
+        script: `(function(){var root=document.querySelector('article,main,[role="main"]')||document.body;var text=(root&&root.innerText||'').replace(/\\n{3,}/g,'\\n\\n').trim().slice(0,30000);var meta=document.querySelector('meta[name="author"]');return JSON.stringify({title:document.title||location.href,url:location.href,byline:meta?meta.content:'',text:text});})()`,
+      });
+      const raw = typeof res === "string" ? res : (res as { result?: unknown } | null)?.result;
+      if (typeof raw === "string" && raw.trim()) {
+        const parsed = JSON.parse(raw) as { title?: string; url?: string; byline?: string; text?: string };
+        const title = parsed.title || activeTab.title || activeTab.url;
+        const url = parsed.url || activeTab.url;
+        const text = (parsed.text || "").trim();
+        const markdown = `# ${title}\n\n> 来源：${url}${parsed.byline ? ` · ${parsed.byline}` : ""}\n\n${text}\n`;
+        setReaderArticle({ title, url, byline: parsed.byline, text, markdown });
+      }
+    } catch {
+      setReaderArticle(null);
+    } finally {
+      setReaderLoading(false);
+    }
+  }, [isNativeEngine, activeTab.id, activeTab.url, activeTab.title]);
+
+  const handleAnnotatePage = useCallback(async () => {
+    if (!isNativeEngine || isNewTabUrl(activeTab.url) || !onCiteToPartnerRef.current) return;
+    try {
+      const probeRes = await shellBridge.browserExecScript?.({
+        tabId: activeTab.id,
+        script: `(function(){var els=Array.from(document.querySelectorAll('h1,h2,button,a,input,[role="button"]')).slice(0,25).map(function(el){var r=el.getBoundingClientRect();return {tag:el.tagName.toLowerCase(),text:(el.innerText||el.getAttribute('aria-label')||'').trim().slice(0,40),x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height)}});return JSON.stringify({title:document.title,url:location.href,vw:innerWidth,vh:innerHeight,elements:els});})()`,
+      });
+      const probeStr = typeof probeRes === "string" ? probeRes : (probeRes as { result?: unknown } | null)?.result;
+      const summary = typeof probeStr === "string" ? probeStr.slice(0, 2000) : "";
+      onCiteToPartnerRef.current({
+        text: isEn
+          ? `Page Annotation Context: ${activeTab.title || activeTab.url}\n${activeTab.url}\n\`\`\`json\n${summary}\n\`\`\``
+          : `页面标注与 DOM 元素上下文：${activeTab.title || activeTab.url}\n${activeTab.url}\n\`\`\`json\n${summary}\n\`\`\``,
+      });
+    } catch {
+      // ignore probe failure
+    }
+  }, [isNativeEngine, isEn, activeTab.id, activeTab.url, activeTab.title]);
+
+  const handleSendDebugPack = useCallback(async () => {
+    if (!isNativeEngine || isNewTabUrl(activeTab.url) || !onCiteToPartnerRef.current) return;
+    try {
+      const res = await shellBridge.browserExecScript?.({
+        tabId: activeTab.id,
+        script: `(function(){var logs=(window.__tedcubGetLogs?window.__tedcubGetLogs():[]);var failed=(performance.getEntriesByType?performance.getEntriesByType('resource').filter(function(r){return r.responseStatus>=400}).slice(-10).map(function(r){return r.responseStatus+' '+r.name}):[]);return JSON.stringify({url:location.href,title:document.title,ua:navigator.userAgent.slice(0,80),errors:Array.isArray(logs)?logs.slice(-15):[],failedRequests:failed});})()`,
+      });
+      const raw = typeof res === "string" ? res : (res as { result?: unknown } | null)?.result;
+      const jsonText = typeof raw === "string" ? raw : "{}";
+      onCiteToPartnerRef.current({
+        text: isEn
+          ? `Browser Debug Pack (${activeTab.title || activeTab.url}):\n\`\`\`json\n${jsonText.slice(0, 3500)}\n\`\`\``
+          : `内置浏览器诊断体检包（${activeTab.title || activeTab.url}）：\n\`\`\`json\n${jsonText.slice(0, 3500)}\n\`\`\``,
+      });
+    } catch {
+      // ignore script failure
+    }
+  }, [isNativeEngine, isEn, activeTab.id, activeTab.url, activeTab.title]);
+
+  const handleRestoreBatchTabs = useCallback(
+    (tabs: Array<{ url: string; title?: string }>) => {
+      let next = stateRef.current;
+      for (const t of tabs) {
+        if (!t.url) continue;
+        next = openOrFocusBrowserTab(
+          next,
+          t.url,
+          { forceNew: false, background: true, title: t.title },
+          isEn,
+        ).state;
+      }
+      setState(next);
+    },
+    [isEn],
+  );
 
   const handleBack = () => {
     if (isNativeEngine) {
@@ -1569,6 +1822,12 @@ export function BrowserPaneTab({
     if (historyOpen) {
       return isEn ? "Paused while History panel is open" : "历史记录面板打开期间已暂停显示原生视图";
     }
+    if (bookmarksOpen) {
+      return isEn ? "Paused while Bookmarks panel is open" : "收藏管理面板打开期间已暂停显示原生视图";
+    }
+    if (tabManagerOpen) {
+      return isEn ? "Paused while Tab Manager is open" : "标签页管理面板打开期间已暂停显示原生视图";
+    }
     if (downloadsOpen) {
       return isEn ? "Paused while Downloads panel is open" : "下载管理面板打开期间已暂停显示原生视图";
     }
@@ -1624,7 +1883,10 @@ export function BrowserPaneTab({
         return;
       }
       const key = e.key.toLowerCase();
-      if (key === "t" && e.shiftKey) {
+      if (key === "a" && e.shiftKey) {
+        e.preventDefault();
+        setTabSearchOpen((v) => !v);
+      } else if (key === "t" && e.shiftKey) {
         e.preventDefault();
         handleReopenLastClosed();
       } else if (key === "t" && !e.shiftKey) {
@@ -1786,9 +2048,14 @@ export function BrowserPaneTab({
         <form
           onSubmit={(e) => {
             e.preventDefault();
+            if (omniboxOpen && omniboxIdx >= 0 && omniboxSuggestions[omniboxIdx]) {
+              handleSelectOmniboxSuggestion(omniboxSuggestions[omniboxIdx]);
+              return;
+            }
+            setOmniboxOpen(false);
             navigateActiveTab(inputVal);
           }}
-          className={`flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border px-2 py-1 ${
+          className={`relative flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border px-2 py-1 ${
             activeTab.incognito
               ? "border-slate-600 bg-slate-900/60 focus-within:border-amber-400/70"
               : "border-slate-200 bg-slate-50/80 focus-within:border-slate-400 focus-within:bg-white"
@@ -1798,8 +2065,30 @@ export function BrowserPaneTab({
             ref={addressInputRef}
             type="text"
             value={inputVal}
-            onChange={(e) => setInputVal(e.target.value)}
-            onFocus={(e) => e.currentTarget.select()}
+            onChange={(e) => {
+              setInputVal(e.target.value);
+              setOmniboxOpen(true);
+              setOmniboxIdx(-1);
+            }}
+            onFocus={(e) => {
+              e.currentTarget.select();
+              setOmniboxOpen(true);
+            }}
+            onBlur={() => {
+              window.setTimeout(() => setOmniboxOpen(false), 120);
+            }}
+            onKeyDown={(e) => {
+              if (!omniboxOpen || omniboxSuggestions.length === 0) return;
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                setOmniboxIdx((i) => Math.min(omniboxSuggestions.length - 1, i + 1));
+              } else if (e.key === "ArrowUp") {
+                e.preventDefault();
+                setOmniboxIdx((i) => Math.max(-1, i - 1));
+              } else if (e.key === "Escape") {
+                setOmniboxOpen(false);
+              }
+            }}
             placeholder={
               isEn
                 ? "Enter URL, localhost:5173, or search…"
@@ -1811,6 +2100,28 @@ export function BrowserPaneTab({
           />
           {!isBlankTab && (
             <div className="flex shrink-0 items-center gap-0.5">
+              <button
+                type="button"
+                onClick={handleToggleCurrentBookmark}
+                title={
+                  currentBookmarked
+                    ? isEn
+                      ? "Remove bookmark"
+                      : "取消收藏当前页"
+                    : isEn
+                      ? "Bookmark this page"
+                      : "收藏当前页"
+                }
+                className={`rounded p-0.5 transition ${
+                  currentBookmarked
+                    ? "text-amber-500 hover:bg-amber-50"
+                    : activeTab.incognito
+                      ? "text-slate-400 hover:bg-slate-700 hover:text-amber-300"
+                      : "text-slate-400 hover:bg-slate-200/70 hover:text-amber-600"
+                }`}
+              >
+                <Star className={`h-3 w-3 ${currentBookmarked ? "fill-amber-400" : ""}`} />
+              </button>
               <button
                 type="button"
                 onClick={handleCopyCleanUrl}
@@ -1841,6 +2152,14 @@ export function BrowserPaneTab({
               )}
             </div>
           )}
+          <BrowserOmniboxDropdown
+            open={omniboxOpen}
+            isEn={isEn}
+            suggestions={omniboxSuggestions}
+            activeIndex={omniboxIdx}
+            onSelect={handleSelectOmniboxSuggestion}
+            onHover={setOmniboxIdx}
+          />
         </form>
 
         {!isNativeEngine && (
@@ -1919,6 +2238,47 @@ export function BrowserPaneTab({
             <Moon className="h-3.5 w-3.5" />
           </button>
         )}
+
+        <BrowserTabManagerPopover
+          open={tabManagerOpen}
+          isEn={isEn}
+          incognito={Boolean(activeTab.incognito)}
+          stashState={stashState}
+          popoverRef={tabManagerPopoverRef}
+          onToggle={() => {
+            setTabManagerOpen((v) => {
+              const next = !v;
+              if (next) {
+                setSitePopoverOpen(false);
+                setHistoryOpen(false);
+                setBookmarksOpen(false);
+                setDownloadsOpen(false);
+              }
+              return next;
+            });
+          }}
+          onClose={() => setTabManagerOpen(false)}
+          onStashScope={handleStashScope}
+          onRestoreUrl={(url, title) => handleOpenNewTab(url, { forceNew: false })}
+          onRestoreBatch={handleRestoreBatchTabs}
+          onRemoveStashed={(id) => setStashState((prev) => removeStashedTab(prev, id))}
+          onClearCategory={(cat) => setStashState((prev) => clearStashedCategory(prev, cat))}
+          onTakeSnapshot={(label) =>
+            setStashState(
+              (prev) =>
+                takeTabSnapshot(
+                  prev,
+                  stateRef.current.tabs.map((t) => ({
+                    url: t.url,
+                    title: t.title,
+                    pinned: t.pinned,
+                  })),
+                  label,
+                ).state,
+            )
+          }
+          onRemoveSnapshot={(id) => setStashState((prev) => removeTabSnapshot(prev, id))}
+        />
 
         <BrowserHistoryPopover
           open={historyOpen}
@@ -2013,6 +2373,73 @@ export function BrowserPaneTab({
         }}
         onCiteToPartner={onCiteToPartner}
         onQuickSearchOpenChange={setQuickSearchOpen}
+        bookmarkCount={bookmarks.length}
+        currentBookmarked={currentBookmarked}
+        onOpenBookmarks={() => {
+          setBookmarksOpen((v) => {
+            const next = !v;
+            if (next) {
+              setSitePopoverOpen(false);
+              setHistoryOpen(false);
+              setTabManagerOpen(false);
+              setDownloadsOpen(false);
+            }
+            return next;
+          });
+        }}
+        onOpenReader={() => void handleOpenReader()}
+        onAnnotatePage={() => void handleAnnotatePage()}
+        onSendDebugPack={() => void handleSendDebugPack()}
+      />
+
+      <BrowserTabSearchModal
+        open={tabSearchOpen}
+        isEn={isEn}
+        tabs={state.tabs}
+        activeTabId={activeTab.id}
+        onClose={() => setTabSearchOpen(false)}
+        onSelectTab={handleSelectTab}
+        onCloseTab={handleCloseTab}
+      />
+
+      <BrowserReaderOverlay
+        open={readerOpen}
+        isEn={isEn}
+        article={readerArticle}
+        loading={readerLoading}
+        onClose={() => setReaderOpen(false)}
+        onCiteMarkdown={
+          onCiteToPartner
+            ? (md, title) =>
+                onCiteToPartner({
+                  text: isEn
+                    ? `Clipped article: ${title}\n\n${md.slice(0, 6000)}`
+                    : `剪藏文章：${title}\n\n${md.slice(0, 6000)}`,
+                })
+            : undefined
+        }
+      />
+
+      <BrowserBookmarksPopover
+        open={bookmarksOpen}
+        isEn={isEn}
+        incognito={Boolean(activeTab.incognito)}
+        currentUrl={isBlankTab ? "" : activeTab.url}
+        currentTitle={activeTab.title || ""}
+        bookmarks={bookmarks}
+        onClose={() => setBookmarksOpen(false)}
+        onOpenUrl={(url) => handleOpenNewTab(url, { forceNew: false })}
+        onToggleCurrent={handleToggleCurrentBookmark}
+        onUpdateMeta={(id, patch) =>
+          setBookmarks((prev) => updateBrowserBookmarkMeta(prev, id, patch))
+        }
+        onRemove={(id) => setBookmarks((prev) => removeBrowserBookmark(prev, id))}
+        onImportBookmarks={(nextList) => setBookmarks(nextList)}
+        onCiteUrl={
+          onCiteToPartner
+            ? (url, title) => onCiteToPartner({ text: `[${title || url}](${url})` })
+            : undefined
+        }
       />
 
       {layoutMode === "horizontal" && (
@@ -2104,8 +2531,13 @@ export function BrowserPaneTab({
               incognito={Boolean(activeTab.incognito)}
               query={newTabQuery}
               recentlyClosed={state.recentlyClosed}
+              bookmarks={bookmarks}
+              history={historyEntries}
+              stashedCount={stashState.items.length}
               onChangeQuery={setNewTabQuery}
               onNavigate={navigateActiveTab}
+              onOpenBookmarks={() => setBookmarksOpen(true)}
+              onOpenTabManager={() => setTabManagerOpen(true)}
             />
           ) : isNativeEngine ? (
             <div className="flex h-full w-full items-center justify-center bg-white">

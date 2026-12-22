@@ -1,11 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { Context, Hono } from "hono";
-import type { BlenderPresetId } from "../blender-bridge-addon.js";
+import type { BlenderLightingPresetId, BlenderPresetId } from "../blender-bridge-addon.js";
 import type {
   BlenderCyclesDevice,
   BlenderRenderEngine,
   BlenderStudioPluginManager,
+  ComfyUiWorkflowId,
   External3DProviderConfig,
   External3DProviderId,
 } from "../blender-studio-plugin.js";
@@ -222,9 +223,13 @@ export function registerBlenderStudioRoutes(app: Hono, deps: BlenderStudioRouteD
       mode?: "text" | "image";
       prompt?: string;
       imagePath?: string;
+      workflow?: ComfyUiWorkflowId;
     };
     const provider: External3DProviderId =
-      body.provider === "hunyuan3d" || body.provider === "meshy" || body.provider === "custom"
+      body.provider === "hunyuan3d" ||
+      body.provider === "meshy" ||
+      body.provider === "comfyui" ||
+      body.provider === "custom"
         ? body.provider
         : "tripo";
     const res = await blenderStudioPlugin.generateExternal3D({
@@ -232,8 +237,140 @@ export function registerBlenderStudioRoutes(app: Hono, deps: BlenderStudioRouteD
       mode: body.mode === "image" ? "image" : "text",
       prompt: body.prompt,
       imagePath: body.imagePath,
+      workflow: body.workflow,
     });
     return c.json(res, res.ok ? 200 : 400);
+  });
+
+  app.post("/api/plugins/blender-studio/audit", async (c) => {
+    const denied = ensureLocal(c);
+    if (denied) return denied;
+    const body = (await c.req.json().catch(() => ({}))) as {
+      blendPath?: string;
+      modelPath?: string;
+      normalizeScale?: boolean;
+      targetSize?: number;
+      groundSnap?: boolean;
+      fixOrigin?: boolean;
+      mergeDistance?: number;
+      recalcNormals?: boolean;
+    };
+    try {
+      const res = await blenderStudioPlugin.auditScene(body);
+      return c.json({ ok: res.ok, job: res.job, stderrTail: res.stderr.slice(-1500) }, res.ok ? 200 : 400);
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "模型体检失败" }, 400);
+    }
+  });
+
+  app.post("/api/plugins/blender-studio/turntable", async (c) => {
+    const denied = ensureLocal(c);
+    if (denied) return denied;
+    const body = (await c.req.json().catch(() => ({}))) as {
+      blendPath?: string;
+      modelPath?: string;
+      frames?: number;
+      elevation?: number;
+      width?: number;
+      height?: number;
+      samples?: number;
+      engine?: BlenderRenderEngine;
+      device?: BlenderCyclesDevice;
+      lightingPreset?: BlenderLightingPresetId;
+    };
+    try {
+      const res = await blenderStudioPlugin.renderTurntable(body);
+      return c.json(
+        { ok: res.ok, job: res.job, videoFallback: res.videoFallback, stderrTail: res.stderr.slice(-1500) },
+        res.ok ? 200 : 400,
+      );
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "转盘渲染失败" }, 400);
+    }
+  });
+
+  app.post("/api/plugins/blender-studio/diagnostics", async (c) => {
+    const denied = ensureLocal(c);
+    if (denied) return denied;
+    const body = (await c.req.json().catch(() => ({}))) as {
+      blendPath?: string;
+      modelPath?: string;
+      passes?: Array<"clay" | "wireframe" | "ao" | "normal">;
+      view?: string;
+      width?: number;
+      height?: number;
+      samples?: number;
+      engine?: BlenderRenderEngine;
+      device?: BlenderCyclesDevice;
+    };
+    try {
+      const res = await blenderStudioPlugin.renderDiagnostics(body);
+      return c.json({ ok: res.ok, job: res.job, stderrTail: res.stderr.slice(-1500) }, res.ok ? 200 : 400);
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "诊断通道渲染失败" }, 400);
+    }
+  });
+
+  app.post("/api/plugins/blender-studio/optimize", async (c) => {
+    const denied = ensureLocal(c);
+    if (denied) return denied;
+    const body = (await c.req.json().catch(() => ({}))) as {
+      blendPath?: string;
+      modelPath?: string;
+      targetTris?: number;
+      applySmartUv?: boolean;
+      exportName?: string;
+    };
+    try {
+      const res = await blenderStudioPlugin.optimizeAsset(body);
+      return c.json({ ok: res.ok, job: res.job, stderrTail: res.stderr.slice(-1500) }, res.ok ? 200 : 400);
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "减面与 UV 优化失败" }, 400);
+    }
+  });
+
+  app.post("/api/plugins/blender-studio/polyhaven", async (c) => {
+    const denied = ensureLocal(c);
+    if (denied) return denied;
+    const body = (await c.req.json().catch(() => ({}))) as {
+      mode?: "search" | "fetch";
+      type?: "hdris" | "textures";
+      query?: string;
+      assetId?: string;
+      resolution?: "1k" | "2k" | "4k";
+    };
+    try {
+      const res = await blenderStudioPlugin.fetchPolyHavenAsset(body);
+      return c.json(res, res.ok ? 200 : 400);
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "Poly Haven 拉取失败" }, 400);
+    }
+  });
+
+  app.post("/api/plugins/blender-studio/annotation-raycast", async (c) => {
+    const denied = ensureLocal(c);
+    if (denied) return denied;
+    const body = (await c.req.json().catch(() => ({}))) as { u?: number; v?: number };
+    const res = await blenderStudioPlugin.raycastAnnotation({
+      u: typeof body.u === "number" ? body.u : 0.5,
+      v: typeof body.v === "number" ? body.v : 0.5,
+    });
+    return c.json(res, res.ok ? 200 : 400);
+  });
+
+  app.post("/api/plugins/blender-studio/jobs/:jobId/rerun-params", async (c) => {
+    const denied = ensureLocal(c);
+    if (denied) return denied;
+    const jobId = c.req.param("jobId");
+    const body = (await c.req.json().catch(() => ({}))) as {
+      params?: Record<string, number | boolean | string>;
+    };
+    try {
+      const res = await blenderStudioPlugin.rerunJobWithParams(jobId, body.params || {});
+      return c.json({ ok: res.ok, job: res.job, stderrTail: res.stderr.slice(-1500) }, res.ok ? 200 : 400);
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "按参数重渲失败" }, 400);
+    }
   });
 
   app.get("/api/plugins/blender-studio/jobs", (c) => {

@@ -7,10 +7,16 @@ import path from "node:path";
 import { promisify } from "node:util";
 import {
   BLENDER_BRIDGE_ADDON_FILENAME,
+  BLENDER_LIGHTING_PRESETS,
+  BLENDER_MATERIAL_PRESETS,
   buildBlenderBridgeAddonSource,
   buildPresetScript,
   buildTedcubPreludeSource,
   DEFAULT_BLENDER_LIVE_PORT,
+  type BlenderLightingPresetId,
+  type BlenderLightingPresetMeta,
+  type BlenderMaterialPresetId,
+  type BlenderMaterialPresetMeta,
   type BlenderPresetId,
 } from "./blender-bridge-addon.js";
 
@@ -18,7 +24,24 @@ const execFileAsync = promisify(execFile);
 
 export type BlenderRenderEngine = "CYCLES" | "EEVEE";
 export type BlenderCyclesDevice = "AUTO" | "OPTIX" | "CUDA" | "CPU";
-export type External3DProviderId = "tripo" | "hunyuan3d" | "meshy" | "custom";
+export type External3DProviderId = "tripo" | "hunyuan3d" | "meshy" | "comfyui" | "custom";
+export type ComfyUiWorkflowId = "hunyuan3d_2_1" | "trellis_2";
+
+export interface BlenderParamFieldSchema {
+  key: string;
+  label: string;
+  type: "number" | "boolean" | "color" | "select" | "text";
+  min?: number;
+  max?: number;
+  step?: number;
+  default?: number | boolean | string;
+  options?: Array<{ label: string; value: string }>;
+}
+
+export interface BlenderParamsSchemaPayload {
+  schema: BlenderParamFieldSchema[];
+  values: Record<string, number | boolean | string>;
+}
 
 export interface External3DProviderConfig {
   enabled: boolean;
@@ -47,7 +70,16 @@ export interface BlenderStudioConfig {
 
 export interface BlenderJobRecord {
   id: string;
-  kind: "script" | "preset" | "render_views" | "generate_3d";
+  kind:
+    | "script"
+    | "preset"
+    | "render_views"
+    | "turntable"
+    | "diagnostics"
+    | "audit"
+    | "optimize"
+    | "rerun_params"
+    | "generate_3d";
   title: string;
   status: "ok" | "error";
   createdAt: string;
@@ -57,6 +89,8 @@ export interface BlenderJobRecord {
   renders: string[];
   blendFile?: string;
   glbFile?: string;
+  videoFile?: string;
+  paramsSchema?: BlenderParamsSchemaPayload;
   result?: Record<string, unknown>;
   error?: string;
 }
@@ -96,6 +130,9 @@ export interface BlenderStudioStatus {
   addonPath: string;
   gpu: BlenderGpuInfo | null;
   live: BlenderLiveStatus;
+  ffmpegAvailable: boolean;
+  lightingPresets: BlenderLightingPresetMeta[];
+  materialPresets: BlenderMaterialPresetMeta[];
   external3dProviders: External3DProviderStatus[];
   recentJobs: BlenderJobRecord[];
 }
@@ -119,12 +156,41 @@ export const EXTERNAL_3D_PROVIDER_META: Record<
     defaultEndpoint: "https://api.meshy.ai/openapi/v2/text-to-3d",
     docsUrl: "https://docs.meshy.ai/",
   },
+  comfyui: {
+    label: "ComfyUI 3D (Local)",
+    defaultEndpoint: "http://127.0.0.1:8188",
+    docsUrl: "https://github.com/Tencent-Hunyuan/Hunyuan3D-2",
+  },
   custom: {
     label: "Custom HTTP",
     defaultEndpoint: "",
     docsUrl: "",
   },
 };
+
+export function validatePolyHavenUrl(rawUrl: string): URL {
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol !== "https:") {
+    throw new Error("Poly Haven 请求仅允许 HTTPS 协议");
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host !== "api.polyhaven.com" && host !== "dl.polyhaven.org") {
+    throw new Error(`不允许的 Poly Haven 域名: ${host}`);
+  }
+  return parsed;
+}
+
+export function validateComfyUiEndpoint(rawUrl: string): URL {
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("ComfyUI Endpoint 仅允许 http/https 协议");
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host.startsWith("169.254.") || host === "metadata.google.internal") {
+    throw new Error("禁止访问云元数据地址");
+  }
+  return parsed;
+}
 
 function isExecutableFile(filePath: string): boolean {
   try {
@@ -285,11 +351,15 @@ function collectJobOutputs(jobDir: string): {
   renders: string[];
   blendFile?: string;
   glbFile?: string;
+  videoFile?: string;
+  paramsSchema?: BlenderParamsSchemaPayload;
 } {
   const outputs: string[] = [];
   const renders: string[] = [];
   let blendFile: string | undefined;
   let glbFile: string | undefined;
+  let videoFile: string | undefined;
+  let paramsSchema: BlenderParamsSchemaPayload | undefined;
   if (!fs.existsSync(jobDir)) return { outputs, renders };
   for (const entry of fs.readdirSync(jobDir, { withFileTypes: true })) {
     if (!entry.isFile()) continue;
@@ -304,13 +374,29 @@ function collectJobOutputs(jobDir: string): {
     } else if (ext === ".glb" || ext === ".gltf") {
       outputs.push(full);
       glbFile = full;
+    } else if ([".mp4", ".webm", ".gif"].includes(ext)) {
+      outputs.push(full);
+      if (!videoFile || ext === ".mp4") videoFile = full;
     } else if ([".obj", ".fbx", ".stl"].includes(ext)) {
       outputs.push(full);
+    } else if (entry.name === "params_schema.json") {
+      outputs.push(full);
+      try {
+        const parsed = JSON.parse(fs.readFileSync(full, "utf8")) as Partial<BlenderParamsSchemaPayload>;
+        if (Array.isArray(parsed.schema)) {
+          paramsSchema = {
+            schema: parsed.schema,
+            values: parsed.values && typeof parsed.values === "object" ? parsed.values : {},
+          };
+        }
+      } catch {
+        // ignore invalid schema json
+      }
     }
   }
   outputs.sort();
   renders.sort();
-  return { outputs, renders, blendFile, glbFile };
+  return { outputs, renders, blendFile, glbFile, videoFile, paramsSchema };
 }
 
 function sendTcpJsonCommand(
@@ -482,7 +568,7 @@ export class BlenderStudioPluginManager {
       const merged: Partial<Record<External3DProviderId, External3DProviderConfig>> = {
         ...current.external3dProviders,
       };
-      for (const id of ["tripo", "hunyuan3d", "meshy", "custom"] as External3DProviderId[]) {
+      for (const id of ["tripo", "hunyuan3d", "meshy", "comfyui", "custom"] as External3DProviderId[]) {
         const incoming = patch.external3dProviders[id];
         if (!incoming) continue;
         const prev = merged[id] ?? { enabled: false };
@@ -633,19 +719,37 @@ export class BlenderStudioPluginManager {
   }
 
   getExternal3dStatus(cfg: BlenderStudioConfig): External3DProviderStatus[] {
-    return (["tripo", "hunyuan3d", "meshy", "custom"] as External3DProviderId[]).map((id) => {
+    return (["tripo", "hunyuan3d", "meshy", "comfyui", "custom"] as External3DProviderId[]).map((id) => {
       const meta = EXTERNAL_3D_PROVIDER_META[id];
       const entry = cfg.external3dProviders[id];
       const endpoint = entry?.endpoint || meta.defaultEndpoint;
+      const configured =
+        id === "comfyui" ? Boolean(endpoint) : Boolean(entry?.apiKey && (endpoint || id !== "custom"));
       return {
         id,
         label: meta.label,
         enabled: Boolean(entry?.enabled),
-        configured: Boolean(entry?.apiKey && (endpoint || id !== "custom")),
+        configured,
         endpoint,
         docsUrl: meta.docsUrl,
       };
     });
+  }
+
+  private ffmpegCache: { ok: boolean; ts: number } | null = null;
+
+  async probeFfmpeg(force = false): Promise<boolean> {
+    if (!force && this.ffmpegCache && Date.now() - this.ffmpegCache.ts < 300_000) {
+      return this.ffmpegCache.ok;
+    }
+    try {
+      await execFileAsync("ffmpeg", ["-version"], { timeout: 5_000, windowsHide: true });
+      this.ffmpegCache = { ok: true, ts: Date.now() };
+      return true;
+    } catch {
+      this.ffmpegCache = { ok: false, ts: Date.now() };
+      return false;
+    }
   }
 
   async pingLiveBridge(portOverride?: number): Promise<BlenderLiveStatus> {
@@ -678,10 +782,11 @@ export class BlenderStudioPluginManager {
   async getStatus(forceRescan = false): Promise<BlenderStudioStatus> {
     const cfg = this.readConfig();
     const resolved = this.resolveBlender(forceRescan);
-    const [ver, gpu, live] = await Promise.all([
+    const [ver, gpu, live, ffmpegAvailable] = await Promise.all([
       resolved.blenderPath ? this.probeVersion(resolved.blenderPath) : Promise.resolve({ version: null, majorMinor: null }),
       this.probeGpu(forceRescan),
       this.pingLiveBridge(cfg.livePort),
+      this.probeFfmpeg(forceRescan),
     ]);
     return {
       enabled: cfg.enabled,
@@ -700,6 +805,9 @@ export class BlenderStudioPluginManager {
       addonPath: this.addonPath,
       gpu,
       live,
+      ffmpegAvailable,
+      lightingPresets: BLENDER_LIGHTING_PRESETS,
+      materialPresets: BLENDER_MATERIAL_PRESETS,
       external3dProviders: this.getExternal3dStatus(cfg),
       recentJobs: this.readJobs().slice(0, 12),
     };
@@ -814,6 +922,8 @@ export class BlenderStudioPluginManager {
       renders: files.renders,
       blendFile: files.blendFile,
       glbFile: files.glbFile,
+      videoFile: files.videoFile,
+      paramsSchema: files.paramsSchema,
       result: resultJson,
       error: errorMsg,
     };
@@ -960,16 +1070,399 @@ tc_emit_result({"runtime": _eng, "stats": tc_scene_stats(), "renders": _views})
     };
   }
 
+  async auditScene(input: {
+    blendPath?: string;
+    modelPath?: string;
+    normalizeScale?: boolean;
+    targetSize?: number;
+    groundSnap?: boolean;
+    fixOrigin?: boolean;
+    mergeDistance?: number;
+    recalcNormals?: boolean;
+  }): Promise<{ ok: boolean; job: BlenderJobRecord; stdout: string; stderr: string }> {
+    const loadCode = input.modelPath && !input.blendPath
+      ? `
+tc_clear_scene()
+_model = ${JSON.stringify(input.modelPath)}
+_ext = _tc_os.path.splitext(_model)[1].lower()
+if not _tc_os.path.isfile(_model):
+    raise FileNotFoundError(f"Model file not found: {_model}")
+if _ext in (".glb", ".gltf"):
+    bpy.ops.import_scene.gltf(filepath=_model)
+elif _ext == ".fbx":
+    bpy.ops.import_scene.fbx(filepath=_model)
+elif _ext == ".obj":
+    bpy.ops.wm.obj_import(filepath=_model) if hasattr(bpy.ops.wm, "obj_import") else bpy.ops.import_scene.obj(filepath=_model)
+elif _ext == ".stl":
+    bpy.ops.wm.stl_import(filepath=_model) if hasattr(bpy.ops.wm, "stl_import") else bpy.ops.import_mesh.stl(filepath=_model)
+else:
+    raise ValueError(f"Unsupported model extension: {_ext}")
+`
+      : "";
+    if (!input.blendPath && !input.modelPath) {
+      throw new Error("请提供 blendPath 或 modelPath");
+    }
+    const script = `${loadCode}
+_report = tc_cleanup_and_audit(
+    normalize_scale=${input.normalizeScale ? "True" : "False"},
+    target_size=${typeof input.targetSize === "number" ? Number(input.targetSize) : "None"},
+    ground_snap=${input.groundSnap !== false ? "True" : "False"},
+    fix_origin=${input.fixOrigin ? "True" : "False"},
+    merge_distance=${typeof input.mergeDistance === "number" ? Number(input.mergeDistance) : 0},
+    recalc_normals=${input.recalcNormals !== false ? "True" : "False"},
+)
+_exports = tc_export_outputs(save_blend=True, export_glb=True, basename="audited")
+tc_emit_result({"audit": _report, "exports": _exports, "stats": tc_scene_stats()})
+`;
+    return this.executeScript({
+      script,
+      title: `audit:${path.basename(input.blendPath || input.modelPath || "scene")}`,
+      kind: "audit",
+      blendPath: input.blendPath,
+    });
+  }
+
+  async renderTurntable(input: {
+    blendPath?: string;
+    modelPath?: string;
+    frames?: number;
+    elevation?: number;
+    width?: number;
+    height?: number;
+    samples?: number;
+    engine?: BlenderRenderEngine;
+    device?: BlenderCyclesDevice;
+    lightingPreset?: BlenderLightingPresetId;
+  }): Promise<{ ok: boolean; job: BlenderJobRecord; videoFallback?: "frames"; stdout: string; stderr: string }> {
+    const cfg = this.readConfig();
+    const frames = Math.max(4, Math.min(Math.round(input.frames ?? 12), 36));
+    const width = Math.max(320, Math.min(Math.round(input.width ?? 768), 1920));
+    const height = Math.max(240, Math.min(Math.round(input.height ?? 512), 1080));
+    const samples = input.samples ?? 24;
+    const lightingCode = input.lightingPreset
+      ? `tc_apply_lighting_preset(${JSON.stringify(input.lightingPreset)}, target=_center, scale=max(_radius, 1.0))`
+      : input.modelPath && !input.blendPath
+        ? `tc_add_studio_lighting(target=_center, scale=max(_radius, 1.0))`
+        : "";
+    const loadCode = input.modelPath && !input.blendPath
+      ? `
+tc_clear_scene()
+_model = ${JSON.stringify(input.modelPath)}
+_ext = _tc_os.path.splitext(_model)[1].lower()
+if not _tc_os.path.isfile(_model):
+    raise FileNotFoundError(f"Model file not found: {_model}")
+if _ext in (".glb", ".gltf"):
+    bpy.ops.import_scene.gltf(filepath=_model)
+elif _ext == ".fbx":
+    bpy.ops.import_scene.fbx(filepath=_model)
+elif _ext == ".obj":
+    bpy.ops.wm.obj_import(filepath=_model) if hasattr(bpy.ops.wm, "obj_import") else bpy.ops.import_scene.obj(filepath=_model)
+elif _ext == ".stl":
+    bpy.ops.wm.stl_import(filepath=_model) if hasattr(bpy.ops.wm, "stl_import") else bpy.ops.import_mesh.stl(filepath=_model)
+else:
+    raise ValueError(f"Unsupported model extension: {_ext}")
+`
+      : "";
+    if (!input.blendPath && !input.modelPath) {
+      throw new Error("请提供 blendPath 或 modelPath");
+    }
+    const script = `${loadCode}
+_eng = tc_set_engine(engine=${JSON.stringify(input.engine || cfg.defaultEngine)}, device=${JSON.stringify(input.device || cfg.cyclesDevice)}, samples=${samples}, width=${width}, height=${height})
+_center, _size, _radius = tc_scene_bounds()
+${lightingCode}
+_frames = tc_render_turntable(frames=${frames}, elevation=${typeof input.elevation === "number" ? input.elevation : 0.22}, target=_center, width=${width}, height=${height})
+tc_emit_result({"runtime": _eng, "frames": _frames, "frameCount": len(_frames), "stats": tc_scene_stats()})
+`;
+    const res = await this.executeScript({
+      script,
+      title: `turntable:${path.basename(input.blendPath || input.modelPath || "scene")}`,
+      kind: "turntable",
+      blendPath: input.blendPath,
+      engine: input.engine || cfg.defaultEngine,
+      device: input.device || cfg.cyclesDevice,
+    });
+    if (!res.ok) return res;
+
+    const hasFfmpeg = await this.probeFfmpeg();
+    if (!hasFfmpeg) {
+      return { ...res, videoFallback: "frames" };
+    }
+    const mp4Path = path.join(res.job.jobDir, "turntable.mp4");
+    const framePattern = path.join(res.job.jobDir, "turn_%03d.png");
+    try {
+      await execFileAsync(
+        "ffmpeg",
+        ["-y", "-framerate", "8", "-i", framePattern, "-c:v", "libx264", "-pix_fmt", "yuv420p", mp4Path],
+        { timeout: 60_000, windowsHide: true },
+      );
+      if (fs.existsSync(mp4Path)) {
+        res.job.videoFile = mp4Path;
+        res.job.outputs.push(mp4Path);
+        this.recordJob(res.job);
+      }
+    } catch {
+      return { ...res, videoFallback: "frames" };
+    }
+    return res;
+  }
+
+  async renderDiagnostics(input: {
+    blendPath?: string;
+    modelPath?: string;
+    passes?: Array<"clay" | "wireframe" | "ao" | "normal">;
+    view?: string;
+    width?: number;
+    height?: number;
+    samples?: number;
+    engine?: BlenderRenderEngine;
+    device?: BlenderCyclesDevice;
+  }): Promise<{ ok: boolean; job: BlenderJobRecord; stdout: string; stderr: string }> {
+    const cfg = this.readConfig();
+    if (!input.blendPath && !input.modelPath) {
+      throw new Error("请提供 blendPath 或 modelPath");
+    }
+    const passes = input.passes?.length ? input.passes : ["clay", "wireframe", "ao", "normal"];
+    const loadCode = input.modelPath && !input.blendPath
+      ? `
+tc_clear_scene()
+_model = ${JSON.stringify(input.modelPath)}
+_ext = _tc_os.path.splitext(_model)[1].lower()
+if not _tc_os.path.isfile(_model):
+    raise FileNotFoundError(f"Model file not found: {_model}")
+if _ext in (".glb", ".gltf"):
+    bpy.ops.import_scene.gltf(filepath=_model)
+elif _ext == ".fbx":
+    bpy.ops.import_scene.fbx(filepath=_model)
+elif _ext == ".obj":
+    bpy.ops.wm.obj_import(filepath=_model) if hasattr(bpy.ops.wm, "obj_import") else bpy.ops.import_scene.obj(filepath=_model)
+elif _ext == ".stl":
+    bpy.ops.wm.stl_import(filepath=_model) if hasattr(bpy.ops.wm, "stl_import") else bpy.ops.import_mesh.stl(filepath=_model)
+else:
+    raise ValueError(f"Unsupported model extension: {_ext}")
+_c, _s, _r = tc_scene_bounds()
+tc_add_studio_lighting(target=_c, scale=max(_r, 1.0))
+`
+      : "";
+    const script = `${loadCode}
+_eng = tc_set_engine(engine=${JSON.stringify(input.engine || cfg.defaultEngine)}, device=${JSON.stringify(input.device || cfg.cyclesDevice)}, samples=${input.samples ?? 24}, width=${input.width ?? 960}, height=${input.height ?? 540})
+_diag = tc_render_diagnostics(passes=${JSON.stringify(passes)}, view=${JSON.stringify(input.view || "hero")}, width=${input.width ?? 960}, height=${input.height ?? 540})
+tc_emit_result({"runtime": _eng, "diagnostics": _diag, "stats": tc_scene_stats()})
+`;
+    return this.executeScript({
+      script,
+      title: `diagnostics:${path.basename(input.blendPath || input.modelPath || "scene")}`,
+      kind: "diagnostics",
+      blendPath: input.blendPath,
+      engine: input.engine || cfg.defaultEngine,
+      device: input.device || cfg.cyclesDevice,
+    });
+  }
+
+  async optimizeAsset(input: {
+    blendPath?: string;
+    modelPath?: string;
+    targetTris?: number;
+    applySmartUv?: boolean;
+    exportName?: string;
+  }): Promise<{ ok: boolean; job: BlenderJobRecord; stdout: string; stderr: string }> {
+    if (!input.blendPath && !input.modelPath) {
+      throw new Error("请提供 blendPath 或 modelPath");
+    }
+    const targetTris = Math.max(500, Math.min(Math.round(input.targetTris ?? 20_000), 2_000_000));
+    const loadCode = input.modelPath && !input.blendPath
+      ? `
+tc_clear_scene()
+_model = ${JSON.stringify(input.modelPath)}
+_ext = _tc_os.path.splitext(_model)[1].lower()
+if not _tc_os.path.isfile(_model):
+    raise FileNotFoundError(f"Model file not found: {_model}")
+if _ext in (".glb", ".gltf"):
+    bpy.ops.import_scene.gltf(filepath=_model)
+elif _ext == ".fbx":
+    bpy.ops.import_scene.fbx(filepath=_model)
+elif _ext == ".obj":
+    bpy.ops.wm.obj_import(filepath=_model) if hasattr(bpy.ops.wm, "obj_import") else bpy.ops.import_scene.obj(filepath=_model)
+elif _ext == ".stl":
+    bpy.ops.wm.stl_import(filepath=_model) if hasattr(bpy.ops.wm, "stl_import") else bpy.ops.import_mesh.stl(filepath=_model)
+else:
+    raise ValueError(f"Unsupported model extension: {_ext}")
+`
+      : "";
+    const script = `${loadCode}
+_opt = tc_optimize_asset(target_tris=${targetTris}, apply_smart_uv=${input.applySmartUv !== false ? "True" : "False"}, export_name=${JSON.stringify(input.exportName || "optimized")})
+tc_emit_result({"optimize": _opt, "stats": tc_scene_stats()})
+`;
+    return this.executeScript({
+      script,
+      title: `optimize:${path.basename(input.blendPath || input.modelPath || "asset")}`,
+      kind: "optimize",
+      blendPath: input.blendPath,
+    });
+  }
+
+  async fetchPolyHavenAsset(input: {
+    mode?: "search" | "fetch";
+    type?: "hdris" | "textures";
+    query?: string;
+    assetId?: string;
+    resolution?: "1k" | "2k" | "4k";
+  }): Promise<{ ok: boolean; items?: unknown[]; localPath?: string; cached?: boolean; error?: string }> {
+    const assetType = input.type === "textures" ? "textures" : "hdris";
+    const resolution = input.resolution === "4k" ? "4k" : input.resolution === "2k" ? "2k" : "1k";
+    if (input.mode === "search" || !input.assetId) {
+      const apiUrl = validatePolyHavenUrl(`https://api.polyhaven.com/assets?t=${assetType}`);
+      const resp = await fetch(apiUrl.toString(), {
+        headers: { "User-Agent": "Tedcub-Blender-Studio/1.2" },
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!resp.ok) {
+        return { ok: false, error: `Poly Haven API 请求失败 (${resp.status})` };
+      }
+      const catalog = (await resp.json()) as Record<string, { name?: string; tags?: string[]; categories?: string[] }>;
+      const q = (input.query || "").trim().toLowerCase();
+      const items = Object.entries(catalog)
+        .filter(([id, meta]) => {
+          if (!q) return true;
+          const hay = `${id} ${meta.name || ""} ${(meta.tags || []).join(" ")} ${(meta.categories || []).join(" ")}`.toLowerCase();
+          return hay.includes(q);
+        })
+        .slice(0, 20)
+        .map(([id, meta]) => ({
+          id,
+          name: meta.name || id,
+          categories: meta.categories || [],
+          tags: (meta.tags || []).slice(0, 6),
+        }));
+      return { ok: true, items };
+    }
+
+    const safeId = input.assetId.trim().replace(/[^a-zA-Z0-9_-]/g, "");
+    if (!safeId) return { ok: false, error: "无效的 Poly Haven assetId" };
+    const cacheDir = path.join(this.pluginDir, "polyhaven_cache", assetType, safeId);
+    fs.mkdirSync(cacheDir, { recursive: true });
+    const filesUrl = validatePolyHavenUrl(`https://api.polyhaven.com/files/${encodeURIComponent(safeId)}`);
+    const filesResp = await fetch(filesUrl.toString(), {
+      headers: { "User-Agent": "Tedcub-Blender-Studio/1.2" },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!filesResp.ok) {
+      return { ok: false, error: `获取 Poly Haven 资源清单失败 (${filesResp.status})` };
+    }
+    const manifest = (await filesResp.json()) as Record<string, any>;
+    let downloadUrl: string | undefined;
+    let fileName: string | undefined;
+    if (assetType === "hdris") {
+      const entry = manifest?.hdri?.[resolution]?.hdr || manifest?.hdri?.["1k"]?.hdr;
+      downloadUrl = entry?.url;
+      fileName = `${safeId}_${resolution}.hdr`;
+    } else {
+      const diff = manifest?.Diffuse?.[resolution]?.png || manifest?.Diffuse?.[resolution]?.jpg;
+      downloadUrl = diff?.url;
+      fileName = `${safeId}_diffuse_${resolution}${diff?.url?.endsWith(".jpg") ? ".jpg" : ".png"}`;
+    }
+    if (!downloadUrl || !fileName) {
+      return { ok: false, error: `未找到 ${safeId} 的 ${resolution} 下载地址` };
+    }
+    const validatedDl = validatePolyHavenUrl(downloadUrl);
+    const localPath = path.join(cacheDir, fileName);
+    if (fs.existsSync(localPath) && fs.statSync(localPath).size > 0) {
+      return { ok: true, localPath, cached: true };
+    }
+    const dlResp = await fetch(validatedDl.toString(), {
+      headers: { "User-Agent": "Tedcub-Blender-Studio/1.2" },
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (!dlResp.ok) {
+      return { ok: false, error: `下载 Poly Haven 资源失败 (${dlResp.status})` };
+    }
+    const buf = Buffer.from(await dlResp.arrayBuffer());
+    fs.writeFileSync(localPath, buf);
+    return { ok: true, localPath, cached: false };
+  }
+
+  async rerunJobWithParams(
+    jobId: string,
+    params: Record<string, number | boolean | string>,
+  ): Promise<{ ok: boolean; job: BlenderJobRecord; stdout: string; stderr: string }> {
+    const prev = this.readJobs().find((j) => j.id === jobId);
+    if (!prev) {
+      throw new Error(`找不到任务 ${jobId}`);
+    }
+    const scriptPath = path.join(prev.jobDir, "script.py");
+    if (!fs.existsSync(scriptPath)) {
+      throw new Error(`任务 ${jobId} 缺少原始 script.py`);
+    }
+    const origScript = fs.readFileSync(scriptPath, "utf8");
+    const overrideHeader = `import json as _tc_pjson\nTEDCUB_PARAMS = _tc_pjson.loads(${JSON.stringify(JSON.stringify(params))})\n`;
+    return this.executeScript({
+      script: `${overrideHeader}\n${origScript}`,
+      title: `rerun:${prev.title}`,
+      kind: "rerun_params",
+      includePrelude: false,
+    });
+  }
+
+  async raycastAnnotation(input: {
+    u: number;
+    v: number;
+  }): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string }> {
+    const u = Math.max(0, Math.min(1, Number(input.u)));
+    const v = Math.max(0, Math.min(1, Number(input.v)));
+    return this.sendLiveCommand("raycast_screen_point", { u, v }, 10_000);
+  }
+
   async generateExternal3D(input: {
     provider: External3DProviderId;
     mode: "text" | "image";
     prompt?: string;
     imagePath?: string;
-  }): Promise<{ ok: boolean; configured: boolean; message: string; endpoint?: string }> {
+    workflow?: ComfyUiWorkflowId;
+  }): Promise<{ ok: boolean; configured: boolean; message: string; endpoint?: string; job?: BlenderJobRecord }> {
     const cfg = this.readConfig();
     const meta = EXTERNAL_3D_PROVIDER_META[input.provider];
     const pCfg = cfg.external3dProviders[input.provider];
     const endpoint = pCfg?.endpoint || meta.defaultEndpoint;
+
+    if (input.provider === "comfyui") {
+      if (!pCfg?.enabled || !endpoint) {
+        return {
+          ok: false,
+          configured: false,
+          endpoint,
+          message:
+            "ComfyUI 3D 本地适配器尚未启用。请在「设置 → 插件与扩展 → Blender AI Studio → 外部 3D 插槽 → ComfyUI 3D (Local)」填入地址（默认 http://127.0.0.1:8188）并启用。",
+        };
+      }
+      const base = validateComfyUiEndpoint(endpoint);
+      try {
+        const statsResp = await fetch(new URL("/system_stats", base).toString(), {
+          signal: AbortSignal.timeout(6_000),
+        });
+        if (!statsResp.ok) {
+          return {
+            ok: false,
+            configured: true,
+            endpoint,
+            message: `ComfyUI 服务可达但返回异常状态 ${statsResp.status}，请确认本地 ComfyUI 已启动。`,
+          };
+        }
+        const workflowId: ComfyUiWorkflowId = input.workflow === "trellis_2" ? "trellis_2" : "hunyuan3d_2_1";
+        return {
+          ok: true,
+          configured: true,
+          endpoint,
+          message: `已连通本地 ComfyUI（${endpoint}），工作流预设：${workflowId}。可将导出的 .glb 通过 live_import / import_and_render 直接拉回 Blender 体检与精修渲染。`,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          configured: true,
+          endpoint,
+          message: `无法连接本地 ComfyUI（${endpoint}）：${(err as Error)?.message || "connection failed"}`,
+        };
+      }
+    }
+
     if (!pCfg?.enabled || !pCfg.apiKey || !endpoint) {
       return {
         ok: false,
@@ -1002,7 +1495,10 @@ tc_emit_result({"runtime": _eng, "stats": tc_scene_stats(), "renders": _views})
               gpu: status.gpu,
               defaultEngine: status.defaultEngine,
               cyclesDevice: status.cyclesDevice,
+              ffmpegAvailable: status.ffmpegAvailable,
               live: status.live,
+              lightingPresets: status.lightingPresets.map((p) => p.id),
+              materialPresets: status.materialPresets.map((p) => p.id),
               external3dProviders: status.external3dProviders.map((p) => ({
                 id: p.id,
                 enabled: p.enabled,
@@ -1014,8 +1510,125 @@ tc_emit_result({"runtime": _eng, "stats": tc_scene_stats(), "renders": _views})
           ),
         };
       }
+      if (action === "list_presets") {
+        return {
+          ok: true,
+          text: JSON.stringify(
+            {
+              lightingPresets: BLENDER_LIGHTING_PRESETS,
+              materialPresets: BLENDER_MATERIAL_PRESETS,
+            },
+            null,
+            2,
+          ),
+        };
+      }
       if (action === "list_jobs") {
         return { ok: true, text: JSON.stringify(this.readJobs().slice(0, 15), null, 2) };
+      }
+      if (action === "audit") {
+        const res = await this.auditScene({
+          blendPath: typeof args.blendPath === "string" ? args.blendPath : undefined,
+          modelPath: typeof args.modelPath === "string" ? args.modelPath : undefined,
+          normalizeScale: Boolean(args.normalizeScale),
+          targetSize: typeof args.targetSize === "number" ? args.targetSize : undefined,
+          groundSnap: args.groundSnap !== false,
+          fixOrigin: Boolean(args.fixOrigin),
+          mergeDistance: typeof args.mergeDistance === "number" ? args.mergeDistance : undefined,
+        });
+        return {
+          ok: res.ok,
+          text: JSON.stringify(
+            { ok: res.ok, jobId: res.job.id, result: res.job.result, blendFile: res.job.blendFile, glbFile: res.job.glbFile, error: res.job.error },
+            null,
+            2,
+          ),
+        };
+      }
+      if (action === "turntable") {
+        const res = await this.renderTurntable({
+          blendPath: typeof args.blendPath === "string" ? args.blendPath : undefined,
+          modelPath: typeof args.modelPath === "string" ? args.modelPath : undefined,
+          frames: typeof args.frames === "number" ? args.frames : undefined,
+          elevation: typeof args.elevation === "number" ? args.elevation : undefined,
+          width: typeof args.width === "number" ? args.width : undefined,
+          height: typeof args.height === "number" ? args.height : undefined,
+          samples: typeof args.samples === "number" ? args.samples : undefined,
+          engine: args.engine === "EEVEE" || args.engine === "CYCLES" ? args.engine : undefined,
+          lightingPreset: typeof args.lightingPreset === "string" ? (args.lightingPreset as BlenderLightingPresetId) : undefined,
+        });
+        return {
+          ok: res.ok,
+          text: JSON.stringify(
+            {
+              ok: res.ok,
+              jobId: res.job.id,
+              videoFile: res.job.videoFile,
+              videoFallback: res.videoFallback,
+              renders: res.job.renders,
+              result: res.job.result,
+              error: res.job.error,
+            },
+            null,
+            2,
+          ),
+        };
+      }
+      if (action === "diagnostics") {
+        const passes = Array.isArray(args.passes)
+          ? (args.passes.map(String) as Array<"clay" | "wireframe" | "ao" | "normal">)
+          : undefined;
+        const res = await this.renderDiagnostics({
+          blendPath: typeof args.blendPath === "string" ? args.blendPath : undefined,
+          modelPath: typeof args.modelPath === "string" ? args.modelPath : undefined,
+          passes,
+          view: typeof args.view === "string" ? args.view : undefined,
+          width: typeof args.width === "number" ? args.width : undefined,
+          height: typeof args.height === "number" ? args.height : undefined,
+          samples: typeof args.samples === "number" ? args.samples : undefined,
+        });
+        return {
+          ok: res.ok,
+          text: JSON.stringify(
+            { ok: res.ok, jobId: res.job.id, renders: res.job.renders, result: res.job.result, error: res.job.error },
+            null,
+            2,
+          ),
+        };
+      }
+      if (action === "optimize_asset") {
+        const res = await this.optimizeAsset({
+          blendPath: typeof args.blendPath === "string" ? args.blendPath : undefined,
+          modelPath: typeof args.modelPath === "string" ? args.modelPath : undefined,
+          targetTris: typeof args.targetTris === "number" ? args.targetTris : undefined,
+          applySmartUv: args.applySmartUv !== false,
+          exportName: typeof args.exportName === "string" ? args.exportName : undefined,
+        });
+        return {
+          ok: res.ok,
+          text: JSON.stringify(
+            { ok: res.ok, jobId: res.job.id, blendFile: res.job.blendFile, glbFile: res.job.glbFile, result: res.job.result, error: res.job.error },
+            null,
+            2,
+          ),
+        };
+      }
+      if (action === "fetch_polyhaven") {
+        const res = await this.fetchPolyHavenAsset({
+          mode: args.mode === "fetch" || typeof args.assetId === "string" ? "fetch" : "search",
+          type: args.type === "textures" ? "textures" : "hdris",
+          query: typeof args.query === "string" ? args.query : undefined,
+          assetId: typeof args.assetId === "string" ? args.assetId : undefined,
+          resolution: args.resolution === "4k" ? "4k" : args.resolution === "2k" ? "2k" : "1k",
+        });
+        return { ok: res.ok, text: JSON.stringify(res, null, 2) };
+      }
+      if (action === "annotation_raycast") {
+        const res = await this.raycastAnnotation({
+          u: typeof args.u === "number" ? args.u : 0.5,
+          v: typeof args.v === "number" ? args.v : 0.5,
+        });
+        return { ok: res.ok, text: JSON.stringify(res, null, 2) };
       }
       if (action === "run_script") {
         const script = String(args.script || "").trim();
@@ -1041,6 +1654,7 @@ tc_emit_result({"runtime": _eng, "stats": tc_scene_stats(), "renders": _views})
               renders: res.job.renders,
               blendFile: res.job.blendFile,
               glbFile: res.job.glbFile,
+              paramsSchema: res.job.paramsSchema,
               result: res.job.result,
               error: res.job.error,
               stdoutTail: res.stdout.slice(-1500),
@@ -1154,6 +1768,7 @@ tc_emit_result({"runtime": _eng, "stats": tc_scene_stats(), "renders": _views})
           mode,
           prompt: typeof args.prompt === "string" ? args.prompt : undefined,
           imagePath: typeof args.imagePath === "string" ? args.imagePath : undefined,
+          workflow: args.workflow === "trellis_2" ? "trellis_2" : "hunyuan3d_2_1",
         });
         return { ok: res.ok, text: JSON.stringify(res, null, 2) };
       }

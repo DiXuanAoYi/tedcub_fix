@@ -1,15 +1,20 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  Bookmark,
+  BookOpen,
+  Bug,
   Camera,
   FileText,
   KeyRound,
   Loader2,
+  Highlighter,
   Quote,
   Search,
   Sparkles,
 } from "lucide-react";
 import type { ChatAttachment } from "../../api";
 import { shellBridge } from "../../shell-bridge";
+import { detectSiteContextActions } from "../../utils/browser-site-actions";
 
 interface BrowserPartnerBarProps {
   isEn: boolean;
@@ -25,6 +30,12 @@ interface BrowserPartnerBarProps {
   onOpenCookiePanel: () => void;
   onCiteToPartner?: (opts: { text: string; attachment?: ChatAttachment }) => void;
   onQuickSearchOpenChange?: (open: boolean) => void;
+  bookmarkCount?: number;
+  currentBookmarked?: boolean;
+  onOpenBookmarks?: () => void;
+  onOpenReader?: () => void;
+  onAnnotatePage?: () => void;
+  onSendDebugPack?: () => void;
 }
 
 const SITE_SEARCHES = [
@@ -92,7 +103,14 @@ export function BrowserPartnerBar({
   onOpenCookiePanel,
   onCiteToPartner,
   onQuickSearchOpenChange,
+  bookmarkCount = 0,
+  currentBookmarked = false,
+  onOpenBookmarks,
+  onOpenReader,
+  onAnnotatePage,
+  onSendDebugPack,
 }: BrowserPartnerBarProps) {
+  const siteActions = detectSiteContextActions(url);
   const [quickOpen, setQuickOpen] = useState(false);
   const [quickQuery, setQuickQuery] = useState("");
   const [busyAction, setBusyAction] = useState<"cite" | "shot" | "sum" | null>(null);
@@ -347,6 +365,79 @@ export function BrowserPartnerBar({
             )}
             <span>{isEn ? "Summarize" : "总结此页"}</span>
           </button>
+
+          {onOpenBookmarks && (
+            <button
+              type="button"
+              onClick={onOpenBookmarks}
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-medium transition ${
+                currentBookmarked
+                  ? "border-amber-300 bg-amber-50 text-amber-700 hover:bg-amber-100"
+                  : btnCls
+              }`}
+              title={isEn ? "Open Bookmarks Manager" : "打开收藏管理"}
+            >
+              <Bookmark className={`h-3 w-3 ${currentBookmarked ? "fill-amber-400 text-amber-500" : ""}`} />
+              <span>{isEn ? "Bookmarks" : "收藏"}</span>
+              {bookmarkCount > 0 && (
+                <span className="rounded-full bg-slate-200/80 px-1 text-[9.5px] font-semibold text-slate-600">
+                  {bookmarkCount}
+                </span>
+              )}
+            </button>
+          )}
+
+          {onOpenReader && (
+            <button
+              type="button"
+              onClick={onOpenReader}
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-medium transition ${btnCls}`}
+              title={isEn ? "Reader Mode & Markdown Clipper" : "阅读模式与正文 Markdown 剪藏"}
+            >
+              <BookOpen className="h-3 w-3" />
+              <span>{isEn ? "Reader" : "阅读"}</span>
+            </button>
+          )}
+
+          {isNativeEngine && onAnnotatePage && (
+            <button
+              type="button"
+              onClick={onAnnotatePage}
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-medium transition ${btnCls}`}
+              title={isEn ? "Screenshot & Annotate with DOM Probe" : "截取画面进入视觉标注工作室"}
+            >
+              <Highlighter className="h-3 w-3" />
+              <span>{isEn ? "Annotate" : "标注"}</span>
+            </button>
+          )}
+
+          {isNativeEngine && onSendDebugPack && (
+            <button
+              type="button"
+              onClick={onSendDebugPack}
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-medium transition ${btnCls}`}
+              title={isEn ? "Pack page screenshot + console/network diagnostics to chat" : "打包当前页诊断信息发给搭档排查"}
+            >
+              <Bug className="h-3 w-3" />
+              <span>{isEn ? "Debug" : "体检"}</span>
+            </button>
+          )}
+
+          {siteActions.map((act) => (
+            <button
+              key={act.id}
+              type="button"
+              onClick={() =>
+                onCiteToPartner({
+                  text: isEn ? act.promptEn(url, title) : act.promptZh(url, title),
+                })
+              }
+              className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-medium text-indigo-700 transition hover:bg-indigo-100"
+            >
+              <Sparkles className="h-2.5 w-2.5" />
+              <span>{isEn ? act.labelEn : act.labelZh}</span>
+            </button>
+          ))}
         </>
       )}
 

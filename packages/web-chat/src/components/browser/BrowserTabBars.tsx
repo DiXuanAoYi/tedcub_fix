@@ -16,6 +16,7 @@ import {
   BROWSER_NEW_TAB_URL,
   extractBrowserHostLabel,
   extractDroppedBrowserUrl,
+  extractFaviconUrl,
   getBrowserTabSleepStats,
   hasDraggableUrlHint,
   isNewTabUrl,
@@ -46,6 +47,7 @@ interface SharedTabBarProps {
   onChangeLayout: (mode: BrowserTabLayoutMode) => void;
   onDropUrlOnTab?: (tabId: string, url: string) => void;
   onDropUrlInsertAt?: (insertIndex: number, url: string) => void;
+  onReorderTab?: (fromTabId: string, toIndex: number) => void;
 }
 
 function BrowserTabIcon({ tab, isActive }: { tab: BrowserTabRecord; isActive: boolean }) {
@@ -85,9 +87,33 @@ function BrowserTabIcon({ tab, isActive }: { tab: BrowserTabRecord; isActive: bo
       />
     );
   }
+  const fav = extractFaviconUrl(tab.url);
+  if (fav) {
+    return <BrowserTabFavicon src={fav} isActive={isActive} />;
+  }
   return (
     <Globe
       className={`h-3.5 w-3.5 shrink-0 ${isActive ? "text-blue-600" : "text-slate-400"}`}
+    />
+  );
+}
+
+function BrowserTabFavicon({ src, isActive }: { src: string; isActive: boolean }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) {
+    return (
+      <Globe
+        className={`h-3.5 w-3.5 shrink-0 ${isActive ? "text-blue-600" : "text-slate-400"}`}
+      />
+    );
+  }
+  return (
+    <img
+      src={src}
+      alt=""
+      loading="lazy"
+      onError={() => setFailed(true)}
+      className="h-3.5 w-3.5 shrink-0 rounded-[3px] object-contain"
     />
   );
 }

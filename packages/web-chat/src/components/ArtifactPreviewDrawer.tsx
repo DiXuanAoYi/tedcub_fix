@@ -43,6 +43,7 @@ import { ImageReadOnlyPreview } from "./ImageReadOnlyPreview";
 import { PdfReadOnlyPreview } from "./PdfReadOnlyPreview";
 import { HtmlPreviewViewport } from "./HtmlPreviewViewport";
 import { SvgPreviewViewport } from "./SvgPreviewViewport";
+import { GlbPreviewViewport } from "./GlbPreviewViewport";
 import { PreviewToolbar } from "./PreviewToolbar";
 import { DiffViewerPane } from "./DiffViewerPane";
 import {
@@ -2303,6 +2304,14 @@ export function ArtifactTabContent({
             isEn={isEn}
             onCiteText={onCiteMedia ? (text) => onCiteMedia({ text }) : undefined}
             onOpenExternal={mergedOpenFolder}
+            onFailed={handleRenderFailure}
+          />
+        ) : artifact.previewKind === "model3d" ? (
+          <GlbPreviewViewport
+            key={artifact.path}
+            src={artifact.rawUrl}
+            name={artifact.name}
+            isEn={isEn}
             onFailed={handleRenderFailure}
           />
         ) : artifact.previewKind === "pdf" ? (
