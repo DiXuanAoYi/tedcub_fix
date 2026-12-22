@@ -33,9 +33,9 @@ import {
   shouldRunSafeguard,
 } from "./safeguard-engine.js";
 
-test("BUILTIN_PROMPT_PRESETS contains all 31 bilingual presets across general + 4 model families", () => {
-  assert.equal(BUILTIN_PROMPT_PRESETS.length, 31);
-  assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "general").length, 15);
+test("BUILTIN_PROMPT_PRESETS contains all 32 bilingual presets across general + 4 model families", () => {
+  assert.equal(BUILTIN_PROMPT_PRESETS.length, 32);
+  assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "general").length, 16);
   assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "deepseek").length, 4);
   assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "codex").length, 3);
   assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "claude").length, 5);
@@ -96,6 +96,7 @@ test("BUILTIN_PROMPT_PRESETS contains all 31 bilingual presets across general + 
   assert.ok(generalNames.includes("全方位压测与对抗排查"));
   assert.ok(generalNames.includes("长程测试·无人值守跑批"));
   assert.ok(generalNames.includes("10x 功能扩展与升维"));
+  assert.ok(generalNames.includes("上下游对齐·择优合入"));
 
   // Claude Code 分组保留专属特色预设。
   const claudeIds = BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "claude").map((p) => p.id);
