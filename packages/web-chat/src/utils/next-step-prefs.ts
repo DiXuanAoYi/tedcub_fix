@@ -7,9 +7,15 @@
 
 export const NEXT_STEP_ENABLED_KEY = "tedcub_next_step_suggestions_enabled";
 export const NEXT_STEP_MODE_KEY = "tedcub_next_step_suggestions_mode";
+export const NEXT_STEP_MODEL_KEY = "tedcub_next_step_suggestions_model";
 export const NEXT_STEP_PREF_EVENT = "tedcub:next-step-prefs-changed";
 
 export type NextStepMode = "auto" | "template";
+
+export interface NextStepModelOverride {
+  mode: string;
+  model: string;
+}
 
 function safeStorage(): Storage | null {
   try {
@@ -37,6 +43,23 @@ export function getNextStepMode(): NextStepMode {
     return storage.getItem(NEXT_STEP_MODE_KEY) === "auto" ? "auto" : "template";
   } catch {
     return "template";
+  }
+}
+
+export function getNextStepModelOverride(): NextStepModelOverride | null {
+  const storage = safeStorage();
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(NEXT_STEP_MODEL_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<NextStepModelOverride> | null;
+    if (!parsed || typeof parsed !== "object") return null;
+    const mode = typeof parsed.mode === "string" ? parsed.mode.trim() : "";
+    const model = typeof parsed.model === "string" ? parsed.model.trim() : "";
+    if (!mode) return null;
+    return { mode, model };
+  } catch {
+    return null;
   }
 }
 
@@ -72,6 +95,27 @@ export function setNextStepMode(mode: NextStepMode): void {
   emitPrefsChanged();
 }
 
+export function setNextStepModelOverride(override: NextStepModelOverride | null): void {
+  const storage = safeStorage();
+  if (!storage) return;
+  try {
+    if (!override || !override.mode.trim()) {
+      storage.removeItem(NEXT_STEP_MODEL_KEY);
+    } else {
+      storage.setItem(
+        NEXT_STEP_MODEL_KEY,
+        JSON.stringify({
+          mode: override.mode.trim(),
+          model: (override.model || "").trim(),
+        }),
+      );
+    }
+  } catch {
+    // ignore
+  }
+  emitPrefsChanged();
+}
+
 export function subscribeNextStepPrefs(listener: () => void): () => void {
   if (typeof window === "undefined" || typeof window.addEventListener !== "function") {
     return () => {};
@@ -80,7 +124,8 @@ export function subscribeNextStepPrefs(listener: () => void): () => void {
     if (
       !event.key ||
       event.key === NEXT_STEP_ENABLED_KEY ||
-      event.key === NEXT_STEP_MODE_KEY
+      event.key === NEXT_STEP_MODE_KEY ||
+      event.key === NEXT_STEP_MODEL_KEY
     ) {
       listener();
     }

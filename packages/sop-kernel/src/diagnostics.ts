@@ -20,6 +20,8 @@ export interface ToolErrorLogEntry {
 
 export interface TurnTrace {
   traceId: string;
+  /** Optional record category; omitted or "turn" means normal chat turn, "aux_next_steps" means auxiliary next-step generation. */
+  kind?: "turn" | "aux_next_steps";
   timestamp: string;
   roomId: string;
   roomName: string;

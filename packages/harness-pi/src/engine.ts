@@ -3282,6 +3282,7 @@ export class ChatSopEngine {
     return {
       resolveTurnLlmConfig: (roomId, override) => this.resolveTurnLlmConfig(roomId, override),
       getDefaultLlmConfig: () => this.llmConfig,
+      recordTrace: (trace) => this.kernel.recordTrace(trace),
     };
   }
 
@@ -3337,9 +3338,10 @@ export class ChatSopEngine {
     files?: string[];
     isEn?: boolean;
     roomId?: string;
+    modelOverride?: { mode?: EngineMode; model?: string };
     signal?: AbortSignal;
     timeoutMs?: number;
-  }): Promise<{ items: NextStepSuggestionItem[]; model: string; mode: EngineMode }> {
+  }) {
     return suggestNextStepsTask(this.getAuxTaskDeps(), options);
   }
 

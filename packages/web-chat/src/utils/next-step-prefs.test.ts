@@ -3,11 +3,14 @@ import test from "node:test";
 import {
   NEXT_STEP_ENABLED_KEY,
   NEXT_STEP_MODE_KEY,
+  NEXT_STEP_MODEL_KEY,
   NEXT_STEP_PREF_EVENT,
   getNextStepMode,
+  getNextStepModelOverride,
   isNextStepEnabled,
   setNextStepEnabled,
   setNextStepMode,
+  setNextStepModelOverride,
   subscribeNextStepPrefs,
 } from "./next-step-prefs";
 
@@ -92,6 +95,37 @@ test("setNextStepEnabled / setNextStepMode persist and notify subscribers", () =
     unsubscribe();
     setNextStepEnabled(false);
     assert.equal(calls, 4, "unsubscribed listener must not be called");
+  } finally {
+    delete (globalThis as { window?: unknown }).window;
+  }
+});
+
+test("setNextStepModelOverride persists, clears, and notifies subscribers", () => {
+  const { store } = installFakeWindow();
+  try {
+    assert.equal(getNextStepModelOverride(), null);
+    let calls = 0;
+    const unsubscribe = subscribeNextStepPrefs(() => {
+      calls++;
+    });
+
+    setNextStepModelOverride({ mode: "openai-compatible", model: "deepseek-chat" });
+    assert.ok(store.get(NEXT_STEP_MODEL_KEY));
+    assert.deepEqual(getNextStepModelOverride(), {
+      mode: "openai-compatible",
+      model: "deepseek-chat",
+    });
+    assert.equal(calls, 1);
+
+    setNextStepModelOverride(null);
+    assert.equal(store.has(NEXT_STEP_MODEL_KEY), false);
+    assert.equal(getNextStepModelOverride(), null);
+    assert.equal(calls, 2);
+
+    store.set(NEXT_STEP_MODEL_KEY, "{bad json");
+    assert.equal(getNextStepModelOverride(), null);
+
+    unsubscribe();
   } finally {
     delete (globalThis as { window?: unknown }).window;
   }

@@ -868,6 +868,7 @@ export function aggregateTokenOptimizationSummary(
 
   const filtered = traces
     .filter((t) => {
+      if (t.kind === "aux_next_steps") return false;
       const tsMs = Date.parse(t.timestamp || "");
       return !(cutoffMs > 0 && Number.isFinite(tsMs) && tsMs < cutoffMs);
     })

@@ -19,13 +19,14 @@ import {
   type AppLanguageMode,
   type AppThemeMode,
 } from "../preferences";
+import type { HealthInfo } from "../api";
 import { SoundSettingsSection } from "./SoundSettingsSection";
 import { NextStepSettingsSection } from "./NextStepSettingsSection";
 import { AsrSettingsSection } from "./AsrSettingsSection";
 import { GithubMirrorsSettingsSection } from "./GithubMirrorsSettingsSection";
 import { WebSearchSettingsSection } from "./WebSearchSettingsSection";
 
-export function GeneralSettingsPanel() {
+export function GeneralSettingsPanel({ health }: { health?: HealthInfo | null } = {}) {
   const [codeCollapseMode, setCodeCollapseMode] = React.useState<string>(() =>
     (typeof window !== "undefined" && window.localStorage.getItem("tedcub_code_collapse_mode")) ||
     "auto",
@@ -408,7 +409,7 @@ export function GeneralSettingsPanel() {
       <div className="border-t border-slate-100" />
 
       {/* Post-Reply Next-Step Suggestions Switch & Mode */}
-      <NextStepSettingsSection />
+      <NextStepSettingsSection health={health} />
 
       <div className="border-t border-slate-100" />
 

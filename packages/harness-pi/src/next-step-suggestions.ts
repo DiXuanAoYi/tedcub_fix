@@ -19,12 +19,46 @@ export interface NextStepPromptInput {
   isEn?: boolean;
 }
 
-const MAX_SUMMARY_CHARS = 4000;
-const MAX_USER_PROMPT_CHARS = 1200;
-const MAX_FILES = 12;
+const MAX_SUMMARY_CHARS = 1500;
+const SUMMARY_HEAD_CHARS = 400;
+const SUMMARY_TAIL_CHARS = 1100;
+const MAX_USER_PROMPT_CHARS = 400;
+const MAX_FILES = 8;
 const MAX_LABEL_CHARS = 40;
 const MAX_PROMPT_CHARS = 400;
 export const MAX_NEXT_STEP_ITEMS = 3;
+export const MIN_AUTO_SUMMARY_CHARS = 120;
+
+const TRIVIAL_REPLY_RE =
+  /^(好的|收到|明白|了解|行|可以|没问题|谢谢|不客气|已?完成|已?保存|已?更新|已?创建|已?删除|ok|okay|done|got it|sure|thanks|thank you|yes|no|yep|nope)[\s!！。.，,]*$/i;
+
+/**
+ * 截断回复正文：超长时保留头（目标/结论开头）+ 尾（总结/下一步线索），比单纯取末尾更省且更准。
+ */
+export function sliceHeadTail(
+  text: string,
+  headChars = SUMMARY_HEAD_CHARS,
+  tailChars = SUMMARY_TAIL_CHARS,
+): string {
+  const s = String(text || "").trim();
+  const limit = headChars + tailChars;
+  if (s.length <= limit) return s;
+  const marker = "\n...\n";
+  const effectiveHead = Math.max(0, headChars);
+  const effectiveTail = Math.max(0, tailChars - marker.length);
+  return `${s.slice(0, effectiveHead).trimEnd()}${marker}${s.slice(s.length - effectiveTail).trimStart()}`;
+}
+
+/**
+ * 自动模式下跳过不值得调模型的回复：纯寒暄/确认或去空白后不足 120 字符。
+ * 手动点击「智能」按钮时不受此门槛限制。
+ */
+export function shouldSkipAutoNextSteps(summary: string): boolean {
+  const compact = String(summary || "").replace(/\s+/g, "").trim();
+  if (!compact) return true;
+  if (TRIVIAL_REPLY_RE.test(String(summary || "").trim())) return true;
+  return compact.length < MIN_AUTO_SUMMARY_CHARS;
+}
 
 export function buildNextStepPrompts(input: NextStepPromptInput): {
   systemPrompt: string;
@@ -35,36 +69,24 @@ export function buildNextStepPrompts(input: NextStepPromptInput): {
     .map((f) => String(f || "").trim())
     .filter(Boolean)
     .slice(0, MAX_FILES);
-  const summary = String(input.summary || "").trim().slice(-MAX_SUMMARY_CHARS);
-  const userPrompt = String(input.userPrompt || "").trim().slice(-MAX_USER_PROMPT_CHARS);
+  const summary = sliceHeadTail(String(input.summary || ""), SUMMARY_HEAD_CHARS, SUMMARY_TAIL_CHARS);
+  const userPrompt = String(input.userPrompt || "").trim().slice(0, MAX_USER_PROMPT_CHARS);
 
   const systemPrompt = isEn
     ? [
-        "You generate 3 next-step quick actions for a chat assistant, based on the user's last request and the assistant's latest reply.",
-        "Hard rules:",
-        "1. Output ONLY a JSON array. No explanations, no prose, no Markdown code fences.",
-        "2. The array has exactly 3 objects, each with only two string fields: label and prompt.",
-        "   - label: 2-5 words, may start with one fitting emoji, no trailing punctuation.",
-        "   - prompt: the full instruction sent as the user's next message; make it concrete and executable, reusing real file names / paths / commands / numbers from the reply.",
-        "3. The 3 actions must be complementary, never paraphrases of each other: #1 verify/review the result, #2 continue or implement the next step, #3 cover gaps or a sensible follow-up.",
-        "4. Stay strictly grounded in the reply above; never invent facts. Match the reply's language.",
+        "Output ONLY a JSON array of 3 complementary next-step actions (no prose, no code fence). Each object has only: label (2-5 words, optional leading emoji, no trailing punctuation) and prompt (executable next user message reusing real file names/commands/facts from the reply).",
+        "Cover: #1 verify/review, #2 execute next step, #3 gaps/follow-up. Never invent facts. Match the reply language.",
       ].join("\n")
     : [
-        "你是对话助手的「下一步推荐」生成器：根据用户刚才的提问和助手刚给出的回复，产出 3 条用户最可能想点的下一步快捷指令。",
-        "硬性规则：",
-        "1. 只输出一个 JSON 数组，不要任何解释、前言、Markdown 代码块围栏或多余文字。",
-        "2. 数组恰好 3 个对象，每个对象只含 label 与 prompt 两个字符串字段：",
-        "   - label：2~10 个汉字的短标签，可带 1 个贴切 emoji，不要标点和句号；",
-        "   - prompt：点击后会直接当作下一条用户消息发送的完整指令，具体、可执行，优先带上回复里出现的真实文件名/路径/命令/数字，不要泛泛而谈。",
-        "3. 三条推荐要互补、不要同义改写：第 1 条偏向验证/复查本轮结果，第 2 条偏向继续推进/落地下一步，第 3 条偏向查漏补缺或合理延伸。",
-        "4. 严格基于上面的回复内容，不得编造回复里没提到的事实；与用户语言保持一致（中文回复用中文推荐）。",
+        "只输出包含 3 个互补对象的 JSON 数组（无解释、无代码块围栏），每个对象只含 label（2~10字短标签，可带1个emoji，无末尾标点）和 prompt（具体可执行指令，优先带回复里的真实文件名/路径/命令）。",
+        "分工：#1 验证/复查，#2 推进/落地，#3 补缺/延伸。严禁编造事实，与回复语言一致。",
       ].join("\n");
 
   const sections: string[] = [];
-  if (userPrompt) sections.push(`【用户刚才的提问】\n${userPrompt}`);
-  sections.push(`【助手本轮回复】\n"""\n${summary}\n"""`);
-  if (files.length > 0) sections.push(`【本轮改动/涉及的文件】\n${files.join("、")}`);
-  sections.push(isEn ? "Output ONLY the JSON array of 3 objects now:" : "现在只输出包含 3 个对象的 JSON 数组：");
+  if (userPrompt) sections.push(`Q: ${userPrompt}`);
+  sections.push(`A:\n"""\n${summary}\n"""`);
+  if (files.length > 0) sections.push(`Files: ${files.join(", ")}`);
+  sections.push(isEn ? "JSON array:" : "JSON 数组：");
 
   return { systemPrompt, userPrompt: sections.join("\n\n") };
 }

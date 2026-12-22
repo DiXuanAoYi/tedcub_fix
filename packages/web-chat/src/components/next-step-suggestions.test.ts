@@ -4,7 +4,9 @@ import type { ChatMessage } from "../api";
 import {
   deriveNextStepSuggestions,
   extractNextStepTopic,
+  isRecentAssistantMessage,
   pickNextStepFiles,
+  shouldSkipAutoNextSteps,
 } from "./NextStepSuggestions";
 
 const mut = (path: string) => ({
@@ -91,4 +93,15 @@ test("visual follow-ups trigger on inline svg/html blocks, not on a hand-written
 test("non-assistant or missing messages yield no suggestions", () => {
   assert.deepEqual(deriveNextStepSuggestions(null), []);
   assert.deepEqual(deriveNextStepSuggestions(makeMsg({ role: "user", content: "hi" })), []);
+});
+
+test("isRecentAssistantMessage and shouldSkipAutoNextSteps gate automatic smart calls", () => {
+  const now = Date.parse("2026-12-22T10:00:00.000Z");
+  assert.equal(isRecentAssistantMessage(makeMsg({ createdAt: "2026-12-22T09:59:30.000Z" }), now), true);
+  assert.equal(isRecentAssistantMessage(makeMsg({ createdAt: "2026-12-22T09:50:00.000Z" }), now), false);
+  assert.equal(isRecentAssistantMessage(null, now), false);
+
+  assert.equal(shouldSkipAutoNextSteps("收到"), true);
+  assert.equal(shouldSkipAutoNextSteps("short reply"), true);
+  assert.equal(shouldSkipAutoNextSteps("x".repeat(140)), false);
 });

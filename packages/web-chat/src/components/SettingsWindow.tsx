@@ -458,7 +458,7 @@ export function SettingsWindow({
 
             {/* Active Setting View */}
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-              {activeTab === "general" && <GeneralSettingsPanel />}
+              {activeTab === "general" && <GeneralSettingsPanel health={health} />}
 
               {activeTab === "browser" && (
                 <div className="p-6">

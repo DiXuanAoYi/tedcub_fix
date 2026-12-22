@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pencil, Sparkles, X } from "lucide-react";
 import type { ChatMessage } from "../api";
 import { useNextStepPrefs } from "../hooks/useNextStepPrefs";
@@ -21,6 +21,7 @@ export interface NextStepDeriveContext {
 interface NextStepSuggestionsProps {
   latestAssistantMessage: ChatMessage | null;
   visible: boolean;
+  sending?: boolean;
   isEn?: boolean;
   roomId?: string;
   previousUserMessage?: string | null;
@@ -152,26 +153,92 @@ export function deriveNextStepSuggestions(
 }
 
 const SMART_CACHE_LIMIT = 60;
-/** 智能推荐按「消息 id + 语言」缓存，避免重渲染 / 切换房间时重复调模型。 */
+const SMART_CACHE_STORAGE_KEY = "tedcub_next_step_smart_cache_v1";
+const FRESH_REPLY_WINDOW_MS = 90_000;
+const AUTO_DEBOUNCE_MS = 300;
+export const MIN_AUTO_SUMMARY_CHARS = 120;
+
+const TRIVIAL_REPLY_RE =
+  /^(好的|收到|明白|了解|行|可以|没问题|谢谢|不客气|已?完成|已?保存|已?更新|已?创建|已?删除|ok|okay|done|got it|sure|thanks|thank you|yes|no|yep|nope)[\s!！。.，,]*$/i;
+
+/** 自动模式下跳过短回复或纯寒暄/确认语（手动点「智能」按钮不受限）。 */
+export function shouldSkipAutoNextSteps(summary: string): boolean {
+  const compact = String(summary || "").replace(/\s+/g, "").trim();
+  if (!compact) return true;
+  if (TRIVIAL_REPLY_RE.test(String(summary || "").trim())) return true;
+  return compact.length < MIN_AUTO_SUMMARY_CHARS;
+}
+
+/** 截断回复正文：超长时保留头 400 + 尾 1100 字符，兼顾目标与收尾结论。 */
+function buildSummaryForApi(msg: ChatMessage | null): string {
+  const text = String(msg?.content || "").trim();
+  if (!text) return "";
+  if (text.length <= 1500) return text;
+  return `${text.slice(0, 400).trimEnd()}\n...\n${text.slice(text.length - 1095).trimStart()}`;
+}
+
+/** 判断一条助手消息是否为「近期新回复」（默认 90s 内），用于阻止刷新/切房自动调模型。 */
+export function isRecentAssistantMessage(msg: ChatMessage | null, nowMs = Date.now()): boolean {
+  if (!msg?.createdAt) return false;
+  const ts = Date.parse(msg.createdAt);
+  if (!Number.isFinite(ts)) return false;
+  return Math.abs(nowMs - ts) <= FRESH_REPLY_WINDOW_MS;
+}
+
+/** 智能推荐按「消息 id + 语言 + 副模型」缓存，内存 + localStorage 双层持久化。 */
 const smartCache = new Map<string, SuggestionItem[]>();
+let smartCacheHydrated = false;
+
+function hydrateSmartCache(): void {
+  if (smartCacheHydrated) return;
+  smartCacheHydrated = true;
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return;
+    const raw = window.localStorage.getItem(SMART_CACHE_STORAGE_KEY);
+    if (!raw) return;
+    const entries = JSON.parse(raw) as Array<[string, SuggestionItem[]]>;
+    if (!Array.isArray(entries)) return;
+    for (const entry of entries.slice(-SMART_CACHE_LIMIT)) {
+      if (!Array.isArray(entry) || entry.length !== 2) continue;
+      const [key, items] = entry;
+      if (typeof key !== "string" || !Array.isArray(items) || items.length === 0) continue;
+      smartCache.set(key, items);
+    }
+  } catch {
+    // ignore corrupt cache
+  }
+}
+
+function persistSmartCache(): void {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return;
+    const entries = Array.from(smartCache.entries()).slice(-SMART_CACHE_LIMIT);
+    window.localStorage.setItem(SMART_CACHE_STORAGE_KEY, JSON.stringify(entries));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function readSmartCache(key: string): SuggestionItem[] | undefined {
+  hydrateSmartCache();
+  return smartCache.get(key);
+}
 
 function rememberSmart(key: string, items: SuggestionItem[]): void {
+  hydrateSmartCache();
+  if (smartCache.has(key)) smartCache.delete(key);
   if (smartCache.size >= SMART_CACHE_LIMIT) {
     const oldest = smartCache.keys().next().value;
     if (oldest !== undefined) smartCache.delete(oldest);
   }
   smartCache.set(key, items);
-}
-
-function buildSummaryForApi(msg: ChatMessage | null): string {
-  const text = String(msg?.content || "").trim();
-  if (!text) return "";
-  return text.length > 4000 ? text.slice(-4000) : text;
+  persistSmartCache();
 }
 
 export const NextStepSuggestions = React.memo(function NextStepSuggestions({
   latestAssistantMessage,
   visible,
+  sending = false,
   isEn = false,
   roomId,
   previousUserMessage,
@@ -179,16 +246,41 @@ export const NextStepSuggestions = React.memo(function NextStepSuggestions({
   onFillPrompt,
 }: NextStepSuggestionsProps) {
   const [dismissedMsgId, setDismissedMsgId] = useState<string | null>(null);
-  const { enabled, mode, setEnabled } = useNextStepPrefs();
+  const { enabled, mode, modelOverride, setEnabled } = useNextStepPrefs();
   const [smart, setSmart] = useState<{ key: string; items: SuggestionItem[] }>({
     key: "",
     items: [],
   });
   const [loadingKey, setLoadingKey] = useState<string>("");
+  const [manualErrorKey, setManualErrorKey] = useState<string>("");
+
+  const prevSendingRef = useRef<boolean>(sending);
+  const justFinishedTurnRef = useRef<boolean>(false);
+  const freshMsgIdsRef = useRef<Set<string>>(new Set());
+  const manualAbortRef = useRef<AbortController | null>(null);
 
   const msg = latestAssistantMessage;
   const msgId = msg?.id || "";
-  const cacheKey = msgId ? `${msgId}|${isEn ? "en" : "zh"}` : "";
+
+  // 监测 sending 从 true → false，将紧随其后的最新助手消息标记为「本会话刚完成的回复」。
+  useEffect(() => {
+    if (prevSendingRef.current && !sending) {
+      justFinishedTurnRef.current = true;
+    }
+    prevSendingRef.current = sending;
+  }, [sending]);
+
+  useEffect(() => {
+    if (!sending && msgId && justFinishedTurnRef.current) {
+      freshMsgIdsRef.current.add(msgId);
+      justFinishedTurnRef.current = false;
+    }
+  }, [sending, msgId]);
+
+  const modelKey = modelOverride?.mode
+    ? `${modelOverride.mode}:${modelOverride.model || ""}`
+    : "default";
+  const cacheKey = msgId ? `${msgId}|${isEn ? "en" : "zh"}|${modelKey}` : "";
   const isRecovery = Boolean(msg?.meta?.aborted || msg?.meta?.timedOut || msg?.meta?.error);
   const summaryText = useMemo(() => buildSummaryForApi(msg), [msg]);
   const filesList = useMemo(() => pickNextStepFiles(msg), [msg]);
@@ -197,28 +289,36 @@ export const NextStepSuggestions = React.memo(function NextStepSuggestions({
 
   const templateItems = useMemo(() => deriveNextStepSuggestions(msg, isEn), [msg, isEn]);
 
-  useEffect(() => {
-    if (!visible || !enabled || mode !== "auto" || !cacheKey || isRecovery) return;
-    if (!summaryText) return;
-    const cached = smartCache.get(cacheKey);
-    if (cached && cached.length > 0) {
-      setSmart({ key: cacheKey, items: cached });
-      return;
-    }
-    const controller = new AbortController();
-    setLoadingKey(cacheKey);
-    void (async () => {
+  const fetchSmartSuggestions = useCallback(
+    async (opts: { signal: AbortSignal; manual: boolean }) => {
+      if (!cacheKey || !summaryText) return;
+      if (!opts.manual) {
+        const cached = readSmartCache(cacheKey);
+        if (cached && cached.length > 0) {
+          setSmart({ key: cacheKey, items: cached });
+          return;
+        }
+      }
+      setLoadingKey(cacheKey);
+      setManualErrorKey((cur) => (cur === cacheKey ? "" : cur));
       try {
         const res = await fetch("/api/prompt/next-steps", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          signal: controller.signal,
+          signal: opts.signal,
           body: JSON.stringify({
+            msgId: msgId || undefined,
             summary: summaryText,
-            userPrompt: userPromptText.slice(-1500),
+            userPrompt: userPromptText.slice(-400),
             files: filesList,
             isEn,
             roomId: roomId || undefined,
+            ...(modelOverride?.mode
+              ? {
+                  mode: modelOverride.mode,
+                  ...(modelOverride.model ? { model: modelOverride.model } : {}),
+                }
+              : {}),
           }),
         });
         const data = (await res.json().catch(() => null)) as
@@ -250,16 +350,67 @@ export const NextStepSuggestions = React.memo(function NextStepSuggestions({
         if (items.length === 0) throw new Error("no-items");
         rememberSmart(cacheKey, items);
         setSmart({ key: cacheKey, items });
-      } catch {
+      } catch (err) {
+        if (opts.signal.aborted) return;
+        if (opts.manual) setManualErrorKey(cacheKey);
         // 静默回退：保留模板具体化推荐，不打扰用户
+        void err;
       } finally {
         setLoadingKey((cur) => (cur === cacheKey ? "" : cur));
       }
-    })();
-    return () => controller.abort();
+    },
+    [cacheKey, summaryText, msgId, userPromptText, filesList, isEn, roomId, modelOverride],
+  );
+
+  // 切消息时优先同步读取持久化缓存，保证零闪烁复用历史智能结果。
+  useEffect(() => {
+    if (!cacheKey) return;
+    const cached = readSmartCache(cacheKey);
+    if (cached && cached.length > 0) {
+      setSmart({ key: cacheKey, items: cached });
+    }
+  }, [cacheKey]);
+
+  // 自动模式：仅在「本会话刚完成 / 90s 内新回复」且非短回复/寒暄时触发，并防抖 300ms。
+  useEffect(() => {
+    if (!visible || !enabled || mode !== "auto" || !cacheKey || isRecovery) return;
+    if (!summaryText) return;
+    const cached = readSmartCache(cacheKey);
+    if (cached && cached.length > 0) {
+      setSmart({ key: cacheKey, items: cached });
+      return;
+    }
+    const isFresh = freshMsgIdsRef.current.has(msgId) || isRecentAssistantMessage(msg);
+    if (!isFresh) return;
+    if (shouldSkipAutoNextSteps(msg?.content || "")) return;
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void fetchSmartSuggestions({ signal: controller.signal, manual: false });
+    }, AUTO_DEBOUNCE_MS);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
     // filesKey / userPromptText 代表本轮上下文，变化时重取即可
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, enabled, mode, cacheKey, isRecovery, summaryText, userPromptText, filesKey, isEn, roomId]);
+  }, [visible, enabled, mode, cacheKey, isRecovery, summaryText, userPromptText, filesKey, isEn, roomId, msgId]);
+
+  // 卸载或切换消息时取消进行中的手动请求。
+  useEffect(() => {
+    return () => {
+      manualAbortRef.current?.abort();
+      manualAbortRef.current = null;
+    };
+  }, [cacheKey]);
+
+  const handleManualSmart = useCallback(() => {
+    if (!cacheKey || !summaryText) return;
+    manualAbortRef.current?.abort();
+    const controller = new AbortController();
+    manualAbortRef.current = controller;
+    void fetchSmartSuggestions({ signal: controller.signal, manual: true });
+  }, [cacheKey, summaryText, fetchSmartSuggestions]);
 
   if (!visible || !msg) return null;
 
@@ -347,6 +498,37 @@ export const NextStepSuggestions = React.memo(function NextStepSuggestions({
             </button>
           </div>
         ))}
+        {!isSmart && !isRecovery && !isGenerating && summaryText && (
+          <button
+            type="button"
+            onClick={handleManualSmart}
+            title={
+              manualErrorKey === cacheKey
+                ? isEn
+                  ? "Smart generation unavailable (requires API channel); click to retry"
+                  : "智能生成暂不可用（需 API 通道或配置副模型），点击重试"
+                : isEn
+                  ? "Generate tailored next-step suggestions with AI"
+                  : "按需调用 AI 生成更贴合本轮内容的推荐"
+            }
+            className={`inline-flex items-center gap-1 rounded-full border px-2 py-1 text-[10.5px] font-medium transition ${
+              manualErrorKey === cacheKey
+                ? "border-amber-200 bg-amber-50/70 text-amber-700 hover:border-amber-300"
+                : "border-dashed border-slate-300/90 bg-white text-slate-500 hover:border-blue-300 hover:bg-blue-50/50 hover:text-blue-700"
+            }`}
+          >
+            <Sparkles className="h-2.5 w-2.5 text-blue-500" />
+            <span>
+              {manualErrorKey === cacheKey
+                ? isEn
+                  ? "Retry AI"
+                  : "重试智能"
+                : isEn
+                  ? "Smart"
+                  : "智能"}
+            </span>
+          </button>
+        )}
         <button
           type="button"
           onClick={() => setDismissedMsgId(msg.id)}

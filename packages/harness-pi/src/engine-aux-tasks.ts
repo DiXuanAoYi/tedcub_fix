@@ -1,6 +1,7 @@
 import { Agent } from "@earendil-works/pi-agent-core";
 import { streamSimple } from "@earendil-works/pi-ai/compat";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
+import type { TurnTrace } from "@chat-sop/sop-kernel";
 import { buildPiModel, isLiveModelApiConfig } from "./model-gateway.js";
 import { sanitizeErrorMessage } from "./error-redaction.js";
 import {
@@ -16,6 +17,7 @@ export interface EngineAuxTaskDeps {
     override?: { mode?: EngineMode; model?: string },
   ) => Promise<LlmRuntimeConfig>;
   getDefaultLlmConfig: () => LlmRuntimeConfig;
+  recordTrace?: (trace: TurnTrace) => void;
 }
 
 interface SingleShotRunResult {
@@ -28,12 +30,26 @@ async function runSingleShotAgentPrompt(params: {
   llmConfig: LlmRuntimeConfig;
   systemPrompt: string;
   userPrompt: string;
+  maxTokens?: number;
   timeoutMs: number;
   signal?: AbortSignal;
   canceledMessage: string;
   timeoutMessage: string;
 }): Promise<SingleShotRunResult> {
-  const model = buildPiModel(params.llmConfig);
+  const baseModel = buildPiModel(params.llmConfig);
+  const cappedMaxTokens =
+    typeof params.maxTokens === "number" && Number.isFinite(params.maxTokens) && params.maxTokens > 0
+      ? Math.floor(params.maxTokens)
+      : undefined;
+  const model = cappedMaxTokens
+    ? {
+        ...baseModel,
+        maxTokens:
+          typeof baseModel.maxTokens === "number" && baseModel.maxTokens > 0
+            ? Math.min(baseModel.maxTokens, cappedMaxTokens)
+            : cappedMaxTokens,
+      }
+    : baseModel;
   const agent = new Agent({
     sessionId: `${params.sessionPrefix}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`,
     initialState: {
@@ -45,7 +61,9 @@ async function runSingleShotAgentPrompt(params: {
     },
     getApiKey: () => params.llmConfig.apiKey,
     // pi-agent-core 1.x no longer defaults to pi-ai's `streamSimple`; pass it explicitly.
-    streamFn: streamSimple,
+    streamFn: cappedMaxTokens
+      ? (m, ctx, opts) => streamSimple(m, ctx, { ...opts, maxTokens: cappedMaxTokens })
+      : streamSimple,
   });
 
   const timeoutController = new AbortController();
@@ -283,6 +301,15 @@ export async function runModelCompareSingleTask(
   }
 }
 
+export interface NextStepTaskUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+}
+
+const NEXT_STEPS_MAX_OUTPUT_TOKENS = 350;
+
 export async function suggestNextStepsTask(
   deps: EngineAuxTaskDeps,
   options: {
@@ -291,13 +318,45 @@ export async function suggestNextStepsTask(
     files?: string[];
     isEn?: boolean;
     roomId?: string;
+    modelOverride?: { mode?: EngineMode; model?: string };
     signal?: AbortSignal;
     timeoutMs?: number;
   },
-): Promise<{ items: NextStepSuggestionItem[]; model: string; mode: EngineMode }> {
+): Promise<{
+  items: NextStepSuggestionItem[];
+  model: string;
+  mode: EngineMode;
+  durationMs: number;
+  usage: NextStepTaskUsage;
+}> {
+  const startedAt = Date.now();
   const summary = String(options.summary || "").trim();
   if (!summary) throw new Error("缺少本轮回复内容，无法生成推荐");
-  const llmConfig = await deps.resolveTurnLlmConfig(options.roomId);
+
+  const override =
+    options.modelOverride && (options.modelOverride.mode || options.modelOverride.model)
+      ? {
+          ...(options.modelOverride.mode ? { mode: options.modelOverride.mode } : {}),
+          ...(options.modelOverride.model?.trim()
+            ? { model: options.modelOverride.model.trim() }
+            : {}),
+        }
+      : undefined;
+
+  let llmConfig: LlmRuntimeConfig;
+  if (override) {
+    try {
+      const candidate = await deps.resolveTurnLlmConfig(options.roomId, override);
+      llmConfig = isLiveModelApiConfig(candidate)
+        ? candidate
+        : await deps.resolveTurnLlmConfig(options.roomId);
+    } catch {
+      llmConfig = await deps.resolveTurnLlmConfig(options.roomId);
+    }
+  } else {
+    llmConfig = await deps.resolveTurnLlmConfig(options.roomId);
+  }
+
   if (!isLiveModelApiConfig(llmConfig)) {
     throw new Error("当前通道不支持智能推荐（仅 API 通道可用）");
   }
@@ -312,18 +371,100 @@ export async function suggestNextStepsTask(
       ? options.timeoutMs
       : 25_000;
 
-  const { text } = await runSingleShotAgentPrompt({
-    sessionPrefix: "next-steps",
-    llmConfig,
-    systemPrompt: prompts.systemPrompt,
-    userPrompt: prompts.userPrompt,
-    timeoutMs,
-    signal: options.signal,
-    canceledMessage: "已取消",
-    timeoutMessage: "推荐生成超时",
-  });
-  if (!text) throw new Error("模型返回内容为空");
+  const emitAuxTrace = (params: {
+    usage: NextStepTaskUsage;
+    durationMs: number;
+    error?: string;
+  }) => {
+    if (!deps.recordTrace) return;
+    try {
+      deps.recordTrace({
+        traceId: `aux-ns-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        kind: "aux_next_steps",
+        timestamp: new Date().toISOString(),
+        roomId: options.roomId || "global",
+        roomName: options.roomId ? "" : "global",
+        segmentId: "",
+        personaName: "next-steps",
+        engineMode: llmConfig.mode,
+        model: llmConfig.model,
+        status: params.error ? "error" : "ok",
+        userPreview: "[推荐下一步] " + summary.replace(/\s+/g, " ").slice(0, 60),
+        timings: {
+          preTurnMs: 0,
+          ttftMs: null,
+          llmTotalMs: params.durationMs,
+          postTurnMs: 0,
+          totalMs: params.durationMs,
+        },
+        contextStats: {
+          systemPromptChars: prompts.systemPrompt.length,
+          windowMessagesCount: 1,
+          inputTokens: params.usage.inputTokens,
+          outputTokens: params.usage.outputTokens,
+          cacheReadTokens: params.usage.cacheReadTokens || undefined,
+          cacheWriteTokens: params.usage.cacheWriteTokens || undefined,
+          windowTokens:
+            params.usage.inputTokens +
+            params.usage.cacheReadTokens +
+            params.usage.cacheWriteTokens,
+        },
+        toolEvents: [],
+        rolloverTriggered: false,
+        bottleneckHint: params.error
+          ? `推荐下一步失败：${params.error.slice(0, 80)}`
+          : "辅助任务：回复后智能推荐下一步",
+        ...(params.error ? { error: params.error } : {}),
+      });
+    } catch {
+      // Never let diagnostics logging break suggestion generation.
+    }
+  };
+
+  let last: AssistantMessage;
+  let text: string;
+  try {
+    const res = await runSingleShotAgentPrompt({
+      sessionPrefix: "next-steps",
+      llmConfig,
+      systemPrompt: prompts.systemPrompt,
+      userPrompt: prompts.userPrompt,
+      maxTokens: NEXT_STEPS_MAX_OUTPUT_TOKENS,
+      timeoutMs,
+      signal: options.signal,
+      canceledMessage: "已取消",
+      timeoutMessage: "推荐生成超时",
+    });
+    last = res.last;
+    text = res.text;
+  } catch (err) {
+    const durationMs = Date.now() - startedAt;
+    const message = err instanceof Error ? err.message : String(err);
+    emitAuxTrace({
+      usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      durationMs,
+      error: message,
+    });
+    throw err;
+  }
+
+  const durationMs = Date.now() - startedAt;
+  const usage: NextStepTaskUsage = {
+    inputTokens: Math.max(0, Number(last.usage?.input) || 0),
+    outputTokens: Math.max(0, Number(last.usage?.output) || 0),
+    cacheReadTokens: Math.max(0, Number(last.usage?.cacheRead) || 0),
+    cacheWriteTokens: Math.max(0, Number(last.usage?.cacheWrite) || 0),
+  };
+
+  if (!text) {
+    emitAuxTrace({ usage, durationMs, error: "模型返回内容为空" });
+    throw new Error("模型返回内容为空");
+  }
   const items = parseNextStepSuggestions(text);
-  if (items.length === 0) throw new Error("模型未返回可用的推荐");
-  return { items, model: llmConfig.model, mode: llmConfig.mode };
+  if (items.length === 0) {
+    emitAuxTrace({ usage, durationMs, error: "模型未返回可用的推荐" });
+    throw new Error("模型未返回可用的推荐");
+  }
+  emitAuxTrace({ usage, durationMs });
+  return { items, model: llmConfig.model, mode: llmConfig.mode, durationMs, usage };
 }

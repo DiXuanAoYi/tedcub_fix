@@ -1,34 +1,70 @@
-import React from "react";
+import React, { useMemo } from "react";
 import { Check, Sparkles } from "lucide-react";
+import type { HealthInfo } from "../api";
 import { useAppPreferences } from "../preferences";
 import { useNextStepPrefs } from "../hooks/useNextStepPrefs";
 import type { NextStepMode } from "../utils/next-step-prefs";
 
+const API_CHANNEL_IDS = new Set(["ninerouter", "zengate", "ollama", "openai-compatible"]);
+
+function isLoopbackUrl(url?: string): boolean {
+  return Boolean(url && /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i.test(url));
+}
+
+function getEligibleApiModules(health?: HealthInfo | null) {
+  const list = Array.isArray(health?.modules) ? health!.modules! : [];
+  return list.filter(
+    (m) =>
+      m.enabled &&
+      (API_CHANNEL_IDS.has(m.id) || String(m.id).startsWith("standalone_")) &&
+      Boolean(m.baseUrl || m.id === "ollama") &&
+      (m.id === "ollama" || isLoopbackUrl(m.baseUrl) || Boolean(m.hasApiKey)),
+  );
+}
+
 /**
- * 设置 → 通用：「回复后推荐下一步」总开关 + 生成方式（智能生成 / 仅模板）。
- * 与聊天气泡里的「不再提示 / 重新开启」共用同一份 localStorage 偏好，实时同步。
+ * 设置 → 通用：「回复后推荐下一步」总开关 + 生成方式（仅模板 / 智能生成）+ 可选轻量副模型。
+ * 与聊天气泡里的「不再提示 / 重新开启 / 按需智能」共用同一份 localStorage 偏好，实时同步。
  */
-export function NextStepSettingsSection() {
+export function NextStepSettingsSection({ health }: { health?: HealthInfo | null } = {}) {
   const { language } = useAppPreferences();
   const isZh = language === "zh-CN";
-  const { enabled, mode, setEnabled, setMode } = useNextStepPrefs();
+  const { enabled, mode, modelOverride, setEnabled, setMode, setModelOverride } = useNextStepPrefs();
+
+  const apiModules = useMemo(() => getEligibleApiModules(health), [health]);
+  const selectedModule = useMemo(
+    () => (modelOverride ? apiModules.find((m) => m.id === modelOverride.mode) || null : null),
+    [apiModules, modelOverride],
+  );
 
   const modeOptions: Array<{ id: NextStepMode; zh: string; en: string; zhHint: string; enHint: string }> = [
     {
       id: "template",
       zh: "仅模板（默认）",
       en: "Template only (default)",
-      zhHint: "零延迟零额度消耗，按本轮改动的文件名/主题具体化",
-      enHint: "Zero latency & zero token cost, tailored to this turn's files and topic",
+      zhHint: "零延迟零额度消耗，按本轮改动的文件名/主题具体化；也可在回复下方点「智能」按需生成",
+      enHint: "Zero latency & cost, tailored to files/topic; click Smart under any reply on demand",
     },
     {
       id: "auto",
       zh: "智能生成",
       en: "Smart",
-      zhHint: "额外调一次当前 API 模型生成 3 条（CLI 通道不触发；会产生未计入看板的额度消耗）",
-      enHint: "Makes an extra API model call for 3 actions (skipped on CLI channels; uses extra quota)",
+      zhHint: "仅对新回复自动调 1 次 API（已启用缓存、头尾瘦身与 350 token 输出上限；用量记入运行轨迹）",
+      enHint: "Calls API once per new reply (cached, trimmed, max 350 output tokens; logged in traces)",
     },
   ];
+
+  const handleModeSelect = (value: string) => {
+    if (!value) {
+      setModelOverride(null);
+      return;
+    }
+    const mod = apiModules.find((m) => m.id === value);
+    setModelOverride({
+      mode: value,
+      model: mod?.defaultModel || "",
+    });
+  };
 
   return (
     <section className="space-y-3">
@@ -99,6 +135,86 @@ export function NextStepSettingsSection() {
             </button>
           );
         })}
+      </div>
+
+      {/* Optional lightweight auxiliary model override for Smart generation */}
+      <div
+        className={`rounded-xl border border-slate-200/80 bg-slate-50/50 px-3.5 py-2.5 ${
+          enabled ? "" : "pointer-events-none opacity-50"
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-[12px] font-medium text-slate-800">
+              {isZh ? "智能生成副模型（可选）" : "Smart-mode auxiliary model (optional)"}
+            </div>
+            <div className="text-[10.5px] text-slate-500">
+              {isZh
+                ? "指定轻量便宜的 API 模型（如 Flash / Mini / DeepSeek-Chat），避免烧主模型额度"
+                : "Route next-step generation to a cheap fast API model instead of your primary model"}
+            </div>
+          </div>
+          {modelOverride && (
+            <button
+              type="button"
+              onClick={() => setModelOverride(null)}
+              className="text-[11px] font-medium text-slate-500 transition hover:text-slate-800"
+            >
+              {isZh ? "恢复跟随主模型" : "Follow primary"}
+            </button>
+          )}
+        </div>
+        <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <select
+            value={modelOverride?.mode || ""}
+            disabled={!enabled}
+            onChange={(e) => handleModeSelect(e.target.value)}
+            aria-label={isZh ? "选择智能生成 API 通道" : "Select API channel for smart suggestions"}
+            className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-[12px] text-slate-800 outline-none focus:border-slate-400"
+          >
+            <option value="">
+              {isZh ? "跟随当前房间主模型（默认）" : "Follow room primary model (default)"}
+            </option>
+            {apiModules.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.id}
+                {m.defaultModel ? ` · ${m.defaultModel}` : ""}
+              </option>
+            ))}
+            {modelOverride && !apiModules.some((m) => m.id === modelOverride.mode) && (
+              <option value={modelOverride.mode}>
+                {modelOverride.mode} ({isZh ? "未就绪" : "unavailable"})
+              </option>
+            )}
+          </select>
+          <input
+            type="text"
+            value={modelOverride?.model || ""}
+            disabled={!enabled || !modelOverride?.mode}
+            list="next-step-aux-models"
+            onChange={(e) => {
+              if (!modelOverride?.mode) return;
+              setModelOverride({ mode: modelOverride.mode, model: e.target.value });
+            }}
+            placeholder={
+              modelOverride?.mode
+                ? isZh
+                  ? "填写轻量模型名（留空用通道默认）"
+                  : "Model ID (blank = channel default)"
+                : isZh
+                  ? "先在左侧选择 API 通道"
+                  : "Pick an API channel first"
+            }
+            className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-[12px] text-slate-800 placeholder:text-slate-400 outline-none focus:border-slate-400 disabled:bg-slate-100/70 disabled:text-slate-400"
+          />
+          {selectedModule && selectedModule.models.length > 0 && (
+            <datalist id="next-step-aux-models">
+              {selectedModule.models.map((name) => (
+                <option key={name} value={name} />
+              ))}
+            </datalist>
+          )}
+        </div>
       </div>
     </section>
   );

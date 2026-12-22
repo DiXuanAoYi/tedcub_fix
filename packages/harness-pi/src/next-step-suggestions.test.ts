@@ -1,20 +1,45 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildNextStepPrompts, parseNextStepSuggestions } from "./next-step-suggestions.js";
+import {
+  buildNextStepPrompts,
+  parseNextStepSuggestions,
+  shouldSkipAutoNextSteps,
+  sliceHeadTail,
+} from "./next-step-suggestions.js";
 
-test("buildNextStepPrompts carries summary, user prompt and changed files into the model request", () => {
+test("buildNextStepPrompts carries trimmed summary, user prompt and changed files into a compact request", () => {
   const { systemPrompt, userPrompt } = buildNextStepPrompts({
     summary: "已把 maxTokens 调到 32768 并验证通过。",
     userPrompt: "把 max_tokens 调高",
     files: ["styles.css", "App.tsx"],
   });
   assert.match(systemPrompt, /JSON 数组/);
-  assert.match(userPrompt, /【用户刚才的提问】/);
+  assert.ok(systemPrompt.length < 220, "compact system prompt saves input tokens");
+  assert.match(userPrompt, /Q: 把 max_tokens 调高/);
   assert.match(userPrompt, /已把 maxTokens 调到 32768/);
-  assert.match(userPrompt, /styles\.css、App\.tsx/);
+  assert.match(userPrompt, /Files: styles\.css, App\.tsx/);
   const en = buildNextStepPrompts({ summary: "done", isEn: true });
   assert.match(en.systemPrompt, /JSON array/);
-  assert.match(en.userPrompt, /Output ONLY the JSON array/);
+  assert.match(en.userPrompt, /JSON array:/);
+});
+
+test("sliceHeadTail keeps both beginning and ending for long summaries", () => {
+  const longText = `HEAD_ANCHOR ${"中".repeat(2000)} TAIL_ANCHOR`;
+  const trimmed = sliceHeadTail(longText, 400, 1100);
+  assert.ok(trimmed.length <= 1500);
+  assert.ok(trimmed.startsWith("HEAD_ANCHOR"));
+  assert.ok(trimmed.endsWith("TAIL_ANCHOR"));
+  assert.ok(trimmed.includes("\n...\n"));
+  assert.equal(sliceHeadTail("short text", 400, 1100), "short text");
+});
+
+test("shouldSkipAutoNextSteps skips short or trivial replies but keeps substantive ones", () => {
+  assert.equal(shouldSkipAutoNextSteps(""), true);
+  assert.equal(shouldSkipAutoNextSteps("好的！"), true);
+  assert.equal(shouldSkipAutoNextSteps("Done."), true);
+  assert.equal(shouldSkipAutoNextSteps("已完成修改。"), true);
+  assert.equal(shouldSkipAutoNextSteps("a".repeat(80)), true);
+  assert.equal(shouldSkipAutoNextSteps("a".repeat(130)), false);
 });
 
 test("parseNextStepSuggestions accepts a bare JSON array and caps at 3", () => {

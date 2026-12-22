@@ -682,7 +682,14 @@ export function SystemDashboardPanel({
                       className="space-y-1 rounded-xl border border-slate-200/80 bg-white p-3"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="truncate font-semibold text-slate-900">{tr.model}</span>
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate font-semibold text-slate-900">{tr.model}</span>
+                          {tr.kind === "aux_next_steps" && (
+                            <span className="shrink-0 rounded-full bg-blue-50 px-1.5 py-0.5 text-[9.5px] font-semibold leading-none text-blue-600">
+                              {isZh ? "推荐下一步" : "Next-step"}
+                            </span>
+                          )}
+                        </span>
                         <span
                           className={`rounded-md px-1.5 py-0.5 font-mono text-[10.5px] font-semibold ${
                             tr.status === "error" || abnormalTools.length > 0

@@ -2093,6 +2093,7 @@ export function ChatStage({
                 : null
             }
             visible={!sending && !reviewRunning && !isViewingHistoricalSegment && !interactivePrompt}
+            sending={sending}
             isEn={language === "en"}
             roomId={room.id}
             previousUserMessage={

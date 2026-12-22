@@ -41,3 +41,4 @@ export * from "./subagent-runner.js";
 export * from "./reasoning-stream-filter.js";
 export * from "./context-window.js";
 export * from "./external-cli-models.js";
+export * from "./next-step-suggestions.js";
