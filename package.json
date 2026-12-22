@@ -24,6 +24,8 @@
     "test:smoke": "node scripts/smoke-e2e.mjs",
     "test:smoke:readonly": "node scripts/smoke-e2e.mjs --read-only",
     "test:smoke:spawn": "node scripts/smoke-e2e.mjs --spawn",
+    "test:load": "node scripts/load-bench.mjs",
+    "test:load:full": "node scripts/load-bench.mjs --mode full",
     "test:clis": "tsx packages/harness-pi/src/verify-external-clis.ts",
     "build:web": "npm --workspace @chat-sop/web-chat run build",
     "build:macos:app": "bash shells/macos/build-app.sh",
