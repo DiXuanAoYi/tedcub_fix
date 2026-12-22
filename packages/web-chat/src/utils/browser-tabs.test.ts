@@ -5,8 +5,10 @@ import {
   applyNativeBrowserEvent,
   closeBrowserTab,
   closeOtherBrowserTabs,
+  closeTabsToRight,
   createInitialBrowserTabsState,
   deserializeBrowserTabsState,
+  duplicateBrowserTab,
   isGitHubRepoLikeUrl,
   isLocalOriginUrl,
   navigateBrowserTab,
@@ -15,8 +17,15 @@ import {
   serializeBrowserTabsState,
   shouldKeepIframeTabWarm,
   stepBrowserTabHistory,
+  stripTrackingParams,
+  toggleMuteBrowserTab,
   togglePinBrowserTab,
 } from "./browser-tabs.js";
+import {
+  filterBrowserHistory,
+  recordBrowserHistoryVisit,
+  removeBrowserHistoryEntry,
+} from "./browser-history.js";
 
 test("normalizes URLs, localhost ports, and search terms", () => {
   assert.equal(normalizeBrowserInput(""), BROWSER_NEW_TAB_URL);
@@ -162,4 +171,46 @@ test("omits incognito tabs from persistence and hibernates old iframe tabs", () 
     shouldKeepIframeTabWarm(t, many.activeTabId, many.tabs, 4),
   ).length;
   assert.equal(warmCount, 4);
+});
+
+test("duplicates tab next to source, closes tabs to the right, and toggles mute", () => {
+  let state = createInitialBrowserTabsState("https://a.example.com");
+  const b = openOrFocusBrowserTab(state, "https://b.example.com");
+  state = b.state;
+  const c = openOrFocusBrowserTab(state, "https://c.example.com");
+  state = c.state;
+
+  const dup = duplicateBrowserTab(state, state.tabs[0].id);
+  assert.ok(dup.duplicatedTabId);
+  assert.equal(dup.state.tabs.length, 4);
+  assert.equal(dup.state.tabs[1].url, "https://a.example.com");
+
+  const muted = toggleMuteBrowserTab(dup.state, dup.state.tabs[1].id);
+  assert.equal(muted.tabs[1].muted, true);
+
+  const rightClosed = closeTabsToRight(muted, muted.tabs[1].id);
+  assert.equal(rightClosed.closedIds.length, 2);
+  assert.equal(rightClosed.state.tabs.length, 2);
+});
+
+test("strips common tracking query params cleanly", () => {
+  assert.equal(
+    stripTrackingParams("https://example.com/page?utm_source=x&fbclid=123&id=42#top"),
+    "https://example.com/page?id=42#top",
+  );
+  assert.equal(
+    stripTrackingParams("https://example.com/clean?q=hello"),
+    "https://example.com/clean?q=hello",
+  );
+});
+
+test("records, deduplicates, filters, and removes browser history entries", () => {
+  let h = recordBrowserHistoryVisit([], "https://example.com/a", "Example A", 1000);
+  h = recordBrowserHistoryVisit(h, "https://example.com/b", "Example B", 2000);
+  h = recordBrowserHistoryVisit(h, "https://example.com/a", "Example A Updated", 3000);
+  assert.equal(h.length, 2);
+  assert.equal(h[0].url, "https://example.com/a");
+  assert.equal(h[0].visitCount, 2);
+  assert.equal(filterBrowserHistory(h, "updated").length, 1);
+  assert.equal(removeBrowserHistoryEntry(h, "https://example.com/b").length, 1);
 });

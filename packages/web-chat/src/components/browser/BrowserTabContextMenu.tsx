@@ -1,6 +1,7 @@
 import React from "react";
 import {
   Copy,
+  CopyPlus,
   ExternalLink,
   Moon,
   Pin,
@@ -9,6 +10,8 @@ import {
   RefreshCw,
   Sun,
   Trash2,
+  Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
 import { isNewTabUrl, type BrowserTabRecord } from "../../utils/browser-tabs";
@@ -19,14 +22,18 @@ interface BrowserTabContextMenuProps {
   tab: BrowserTabRecord;
   isActive: boolean;
   isEn: boolean;
+  hasTabsToRight?: boolean;
   onCloseMenu: () => void;
   onNewTab: () => void;
   onReloadTab: (tabId: string) => void;
+  onDuplicateTab?: (tabId: string) => void;
+  onToggleMute?: (tabId: string) => void;
   onCopyUrl: (url: string) => void;
   onTogglePin: (tabId: string) => void;
   onSleepTab: (tabId: string, level: "light" | "deep") => void;
   onSleepAllBackground: () => void;
   onWakeTab: (tabId: string) => void;
+  onCloseRight?: (tabId: string) => void;
   onCloseOthers: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
 }
@@ -37,14 +44,18 @@ export function BrowserTabContextMenu({
   tab,
   isActive,
   isEn,
+  hasTabsToRight = false,
   onCloseMenu,
   onNewTab,
   onReloadTab,
+  onDuplicateTab,
+  onToggleMute,
   onCopyUrl,
   onTogglePin,
   onSleepTab,
   onSleepAllBackground,
   onWakeTab,
+  onCloseRight,
   onCloseOthers,
   onCloseTab,
 }: BrowserTabContextMenuProps) {
@@ -83,6 +94,41 @@ export function BrowserTabContextMenu({
         >
           <RefreshCw className="h-3.5 w-3.5 text-slate-400" />
           <span>{isEn ? "Reload Tab" : "重新加载"}</span>
+        </button>
+      )}
+      {!isBlank && onDuplicateTab && (
+        <button
+          type="button"
+          onClick={() => {
+            onDuplicateTab(tab.id);
+            onCloseMenu();
+          }}
+          className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-slate-100"
+        >
+          <CopyPlus className="h-3.5 w-3.5 text-slate-400" />
+          <span>{isEn ? "Duplicate Tab" : "复制当前标签"}</span>
+        </button>
+      )}
+      {!isBlank && onToggleMute && (
+        <button
+          type="button"
+          onClick={() => {
+            onToggleMute(tab.id);
+            onCloseMenu();
+          }}
+          className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-slate-100"
+        >
+          {tab.muted ? (
+            <>
+              <Volume2 className="h-3.5 w-3.5 text-slate-400" />
+              <span>{isEn ? "Unmute Tab" : "取消静音"}</span>
+            </>
+          ) : (
+            <>
+              <VolumeX className="h-3.5 w-3.5 text-slate-400" />
+              <span>{isEn ? "Mute Tab" : "静音此标签"}</span>
+            </>
+          )}
         </button>
       )}
       <button
@@ -187,6 +233,19 @@ export function BrowserTabContextMenu({
       </button>
 
       <div className="my-1 border-t border-slate-100" />
+      {onCloseRight && hasTabsToRight && (
+        <button
+          type="button"
+          onClick={() => {
+            onCloseRight(tab.id);
+            onCloseMenu();
+          }}
+          className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-slate-100"
+        >
+          <X className="h-3.5 w-3.5 text-slate-400" />
+          <span>{isEn ? "Close Tabs to the Right" : "关闭右侧标签"}</span>
+        </button>
+      )}
       <button
         type="button"
         onClick={() => {

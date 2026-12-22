@@ -7,7 +7,7 @@
  * 3. Is a long-running turn still making genuine forward progress near `maxTimeoutMs` (deserving a bounded grace extension instead of abrupt termination)?
  */
 
-export type LoopBreakerKind = "repeated_error_loop" | "polling_spin_loop";
+export type LoopBreakerKind = "repeated_error_loop" | "polling_spin_loop" | "read_only_spin_loop";
 
 export type ToolFaultLayer =
   | "agent_protocol"
@@ -154,6 +154,10 @@ export interface TurnProgressMonitorOptions {
   maxConsecutiveSameError?: number;
   /** Sliding window length for pure polling/wait spin detection. Default 18. */
   pollingSpinWindow?: number;
+  /** Maximum repeated read/search calls on the exact same target with zero writes before tripping. Default 4. */
+  maxRepeatedReadTarget?: number;
+  /** Sliding window length for stagnant read-only exploration spin detection. Default 20. */
+  readOnlySpinWindow?: number;
   /** Maximum bounded grace extensions when genuine progress is active near maxTimeoutMs. Default 2. */
   maxGraceExtensions?: number;
   /** Consider progress "fresh" if last real progress happened within this window (ms). Default 60s. */
@@ -168,6 +172,9 @@ export interface TurnProgressMonitorOptions {
  */
 const PURE_POLLING_OR_WAIT_RE =
   /^(?:wait|sleep|ping|tabs_context|read_page|read_console_messages|read_network_requests|get_window_state|get_desktop_state|list_windows|list_apps|manage_task|get_recording_state|get_browser_state|get_session|list_sessions|check_permissions|health_report|get_cursor_position)$/i;
+
+const PURE_READ_OR_SEARCH_RE =
+  /^(?:read_file|view_file|view_file_outline|view_code_item|grep_search|find_by_name|list_dir|list_files|glob|search|read|cat|rg|fd)$/i;
 
 const PURE_TIME_WAIT_RE = /^(?:wait|sleep|manage_task)$/i;
 const EVAL_OR_PROBE_RE = /^(?:javascript_eval)$/i;
@@ -220,6 +227,8 @@ interface ToolWindowEntry {
 export class TurnProgressMonitor {
   private readonly maxConsecutiveSameError: number;
   private readonly pollingSpinWindow: number;
+  private readonly maxRepeatedReadTarget: number;
+  private readonly readOnlySpinWindow: number;
   private readonly maxGraceExtensions: number;
   private readonly recentProgressWindowMs: number;
 
@@ -241,11 +250,14 @@ export class TurnProgressMonitor {
   private lastFaultAttribution: ToolFaultAttribution | null = null;
 
   private readonly recentToolWindow: ToolWindowEntry[] = [];
+  private readonly recentReadWindow: Array<{ toolKey: string; detailSig: string }> = [];
   private tripped: LoopBreakerTripped | null = null;
 
   constructor(opts: TurnProgressMonitorOptions = {}, now = Date.now()) {
     this.maxConsecutiveSameError = Math.max(3, opts.maxConsecutiveSameError ?? 5);
     this.pollingSpinWindow = Math.max(8, opts.pollingSpinWindow ?? 18);
+    this.maxRepeatedReadTarget = Math.max(3, opts.maxRepeatedReadTarget ?? 4);
+    this.readOnlySpinWindow = Math.max(10, opts.readOnlySpinWindow ?? 20);
     this.maxGraceExtensions = Math.max(0, opts.maxGraceExtensions ?? 2);
     this.recentProgressWindowMs = Math.max(5_000, opts.recentProgressWindowMs ?? 60_000);
     this.lastRealProgressAt = now;
@@ -281,6 +293,7 @@ export class TurnProgressMonitor {
     const failed = Boolean(params.isError || params.rawError);
     const isPureWait = PURE_TIME_WAIT_RE.test(subtool);
     const isPollingLike = PURE_POLLING_OR_WAIT_RE.test(subtool);
+    const isReadOnly = PURE_READ_OR_SEARCH_RE.test(subtool);
     const isEvalOrProbe = isPollingLike || EVAL_OR_PROBE_RE.test(subtool);
     const isAdvance = !failed && WRITE_OR_ADVANCE_TOOL_RE.test(subtool);
     const detailSig = `${toolKey}|${(params.detail || "").slice(0, 80).toLowerCase()}`;
@@ -402,6 +415,51 @@ export class TurnProgressMonitor {
             };
             return this.tripped;
           }
+        }
+      }
+    }
+
+    // Track read-only exploration spin & repeated identical file reads with zero writes/advances.
+    if (isAdvance) {
+      this.recentReadWindow.length = 0;
+    } else if (!failed && isReadOnly) {
+      this.recentReadWindow.push({ toolKey, detailSig });
+      if (this.recentReadWindow.length > this.readOnlySpinWindow) {
+        this.recentReadWindow.shift();
+      }
+      const hasDetail = Boolean((params.detail || "").trim());
+      if (hasDetail) {
+        const sameTargetCount = this.recentReadWindow.filter((e) => e.detailSig === detailSig).length;
+        if (sameTargetCount >= this.maxRepeatedReadTarget) {
+          this.tripped = {
+            kind: "read_only_spin_loop",
+            signature: `reread:${detailSig}`,
+            count: sameTargetCount,
+            faultLayer: "harness_runtime",
+            faultLabel: FAULT_LAYER_LABELS.harness_runtime,
+            suggestion:
+              "同一文件/检索目标在无任何写入的情况下被重复读取，请先基于已读结论落盘或汇报待办，勿继续反复摸底。",
+            requiresAndonHalt: true,
+            reason: `检测到重复读取空转 [harness_runtime]：工具「${toolKey}」在未产生任何写入/推进的情况下对同一目标（${(params.detail || "").slice(0, 80)}）重复读取 ${sameTargetCount} 次，已自动熔断止损并触发阶段收尾。`,
+          };
+          return this.tripped;
+        }
+      }
+      if (this.recentReadWindow.length >= this.readOnlySpinWindow) {
+        const uniqueReadTargets = new Set(this.recentReadWindow.map((e) => e.detailSig));
+        if (uniqueReadTargets.size <= Math.floor(this.readOnlySpinWindow * 0.55)) {
+          this.tripped = {
+            kind: "read_only_spin_loop",
+            signature: `readspin:${this.recentReadWindow.length}:${uniqueReadTargets.size}`,
+            count: this.recentReadWindow.length,
+            faultLayer: "harness_runtime",
+            faultLabel: FAULT_LAYER_LABELS.harness_runtime,
+            suggestion:
+              "最近连续只读摸底存在大量重复目标且零写入，请先落盘阶段性结论或修改核心文件，未读部分列为待办。",
+            requiresAndonHalt: true,
+            reason: `检测到只读摸底空转 [harness_runtime]：最近连续 ${this.recentReadWindow.length} 次只读/检索操作仅覆盖 ${uniqueReadTargets.size} 个去重目标且零写入/推进，已自动熔断止损并触发阶段收尾。`,
+          };
+          return this.tripped;
         }
       }
     }

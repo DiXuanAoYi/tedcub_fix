@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { isHighNoiseObservationTool, SensoryMembraneFilter } from "./sensory-membrane.js";
 import {
+  buildInTurnRolloverBaton,
   dehydrateStaleObservationToolResults,
   evictStaleImageFrames,
   evictStaleImageFramesWithStats,
+  InTurnWatermark,
 } from "./turn-watermark.js";
 
 type Msg = { role?: string; toolName?: string; content?: unknown };
@@ -159,4 +161,42 @@ test("SensoryMembraneFilter: text-format observation (AX-like lines) extracts co
   assert.match(res.compactBody, /^\[Membrane\] tool=get_window_state \| app=com\.example\.app \| title="Settings"/);
   assert.match(res.compactBody, /Controls: 101 AXButton "Save" ; 102 AXTextField "Search"/);
   assert.match(res.compactBody, /Alerts: error: request failed with 500/);
+});
+
+test("InTurnWatermark: soft watermark fires once at ~75% before hard rollover", () => {
+  const wm = new InTurnWatermark(1000, "", 6, 0.75);
+  assert.equal(wm.softLimit, 750);
+  wm.add(700 * 3.5);
+  assert.equal(wm.shouldWarnSoft(0, 4), false);
+  wm.add(100 * 3.5); // ~800 tokens >= 750 softLimit
+  assert.equal(wm.shouldWarnSoft(0, 4), true);
+  assert.equal(wm.isSoftWarned(), true);
+  assert.equal(wm.shouldWarnSoft(0, 5), false, "soft warning must fire only once");
+  assert.equal(wm.shouldRotate(0, 6), false, "hard rollover not reached yet");
+  wm.add(250 * 3.5); // ~1050 tokens >= 1000 limit
+  assert.equal(wm.shouldRotate(0, 6), true);
+});
+
+test("buildInTurnRolloverBaton: preserves line ranges, repeat counts, and write-back priority warning", () => {
+  const baton = buildInTurnRolloverBaton({
+    steps: [
+      { kind: "tool", title: "读取文件", detail: "a.ts", outputPreview: "const x = 1;", state: "done" },
+      { kind: "tool", title: "读取文件", detail: "a.ts", outputPreview: "const y = 2;", state: "done" },
+      { kind: "tool", title: "读取文件", detail: "b.ts", outputPreview: "export {}", state: "done" },
+      { kind: "tool", title: "读取文件", detail: "c.ts", outputPreview: "fn()", state: "done" },
+    ],
+    rawToolCalls: [
+      { toolName: "read_file", paths: ["a.ts"], rawInput: { StartLine: 1, EndLine: 200 } },
+      { toolName: "read_file", paths: ["a.ts"], rawInput: { StartLine: 201, EndLine: 400 } },
+      { toolName: "read_file", paths: ["b.ts"], rawInput: { StartLine: 1, EndLine: 120 } },
+      { toolName: "read_file", paths: ["c.ts"] },
+    ],
+    isZh: true,
+    mode: "continue",
+    softWatermarkReached: true,
+  });
+  assert.match(baton, /落盘优先提醒/);
+  assert.match(baton, /a\.ts \[L1-L200, L201-L400\] ×2/);
+  assert.match(baton, /b\.ts \[L1-L120\]/);
+  assert.ok(baton.indexOf("a.ts") < baton.indexOf("b.ts"), "repeatedly-read files should be sorted first");
 });

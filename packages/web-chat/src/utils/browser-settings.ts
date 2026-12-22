@@ -22,6 +22,8 @@ export interface BuiltinBrowserSettings {
   defaultLayoutMode: BrowserDefaultLayoutMode;
   defaultUseProxy: boolean;
   defaultZoom: number;
+  /** When Ctrl/Cmd+clicking a link or opening a child tab, keep current tab active (background open). */
+  ctrlClickOpenInBackground: boolean;
 
   // Downloads
   downloadDir: string;
@@ -50,6 +52,7 @@ export const DEFAULT_BROWSER_SETTINGS: BuiltinBrowserSettings = {
   defaultLayoutMode: "vertical",
   defaultUseProxy: true,
   defaultZoom: 1,
+  ctrlClickOpenInBackground: true,
 
   downloadDir: "",
   downloadAskWhereToSave: false,
@@ -164,6 +167,10 @@ export function normalizeBrowserSettings(raw: unknown): BuiltinBrowserSettings {
         ? obj.defaultUseProxy
         : DEFAULT_BROWSER_SETTINGS.defaultUseProxy,
     defaultZoom: clampFloat(obj.defaultZoom, 0.5, 2, DEFAULT_BROWSER_SETTINGS.defaultZoom),
+    ctrlClickOpenInBackground:
+      typeof obj.ctrlClickOpenInBackground === "boolean"
+        ? obj.ctrlClickOpenInBackground
+        : DEFAULT_BROWSER_SETTINGS.ctrlClickOpenInBackground,
 
     downloadDir: typeof obj.downloadDir === "string" ? obj.downloadDir.trim() : "",
     downloadAskWhereToSave:

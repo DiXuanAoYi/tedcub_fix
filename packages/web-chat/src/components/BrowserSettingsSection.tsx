@@ -346,19 +346,34 @@ export function BrowserSettingsSection() {
           </label>
         </div>
 
-        <label className="inline-flex cursor-pointer items-center gap-2 text-[11.5px] text-slate-700">
-          <input
-            type="checkbox"
-            checked={settings.defaultUseProxy}
-            onChange={(e) => applyPatch({ defaultUseProxy: e.target.checked })}
-            className="h-3.5 w-3.5 rounded border-slate-300 text-slate-900"
-          />
-          <span>
-            {isZh
-              ? "降级 iframe 模式下默认开启防白屏代理"
-              : "Enable embed proxy by default in iframe fallback mode"}
-          </span>
-        </label>
+        <div className="flex flex-col gap-2">
+          <label className="inline-flex cursor-pointer items-center gap-2 text-[11.5px] text-slate-700">
+            <input
+              type="checkbox"
+              checked={settings.ctrlClickOpenInBackground}
+              onChange={(e) => applyPatch({ ctrlClickOpenInBackground: e.target.checked })}
+              className="h-3.5 w-3.5 rounded border-slate-300 text-slate-900"
+            />
+            <span>
+              {isZh
+                ? "Ctrl/Cmd + 点击链接默认保持当前标签页选中（在下一位置后台打开）"
+                : "Ctrl/Cmd + Click keeps current tab active (open next tab in background)"}
+            </span>
+          </label>
+          <label className="inline-flex cursor-pointer items-center gap-2 text-[11.5px] text-slate-700">
+            <input
+              type="checkbox"
+              checked={settings.defaultUseProxy}
+              onChange={(e) => applyPatch({ defaultUseProxy: e.target.checked })}
+              className="h-3.5 w-3.5 rounded border-slate-300 text-slate-900"
+            />
+            <span>
+              {isZh
+                ? "降级 iframe 模式下默认开启防白屏代理"
+                : "Enable embed proxy by default in iframe fallback mode"}
+            </span>
+          </label>
+        </div>
       </div>
 
       {/* Card 3: AI-Friendly Controls */}

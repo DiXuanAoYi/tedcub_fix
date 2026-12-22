@@ -42,12 +42,15 @@ export class InTurnWatermark {
   private readonly baseTokens: number;
   private streamedChars = 0;
   private fired = false;
+  private softWarned = false;
 
   constructor(
     private readonly limitTokens: number,
     promptText: string,
     /** Never rotate before this many completed tools (protects short turns / warm sessions). */
     private readonly minCompletedTools = 6,
+    /** Soft warning threshold ratio relative to limitTokens (signals write-back / wrap-up priority). */
+    private readonly softRatio = 0.75,
   ) {
     this.baseTokens = estimatePayloadTokens(promptText);
   }
@@ -63,6 +66,26 @@ export class InTurnWatermark {
 
   get limit(): number {
     return this.limitTokens;
+  }
+
+  get softLimit(): number {
+    if (!(this.limitTokens > 0)) return 0;
+    const ratio = Number.isFinite(this.softRatio) && this.softRatio > 0 && this.softRatio < 1 ? this.softRatio : 0.75;
+    return Math.floor(this.limitTokens * ratio);
+  }
+
+  isSoftWarned(): boolean {
+    return this.softWarned;
+  }
+
+  /** True once when crossing the soft watermark threshold (~75%), before hard rollover. */
+  shouldWarnSoft(activeTools: number, completedTools: number): boolean {
+    if (this.softWarned || this.fired || !(this.limitTokens > 0)) return false;
+    const minSoftTools = Math.max(3, Math.floor(this.minCompletedTools / 2));
+    if (activeTools > 0 || completedTools < minSoftTools) return false;
+    if (this.estimateTokens() < this.softLimit) return false;
+    this.softWarned = true;
+    return true;
   }
 
   /** True exactly once, only at a safe tool boundary (no tool in flight). */
@@ -347,12 +370,29 @@ export interface RolloverBatonStep {
 export interface RolloverBatonToolCall {
   toolName: string;
   paths?: string[];
+  rawInput?: Record<string, unknown>;
+}
+
+function extractLineRangeHint(rawInput?: Record<string, unknown>): string | null {
+  if (!rawInput || typeof rawInput !== "object") return null;
+  const startRaw = rawInput.StartLine ?? rawInput.start_line ?? rawInput.startLine ?? rawInput.offset;
+  const endRaw = rawInput.EndLine ?? rawInput.end_line ?? rawInput.endLine;
+  const limitRaw = rawInput.limit;
+  const start = typeof startRaw === "number" && Number.isFinite(startRaw) ? Math.floor(startRaw) : null;
+  const end = typeof endRaw === "number" && Number.isFinite(endRaw) ? Math.floor(endRaw) : null;
+  const limit = typeof limitRaw === "number" && Number.isFinite(limitRaw) && limitRaw > 0 ? Math.floor(limitRaw) : null;
+  if (start !== null && end !== null && end >= start) return `L${start}-L${end}`;
+  if (start !== null && limit !== null) return `L${start}-L${start + limit - 1}`;
+  if (start !== null) return `L${start}+`;
+  if (end !== null) return `L1-L${end}`;
+  return null;
 }
 
 /**
  * Builds a compact, amnesia-proof handoff baton when an external agent rotates to a fresh session
- * mid-turn. Preserves the agent's latest thinking/root-cause conclusions, already-read files,
- * modified files, and recent tool outputs so the new session continues instead of re-reading from 0.
+ * mid-turn. Preserves the agent's latest thinking/root-cause conclusions, already-read files
+ * (with line ranges & repeat counts), modified files, and recent tool outputs so the new session
+ * continues instead of re-reading from 0.
  */
 export function buildInTurnRolloverBaton(params: {
   steps: RolloverBatonStep[];
@@ -361,8 +401,17 @@ export function buildInTurnRolloverBaton(params: {
   isZh: boolean;
   mode: RolloverBatonMode;
   abortReason?: string;
+  softWatermarkReached?: boolean;
 }): string {
-  const { steps, rawToolCalls = [], partialText = "", isZh, mode, abortReason = "" } = params;
+  const {
+    steps,
+    rawToolCalls = [],
+    partialText = "",
+    isZh,
+    mode,
+    abortReason = "",
+    softWatermarkReached = false,
+  } = params;
   const completedDoneTools = steps.filter((s) => s.kind === "tool" && s.state === "done");
   const failedOrBlockedTools = steps.filter(
     (s) => s.kind === "tool" && (s.state === "error" || s.state === "blocked"),
@@ -374,12 +423,12 @@ export function buildInTurnRolloverBaton(params: {
     .slice(-3)
     .map((s) => s.outputPreview!.trim())
     .join("\n---\n")
-    .slice(-3200);
+    .slice(-3600);
 
   const recent = completedDoneTools
-    .slice(-12)
+    .slice(-15)
     .map((s, idx) => {
-      const preview = (s.outputPreview || "").replace(/\s+/g, " ").trim().slice(0, 140);
+      const preview = (s.outputPreview || "").replace(/\s+/g, " ").trim().slice(0, 220);
       return `${idx + 1}. ${s.title || "tool"}${s.detail ? ` (${s.detail})` : ""}${preview ? ` → ${preview}` : ""}`;
     })
     .join("\n");
@@ -392,42 +441,85 @@ export function buildInTurnRolloverBaton(params: {
     })
     .join("\n");
 
+  const WRITE_TOOL_RE = /write|edit|replace|create|patch|file_change|multi_edit/i;
+  const READ_TOOL_RE = /read|view|open|cat|grep|find_by_name|list_dir|list_files|glob/i;
+
   const touched = Array.from(
     new Set(
       rawToolCalls
-        .filter((ev) => /write|edit|replace|create|patch|file_change|multi_edit/i.test(ev.toolName))
+        .filter((ev) => WRITE_TOOL_RE.test(ev.toolName))
         .flatMap((ev) => ev.paths || []),
     ),
   ).slice(0, 30);
 
-  const readFiles = Array.from(
-    new Set([
-      ...rawToolCalls
-        .filter((ev) => /read|view|open|cat/i.test(ev.toolName))
-        .flatMap((ev) => ev.paths || []),
-      ...completedDoneTools
-        .filter((s) => /读取文件|read_file|view_file/i.test(s.title || "") && s.detail)
-        .map((s) => s.detail!.trim()),
-    ]),
-  ).slice(0, 25);
+  // Aggregate read files with exact line ranges and repeat counts so the next session
+  // knows what was already inspected (and which files are being re-read excessively).
+  const readStats = new Map<string, { count: number; ranges: Set<string> }>();
+  const addReadStat = (filePath: string, rangeHint?: string | null) => {
+    const key = filePath.trim();
+    if (!key) return;
+    const entry = readStats.get(key) ?? { count: 0, ranges: new Set<string>() };
+    entry.count += 1;
+    if (rangeHint) entry.ranges.add(rangeHint);
+    readStats.set(key, entry);
+  };
+  let rawReadCount = 0;
+  for (const ev of rawToolCalls) {
+    if (!READ_TOOL_RE.test(ev.toolName)) continue;
+    rawReadCount += 1;
+    const rangeHint = extractLineRangeHint(ev.rawInput);
+    for (const p of ev.paths || []) {
+      addReadStat(p, rangeHint);
+    }
+  }
+  if (rawReadCount === 0) {
+    for (const s of completedDoneTools) {
+      if (/读取文件|read_file|view_file/i.test(s.title || "") && s.detail) {
+        rawReadCount += 1;
+        addReadStat(s.detail, null);
+      }
+    }
+  }
+
+  const readFiles = Array.from(readStats.entries())
+    .sort((a, b) => b[1].count - a[1].count)
+    .slice(0, 25)
+    .map(([filePath, info]) => {
+      const rangeList = Array.from(info.ranges).slice(0, 4).join(", ");
+      const repeatTag = info.count > 1 ? ` ×${info.count}` : "";
+      const rangeTag = rangeList ? ` [${rangeList}]` : "";
+      return `${filePath}${rangeTag}${repeatTag}`;
+    });
+
+  const repeatedReadCount = Array.from(readStats.values()).filter((info) => info.count > 1).length;
+  const isReadOnlyExploration = touched.length === 0 && rawReadCount >= 4;
+  const shouldPrioritizeWriteBack =
+    mode !== "force_wrapup" && (isReadOnlyExploration || (softWatermarkReached && touched.length === 0));
 
   const isFailureWrapup = mode === "force_wrapup" && Boolean(abortReason.trim());
+
+  const writeBackWarningZh = shouldPrioritizeWriteBack
+    ? `⚠️【落盘优先提醒】前序子回合已执行 ${rawReadCount} 次读取/检索${repeatedReadCount > 0 ? `（含 ${repeatedReadCount} 个重复读取文件）` : ""}，但尚未产生任何文件写入/修改！请立刻停止大范围摸底：优先基于已有结论动手写入/落盘或更新关键文件，未读完的部分直接列为待办，避免再次撞上自动换段上限。`
+    : "";
+  const writeBackWarningEn = shouldPrioritizeWriteBack
+    ? `[Write-Back Priority] Prior sub-turn performed ${rawReadCount} read/search calls${repeatedReadCount > 0 ? ` (${repeatedReadCount} files read repeatedly)` : ""} with 0 file edits/writes. Stop broad exploration immediately: persist findings or apply core edits first, and list any unread items as TODOs to avoid hitting the rollover cap again.`
+    : "";
 
   const directiveZh = isFailureWrapup
     ? "【强制收尾模式 · 异常中止汇报】本轮任务未能自动跑完，已由系统安全中止。严禁再调用任何工具（不要读文件、不要搜索、不要跑命令）；请立刻基于上述已完成步骤、报错记录与中止原因，用自然、直接的语气向用户清楚交代：1）已经完成了哪些具体进度；2）卡在哪一步、为什么没能完成；3）建议用户下一步怎么处理或是否直接回复「继续」。"
     : mode === "force_wrapup"
-      ? "【强制收尾模式】本轮已达到自动换段上限。严禁再调用任何工具（不要读文件、不要搜索、不要跑命令）；请立刻基于上述已查明的分析结论、已完成步骤与已改动文件，直接向用户输出清晰、诚实的阶段性汇报（已定位的问题、已完成修改、剩余待办与下一步建议）。"
+      ? "【强制收尾模式】本轮已达到自动换段上限。严禁再调用任何工具（不要读文件、不要搜索、不要跑命令）；请立刻基于上述已查明的分析结论、已完成步骤与已改动文件，直接向用户输出清晰、诚实的阶段性汇报（已定位的问题、已完成修改、未读/待办清单与下一步建议）。"
       : mode === "final_continue"
-        ? "【最终接力】这是本轮最后一次自动换段，严禁再从头重复读取上方已读文件或大范围检索；请直接复用上述推理结论，立刻完成核心修改或直接向用户输出最终答复收尾。"
-        : "请以磁盘真实状态和上方已查明的推理结论为准继续完成「当前用户消息」的剩余工作：严禁从头重读已经分析过的文件，直接动手修改或只精读尚未看过的关键片段；剩余工作量大时，优先收尾当前子任务并向用户汇报进度。";
+        ? "【最终接力】这是本轮最后一次自动换段，严禁再从头重复读取上方已读文件或大范围检索；请直接复用上述推理结论，立刻完成核心修改/落盘或直接输出最终答复收尾（尚未读全的部分明确列为待办）。"
+        : "请以磁盘真实状态和上方已查明的推理结论为准继续完成「当前用户消息」的剩余工作：严禁从头重读已经分析过的文件（如需补读仅精读上方未覆盖的行号片段），优先落盘/修改核心代码；剩余工作量大时，先收尾当前子任务并汇报进度。";
 
   const directiveEn = isFailureWrapup
     ? "[Forced Wrap-Up Mode · Interrupted Task Report] This turn could not finish and was stopped by the runtime. Do NOT call any more tools (no file reads, searches, or commands); immediately give the user a clear, honest summary based on the completed steps, tool errors, and stop reason above: (1) what was completed, (2) where it got stuck and why it could not finish, and (3) recommended next steps."
     : mode === "force_wrapup"
-      ? "[Forced Wrap-Up Mode] This turn reached the automatic rollover cap. Do NOT call any more tools (no file reads, searches, or commands); immediately deliver a clear, honest status report to the user based on the findings, completed steps, and touched files above (what was diagnosed, what was changed, and what remains)."
+      ? "[Forced Wrap-Up Mode] This turn reached the automatic rollover cap. Do NOT call any more tools (no file reads, searches, or commands); immediately deliver a clear, honest status report to the user based on the findings, completed steps, and touched files above (what was diagnosed, what was changed, unread/TODO list, and next steps)."
       : mode === "final_continue"
-        ? "[Final Handoff] This is the last automatic rollover for this turn. Do NOT re-read the files listed above or do broad searches; reuse the reasoning findings above and immediately apply the core fix or deliver your final answer."
-        : "Continue the remaining work of the Current User Message using the real disk state and the reasoning findings above: do NOT re-read already-inspected files from scratch; apply edits directly or read only missing snippets, and wrap up cleanly if much work remains.";
+        ? "[Final Handoff] This is the last automatic rollover for this turn. Do NOT re-read the files listed above or do broad searches; reuse the reasoning findings above and immediately apply/persist the core fix or deliver your final answer (list any unread items as TODOs)."
+        : "Continue the remaining work of the Current User Message using the real disk state and the reasoning findings above: do NOT re-read already-inspected files from scratch (only read uncovered line ranges if strictly needed); prioritize persisting core edits/findings, and wrap up cleanly if much work remains.";
 
   const header = isFailureWrapup
     ? isZh
@@ -440,21 +532,23 @@ export function buildInTurnRolloverBaton(params: {
   const blocks = isZh
     ? [
         header,
+        writeBackWarningZh,
         thinkingTail ? `换段前核心推理与已查明结论（直接复用，勿重查）：\n${thinkingTail}` : "",
         `累计已完成 ${completedDoneTools.length} 步，最近操作：\n${recent || "（无）"}`,
         recentFailures ? `最近失败/受阻操作：\n${recentFailures}` : "",
         touched.length > 0 ? `已改动文件：\n${touched.map((p) => `- ${p}`).join("\n")}` : "",
-        readFiles.length > 0 ? `已读取过的文件（勿从头重读）：\n${readFiles.map((p) => `- ${p}`).join("\n")}` : "",
+        readFiles.length > 0 ? `已读取过的文件与行号范围（勿重复读取已覆盖片段）：\n${readFiles.map((p) => `- ${p}`).join("\n")}` : "",
         partialText.trim() ? `中止前已输出：\n${partialText.trim().slice(-1200)}` : "",
         directiveZh,
       ]
     : [
         header,
+        writeBackWarningEn,
         thinkingTail ? `Prior reasoning & findings (reuse directly, do not re-investigate):\n${thinkingTail}` : "",
         `${completedDoneTools.length} steps completed in total. Recent:\n${recent || "(none)"}`,
         recentFailures ? `Recent failed/blocked operations:\n${recentFailures}` : "",
         touched.length > 0 ? `Files touched:\n${touched.map((p) => `- ${p}`).join("\n")}` : "",
-        readFiles.length > 0 ? `Files already read (do not re-read from scratch):\n${readFiles.map((p) => `- ${p}`).join("\n")}` : "",
+        readFiles.length > 0 ? `Files & line ranges already read (do not re-read covered ranges):\n${readFiles.map((p) => `- ${p}`).join("\n")}` : "",
         partialText.trim() ? `Output so far:\n${partialText.trim().slice(-1200)}` : "",
         directiveEn,
       ];

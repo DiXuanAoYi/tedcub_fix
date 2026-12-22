@@ -2055,6 +2055,16 @@ export async function runAgyAcpTurn(
           const completedSoFar = Array.from(stepsMap.values()).filter(
             (s) => s.kind === "tool" && s.state === "done",
           ).length;
+          if (watermark.shouldWarnSoft(activeToolSteps.size, completedSoFar)) {
+            const est = watermark.estimateTokens();
+            upsertStep({
+              id: "context_rollover_soft",
+              kind: "sop",
+              title: "回合内软水位预警 · 建议优先落盘",
+              detail: `上下文约 ${est}/${watermark.limit} tokens（软水位 ${watermark.softLimit}），请优先写入结论/改动后再继续摸底`,
+              state: "done",
+            });
+          }
           if (watermark.shouldRotate(activeToolSteps.size, completedSoFar)) {
             const est = watermark.estimateTokens();
             upsertStep({

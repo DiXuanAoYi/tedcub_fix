@@ -85,3 +85,58 @@ test("TurnProgressMonitor: pure wait spin trips polling_spin_loop with andon hal
   assert.equal(tripped!.faultLayer, "harness_runtime");
   assert.equal(tripped!.requiresAndonHalt, true);
 });
+
+test("TurnProgressMonitor: repeated read of same file with zero writes trips read_only_spin_loop", () => {
+  const m = new TurnProgressMonitor({ maxRepeatedReadTarget: 4, readOnlySpinWindow: 12 });
+  let tripped = null;
+  for (let i = 0; i < 4; i++) {
+    tripped = m.recordToolResult({
+      toolName: "read_file",
+      detail: "src/engine.ts",
+      outputPreview: "line 1..200",
+      isError: false,
+    });
+  }
+  assert.ok(tripped, "should trip on 4th repeated read of same target");
+  assert.equal(tripped!.kind, "read_only_spin_loop");
+  assert.equal(tripped!.count, 4);
+});
+
+test("TurnProgressMonitor: write_file resets read-only streak", () => {
+  const m = new TurnProgressMonitor({ maxRepeatedReadTarget: 4, readOnlySpinWindow: 12 });
+  for (let i = 0; i < 3; i++) {
+    m.recordToolResult({ toolName: "read_file", detail: "src/engine.ts", isError: false });
+  }
+  m.recordToolResult({ toolName: "edit_file", detail: "src/engine.ts", isError: false });
+  const trip = m.recordToolResult({ toolName: "read_file", detail: "src/engine.ts", isError: false });
+  assert.equal(trip, null);
+});
+
+test("TurnProgressMonitor: reading distinct files does not falsely trip read_only_spin_loop", () => {
+  const m = new TurnProgressMonitor({ maxRepeatedReadTarget: 4, readOnlySpinWindow: 12 });
+  let tripped = null;
+  for (let i = 0; i < 20; i++) {
+    tripped = m.recordToolResult({
+      toolName: "read_file",
+      detail: `src/module_${i}.ts`,
+      outputPreview: `content ${i}`,
+      isError: false,
+    });
+    assert.equal(tripped, null);
+  }
+});
+
+test("TurnProgressMonitor: stagnant read-only window with heavy repeats trips read_only_spin_loop", () => {
+  const m = new TurnProgressMonitor({ maxRepeatedReadTarget: 5, readOnlySpinWindow: 10 });
+  let tripped = null;
+  for (let i = 0; i < 10 && !tripped; i++) {
+    tripped = m.recordToolResult({
+      toolName: "read_file",
+      detail: `src/file_${i % 4}.ts`,
+      outputPreview: "content",
+      isError: false,
+    });
+  }
+  assert.ok(tripped, "should trip when 10 reads cover only 4 unique files");
+  assert.equal(tripped!.kind, "read_only_spin_loop");
+});

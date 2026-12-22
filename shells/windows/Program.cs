@@ -2671,6 +2671,26 @@ Object.defineProperty(window, '__tedcubGetLogs', {
             {
                 LogShell("TrySuspendAsync failed [" + tabId + "]: " + ex.Message);
             }
+            // Re-check after awaiting TrySuspendAsync: user may have re-focused or closed this tab mid-flight.
+            BrowserTabHost afterSuspendHost;
+            if (!_browserTabs.TryGetValue(tabId, out afterSuspendHost) || !ReferenceEquals(afterSuspendHost, host))
+            {
+                Dictionary<string, object> staleAfterErr = new Dictionary<string, object>();
+                staleAfterErr["ok"] = false;
+                ResolveBridge(id, true, staleAfterErr);
+                return;
+            }
+            if (string.Equals(tabId, _activeBrowserTabId, StringComparison.Ordinal))
+            {
+                try { host.Core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal; } catch { }
+                try { host.Core.Resume(); } catch { }
+                host.SleepLevel = "awake";
+                ApplyBrowserVisibilityAndBounds();
+                Dictionary<string, object> refocusedAfterErr = new Dictionary<string, object>();
+                refocusedAfterErr["ok"] = false;
+                ResolveBridge(id, true, refocusedAfterErr);
+                return;
+            }
             host.SleepLevel = "light";
 
             Dictionary<string, object> resLight = new Dictionary<string, object>();
@@ -3544,18 +3564,32 @@ Object.defineProperty(window, '__tedcubGetLogs', {
             }
             if (string.Equals(action, "reveal", StringComparison.OrdinalIgnoreCase) && string.IsNullOrWhiteSpace(dlId))
             {
+                string targetDir = ResolveDefaultBrowserDownloadDir();
                 try
                 {
-                    string targetDir = ResolveDefaultBrowserDownloadDir();
-                    if (!string.IsNullOrWhiteSpace(targetDir) && Directory.Exists(targetDir))
+                    if (!string.IsNullOrWhiteSpace(targetDir))
                     {
-                        Process.Start(new ProcessStartInfo("explorer.exe", "\"" + targetDir + "\"") { UseShellExecute = true });
-                        return true;
+                        Directory.CreateDirectory(targetDir);
+                        if (Directory.Exists(targetDir))
+                        {
+                            try
+                            {
+                                Process.Start(new ProcessStartInfo("explorer.exe", "\"" + targetDir + "\"") { UseShellExecute = true });
+                                return true;
+                            }
+                            catch (Exception ex1)
+                            {
+                                LogShell("ControlBrowserDownload explorer.exe failed [" + targetDir + "]: " + ex1.Message);
+                                Process.Start(new ProcessStartInfo { FileName = targetDir, UseShellExecute = true });
+                                return true;
+                            }
+                        }
                     }
+                    LogShell("ControlBrowserDownload open folder missing dir: " + (targetDir ?? "(null)"));
                 }
                 catch (Exception dirEx)
                 {
-                    LogShell("ControlBrowserDownload open folder failed: " + dirEx.Message);
+                    LogShell("ControlBrowserDownload open folder failed [" + (targetDir ?? "") + "]: " + dirEx.Message);
                 }
                 return false;
             }

@@ -702,6 +702,26 @@ export function BrowserDownloadsPopover({
                           )}
                           {item.state === "completed" && (
                             <>
+                              {item.url && /^https?:\/\//i.test(item.url) && (
+                                <button
+                                  type="button"
+                                  onClick={() => void navigator.clipboard?.writeText(item.url)}
+                                  title={isEn ? "Copy download link" : "复制下载链接"}
+                                  className="rounded p-1 text-slate-500 hover:bg-slate-200/70 hover:text-slate-900"
+                                >
+                                  <Link2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                              {isNativeEngine && item.url && /^https?:\/\//i.test(item.url) && (
+                                <button
+                                  type="button"
+                                  onClick={() => onRetryDownload(item)}
+                                  title={isEn ? "Download again" : "重新下载"}
+                                  className="rounded p-1 text-slate-500 hover:bg-indigo-50 hover:text-indigo-600"
+                                >
+                                  <RotateCcw className="h-3.5 w-3.5" />
+                                </button>
+                              )}
                               {isNativeEngine && (
                                 <>
                                   <button
@@ -735,6 +755,16 @@ export function BrowserDownloadsPopover({
                           {(item.state === "interrupted" ||
                             item.state === "cancelled") && (
                             <>
+                              {item.url && /^https?:\/\//i.test(item.url) && (
+                                <button
+                                  type="button"
+                                  onClick={() => void navigator.clipboard?.writeText(item.url)}
+                                  title={isEn ? "Copy download link" : "复制下载链接"}
+                                  className="rounded p-1 text-slate-500 hover:bg-slate-200/70 hover:text-slate-900"
+                                >
+                                  <Link2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
                               {isNativeEngine && item.url && /^https?:\/\//i.test(item.url) && (
                                 <button
                                   type="button"

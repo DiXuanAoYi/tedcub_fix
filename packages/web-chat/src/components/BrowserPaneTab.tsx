@@ -2,10 +2,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ArrowLeft,
   ArrowRight,
+  Check,
   Code2,
+  Copy,
   ExternalLink,
   Info,
   Moon,
+  Quote,
   RefreshCw,
   Settings,
   Square,
@@ -33,10 +36,14 @@ import {
   BROWSER_NEW_TAB_URL,
   BROWSER_TABS_STORAGE_KEY,
   applyNativeBrowserEvent,
+  clearDomainZoom,
   closeBrowserTab,
   closeOtherBrowserTabs,
+  closeTabsToRight,
   deserializeBrowserTabsState,
+  duplicateBrowserTab,
   extractDomainFromUrl,
+  getDomainZoom,
   isGitHubRepoLikeUrl,
   isLocalOriginUrl,
   isNewTabUrl,
@@ -49,15 +56,26 @@ import {
   selectTabsToAutoSleep,
   serializeBrowserTabsState,
   setBrowserTabLoading,
+  setDomainZoom,
   shouldKeepIframeTabWarm,
   sleepBrowserTab,
   stepBrowserTabHistory,
+  stripTrackingParams,
+  toggleMuteBrowserTab,
   togglePinBrowserTab,
   wakeBrowserTab,
   type BrowserTabRecord,
   type BrowserTabsState,
 } from "../utils/browser-tabs";
 import { BrowserNewTabView } from "./browser/BrowserNewTabView";
+import { BrowserHistoryPopover } from "./browser/BrowserHistoryPopover";
+import {
+  loadBrowserHistory,
+  recordBrowserHistoryVisit,
+  removeBrowserHistoryEntry,
+  saveBrowserHistory,
+  type BrowserHistoryEntry,
+} from "../utils/browser-history";
 import {
   BrowserSiteDataPopover,
   type BrowserCookieImportActionOptions,
@@ -175,6 +193,11 @@ export function BrowserPaneTab({
   const [findQuery, setFindQuery] = useState("");
   const [reloadNonces, setReloadNonces] = useState<Record<string, number>>({});
   const [sitePopoverOpen, setSitePopoverOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyEntries, setHistoryEntries] = useState<BrowserHistoryEntry[]>(() =>
+    loadBrowserHistory(),
+  );
+  const [copiedCleanUrl, setCopiedCleanUrl] = useState(false);
   const [downloadsOpen, setDownloadsOpen] = useState(false);
   const [downloads, setDownloads] = useState<BrowserDownloadRecord[]>(() =>
     loadBrowserDownloads(isEn ? "Session restarted, download interrupted" : "会话已重启，下载已中断"),
@@ -204,6 +227,7 @@ export function BrowserPaneTab({
   const aiLeasesRef = useRef<Map<string, number>>(new Map());
   const lastHandledReqKeyRef = useRef<string | undefined>(openRequestKey);
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const historyPopoverRef = useRef<HTMLDivElement | null>(null);
   const downloadsPopoverRef = useRef<HTMLDivElement | null>(null);
   const downloadsOpenRef = useRef(false);
   downloadsOpenRef.current = downloadsOpen;
@@ -246,17 +270,33 @@ export function BrowserPaneTab({
       if (!tab || isNewTabUrl(tab.url)) return;
       ensuredNativeTabsRef.current.add(tabId);
       lastSyncPayloadRef.current = null;
+      let woke = false;
       try {
-        await shellBridge.browserWakeTab?.({
-          tabId,
-          url: tab.url,
-          scrollY: tab.scrollY ?? 0,
-          incognito: Boolean(tab.incognito),
-        });
-      } finally {
-        if (activeTabIdRef.current === tabId) {
-          scheduleForcedNativeResync();
+        if (shellBridge.browserWakeTab) {
+          const res = await shellBridge.browserWakeTab({
+            tabId,
+            url: tab.url,
+            scrollY: tab.scrollY ?? 0,
+            incognito: Boolean(tab.incognito),
+          });
+          woke = Boolean(res?.ok);
         }
+      } catch {
+        woke = false;
+      }
+      if (!woke && shellBridge.browserEnsureTab) {
+        try {
+          await shellBridge.browserEnsureTab({
+            tabId,
+            url: tab.url,
+            incognito: Boolean(tab.incognito),
+          });
+        } catch {
+          // ignore fallback ensure error; forced resync below will retry mount
+        }
+      }
+      if (activeTabIdRef.current === tabId) {
+        scheduleForcedNativeResync();
       }
     },
     [isNativeEngine, scheduleForcedNativeResync],
@@ -586,6 +626,7 @@ export function BrowserPaneTab({
     !modalOpen &&
     !docHidden &&
     !sitePopoverOpen &&
+    !historyOpen &&
     !downloadsOpen &&
     !quickSearchOpen &&
     !contextMenu &&
@@ -869,7 +910,24 @@ export function BrowserPaneTab({
     }
   }, [isEn, isNativeEngine]);
 
-  // Apply zoom level to native WebView2/WKWebView active tab whenever changed.
+  // Persist browsing history and record visits for non-incognito pages.
+  useEffect(() => {
+    saveBrowserHistory(historyEntries);
+  }, [historyEntries]);
+
+  useEffect(() => {
+    if (activeTab.incognito || isNewTabUrl(activeTab.url)) return;
+    setHistoryEntries((prev) => recordBrowserHistoryVisit(prev, activeTab.url, activeTab.title));
+  }, [activeTab.url, activeTab.title, activeTab.incognito]);
+
+  // Restore per-domain zoom level whenever active domain changes.
+  useEffect(() => {
+    const dom = extractDomainFromUrl(activeTab.url);
+    const saved = getDomainZoom(dom, browserSettingsRef.current.defaultZoom);
+    setZoomLevel(saved);
+  }, [activeTab.url]);
+
+  // Apply zoom level and mute state to native WebView2/WKWebView active tab whenever changed.
   useEffect(() => {
     if (!isNativeEngine || isNewTabUrl(activeTab.url)) return;
     if (!ensuredNativeTabsRef.current.has(activeTab.id)) return;
@@ -879,6 +937,16 @@ export function BrowserPaneTab({
       script: `document.documentElement.style.zoom = ${JSON.stringify(clamped === 1 ? "" : String(clamped))};`,
     });
   }, [isNativeEngine, activeTab.id, activeTab.url, zoomLevel]);
+
+  useEffect(() => {
+    if (!isNativeEngine || isNewTabUrl(activeTab.url)) return;
+    if (!ensuredNativeTabsRef.current.has(activeTab.id)) return;
+    const mutedFlag = Boolean(activeTab.muted);
+    void shellBridge.browserExecScript?.({
+      tabId: activeTab.id,
+      script: `document.querySelectorAll('audio,video').forEach(function(m){try{m.muted=${mutedFlag};}catch(e){}});`,
+    });
+  }, [isNativeEngine, activeTab.id, activeTab.url, activeTab.muted]);
 
   // Periodic automatic two-level background tab sleep timer (respects AI leases, pinned, localhost & whitelist).
   useEffect(() => {
@@ -956,6 +1024,60 @@ export function BrowserPaneTab({
     },
     [isNativeEngine],
   );
+
+  const handleCloseRightTabs = useCallback(
+    (tabId: string) => {
+      const { state: next, closedIds } = closeTabsToRight(stateRef.current, tabId);
+      setState(next);
+      if (isNativeEngine) {
+        for (const id of closedIds) {
+          ensuredNativeTabsRef.current.delete(id);
+          void shellBridge.browserCloseTab?.(id);
+        }
+      }
+    },
+    [isNativeEngine],
+  );
+
+  const handleDuplicateTab = useCallback(
+    (tabId: string) => {
+      const { state: next, duplicatedTabId } = duplicateBrowserTab(stateRef.current, tabId, isEn);
+      if (!duplicatedTabId) return;
+      setState(next);
+      const target = next.tabs.find((t) => t.id === duplicatedTabId);
+      if (isNativeEngine && target && !isNewTabUrl(target.url)) {
+        ensuredNativeTabsRef.current.add(duplicatedTabId);
+        void shellBridge.browserEnsureTab?.({
+          tabId: duplicatedTabId,
+          url: target.url,
+          incognito: Boolean(target.incognito),
+        });
+      }
+    },
+    [isEn, isNativeEngine],
+  );
+
+  const handleToggleMuteTab = useCallback((tabId: string) => {
+    setState((prev) => toggleMuteBrowserTab(prev, tabId));
+  }, []);
+
+  const handleCopyCleanUrl = useCallback(() => {
+    const clean = stripTrackingParams(activeTab.url);
+    if (!clean) return;
+    void navigator.clipboard?.writeText(clean).then(() => {
+      setCopiedCleanUrl(true);
+      window.setTimeout(() => setCopiedCleanUrl(false), 1500);
+    });
+  }, [activeTab.url]);
+
+  const handleCiteCurrentPage = useCallback(() => {
+    if (!onCiteToPartnerRef.current || isNewTabUrl(activeTab.url)) return;
+    const clean = stripTrackingParams(activeTab.url);
+    const label = (activeTab.title || clean).trim();
+    onCiteToPartnerRef.current({
+      text: `[${label}](${clean})`,
+    });
+  }, [activeTab.title, activeTab.url]);
 
   const handleBack = () => {
     if (isNativeEngine) {
@@ -1118,13 +1240,17 @@ export function BrowserPaneTab({
 
   const handleOpenDownloadsFolder = useCallback(() => {
     if (!isNativeEngine) return;
-    void shellBridge.browserControlDownload?.({ id: "", action: "reveal" }).then((ok) => {
-      if (!ok) {
-        showDownloadFeedback(
-          isEn ? "Failed to open downloads folder." : "打开下载目录失败。",
-          "error",
-        );
+    void shellBridge.browserControlDownload?.({ id: "", action: "reveal" }).then(async (ok) => {
+      if (ok) return;
+      const configuredDir = browserSettingsRef.current.downloadDir?.trim();
+      if (configuredDir && shellBridge.revealInFileManager) {
+        const fallbackOk = await shellBridge.revealInFileManager(configuredDir);
+        if (fallbackOk) return;
       }
+      showDownloadFeedback(
+        isEn ? "Failed to open downloads folder." : "打开下载目录失败。",
+        "error",
+      );
     });
   }, [isNativeEngine, isEn, showDownloadFeedback]);
 
@@ -1440,6 +1566,9 @@ export function BrowserPaneTab({
     if (sitePopoverOpen) {
       return isEn ? "Paused while Site Data panel is open" : "站点数据面板打开期间已暂停显示原生视图";
     }
+    if (historyOpen) {
+      return isEn ? "Paused while History panel is open" : "历史记录面板打开期间已暂停显示原生视图";
+    }
     if (downloadsOpen) {
       return isEn ? "Paused while Downloads panel is open" : "下载管理面板打开期间已暂停显示原生视图";
     }
@@ -1526,12 +1655,21 @@ export function BrowserPaneTab({
         }
       } else if (key === "=" || key === "+") {
         e.preventDefault();
-        setZoomLevel((z) => Math.min(2.0, Math.round((z + 0.1) * 10) / 10));
+        setZoomLevel((z) => {
+          const next = Math.min(2.0, Math.round((z + 0.1) * 10) / 10);
+          setDomainZoom(extractDomainFromUrl(activeTab.url), next);
+          return next;
+        });
       } else if (key === "-") {
         e.preventDefault();
-        setZoomLevel((z) => Math.max(0.5, Math.round((z - 0.1) * 10) / 10));
+        setZoomLevel((z) => {
+          const next = Math.max(0.5, Math.round((z - 0.1) * 10) / 10);
+          setDomainZoom(extractDomainFromUrl(activeTab.url), next);
+          return next;
+        });
       } else if (key === "0") {
         e.preventDefault();
+        clearDomainZoom(extractDomainFromUrl(activeTab.url));
         setZoomLevel(browserSettingsRef.current.defaultZoom);
       }
     };
@@ -1671,6 +1809,38 @@ export function BrowserPaneTab({
               activeTab.incognito ? "text-slate-100 placeholder:text-slate-400" : "text-slate-800"
             }`}
           />
+          {!isBlankTab && (
+            <div className="flex shrink-0 items-center gap-0.5">
+              <button
+                type="button"
+                onClick={handleCopyCleanUrl}
+                title={isEn ? "Copy clean URL (strip tracking params)" : "复制纯净链接（自动去除 utm_* 等追踪参数）"}
+                className={`rounded p-0.5 transition ${
+                  copiedCleanUrl
+                    ? "text-emerald-600"
+                    : activeTab.incognito
+                      ? "text-slate-400 hover:bg-slate-700 hover:text-slate-100"
+                      : "text-slate-400 hover:bg-slate-200/70 hover:text-slate-800"
+                }`}
+              >
+                {copiedCleanUrl ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+              </button>
+              {onCiteToPartner && (
+                <button
+                  type="button"
+                  onClick={handleCiteCurrentPage}
+                  title={isEn ? "Cite page title & URL to chat" : "一键引用当前页标题与链接到对话输入框"}
+                  className={`rounded p-0.5 transition ${
+                    activeTab.incognito
+                      ? "text-slate-400 hover:bg-slate-700 hover:text-slate-100"
+                      : "text-slate-400 hover:bg-slate-200/70 hover:text-slate-800"
+                  }`}
+                >
+                  <Quote className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          )}
         </form>
 
         {!isNativeEngine && (
@@ -1749,6 +1919,32 @@ export function BrowserPaneTab({
             <Moon className="h-3.5 w-3.5" />
           </button>
         )}
+
+        <BrowserHistoryPopover
+          open={historyOpen}
+          isEn={isEn}
+          incognito={Boolean(activeTab.incognito)}
+          entries={historyEntries}
+          popoverRef={historyPopoverRef}
+          onToggle={() => {
+            setHistoryOpen((v) => {
+              const next = !v;
+              if (next) {
+                setSitePopoverOpen(false);
+                setDownloadsOpen(false);
+              }
+              return next;
+            });
+          }}
+          onClose={() => setHistoryOpen(false)}
+          onOpenUrl={(url) =>
+            handleOpenNewTab(url, { forceNew: false })
+          }
+          onRemoveEntry={(url) =>
+            setHistoryEntries((prev) => removeBrowserHistoryEntry(prev, url))
+          }
+          onClearAll={() => setHistoryEntries([])}
+        />
 
         <BrowserDownloadsPopover
           open={downloadsOpen}
@@ -1940,7 +2136,18 @@ export function BrowserPaneTab({
                   </div>
                 </div>
               ) : (
-                <span className="text-[11px] text-slate-400">{pausedReasonText}</span>
+                <div className="flex flex-col items-center gap-2">
+                  <span className="text-[11px] text-slate-400">{pausedReasonText}</span>
+                  {nativeShouldShow && (
+                    <button
+                      type="button"
+                      onClick={() => void wakeAndResyncNativeTab(activeTab.id, activeTab)}
+                      className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] text-slate-600 shadow-2xs transition hover:bg-slate-50 hover:text-slate-900"
+                    >
+                      {isEn ? "Wake / Reattach View" : "唤醒 / 重挂载视图"}
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           ) : (
@@ -2027,14 +2234,20 @@ export function BrowserPaneTab({
           tab={contextMenuTab}
           isActive={contextMenuTab.id === activeTab.id}
           isEn={isEn}
+          hasTabsToRight={
+            state.tabs.findIndex((t) => t.id === contextMenuTab.id) < state.tabs.length - 1
+          }
           onCloseMenu={() => setContextMenu(null)}
           onNewTab={() => handleOpenNewTab()}
           onReloadTab={handleReloadTabById}
+          onDuplicateTab={handleDuplicateTab}
+          onToggleMute={handleToggleMuteTab}
           onCopyUrl={handleCopyUrl}
           onTogglePin={(id) => setState((prev) => togglePinBrowserTab(prev, id))}
           onSleepTab={(id, level) => void handleSleepTab(id, level)}
           onSleepAllBackground={handleSleepAllBackground}
           onWakeTab={(id) => void handleWakeTab(id)}
+          onCloseRight={handleCloseRightTabs}
           onCloseOthers={handleCloseOtherTabs}
           onCloseTab={handleCloseTab}
         />

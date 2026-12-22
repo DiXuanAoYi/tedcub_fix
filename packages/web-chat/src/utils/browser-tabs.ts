@@ -17,6 +17,7 @@ export interface BrowserTabRecord {
   histIdx: number;
   incognito?: boolean;
   pinned?: boolean;
+  muted?: boolean;
   canGoBack?: boolean;
   canGoForward?: boolean;
   isLoading?: boolean;
@@ -47,6 +48,10 @@ export interface OpenBrowserTabOptions {
   pinned?: boolean;
   id?: string;
   title?: string;
+  /** Insert the new tab immediately after this tab ID instead of appending at the end. */
+  afterTabId?: string;
+  /** Insert the new tab at this explicit index (clamped to [0, tabs.length]) before pinned-first sorting. */
+  insertIndex?: number;
 }
 
 let tabIdCounter = 0;
@@ -218,7 +223,29 @@ export function openOrFocusBrowserTab(
   }
 
   const newTab = createBrowserTabRecord(normalized, options, isEn);
-  const nextTabs = sortTabsPinnedFirst([...state.tabs, newTab]);
+  let ordered: BrowserTabRecord[];
+  if (typeof options?.insertIndex === "number" && Number.isFinite(options.insertIndex)) {
+    const clampedIdx = Math.max(0, Math.min(state.tabs.length, Math.round(options.insertIndex)));
+    ordered = [
+      ...state.tabs.slice(0, clampedIdx),
+      newTab,
+      ...state.tabs.slice(clampedIdx),
+    ];
+  } else if (options?.afterTabId) {
+    const srcIdx = state.tabs.findIndex((t) => t.id === options.afterTabId);
+    if (srcIdx >= 0) {
+      ordered = [
+        ...state.tabs.slice(0, srcIdx + 1),
+        newTab,
+        ...state.tabs.slice(srcIdx + 1),
+      ];
+    } else {
+      ordered = [...state.tabs, newTab];
+    }
+  } else {
+    ordered = [...state.tabs, newTab];
+  }
+  const nextTabs = sortTabsPinnedFirst(ordered);
   return {
     state: {
       ...state,
@@ -228,6 +255,98 @@ export function openOrFocusBrowserTab(
     tabId: newTab.id,
     reused: false,
   };
+}
+
+export function insertBrowserTabAt(
+  state: BrowserTabsState,
+  rawUrl: string,
+  insertIndex: number,
+  options?: Omit<OpenBrowserTabOptions, "insertIndex" | "forceNew">,
+  isEn = false,
+): { state: BrowserTabsState; tabId: string } {
+  const { state: next, tabId } = openOrFocusBrowserTab(
+    state,
+    rawUrl,
+    { ...options, forceNew: true, insertIndex },
+    isEn,
+  );
+  return { state: next, tabId };
+}
+
+/**
+ * Extract a navigable http(s)/localhost URL from a DragEvent DataTransfer payload.
+ * Supports `text/uri-list`, HTML anchor tags (`text/html`), and bare URLs in `text/plain`.
+ * Returns null if the dragged data does not look like a URL or domain.
+ */
+export function extractDroppedBrowserUrl(
+  dt: Pick<DataTransfer, "getData"> | null | undefined,
+): string | null {
+  if (!dt) return null;
+  const looksLikeUrlOrHost = (candidate: string): boolean => {
+    const s = candidate.trim();
+    if (!s || /\s/.test(s)) return false;
+    if (/^https?:\/\//i.test(s)) return true;
+    if (/^(?:localhost|127\.0\.0\.1|\[::1\]|(?:\d{1,3}\.){3}\d{1,3})(?::\d+)?(?:\/.*)?$/i.test(s)) {
+      return true;
+    }
+    if (/^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+(?::\d+)?(?:\/.*)?$/.test(s)) {
+      return true;
+    }
+    return false;
+  };
+
+  try {
+    const uriList = dt.getData("text/uri-list");
+    if (uriList) {
+      for (const line of uriList.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith("#")) continue;
+        if (looksLikeUrlOrHost(trimmed)) {
+          return normalizeBrowserInput(trimmed);
+        }
+      }
+    }
+  } catch {
+    // ignore inaccessible clipboard/drag types
+  }
+
+  try {
+    const html = dt.getData("text/html");
+    if (html) {
+      const m = html.match(/href\s*=\s*["'](https?:\/\/[^"']+)["']/i);
+      if (m && m[1] && looksLikeUrlOrHost(m[1])) {
+        return normalizeBrowserInput(m[1]);
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  try {
+    const plain = (dt.getData("text/plain") || "").trim();
+    if (plain && looksLikeUrlOrHost(plain)) {
+      return normalizeBrowserInput(plain);
+    }
+  } catch {
+    // ignore
+  }
+
+  return null;
+}
+
+/**
+ * Check whether a DragEvent likely carries a URL (since `getData()` is restricted during `dragover`).
+ */
+export function hasDraggableUrlHint(
+  dt: Pick<DataTransfer, "types"> | null | undefined,
+): boolean {
+  if (!dt || !dt.types) return false;
+  const types = Array.from(dt.types);
+  return (
+    types.includes("text/uri-list") ||
+    types.includes("text/plain") ||
+    types.includes("text/html")
+  );
 }
 
 export function selectBrowserTab(state: BrowserTabsState, tabId: string): BrowserTabsState {
@@ -413,7 +532,11 @@ export function applyNativeBrowserEvent(
     const { state: next } = openOrFocusBrowserTab(
       state,
       ev.url || BROWSER_NEW_TAB_URL,
-      { incognito: sourceTab?.incognito, forceNew: true },
+      {
+        incognito: sourceTab?.incognito,
+        forceNew: true,
+        afterTabId: sourceTab?.id,
+      },
       isEn,
     );
     return next;
@@ -721,6 +844,7 @@ export function deserializeBrowserTabsState(
           histIdx: 0,
           incognito: false,
           pinned: Boolean(t.pinned),
+          muted: false,
           canGoBack: false,
           canGoForward: false,
           isLoading: !isBlank && restoredSleep === "awake",
@@ -750,5 +874,162 @@ export function deserializeBrowserTabsState(
     return { tabs: sorted, activeTabId, recentlyClosed };
   } catch {
     return createInitialBrowserTabsState(fallbackUrl, isEn);
+  }
+}
+
+export function duplicateBrowserTab(
+  state: BrowserTabsState,
+  tabId: string,
+  isEn = false,
+): { state: BrowserTabsState; duplicatedTabId: string | null } {
+  const src = state.tabs.find((t) => t.id === tabId);
+  if (!src) return { state, duplicatedTabId: null };
+  const { state: next, tabId: duplicatedTabId } = openOrFocusBrowserTab(
+    state,
+    src.url,
+    {
+      incognito: src.incognito,
+      forceNew: true,
+      afterTabId: src.id,
+      title: src.title,
+    },
+    isEn,
+  );
+  return { state: next, duplicatedTabId };
+}
+
+export function closeTabsToRight(
+  state: BrowserTabsState,
+  tabId: string,
+): { state: BrowserTabsState; closedIds: string[] } {
+  const idx = state.tabs.findIndex((t) => t.id === tabId);
+  if (idx < 0 || idx >= state.tabs.length - 1) return { state, closedIds: [] };
+  const closedIds: string[] = [];
+  const nextTabs: BrowserTabRecord[] = [];
+  const newlyClosed: ClosedBrowserTabEntry[] = [];
+  const now = Date.now();
+  for (let i = 0; i < state.tabs.length; i += 1) {
+    const tab = state.tabs[i];
+    if (i > idx && !tab.pinned) {
+      closedIds.push(tab.id);
+      if (!tab.incognito && !isNewTabUrl(tab.url)) {
+        newlyClosed.push({ url: tab.url, title: tab.title, closedAt: now });
+      }
+    } else {
+      nextTabs.push(tab);
+    }
+  }
+  if (closedIds.length === 0) return { state, closedIds: [] };
+  const nextActiveId = nextTabs.some((t) => t.id === state.activeTabId)
+    ? state.activeTabId
+    : tabId;
+  return {
+    state: {
+      tabs: nextTabs,
+      activeTabId: nextActiveId,
+      recentlyClosed: [...newlyClosed.reverse(), ...state.recentlyClosed].slice(
+        0,
+        MAX_RECENTLY_CLOSED_TABS,
+      ),
+    },
+    closedIds,
+  };
+}
+
+export function toggleMuteBrowserTab(
+  state: BrowserTabsState,
+  tabId: string,
+): BrowserTabsState {
+  return {
+    ...state,
+    tabs: state.tabs.map((t) => (t.id === tabId ? { ...t, muted: !t.muted } : t)),
+  };
+}
+
+const TRACKING_PARAM_EXACT = new Set([
+  "fbclid",
+  "gclid",
+  "dclid",
+  "msclkid",
+  "twclid",
+  "yclid",
+  "mc_cid",
+  "mc_eid",
+  "igshid",
+  "si",
+  "spm",
+  "ref_src",
+  "ref_url",
+  "mkt_tok",
+  "_hsenc",
+  "_hsmi",
+]);
+
+/** Remove common marketing/tracking query parameters for clean link sharing. */
+export function stripTrackingParams(rawUrl: string): string {
+  const trimmed = (rawUrl || "").trim();
+  if (!trimmed || !/^https?:\/\//i.test(trimmed)) return trimmed;
+  try {
+    const u = new URL(trimmed);
+    const toDelete: string[] = [];
+    for (const key of u.searchParams.keys()) {
+      const lower = key.toLowerCase();
+      if (lower.startsWith("utm_") || TRACKING_PARAM_EXACT.has(lower)) {
+        toDelete.push(key);
+      }
+    }
+    if (toDelete.length === 0) return trimmed;
+    for (const key of toDelete) u.searchParams.delete(key);
+    return u.toString();
+  } catch {
+    return trimmed;
+  }
+}
+
+export const BROWSER_DOMAIN_ZOOM_STORAGE_KEY = "tedcub.builtinBrowser.domainZoom.v1";
+
+export function loadDomainZoomMap(): Record<string, number> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(BROWSER_DOMAIN_ZOOM_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, number>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function getDomainZoom(domain: string | null | undefined, fallback: number): number {
+  if (!domain) return fallback;
+  const map = loadDomainZoomMap();
+  const val = map[domain.toLowerCase()];
+  if (typeof val === "number" && Number.isFinite(val)) {
+    return Math.max(0.5, Math.min(2.0, Math.round(val * 10) / 10));
+  }
+  return fallback;
+}
+
+export function setDomainZoom(domain: string | null | undefined, zoom: number): void {
+  if (!domain || typeof window === "undefined") return;
+  try {
+    const map = loadDomainZoomMap();
+    const key = domain.toLowerCase();
+    const clamped = Math.max(0.5, Math.min(2.0, Math.round(zoom * 10) / 10));
+    map[key] = clamped;
+    window.localStorage.setItem(BROWSER_DOMAIN_ZOOM_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearDomainZoom(domain: string | null | undefined): void {
+  if (!domain || typeof window === "undefined") return;
+  try {
+    const map = loadDomainZoomMap();
+    delete map[domain.toLowerCase()];
+    window.localStorage.setItem(BROWSER_DOMAIN_ZOOM_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
   }
 }

@@ -4598,6 +4598,19 @@ export class ChatSopEngine {
           promptText,
         ].join("\n");
 
+      // Compact prompt for mid-turn rollover continuation: omits full raw windowMessages replay
+      // because the structured baton already carries prior reasoning, touched/read files, and recent outputs.
+      const buildRolloverCliPrompt = () =>
+        [
+          context.systemPrompt,
+          builtinSkillsCatalogBlock ? `\n${builtinSkillsCatalogBlock}` : "",
+          context.dynamicTurnContext ? `\n${context.dynamicTurnContext}` : "",
+          extraContextPromptBlock ? `\n${extraContextPromptBlock}` : "",
+          "",
+          isZhTurn ? "=== 当前用户消息 ===" : "=== Current User Message ===",
+          promptText,
+        ].join("\n");
+
       let cliPrompt: string;
       if (!existingCliSessionId) {
         cliPrompt = buildFreshCliPrompt();
@@ -5124,16 +5137,18 @@ export class ChatSopEngine {
               : `${completedDoneTools.length} steps done; fresh session with findings baton`,
             state: "done",
           });
+          const softWatermarkReached = cliRes.steps.some((s) => s.id === "context_rollover_soft");
           const baton = buildInTurnRolloverBaton({
             steps: cliRes.steps,
             rawToolCalls: cliRes.rawToolCalls,
             partialText: cliRes.text,
             isZh: isZhUi,
             mode: batonMode,
+            softWatermarkReached,
           });
           this.kernel.clearSegmentCliSessionId(roomId, context.segmentId);
           const prevRes = cliRes;
-          const nextRes = await runSelectedCli(`${buildFreshCliPrompt()}\n\n${baton}`, undefined);
+          const nextRes = await runSelectedCli(`${buildRolloverCliPrompt()}\n\n${baton}`, undefined);
           cliRes = {
             ...nextRes,
             text:
@@ -5146,6 +5161,10 @@ export class ChatSopEngine {
             outputTokens: prevRes.outputTokens + nextRes.outputTokens,
             cacheReadTokens: prevRes.cacheReadTokens + nextRes.cacheReadTokens,
             cacheWriteTokens: prevRes.cacheWriteTokens + nextRes.cacheWriteTokens,
+            llmSteps:
+              prevRes.llmSteps !== undefined || nextRes.llmSteps !== undefined
+                ? (prevRes.llmSteps ?? 0) + (nextRes.llmSteps ?? 0)
+                : undefined,
             steps: [...prevRes.steps, ...nextRes.steps],
             rawToolCalls: [...(prevRes.rawToolCalls || []), ...(nextRes.rawToolCalls || [])],
           };

@@ -1,8 +1,8 @@
 {
   "name": "tedcub",
-  "version": "1.1.0",
-  "tedcubBuild": "052",
-  "tedcubReleaseNote": "v1.1.0 (build 052)：多标签页内置浏览器（原生 WebView2/WKWebView 嵌入、高 DPI 锚点防抖与 Z 序修复）、外部浏览器 Cookie 导入/导出、按住说话语音输入、Fake-IP/代理嵌入兼容性加固与 macOS 构建修复",
+  "version": "1.2.0",
+  "tedcubBuild": "053",
+  "tedcubReleaseNote": "v1.2.0 (build 053)：内置浏览器全面增强（打开下载目录与休眠唤醒兜底修复、标签页右键菜单复制/静音/关闭右侧、Ctrl+点击后台打开开关、按域名缩放记忆、历史记录、地址栏纯净链接复制与一键引用、下载链接复制与重下）；视觉标注工作室（图像/SVG/Diff 标注、A/B 对比、后端持久化）；Blender AI Studio；回合内软水位落盘闸门、接力棒行号与重复读统计及只读空转熔断",
   "description": "Tedcub — Bring-Your-Own-AI SOP-native desktop chat OS powered by Pi Agent Core & SOP.md.",
   "license": "MIT",
   "private": true,

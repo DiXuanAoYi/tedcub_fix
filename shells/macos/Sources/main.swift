@@ -3416,6 +3416,7 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         }
         if lower == "reveal" && (dlId.isEmpty || dlId == "__folder__") {
             let dir = resolveDefaultBrowserDownloadDir()
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
             return NSWorkspace.shared.open(URL(fileURLWithPath: dir, isDirectory: true))
         }
         guard !dlId.isEmpty, let entry = browserDownloads[dlId] else { return false }

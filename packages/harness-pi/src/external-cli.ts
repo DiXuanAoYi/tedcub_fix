@@ -1117,6 +1117,15 @@ export async function runExternalCliTurn(
       }
       if (!timedOut && !aborted) {
         const completed = steps.filter((s) => s.kind === "tool" && s.state === "done").length;
+        if (watermark.shouldWarnSoft(activeTools, completed)) {
+          upsertStep({
+            id: "context_rollover_soft",
+            kind: "sop",
+            title: isZh ? "回合内软水位预警 · 建议优先落盘" : "In-turn soft watermark · prioritize write-back",
+            detail: `~${watermark.estimateTokens()}/${watermark.limit} tokens (soft ${watermark.softLimit}) · ${completed} tools`,
+            state: "done",
+          });
+        }
         if (watermark.shouldRotate(activeTools, completed)) {
           timedOut = true;
           timeoutReason = "context_rollover";
