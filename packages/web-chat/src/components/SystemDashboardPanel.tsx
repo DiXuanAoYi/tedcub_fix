@@ -29,7 +29,12 @@ import {
 import { useAppPreferences } from "../preferences";
 import type { UiPluginId, UiPluginStateMap } from "../plugins";
 import { shellBridge, type OsShellInfo } from "../shell-bridge";
-import { exportFullSettingsBackup, restoreFullSettingsBackup } from "../utils/settings-backup";
+import {
+  exportEncryptedSettingsBackup,
+  exportFullSettingsBackup,
+  restoreEncryptedSettingsBackup,
+  restoreFullSettingsBackup,
+} from "../utils/settings-backup";
 
 interface BrowserAuditEntry {
   id: string;
@@ -105,6 +110,11 @@ export function SystemDashboardPanel({
   const [syncingLocal, setSyncingLocal] = useState(false);
   const [browserAudit, setBrowserAudit] = useState<BrowserAuditEntry[]>([]);
   const [loadingBrowserAudit, setLoadingBrowserAudit] = useState(false);
+  const [vaultMode, setVaultMode] = useState<"export" | "restore" | null>(null);
+  const [vaultPassphrase, setVaultPassphrase] = useState("");
+  const [vaultIncludeSecrets, setVaultIncludeSecrets] = useState(true);
+  const [vaultPendingFile, setVaultPendingFile] = useState<{ name: string; text: string } | null>(null);
+  const [vaultBusy, setVaultBusy] = useState(false);
 
   const loadBrowserAudit = useCallback(async () => {
     setLoadingBrowserAudit(true);
@@ -310,6 +320,18 @@ export function SystemDashboardPanel({
                 if (!f) return;
                 try {
                   const text = await f.text();
+                  let parsed: { schema?: string } | null = null;
+                  try {
+                    parsed = JSON.parse(text) as { schema?: string };
+                  } catch {
+                    // let restoreFullSettingsBackup surface parse error
+                  }
+                  if (parsed?.schema === "tedcub-settings-backup-encrypted-v1") {
+                    setVaultPendingFile({ name: f.name, text });
+                    setVaultPassphrase("");
+                    setVaultMode("restore");
+                    return;
+                  }
                   const data = await restoreFullSettingsBackup(text);
                   if (!data.ok) {
                     onSynced(data.error || "恢复失败", false);
@@ -328,6 +350,17 @@ export function SystemDashboardPanel({
               }}
             />
           </label>
+          <button
+            type="button"
+            onClick={() => {
+              setVaultPassphrase("");
+              setVaultPendingFile(null);
+              setVaultMode((prev) => (prev === "export" ? null : "export"));
+            }}
+            className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-1 text-[11px] font-medium text-emerald-700 transition hover:bg-emerald-100/80"
+          >
+            <span>{isZh ? "加密备份" : "Vault Backup"}</span>
+          </button>
         {activeSubTab === "kernel" && (
           <button
             type="button"
@@ -341,6 +374,115 @@ export function SystemDashboardPanel({
         )}
         </div>
       </div>
+
+      {vaultMode && (
+        <div className="mx-6 mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-emerald-200/80 bg-emerald-50/60 px-3.5 py-2.5 text-[11.5px]">
+          <span className="font-semibold text-emerald-900">
+            {vaultMode === "export"
+              ? isZh
+                ? "口令加密导出（AES-256-GCM）"
+                : "Encrypted Vault Export (AES-256-GCM)"
+              : isZh
+                ? `解密恢复：${vaultPendingFile?.name || ""}`
+                : `Unlock & Restore: ${vaultPendingFile?.name || ""}`}
+          </span>
+          <input
+            type="password"
+            value={vaultPassphrase}
+            onChange={(e) => setVaultPassphrase(e.target.value)}
+            placeholder={isZh ? "输入口令（至少 6 位）" : "Passphrase (min 6 chars)"}
+            className="min-w-[180px] flex-1 rounded-lg border border-emerald-200 bg-white px-2.5 py-1 text-[11.5px] text-slate-800 outline-none focus:border-emerald-400"
+          />
+          {vaultMode === "export" && (
+            <label className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-emerald-800">
+              <input
+                type="checkbox"
+                checked={vaultIncludeSecrets}
+                onChange={(e) => setVaultIncludeSecrets(e.target.checked)}
+                className="accent-emerald-600"
+              />
+              <span>{isZh ? "含 API 密钥" : "Include API keys"}</span>
+            </label>
+          )}
+          <button
+            type="button"
+            disabled={vaultBusy || vaultPassphrase.length < 6}
+            onClick={async () => {
+              if (vaultBusy || vaultPassphrase.length < 6) return;
+              setVaultBusy(true);
+              try {
+                if (vaultMode === "export") {
+                  const res = await exportEncryptedSettingsBackup(
+                    vaultPassphrase,
+                    vaultIncludeSecrets,
+                  );
+                  if (res.ok) {
+                    setInlineNotice(
+                      isZh
+                        ? `已导出加密备份：${res.fileName}`
+                        : `Exported vault backup: ${res.fileName}`,
+                    );
+                    onSynced(
+                      isZh
+                        ? `已导出加密备份：${res.fileName}`
+                        : `Exported vault backup: ${res.fileName}`,
+                      true,
+                    );
+                    setVaultMode(null);
+                    setVaultPassphrase("");
+                  } else {
+                    setInlineNotice(res.error || (isZh ? "加密导出失败" : "Vault export failed"));
+                  }
+                } else if (vaultPendingFile) {
+                  const res = await restoreEncryptedSettingsBackup(
+                    vaultPendingFile.text,
+                    vaultPassphrase,
+                  );
+                  if (res.ok) {
+                    const summary = isZh
+                      ? `已解密恢复：${res.restored.join("、")}${res.includesSecrets ? "（含密钥）" : ""}`
+                      : `Restored vault: ${res.restored.join(", ")}${res.includesSecrets ? " (with keys)" : ""}`;
+                    setInlineNotice(summary);
+                    onSynced(summary, true);
+                    setVaultMode(null);
+                    setVaultPassphrase("");
+                    setVaultPendingFile(null);
+                    await onRefreshAll();
+                  } else {
+                    setInlineNotice(res.error || (isZh ? "解密失败，请检查口令" : "Decrypt failed"));
+                  }
+                }
+              } finally {
+                setVaultBusy(false);
+              }
+            }}
+            className="rounded-lg bg-emerald-600 px-3 py-1 text-[11px] font-medium text-white transition hover:bg-emerald-700 disabled:opacity-50"
+          >
+            {vaultBusy
+              ? isZh
+                ? "处理中..."
+                : "Working..."
+              : vaultMode === "export"
+                ? isZh
+                  ? "立即导出"
+                  : "Export"
+                : isZh
+                  ? "解密恢复"
+                  : "Restore"}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setVaultMode(null);
+              setVaultPassphrase("");
+              setVaultPendingFile(null);
+            }}
+            className="rounded-lg border border-emerald-200 bg-white px-2.5 py-1 text-[11px] text-emerald-700 transition hover:bg-emerald-50"
+          >
+            {isZh ? "取消" : "Cancel"}
+          </button>
+        </div>
+      )}
 
       {inlineNotice && (
         <div

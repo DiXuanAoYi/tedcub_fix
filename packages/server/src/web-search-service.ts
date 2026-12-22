@@ -104,6 +104,11 @@ export class WebSearchService {
     };
   }
 
+  /** Returns full config including API key strictly for encrypted user vault exports. */
+  getConfigForVaultExport(): WebSearchConfig {
+    return { ...this.config };
+  }
+
   updateConfig(patch: Partial<WebSearchConfig> & { clearApiKey?: boolean }): PublicWebSearchConfig {
     const next: WebSearchConfig = { ...this.config };
     if (patch.provider !== undefined) next.provider = normalizeProvider(patch.provider);

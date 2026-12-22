@@ -58,6 +58,7 @@ export interface UseRoomAdminActionsOptions {
   setRooms: React.Dispatch<React.SetStateAction<VirtualRoom[]>>;
   setSelectedContact: React.Dispatch<React.SetStateAction<SelectedContactRef | null>>;
   upsertFreshRoom: (incoming: VirtualRoom) => void;
+  onRoomDeletedUndoable?: (room: VirtualRoom) => void;
 }
 
 /**
@@ -66,7 +67,7 @@ export interface UseRoomAdminActionsOptions {
  */
 export function useRoomAdminActions(options: UseRoomAdminActionsOptions) {
   const {
-activeRailRef, activeRoomId, activeRoomIdRef, activeTurnRoomIdRef, appendSystemNotice, batchCleaningContacts, batchCreatingGroup, batchDeletingRooms, batchGroupNameDraft, clearComposerDraftForKey, clearForegroundTurnState, clearLastRewindForRoom, clearLiveRoomTurnStatus, clearUnreadRoomStatus, confirmBatchCleanContacts, confirmBatchCreateGroup, confirmBatchDeleteRooms, confirmDeleteRoom, deletingRoom, detachForegroundTurnToBackground, draftModeRef, handleStartDraft, invalidateRoomMessagesCache, language, liveRoomRunIdsRef, loadComposerDraftForKey, pendingPinByRoomRef, pendingRoomNoticesRef, personas, pickFirstVisibleRoom, reviewRunning, rooms, roomsRef, selectedContact, sending, setActiveRoomId, setBatchCleaningContacts, setBatchCreatingGroup, setBatchDeletingRooms, setBatchGroupNameDraft, setConfirmBatchCleanContacts, setConfirmBatchCreateGroup, setConfirmBatchDeleteRooms, setConfirmDeleteRoom, setDeleteRoomError, setDeletingRoom, setDraftMode, setDraftNotices, setMobileSidebarOpen, setPersonas, setRooms, setSelectedContact, upsertFreshRoom
+activeRailRef, activeRoomId, activeRoomIdRef, activeTurnRoomIdRef, appendSystemNotice, batchCleaningContacts, batchCreatingGroup, batchDeletingRooms, batchGroupNameDraft, clearComposerDraftForKey, clearForegroundTurnState, clearLastRewindForRoom, clearLiveRoomTurnStatus, clearUnreadRoomStatus, confirmBatchCleanContacts, confirmBatchCreateGroup, confirmBatchDeleteRooms, confirmDeleteRoom, deletingRoom, detachForegroundTurnToBackground, draftModeRef, handleStartDraft, invalidateRoomMessagesCache, language, liveRoomRunIdsRef, loadComposerDraftForKey, pendingPinByRoomRef, pendingRoomNoticesRef, personas, pickFirstVisibleRoom, reviewRunning, rooms, roomsRef, selectedContact, sending, setActiveRoomId, setBatchCleaningContacts, setBatchCreatingGroup, setBatchDeletingRooms, setBatchGroupNameDraft, setConfirmBatchCleanContacts, setConfirmBatchCreateGroup, setConfirmBatchDeleteRooms, setConfirmDeleteRoom, setDeleteRoomError, setDeletingRoom, setDraftMode, setDraftNotices, setMobileSidebarOpen, setPersonas, setRooms, setSelectedContact, upsertFreshRoom, onRoomDeletedUndoable
   } = options;
 
   const cleanupRemovedRoomState = useCallback(
@@ -191,6 +192,7 @@ activeRailRef, activeRoomId, activeRoomIdRef, activeTurnRoomIdRef, appendSystemN
       setPersonas(res.personas);
       cleanupRemovedRoomState(target.id);
       evacuateRemovedRoomsIfActive(new Set([target.id]), res.rooms);
+      onRoomDeletedUndoable?.(target);
     } catch (err) {
       setDeleteRoomError(
         language === "en"

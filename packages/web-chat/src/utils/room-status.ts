@@ -134,6 +134,65 @@ export function isActiveRoomStatus(status?: RoomActivityStatus): boolean {
   return status === "typing" || status === "waiting_approval";
 }
 
+export type SidebarStatusFilter =
+  | "all"
+  | "running"
+  | "approval"
+  | "goal_paused"
+  | "pinned";
+
+export interface SidebarStatusCounts {
+  all: number;
+  running: number;
+  approval: number;
+  goal_paused: number;
+  pinned: number;
+}
+
+export function matchesSidebarStatusFilter(
+  room: { id: string; pinned?: boolean; goalState?: { status?: string } },
+  filter: SidebarStatusFilter,
+  roomStatusMap: Record<string, RoomActivityStatus> = {},
+): boolean {
+  if (filter === "all") return true;
+  if (filter === "pinned") return Boolean(room.pinned);
+  if (filter === "goal_paused") return room.goalState?.status === "paused";
+  const status = roomStatusMap[room.id];
+  if (filter === "approval") return status === "waiting_approval";
+  if (filter === "running") {
+    return (
+      status === "typing" ||
+      status === "waiting_approval" ||
+      status === "background_running" ||
+      status === "resource_queued" ||
+      status === "waiting_schedule"
+    );
+  }
+  return true;
+}
+
+export function countSidebarStatusBuckets<
+  T extends { id: string; pinned?: boolean; goalState?: { status?: string } },
+>(
+  rooms: T[],
+  roomStatusMap: Record<string, RoomActivityStatus> = {},
+): SidebarStatusCounts {
+  const counts: SidebarStatusCounts = {
+    all: rooms.length,
+    running: 0,
+    approval: 0,
+    goal_paused: 0,
+    pinned: 0,
+  };
+  for (const room of rooms) {
+    if (matchesSidebarStatusFilter(room, "running", roomStatusMap)) counts.running += 1;
+    if (matchesSidebarStatusFilter(room, "approval", roomStatusMap)) counts.approval += 1;
+    if (matchesSidebarStatusFilter(room, "goal_paused", roomStatusMap)) counts.goal_paused += 1;
+    if (room.pinned) counts.pinned += 1;
+  }
+  return counts;
+}
+
 export const PINNED_COLLAPSED_LIMIT = 5;
 
 const COLLAPSED_PINNED_STATUS_PRIORITY: Record<RoomActivityStatus, number> = {

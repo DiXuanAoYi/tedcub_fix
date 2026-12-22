@@ -2435,6 +2435,14 @@ export class SopKernel {
     return this.storage.exportArchiveSnapshot();
   }
 
+  importChatArchive(snapshot: unknown) {
+    return this.storage.importArchiveSnapshot(snapshot);
+  }
+
+  getRoomMessagesForExport(roomId: string): ChatDatasetRecord[] {
+    return this.storage.loadRoomMessagesForExport(roomId);
+  }
+
   saveUpload(input: {
     name: string;
     mimeType: string;

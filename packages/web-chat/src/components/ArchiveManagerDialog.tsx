@@ -13,6 +13,7 @@ import {
   RotateCcw,
   Search,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
 import {
@@ -584,6 +585,66 @@ export function ArchiveManagerDialog({
                         {language === "en" ? "Export backup (JSON)" : "导出全部备份 (JSON)"}
                       </span>
                     </a>
+                    <label
+                      role="menuitem"
+                      className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-slate-700 transition hover:bg-slate-100"
+                    >
+                      <Upload className="h-3.5 w-3.5 text-slate-500" />
+                      <span>
+                        {language === "en" ? "Import archive (JSON)" : "导入归档备份 (JSON)"}
+                      </span>
+                      <input
+                        type="file"
+                        accept="application/json,.json"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = "";
+                          setMoreMenuOpen(false);
+                          if (!file) return;
+                          try {
+                            const raw = JSON.parse(await file.text()) as unknown;
+                            const res = await api.importChatArchive(raw);
+                            if (!res.ok) {
+                              setInlineNotice(
+                                res.error || (language === "en" ? "Import failed" : "导入失败"),
+                              );
+                              return;
+                            }
+                            setTrashItems(res.deletedRooms || []);
+                            setTrashTotal(
+                              typeof res.totalCount === "number"
+                                ? res.totalCount
+                                : (res.deletedRooms || []).length,
+                            );
+                            setTrashHasMore(Boolean(res.hasMore));
+                            setTrashNextCursor(
+                              typeof res.nextBeforeTs === "number" ? res.nextBeforeTs : null,
+                            );
+                            if (res.stats) {
+                              setDbMeta({
+                                dbFileName: res.stats.dbFileName,
+                                dbSizeBytes: res.stats.dbSizeBytes,
+                              });
+                            }
+                            if (res.rooms?.[0]) {
+                              onRestoredFromTrash(res.rooms, res.rooms[0], res.personas);
+                            }
+                            setInlineNotice(
+                              language === "en"
+                                ? `Imported ${res.importedRooms} chats, ${res.importedMessages} messages (skipped ${res.skippedMessages} duplicates)`
+                                : `已导入 ${res.importedRooms} 个会话、${res.importedMessages} 条消息（跳过重复 ${res.skippedMessages} 条）`,
+                            );
+                          } catch (err) {
+                            setInlineNotice(
+                              language === "en"
+                                ? `Import failed: ${(err as Error)?.message || "invalid JSON"}`
+                                : `导入失败：${(err as Error)?.message || "JSON 无效"}`,
+                            );
+                          }
+                        }}
+                      />
+                    </label>
                     <div className="my-1 h-px bg-slate-100" />
                     <button
                       type="button"

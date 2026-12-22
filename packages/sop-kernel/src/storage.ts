@@ -1831,6 +1831,35 @@ export class LocalSopStorage {
     }));
   }
 
+  loadRoomMessagesForExport(roomId: string): ChatDatasetRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT m.*, COALESCE(r.name, m.room_id) AS room_name, COALESCE(r.kind, 'direct') AS room_kind,
+                r.deleted_at AS room_deleted_at
+         FROM messages m
+         LEFT JOIN rooms r ON r.id = m.room_id
+         WHERE m.room_id = ? AND m.deleted_at IS NULL
+         ORDER BY m.created_ts ASC, m.rowid ASC`,
+      )
+      .all(roomId) as Record<string, any>[];
+
+    return rows.map((row) => ({
+      id: String(row.id),
+      roomId: String(row.room_id),
+      roomName: String(row.room_name),
+      roomKind: (row.room_kind === "group" ? "group" : "direct") as ChatRoomKind,
+      segmentId: String(row.segment_id),
+      role: row.role as ChatDatasetRecord["role"],
+      personaId: row.persona_id ? String(row.persona_id) : undefined,
+      personaName: row.persona_name ? String(row.persona_name) : undefined,
+      content: String(row.content),
+      attachments: safeParseJson<ChatAttachment[] | undefined>(row.attachments_json, undefined),
+      createdAt: String(row.created_at),
+      createdTs: Number(row.created_ts || 0),
+      deletedAt: row.room_deleted_at ? String(row.room_deleted_at) : null,
+    }));
+  }
+
   exportArchiveSnapshot() {
     return {
       schemaVersion: "chat-archive-v1",
@@ -1839,6 +1868,200 @@ export class LocalSopStorage {
       personas: this.loadPersonas(true),
       rooms: this.listRooms({ includeDeleted: true }),
       messages: this.loadAllMessagesForExport(),
+    };
+  }
+
+  /**
+   * Safely imports a `chat-archive-v1` JSON snapshot using INSERT OR IGNORE
+   * inside a single SQLite transaction so existing data is never clobbered.
+   */
+  importArchiveSnapshot(snapshot: unknown): {
+    importedPersonas: number;
+    skippedPersonas: number;
+    importedRooms: number;
+    skippedRooms: number;
+    importedMessages: number;
+    skippedMessages: number;
+    warnings: string[];
+  } {
+    if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) {
+      throw new Error("Invalid archive snapshot: expected JSON object");
+    }
+    const raw = snapshot as Record<string, unknown>;
+    if (raw.schemaVersion !== "chat-archive-v1") {
+      throw new Error("Unsupported archive schemaVersion (expected chat-archive-v1)");
+    }
+
+    const personas = Array.isArray(raw.personas) ? raw.personas : [];
+    const rooms = Array.isArray(raw.rooms) ? raw.rooms : [];
+    const messages = Array.isArray(raw.messages) ? raw.messages : [];
+    const warnings: string[] = [];
+
+    let importedPersonas = 0;
+    let skippedPersonas = 0;
+    let importedRooms = 0;
+    let skippedRooms = 0;
+    let importedMessages = 0;
+    let skippedMessages = 0;
+
+    const nowIso = new Date().toISOString();
+
+    const insertPersona = this.db.prepare(
+      `INSERT OR IGNORE INTO personas (
+        id, name, avatar, role, bio, system_prompt, accent_color,
+        profile_initialized, in_contacts, created_at, updated_at, deleted_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+
+    const insertRoom = this.db.prepare(
+      `INSERT OR IGNORE INTO rooms (
+        id, kind, name, description, icon, primary_persona_id, parent_group_id,
+        pinned, pinned_at, hidden, hidden_at, latest_topic_summary, shared_brief,
+        active_persona_id, active_segment_id, room_json, created_at, updated_at,
+        deleted_at, cleared_at, cleared_ts, last_message_preview
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+
+    const insertMessage = this.db.prepare(
+      `INSERT OR IGNORE INTO messages (
+        id, room_id, segment_id, role, persona_id, persona_name, persona_avatar,
+        content, attachments_json, meta_json, estimated_tokens, created_at, created_ts, deleted_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const item of personas) {
+        if (!item || typeof item !== "object") continue;
+        const p = item as Record<string, unknown>;
+        const id = typeof p.id === "string" ? p.id.trim() : "";
+        const name = typeof p.name === "string" ? p.name.trim() : "";
+        if (!id || !name) {
+          warnings.push("跳过缺少 id 或 name 的角色记录");
+          continue;
+        }
+        const info = insertPersona.run(
+          id,
+          name,
+          typeof p.avatar === "string" && p.avatar ? p.avatar : "🤖",
+          typeof p.role === "string" ? p.role : "协作搭档",
+          typeof p.bio === "string" ? p.bio : "",
+          typeof p.systemPrompt === "string" ? p.systemPrompt : "",
+          typeof p.accentColor === "string" && p.accentColor ? p.accentColor : "#2563EB",
+          p.profileInitialized === false ? 0 : 1,
+          p.inContacts ? 1 : 0,
+          typeof p.createdAt === "string" && p.createdAt ? p.createdAt : nowIso,
+          typeof p.updatedAt === "string" && p.updatedAt ? p.updatedAt : nowIso,
+          typeof p.deletedAt === "string" ? p.deletedAt : null,
+        );
+        if (Number(info.changes) > 0) importedPersonas += 1;
+        else skippedPersonas += 1;
+      }
+
+      for (const item of rooms) {
+        if (!item || typeof item !== "object") continue;
+        const r = item as Record<string, unknown>;
+        const id = typeof r.id === "string" ? r.id.trim() : "";
+        const name = typeof r.name === "string" ? r.name.trim() : "";
+        if (!id || !name) {
+          warnings.push("跳过缺少 id 或 name 的会话记录");
+          continue;
+        }
+        const createdAt = typeof r.createdAt === "string" && r.createdAt ? r.createdAt : nowIso;
+        const updatedAt = typeof r.updatedAt === "string" && r.updatedAt ? r.updatedAt : createdAt;
+        const activePersonaId =
+          typeof r.activePersonaId === "string" && r.activePersonaId
+            ? r.activePersonaId
+            : typeof r.primaryPersonaId === "string"
+              ? r.primaryPersonaId
+              : "default";
+        const activeSegmentId =
+          typeof r.activeSegmentId === "string" && r.activeSegmentId
+            ? r.activeSegmentId
+            : "seg_001";
+        const info = insertRoom.run(
+          id,
+          r.kind === "group" ? "group" : "direct",
+          name,
+          typeof r.description === "string" ? r.description : "",
+          typeof r.icon === "string" && r.icon ? r.icon : "✨",
+          typeof r.primaryPersonaId === "string" ? r.primaryPersonaId : null,
+          typeof r.parentGroupId === "string" ? r.parentGroupId : null,
+          r.pinned ? 1 : 0,
+          typeof r.pinnedAt === "string" ? r.pinnedAt : null,
+          r.hidden ? 1 : 0,
+          typeof r.hiddenAt === "string" ? r.hiddenAt : null,
+          typeof r.latestTopicSummary === "string" ? r.latestTopicSummary : null,
+          typeof r.sharedBrief === "string" ? r.sharedBrief : null,
+          activePersonaId,
+          activeSegmentId,
+          JSON.stringify(r),
+          createdAt,
+          updatedAt,
+          typeof r.deletedAt === "string" ? r.deletedAt : null,
+          typeof r.clearedAt === "string" ? r.clearedAt : null,
+          typeof r.clearedTs === "number" && Number.isFinite(r.clearedTs) ? r.clearedTs : null,
+          typeof r.lastMessagePreview === "string" ? r.lastMessagePreview : null,
+        );
+        if (Number(info.changes) > 0) importedRooms += 1;
+        else skippedRooms += 1;
+      }
+
+      for (const item of messages) {
+        if (!item || typeof item !== "object") continue;
+        const m = item as Record<string, unknown>;
+        const id = typeof m.id === "string" ? m.id.trim() : "";
+        const roomId = typeof m.roomId === "string" ? m.roomId.trim() : "";
+        if (!id || !roomId) {
+          warnings.push("跳过缺少 id 或 roomId 的消息记录");
+          continue;
+        }
+        const role = m.role === "user" || m.role === "assistant" || m.role === "system" ? m.role : "assistant";
+        const content = typeof m.content === "string" ? m.content : "";
+        const createdAt = typeof m.createdAt === "string" && m.createdAt ? m.createdAt : nowIso;
+        const createdTs =
+          typeof m.createdTs === "number" && Number.isFinite(m.createdTs)
+            ? m.createdTs
+            : Date.parse(createdAt) || Date.now();
+        const estimatedTokens = Math.max(1, Math.ceil(content.length / 4));
+        const info = insertMessage.run(
+          id,
+          roomId,
+          typeof m.segmentId === "string" && m.segmentId ? m.segmentId : "seg_001",
+          role,
+          typeof m.personaId === "string" ? m.personaId : null,
+          typeof m.personaName === "string" ? m.personaName : null,
+          null,
+          content,
+          Array.isArray(m.attachments) ? JSON.stringify(m.attachments) : null,
+          null,
+          estimatedTokens,
+          createdAt,
+          createdTs,
+          null,
+        );
+        if (Number(info.changes) > 0) importedMessages += 1;
+        else skippedMessages += 1;
+      }
+
+      this.db.exec("COMMIT");
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+
+    return {
+      importedPersonas,
+      skippedPersonas,
+      importedRooms,
+      skippedRooms,
+      importedMessages,
+      skippedMessages,
+      warnings: warnings.slice(0, 20),
     };
   }
 

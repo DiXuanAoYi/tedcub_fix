@@ -125,3 +125,93 @@ export async function restoreFullSettingsBackup(rawText: string): Promise<{
     ...(Array.isArray(data.warnings) && data.warnings.length > 0 ? { warnings: data.warnings } : {}),
   };
 }
+
+function triggerJsonDownload(payload: unknown, fileName: string): void {
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/**
+ * Exports a passphrase-encrypted settings backup vault (AES-256-GCM + scrypt)
+ * including optional API keys and client-side preferences.
+ */
+export async function exportEncryptedSettingsBackup(
+  passphrase: string,
+  includeSecrets = true,
+): Promise<{ ok: boolean; fileName?: string; error?: string }> {
+  try {
+    const res = await fetch("/api/settings/backup/export-encrypted", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        passphrase,
+        includeSecrets,
+        clientPreferences: collectClientPreferencesBackup(),
+      }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      envelope?: unknown;
+      error?: string;
+    };
+    if (!res.ok || !data.ok || !data.envelope) {
+      return { ok: false, error: data.error || `HTTP ${res.status}` };
+    }
+    const fileName = `tedcub-vault-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    triggerJsonDownload(data.envelope, fileName);
+    return { ok: true, fileName };
+  } catch (err) {
+    return { ok: false, error: (err as Error)?.message || "加密导出失败" };
+  }
+}
+
+/**
+ * Restores a passphrase-encrypted settings backup vault (including secrets when present).
+ */
+export async function restoreEncryptedSettingsBackup(
+  rawText: string,
+  passphrase: string,
+): Promise<{
+  ok: boolean;
+  restored: string[];
+  includesSecrets?: boolean;
+  warnings?: string[];
+  error?: string;
+}> {
+  let envelope: unknown;
+  try {
+    envelope = JSON.parse(rawText);
+  } catch {
+    return { ok: false, restored: [], error: "加密备份文件 JSON 解析失败" };
+  }
+  const res = await fetch("/api/settings/backup/restore-encrypted", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ passphrase, envelope }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    restored?: string[];
+    includesSecrets?: boolean;
+    clientPreferences?: unknown;
+    warnings?: string[];
+    error?: string;
+  };
+  if (!res.ok || !data.ok) {
+    return { ok: false, restored: [], error: data.error || "解密或恢复失败" };
+  }
+  const clientRestored = restoreClientPreferencesBackup(data.clientPreferences);
+  return {
+    ok: true,
+    restored: [...(Array.isArray(data.restored) ? data.restored : []), ...clientRestored],
+    includesSecrets: data.includesSecrets,
+    ...(Array.isArray(data.warnings) && data.warnings.length > 0 ? { warnings: data.warnings } : {}),
+  };
+}

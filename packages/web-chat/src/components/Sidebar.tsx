@@ -40,11 +40,14 @@ import { handleFramelessTopbarMouseDown } from "../shell-bridge";
 import { formatBubbleTimestamp, formatSidebarListTime } from "../utils/chat-time";
 import {
   computeScrollIntoContainerTop,
+  countSidebarStatusBuckets,
+  matchesSidebarStatusFilter,
   PINNED_COLLAPSED_LIMIT,
   resolveSidebarRevealPlan,
   selectCollapsedPinnedRooms,
   sortSidebarRooms,
   type RoomActivityStatus,
+  type SidebarStatusFilter,
 } from "../utils/room-status";
 import { GroupAvatarGrid, PersonaAvatar } from "./PersonaAvatar";
 import { TedcubLogo } from "./TedcubLogo";
@@ -433,6 +436,7 @@ export const Sidebar = React.memo(function Sidebar({
 }: SidebarProps) {
   const { language, t } = useAppPreferences();
   const [filterText, setFilterText] = useState("");
+  const [statusFilter, setStatusFilter] = useState<SidebarStatusFilter>("all");
   const [visibleLimit, setVisibleLimit] = useState(SIDEBAR_PAGE_SIZE);
   const [pinnedCollapsed, setPinnedCollapsed] = useState<boolean>(loadPinnedCollapsed);
   const [showAllSearchRooms, setShowAllSearchRooms] = useState(false);
@@ -605,10 +609,33 @@ export const Sidebar = React.memo(function Sidebar({
     return map;
   }, [rooms]);
 
+  const statusCounts = useMemo(
+    () => countSidebarStatusBuckets(mainRooms, roomStatusMap),
+    [mainRooms, roomStatusMap],
+  );
+
+  const visibleStatusFilterPills = useMemo(() => {
+    const isEn = language === "en";
+    const allPills: Array<{ id: SidebarStatusFilter; label: string; count: number }> = [
+      { id: "all", label: isEn ? "All" : "全部", count: statusCounts.all },
+      { id: "running", label: isEn ? "Running" : "运行中", count: statusCounts.running },
+      { id: "approval", label: isEn ? "Approval" : "待审批", count: statusCounts.approval },
+      { id: "goal_paused", label: isEn ? "Paused" : "续跑暂停", count: statusCounts.goal_paused },
+      { id: "pinned", label: isEn ? "Pinned" : "置顶", count: statusCounts.pinned },
+    ];
+    return allPills.filter((p) => p.id === "all" || p.count > 0 || statusFilter === p.id);
+  }, [language, statusCounts, statusFilter]);
+
+  const showStatusFilterBar = visibleStatusFilterPills.length > 1;
+
   const visibleRooms = useMemo(() => {
-    if (!trimmedQuery) return mainRooms;
+    const byStatus =
+      statusFilter === "all"
+        ? mainRooms
+        : mainRooms.filter((r) => matchesSidebarStatusFilter(r, statusFilter, roomStatusMap));
+    if (!trimmedQuery) return byStatus;
     const q = trimmedQuery.toLowerCase();
-    return mainRooms.filter(
+    return byStatus.filter(
       (r) =>
         r.name.toLowerCase().includes(q) ||
         (r.latestTopicSummary || "").toLowerCase().includes(q) ||
@@ -621,7 +648,7 @@ export const Sidebar = React.memo(function Sidebar({
             (p.bio || "").toLowerCase().includes(q),
         ),
     );
-  }, [mainRooms, trimmedQuery]);
+  }, [mainRooms, trimmedQuery, statusFilter, roomStatusMap]);
 
   const togglePinnedCollapsed = () => {
     setPinnedCollapsed((prev) => {
@@ -956,6 +983,49 @@ export const Sidebar = React.memo(function Sidebar({
         </div>
       )}
 
+      {/* Status Filter Pills (shown only when at least one non-trivial bucket exists) */}
+      {showStatusFilterBar && (
+        <div
+          role="tablist"
+          aria-label={language === "en" ? "Filter chats by status" : "按状态筛选会话"}
+          className={`flex shrink-0 items-center gap-1 overflow-x-auto px-3 pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
+            hasPinnedSection ? "tedcub-pinned-section" : ""
+          }`}
+        >
+          {visibleStatusFilterPills.map((pill) => {
+            const active = statusFilter === pill.id;
+            return (
+              <button
+                key={pill.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => {
+                  setStatusFilter(pill.id);
+                  setVisibleLimit(SIDEBAR_PAGE_SIZE);
+                }}
+                className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium transition ${
+                  active
+                    ? "bg-slate-900 text-white shadow-2xs"
+                    : "bg-white/80 text-slate-600 ring-1 ring-slate-200/80 hover:bg-white hover:text-slate-900"
+                }`}
+              >
+                <span>{pill.label}</span>
+                {pill.id !== "all" && (
+                  <span
+                    className={`font-mono text-[9.5px] ${
+                      active ? "text-slate-300" : "text-slate-400"
+                    }`}
+                  >
+                    {pill.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* Clean Chat List OR WeChat-style Dual-Section Search Results (Conversations + Message History) */}
       <div
         ref={listRef}
@@ -1032,7 +1102,24 @@ export const Sidebar = React.memo(function Sidebar({
               )}
               {visibleRooms.length === 0 && (
                 <div className="px-3 py-10 text-center text-xs text-slate-400">
-                  {t("sidebar.emptyHint")}
+                  {statusFilter !== "all" ? (
+                    <div className="space-y-2">
+                      <div>
+                        {language === "en"
+                          ? "No chats match this filter."
+                          : "当前筛选下没有匹配的会话"}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setStatusFilter("all")}
+                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
+                      >
+                        {language === "en" ? "Show all chats" : "显示全部会话"}
+                      </button>
+                    </div>
+                  ) : (
+                    t("sidebar.emptyHint")
+                  )}
                 </div>
               )}
             </div>

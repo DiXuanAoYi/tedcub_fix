@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Download,
   EyeOff,
   FileText,
   GitBranch,
@@ -1062,8 +1063,26 @@ export function ChatInfoSheet({
               </div>
             </div>
 
-            {/* 5. Hide / Move to Trash Action */}
+            {/* 5. Export & Hide / Move to Trash Action */}
             <div className="divide-y divide-slate-100 rounded-2xl bg-white ring-1 ring-slate-200/70">
+              <div className="grid grid-cols-2 divide-x divide-slate-100">
+                <a
+                  href={`/api/rooms/${encodeURIComponent(room.id)}/export?format=markdown&locale=${language === "en" ? "en" : "zh-CN"}`}
+                  download
+                  className="flex items-center justify-center gap-1.5 px-3 py-2.5 text-[12.5px] font-medium text-slate-700 transition hover:bg-slate-50"
+                >
+                  <Download className="h-3.5 w-3.5 text-slate-500" />
+                  <span>{language === "en" ? "Export MD" : "导出 Markdown"}</span>
+                </a>
+                <a
+                  href={`/api/rooms/${encodeURIComponent(room.id)}/export?format=html&locale=${language === "en" ? "en" : "zh-CN"}`}
+                  download
+                  className="flex items-center justify-center gap-1.5 px-3 py-2.5 text-[12.5px] font-medium text-slate-700 transition hover:bg-slate-50"
+                >
+                  <FileText className="h-3.5 w-3.5 text-slate-500" />
+                  <span>{language === "en" ? "Export HTML" : "导出 HTML"}</span>
+                </a>
+              </div>
               <button
                 type="button"
                 onClick={() => {

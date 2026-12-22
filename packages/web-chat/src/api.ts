@@ -1677,6 +1677,39 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  importChatArchive: (payload: unknown) =>
+    jsonFetch<{
+      ok: boolean;
+      importedPersonas: number;
+      skippedPersonas: number;
+      importedRooms: number;
+      skippedRooms: number;
+      importedMessages: number;
+      skippedMessages: number;
+      warnings: string[];
+      rooms: VirtualRoom[];
+      personas: Persona[];
+      deletedRooms: TrashCharacterItem[];
+      hasMore?: boolean;
+      nextBeforeTs?: number | null;
+      totalCount?: number;
+      stats: ChatArchiveStats;
+      error?: string;
+    }>("/api/archive/import", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getRoomExportUrl: (
+    roomId: string,
+    format: "markdown" | "html" | "json",
+    options?: { includeSystem?: boolean; locale?: "zh-CN" | "en" },
+  ) => {
+    const sp = new URLSearchParams();
+    sp.set("format", format);
+    if (options?.includeSystem) sp.set("includeSystem", "1");
+    if (options?.locale) sp.set("locale", options.locale);
+    return `/api/rooms/${encodeURIComponent(roomId)}/export?${sp.toString()}`;
+  },
   clearAllActiveChats: () =>
     jsonFetch<{
       clearedCount: number;

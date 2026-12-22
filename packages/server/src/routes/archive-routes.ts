@@ -1,5 +1,12 @@
 import type { Hono } from "hono";
-import type { SopKernel, VirtualRoom } from "@chat-sop/sop-kernel";
+import {
+  formatRoomExportHtml,
+  formatRoomExportMarkdown,
+  sanitizeExportFileName,
+  type RoomExportFormat,
+  type SopKernel,
+  type VirtualRoom,
+} from "@chat-sop/sop-kernel";
 
 export interface ArchiveRouteDeps {
   kernel: SopKernel;
@@ -155,5 +162,78 @@ export function registerArchiveRoutes(app: Hono, deps: ArchiveRouteDeps): void {
     const snapshot = kernel.exportChatArchive();
     c.header("Content-Disposition", `attachment; filename="chat-archive-${new Date().toISOString().slice(0, 10)}.json"`);
     return c.json(snapshot);
+  });
+
+  app.post("/api/archive/import", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as unknown;
+    if (!body || typeof body !== "object") {
+      return c.json({ ok: false, error: "无效的归档 JSON 文件" }, 400);
+    }
+    try {
+      const result = kernel.importChatArchive(body);
+      const rooms = kernel.listRooms();
+      const personas = kernel.listPersonas();
+      const trashPage = kernel.listRecoverableTrashPaged({ limit: 50 });
+      return c.json({
+        ok: true,
+        ...result,
+        rooms,
+        personas,
+        ...trashPage,
+        stats: kernel.getArchiveStats(),
+      });
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "导入归档失败" }, 400);
+    }
+  });
+
+  app.get("/api/rooms/:id/export", (c) => {
+    const roomId = c.req.param("id");
+    const room = kernel.getRoom(roomId);
+    if (!room) {
+      return c.json({ error: "Room not found" }, 404);
+    }
+    const rawFormat = String(c.req.query("format") || "markdown").trim().toLowerCase();
+    const format: RoomExportFormat =
+      rawFormat === "html" ? "html" : rawFormat === "json" ? "json" : "markdown";
+    const includeSystem = c.req.query("includeSystem") === "1" || c.req.query("includeSystem") === "true";
+    const locale = c.req.query("locale") === "en" ? "en" : "zh-CN";
+    const messages = kernel.getRoomMessagesForExport(roomId);
+    const stem = sanitizeExportFileName(room.name || room.id);
+    const dateTag = new Date().toISOString().slice(0, 10);
+
+    if (format === "json") {
+      const fileName = `${stem}-${dateTag}.json`;
+      c.header(
+        "Content-Disposition",
+        `attachment; filename="room-export.json"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+      );
+      return c.json({
+        schemaVersion: "tedcub-room-export-v1",
+        exportedAt: new Date().toISOString(),
+        room,
+        messages: includeSystem ? messages : messages.filter((m) => m.role !== "system"),
+      });
+    }
+
+    if (format === "html") {
+      const fileName = `${stem}-${dateTag}.html`;
+      const html = formatRoomExportHtml(room, messages, { includeSystem, locale });
+      c.header("Content-Type", "text/html; charset=utf-8");
+      c.header(
+        "Content-Disposition",
+        `attachment; filename="room-export.html"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+      );
+      return c.body(html);
+    }
+
+    const fileName = `${stem}-${dateTag}.md`;
+    const md = formatRoomExportMarkdown(room, messages, { includeSystem, locale });
+    c.header("Content-Type", "text/markdown; charset=utf-8");
+    c.header(
+      "Content-Disposition",
+      `attachment; filename="room-export.md"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+    );
+    return c.body(md);
   });
 }

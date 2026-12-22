@@ -90,6 +90,8 @@ import {
   type ShortcutHelpRow,
 } from "./components/CommandPalette";
 import { UsageDashboard } from "./components/UsageDashboard";
+import { NetworkStatusBanner } from "./components/NetworkStatusBanner";
+import { UndoDeleteToast, type UndoDeletePayload } from "./components/UndoDeleteToast";
 import { LanAuthGate } from "./components/LanAuthGate";
 import { MobileNavDrawer } from "./components/MobileNavDrawer";
 import { PersonaAvatar } from "./components/PersonaAvatar";
@@ -330,6 +332,8 @@ export default function App() {
     initialWorkspace?.selectedContact ?? null,
   );
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState<boolean>(false);
+  const [undoDeletePayload, setUndoDeletePayload] = useState<UndoDeletePayload | null>(null);
+  const [undoRestoring, setUndoRestoring] = useState<boolean>(false);
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [messagesRoomId, setMessagesRoomId] = useState<string>("");
@@ -2611,7 +2615,60 @@ export default function App() {
     setRooms,
     setSelectedContact,
     upsertFreshRoom,
+    onRoomDeletedUndoable: (deletedRoom) => {
+      setUndoDeletePayload({
+        roomId: deletedRoom.id,
+        roomName: deletedRoom.name || deletedRoom.id,
+        deletedAtMs: Date.now(),
+        durationMs: 5500,
+      });
+    },
   });
+
+  const handleDismissUndoDelete = useCallback(() => {
+    setUndoDeletePayload(null);
+  }, []);
+
+  const handleUndoDeleteRoom = useCallback(
+    async (roomId: string) => {
+      if (undoRestoring) return;
+      setUndoRestoring(true);
+      try {
+        const res = await api.restoreDeletedRoom(roomId);
+        setRooms(res.rooms);
+        setPersonas(res.personas);
+        setUndoDeletePayload(null);
+        if (res.room?.id) {
+          clearUnreadRoomStatus(res.room.id);
+          setDraftMode(false);
+          setDraftNotices([]);
+          setActiveRoomId(res.room.id);
+          loadComposerDraftForKey(res.room.id);
+        }
+      } catch (err) {
+        appendSystemNotice(
+          language === "en"
+            ? `Failed to restore chat: ${(err as Error).message}`
+            : `撤销恢复失败：${(err as Error).message}`,
+        );
+        setUndoDeletePayload(null);
+      } finally {
+        setUndoRestoring(false);
+      }
+    },
+    [
+      undoRestoring,
+      setRooms,
+      setPersonas,
+      clearUnreadRoomStatus,
+      setDraftMode,
+      setDraftNotices,
+      setActiveRoomId,
+      loadComposerDraftForKey,
+      appendSystemNotice,
+      language,
+    ],
+  );
 
   const { handleAddPersonaToChat, handleBatchAddPersonasToChat } = useAddPersonasToChat({
     activeRoomId,
@@ -3517,6 +3574,38 @@ export default function App() {
       icon: "⏰",
       run: () => latestUiActionsRef.current.handleOpenScheduler(),
     },
+    ...(selectedRoom
+      ? [
+          {
+            id: "room-export-md",
+            group: uiZh ? "当前会话" : "Current chat",
+            title: uiZh ? "导出当前会话为 Markdown" : "Export current chat as Markdown",
+            icon: "📝",
+            run: () => {
+              const a = document.createElement("a");
+              a.href = `/api/rooms/${encodeURIComponent(selectedRoom.id)}/export?format=markdown&locale=${uiZh ? "zh-CN" : "en"}`;
+              a.download = "";
+              document.body.appendChild(a);
+              a.click();
+              a.remove();
+            },
+          },
+          {
+            id: "room-export-html",
+            group: uiZh ? "当前会话" : "Current chat",
+            title: uiZh ? "导出当前会话为 HTML" : "Export current chat as HTML",
+            icon: "🌐",
+            run: () => {
+              const a = document.createElement("a");
+              a.href = `/api/rooms/${encodeURIComponent(selectedRoom.id)}/export?format=html&locale=${uiZh ? "zh-CN" : "en"}`;
+              a.download = "";
+              document.body.appendChild(a);
+              a.click();
+              a.remove();
+            },
+          },
+        ]
+      : []),
     // 设置
     {
       id: "set-general",
@@ -4298,6 +4387,16 @@ export default function App() {
       />
 
       <UsageDashboard open={usageDashOpen} onClose={() => setUsageDashOpen(false)} isZh={uiZh} />
+
+      <NetworkStatusBanner isEn={language === "en"} />
+
+      <UndoDeleteToast
+        payload={undoDeletePayload}
+        isEn={language === "en"}
+        restoring={undoRestoring}
+        onUndo={(roomId) => void handleUndoDeleteRoom(roomId)}
+        onDismiss={handleDismissUndoDelete}
+      />
     </AudioPlayerProvider>
   );
 }

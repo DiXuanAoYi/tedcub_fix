@@ -3,6 +3,8 @@ import test from "node:test";
 import {
   buildRoomActivityStatusMap,
   computeScrollIntoContainerTop,
+  countSidebarStatusBuckets,
+  matchesSidebarStatusFilter,
   mergeFreshRoomList,
   mergeFreshRoomSnapshot,
   resolveSidebarRevealPlan,
@@ -396,4 +398,41 @@ test("mergeFreshRoomSnapshot and mergeFreshRoomList protect mid-turn pin against
   assert.equal(reconciled[0].pinned, true);
   assert.equal(reconciled[1].pinned, true);
   assert.ok(reconciled[1].pinnedAt);
+});
+
+test("matchesSidebarStatusFilter and countSidebarStatusBuckets classify rooms accurately", () => {
+  const rooms = [
+    { id: "r_idle", pinned: false },
+    { id: "r_typing", pinned: true },
+    { id: "r_approval", pinned: false },
+    { id: "r_bg", pinned: false },
+    { id: "r_queued", pinned: false },
+    { id: "r_sched", pinned: false },
+    { id: "r_paused", pinned: true, goalState: { status: "paused" } },
+    { id: "r_running_goal", pinned: false, goalState: { status: "running" } },
+  ];
+  const statusMap = {
+    r_typing: "typing" as const,
+    r_approval: "waiting_approval" as const,
+    r_bg: "background_running" as const,
+    r_queued: "resource_queued" as const,
+    r_sched: "waiting_schedule" as const,
+  };
+
+  assert.deepEqual(countSidebarStatusBuckets(rooms, statusMap), {
+    all: 8,
+    running: 5,
+    approval: 1,
+    goal_paused: 1,
+    pinned: 2,
+  });
+
+  assert.equal(matchesSidebarStatusFilter(rooms[0], "all", statusMap), true);
+  assert.equal(matchesSidebarStatusFilter(rooms[0], "running", statusMap), false);
+  assert.equal(matchesSidebarStatusFilter(rooms[1], "running", statusMap), true);
+  assert.equal(matchesSidebarStatusFilter(rooms[1], "pinned", statusMap), true);
+  assert.equal(matchesSidebarStatusFilter(rooms[2], "running", statusMap), true);
+  assert.equal(matchesSidebarStatusFilter(rooms[2], "approval", statusMap), true);
+  assert.equal(matchesSidebarStatusFilter(rooms[6], "goal_paused", statusMap), true);
+  assert.equal(matchesSidebarStatusFilter(rooms[7], "goal_paused", statusMap), false);
 });

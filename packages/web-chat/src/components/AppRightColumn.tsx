@@ -33,6 +33,7 @@ import { ChatInfoSheet } from "./ChatInfoSheet";
 import { FileTreePanel, type FileTreeRoundFile } from "./FileTreePanel";
 import { GitPaneTab } from "./GitPaneTab";
 import { MemoryRulesPaneTab } from "./MemoryRulesPaneTab";
+import { PaneErrorBoundary } from "./PaneErrorBoundary";
 import { ResizableDivider } from "./ResizableDivider";
 import {
   RightPaneHost,
@@ -248,8 +249,17 @@ export function AppRightColumn({
           onCiteMedia={handleCiteMedia}
           onOpenPluginTab={handleOpenRightPluginTabStable}
           renderPluginTab={(tab) => {
+            const wrap = (node: React.ReactNode) => (
+              <PaneErrorBoundary
+                paneLabel={tab.title || tab.pluginId}
+                resetKey={tab.id}
+                isEn={language === "en"}
+              >
+                {node}
+              </PaneErrorBoundary>
+            );
             if (tab.pluginId === BUILTIN_BROWSER_PLUGIN_ID) {
-              return (
+              return wrap(
                 <BrowserPaneTab
                   initialUrl={tab.targetPath}
                   openRequestKey={`${tab.openedAt || 0}:${tab.targetPath || ""}`}
@@ -270,47 +280,47 @@ export function AppRightColumn({
                       ),
                     );
                   }}
-                />
+                />,
               );
             }
             if (tab.pluginId === BUILTIN_TERMINAL_PLUGIN_ID) {
-              return (
+              return wrap(
                 <TerminalPaneTab
                   cwd={tab.targetPath}
                   isEn={language === "en"}
-                />
+                />,
               );
             }
             if (tab.pluginId === BUILTIN_FILETREE_PLUGIN_ID) {
-              return (
+              return wrap(
                 <FileTreePanel
                   roomId={selectedRoom?.id}
                   rootDir={tab.targetPath}
                   roundFiles={roomRoundFiles}
                   isEn={language === "en"}
                   onOpenArtifact={handleOpenArtifact}
-                />
+                />,
               );
             }
             if (tab.pluginId === BUILTIN_GIT_PLUGIN_ID) {
-              return (
+              return wrap(
                 <GitPaneTab
                   dir={tab.targetPath}
                   roomId={selectedRoom?.id}
                   isEn={language === "en"}
-                />
+                />,
               );
             }
             if (tab.pluginId === BUILTIN_MEMORY_PLUGIN_ID) {
-              return (
+              return wrap(
                 <MemoryRulesPaneTab
                   roomId={selectedRoom?.id}
                   isEn={language === "en"}
-                />
+                />,
               );
             }
             if (tab.pluginId === CHAT_INFO_PLUGIN_ID) {
-              return (
+              return wrap(
                 <ChatInfoSheet
                   room={selectedRoom}
                   allPersonas={personas}
@@ -348,11 +358,11 @@ export function AppRightColumn({
                     });
                     requestAnimationFrame(() => composerRef.current?.focus());
                   }}
-                />
+                />,
               );
             }
             if (tab.pluginId === SQUAD_BOARD_PLUGIN_ID && uiPlugins["squad-board"]) {
-              return (
+              return wrap(
                 <SquadBoardTab
                   activeRoom={selectedRoom}
                   allRooms={rooms}
@@ -368,11 +378,11 @@ export function AppRightColumn({
                     void handleOpenPersonaDirectMessage(p, opts)
                   }
                   onOpenGroupRoom={(groupId) => handleSelectRoom(groupId)}
-                />
+                />,
               );
             }
             if (tab.pluginId === SCHEDULER_PLUGIN_ID && uiPlugins.scheduler) {
-              return (
+              return wrap(
                 <SchedulerTab
                   activeRoom={selectedRoom}
                   allRooms={rooms}
@@ -384,11 +394,11 @@ export function AppRightColumn({
                   onJumpToRoom={(roomId) => handleSelectRoom(roomId)}
                   onIndicatorChanged={setScheduleIndicator}
                   onTasksChanged={setScheduledTasks}
-                />
+                />,
               );
             }
             if (tab.pluginId === IOS_SIMULATOR_PLUGIN_ID) {
-              return (
+              return wrap(
                 <IosSimulatorTab
                   isVisible={
                     isPreviewOpen &&
@@ -396,7 +406,7 @@ export function AppRightColumn({
                     !rightPaneBodyHibernated
                   }
                   onStatusChange={handleIosSimulatorStatusChange}
-                />
+                />,
               );
             }
             return null;

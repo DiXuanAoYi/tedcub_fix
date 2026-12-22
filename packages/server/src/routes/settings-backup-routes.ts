@@ -3,6 +3,11 @@ import type { SopKernel } from "@chat-sop/sop-kernel";
 import { probeGithubMirrors, type GithubMirrorConfigStore } from "@chat-sop/harness-pi";
 import type { AsrConfigStore } from "../asr-config.js";
 import { testAsrProviderConnection } from "../asr-proxy.js";
+import {
+  decryptSettingsVault,
+  encryptSettingsVault,
+  isEncryptedSettingsVault,
+} from "../backup-crypto.js";
 import type { StandaloneProviderManager } from "../standalone-providers.js";
 import type { WebSearchService } from "../web-search-service.js";
 
@@ -18,31 +23,10 @@ export interface SettingsBackupRouteDeps {
 export function registerSettingsBackupRoutes(app: Hono, deps: SettingsBackupRouteDeps): void {
   const { kernel, standaloneProviders, asrConfigStore, githubMirrorStore, webSearchService } = deps;
 
-  app.get("/api/settings/backup", (c) => {
-    const backup = {
-      schema: "tedcub-settings-backup-v2",
-      exportedAt: new Date().toISOString(),
-      standaloneProviders: standaloneProviders.listPublic(),
-      asr: asrConfigStore.getPublic(),
-      githubMirrors: githubMirrorStore.load(),
-      contextConfig: kernel.getContextConfig(),
-      ...(webSearchService ? { webSearch: webSearchService.getPublicConfig() } : {}),
-    };
-    c.header("Content-Disposition", `attachment; filename="tedcub-settings-backup-${Date.now()}.json"`);
-    return c.json(backup);
-  });
-
-  app.post("/api/settings/backup/restore", async (c) => {
-    const body = (await c.req.json().catch(() => null)) as Record<string, any> | null;
-    if (
-      !body ||
-      (body.schema !== "tedcub-settings-backup-v1" && body.schema !== "tedcub-settings-backup-v2")
-    ) {
-      return c.json(
-        { ok: false, error: "无效的备份文件格式（需要 tedcub-settings-backup-v1 或 v2）" },
-        400,
-      );
-    }
+  const applySettingsBackupBody = (
+    body: Record<string, any>,
+    options: { includeSecrets: boolean },
+  ): { restored: string[]; warnings: string[] } => {
     const restored: string[] = [];
     const warnings: string[] = [];
     if (body.githubMirrors && typeof body.githubMirrors === "object") {
@@ -50,14 +34,20 @@ export function registerSettingsBackupRoutes(app: Hono, deps: SettingsBackupRout
       restored.push("GitHub 加速镜像");
     }
     if (body.asr && typeof body.asr === "object") {
-      asrConfigStore.save({
+      const asrPatch: Record<string, unknown> = {
         activeProvider: body.asr.activeProvider,
         triggerMode: body.asr.triggerMode,
         hotwords: body.asr.hotwords,
         autoStopSilenceSec: body.asr.autoStopSilenceSec,
         autoSendOnFinish: body.asr.autoSendOnFinish,
-      });
-      restored.push("语音识别偏好");
+      };
+      if (options.includeSecrets) {
+        if (body.asr.tencent && typeof body.asr.tencent === "object") asrPatch.tencent = body.asr.tencent;
+        if (body.asr.xfyun && typeof body.asr.xfyun === "object") asrPatch.xfyun = body.asr.xfyun;
+        if (body.asr.doubao && typeof body.asr.doubao === "object") asrPatch.doubao = body.asr.doubao;
+      }
+      asrConfigStore.save(asrPatch);
+      restored.push(options.includeSecrets ? "语音识别配置与密钥" : "语音识别偏好");
     }
     if (body.contextConfig && typeof body.contextConfig === "object") {
       const cc = body.contextConfig as Record<string, unknown>;
@@ -102,6 +92,12 @@ export function registerSettingsBackupRoutes(app: Hono, deps: SettingsBackupRout
             pinnedModels: item.pinnedModels,
             clientCompatibility: item.clientCompatibility,
             modelMetadata: item.modelMetadata,
+            ...(options.includeSecrets && typeof item.apiKey === "string" && item.apiKey.trim()
+              ? { apiKey: item.apiKey }
+              : {}),
+            ...(options.includeSecrets && item.customHeaders && typeof item.customHeaders === "object"
+              ? { customHeaders: item.customHeaders }
+              : {}),
           });
           if (res.error) {
             warnings.push(`独立 API「${item.name || item.id}」恢复失败：${res.error}`);
@@ -111,7 +107,11 @@ export function registerSettingsBackupRoutes(app: Hono, deps: SettingsBackupRout
         }
       }
       if (okCount > 0) {
-        restored.push(`独立 API 结构（${okCount} 项，密钥需按需补填）`);
+        restored.push(
+          options.includeSecrets
+            ? `独立 API 及密钥（${okCount} 项）`
+            : `独立 API 结构（${okCount} 项，密钥需按需补填）`,
+        );
       }
     }
     if (webSearchService && body.webSearch && typeof body.webSearch === "object") {
@@ -131,10 +131,104 @@ export function registerSettingsBackupRoutes(app: Hono, deps: SettingsBackupRout
           typeof ws.maxResults === "number" && Number.isFinite(ws.maxResults)
             ? ws.maxResults
             : undefined,
+        ...(options.includeSecrets && typeof ws.apiKey === "string" && ws.apiKey.trim()
+          ? { apiKey: ws.apiKey }
+          : {}),
       });
-      restored.push("增强联网检索设置（API Key 需按需补填）");
+      restored.push(options.includeSecrets ? "增强联网检索设置与密钥" : "增强联网检索设置（API Key 需按需补填）");
     }
+    return { restored, warnings };
+  };
+
+  app.get("/api/settings/backup", (c) => {
+    const backup = {
+      schema: "tedcub-settings-backup-v2",
+      exportedAt: new Date().toISOString(),
+      standaloneProviders: standaloneProviders.listPublic(),
+      asr: asrConfigStore.getPublic(),
+      githubMirrors: githubMirrorStore.load(),
+      contextConfig: kernel.getContextConfig(),
+      ...(webSearchService ? { webSearch: webSearchService.getPublicConfig() } : {}),
+    };
+    c.header("Content-Disposition", `attachment; filename="tedcub-settings-backup-${Date.now()}.json"`);
+    return c.json(backup);
+  });
+
+  app.post("/api/settings/backup/restore", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as Record<string, any> | null;
+    if (
+      !body ||
+      (body.schema !== "tedcub-settings-backup-v1" && body.schema !== "tedcub-settings-backup-v2")
+    ) {
+      return c.json(
+        { ok: false, error: "无效的备份文件格式（需要 tedcub-settings-backup-v1 或 v2）" },
+        400,
+      );
+    }
+    const { restored, warnings } = applySettingsBackupBody(body, { includeSecrets: false });
     return c.json({ ok: true, restored, ...(warnings.length > 0 ? { warnings } : {}) });
+  });
+
+  app.post("/api/settings/backup/export-encrypted", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+    const passphrase = typeof body?.passphrase === "string" ? body.passphrase : "";
+    const includeSecrets = body?.includeSecrets !== false;
+    const clientPreferences =
+      body?.clientPreferences && typeof body.clientPreferences === "object"
+        ? body.clientPreferences
+        : undefined;
+
+    const payload: Record<string, unknown> = {
+      schema: "tedcub-settings-backup-v2",
+      exportedAt: new Date().toISOString(),
+      includesSecrets: includeSecrets,
+      standaloneProviders: includeSecrets ? standaloneProviders.list() : standaloneProviders.listPublic(),
+      asr: includeSecrets ? asrConfigStore.load() : asrConfigStore.getPublic(),
+      githubMirrors: githubMirrorStore.load(),
+      contextConfig: kernel.getContextConfig(),
+      ...(webSearchService
+        ? {
+            webSearch: includeSecrets
+              ? webSearchService.getConfigForVaultExport()
+              : webSearchService.getPublicConfig(),
+          }
+        : {}),
+      ...(clientPreferences ? { clientPreferences } : {}),
+    };
+
+    try {
+      const envelope = encryptSettingsVault(payload, passphrase, { includesSecrets: includeSecrets });
+      return c.json({ ok: true, envelope });
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "加密导出失败" }, 400);
+    }
+  });
+
+  app.post("/api/settings/backup/restore-encrypted", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+    const passphrase = typeof body?.passphrase === "string" ? body.passphrase : "";
+    const envelope = body?.envelope ?? body;
+    if (!isEncryptedSettingsVault(envelope)) {
+      return c.json(
+        { ok: false, error: "无效的加密备份文件（需要 tedcub-settings-backup-encrypted-v1）" },
+        400,
+      );
+    }
+    let decrypted: Record<string, unknown>;
+    try {
+      decrypted = decryptSettingsVault(envelope, passphrase);
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "解密失败" }, 400);
+    }
+    const includeSecrets = decrypted.includesSecrets !== false && envelope.includesSecrets !== false;
+    const { restored, warnings } = applySettingsBackupBody(decrypted, { includeSecrets });
+    return c.json({
+      ok: true,
+      restored,
+      includesSecrets: includeSecrets,
+      clientPreferences: decrypted.clientPreferences,
+      ...(warnings.length > 0 ? { warnings } : {}),
+    });
   });
 
   app.get("/api/settings/github-mirrors", (c) => {
