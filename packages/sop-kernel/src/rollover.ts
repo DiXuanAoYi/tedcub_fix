@@ -38,8 +38,10 @@ export function estimateTokens(text: string): number {
  * External CLIs (`agy`, `claude`, `codex`, `opencode`) report cumulative token traffic summed
  * across all tool-call rounds inside a turn (`usageSemantics = "turn-cumulative"`), whereas direct
  * Model APIs report per-step live window tokens (`usageSemantics = "per-step"`).
- * Normalizing cumulative traffic by `(toolCount + 1)` prevents mistaking multi-step traffic for
- * instantaneous context window fill while preserving emergency overflow detection.
+ * Normalizing cumulative traffic by real LLM step count (when provided by ACP clients that group
+ * parallel tool calls into one wave) or by `(toolCount + 1)` (legacy fallback) prevents mistaking
+ * multi-step traffic for instantaneous context window fill while avoiding severe underestimation
+ * on parallel tool bursts.
  */
 export function computeEffectiveWindowWatermark(params: {
   inputTokens?: number;
@@ -47,6 +49,8 @@ export function computeEffectiveWindowWatermark(params: {
   cacheWriteTokens?: number;
   outputTokens?: number;
   toolCount?: number;
+  /** Real LLM round/wave count observed inside the turn (groups parallel tool calls as one step). */
+  llmStepCount?: number;
   usageSemantics?: UsageSemantics;
 }): number {
   const inTok =
@@ -75,18 +79,28 @@ export function computeEffectiveWindowWatermark(params: {
     typeof params.toolCount === "number" && Number.isFinite(params.toolCount) && params.toolCount > 0
       ? Math.floor(params.toolCount)
       : 0;
+  const rawLlmSteps =
+    typeof params.llmStepCount === "number" &&
+    Number.isFinite(params.llmStepCount) &&
+    params.llmStepCount > 0
+      ? Math.floor(params.llmStepCount)
+      : 0;
 
   if (inTok === 0 && cacheTok === 0 && cacheWriteTok === 0) return 0;
 
   if (params.usageSemantics === "turn-cumulative") {
+    const hasExplicitLlmSteps = rawLlmSteps > 0;
+    const steps = hasExplicitLlmSteps
+      ? Math.max(1, tools > 0 ? Math.min(rawLlmSteps, tools + 1) : rawLlmSteps)
+      : Math.max(1, tools + 1);
+    const cachedSteps = hasExplicitLlmSteps ? Math.max(0, steps - 1) : tools;
     if (cacheTok > 0 || cacheWriteTok > 0) {
-      const steps = Math.max(1, tools + 1);
       const avgAllSteps = Math.round((inTok + cacheTok + cacheWriteTok) / steps);
-      const avgCachedSteps = tools > 0 ? Math.round((cacheTok + cacheWriteTok) / tools) : 0;
+      const avgCachedSteps = cachedSteps > 0 ? Math.round((cacheTok + cacheWriteTok) / cachedSteps) : 0;
       return Math.max(avgAllSteps, avgCachedSteps);
     }
-    if (tools > 1) {
-      return Math.round(inTok / (tools + 1));
+    if (hasExplicitLlmSteps ? steps > 1 : tools > 1) {
+      return Math.round(inTok / steps);
     }
     return Math.round(inTok + Math.min(outTok, 8_000));
   }

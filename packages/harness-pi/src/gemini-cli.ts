@@ -150,6 +150,8 @@ export interface AgyCliRunResult {
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
+  /** Observed LLM inference rounds/waves inside this turn (groups parallel tool calls as one step). */
+  llmSteps?: number;
   steps: ExecutionStep[];
   rawToolCalls?: RawAgyToolCallEvent[];
   interactivePrompt?: InteractivePromptPayload;

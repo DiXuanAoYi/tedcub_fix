@@ -631,3 +631,134 @@ test("engine outer retry: failed-attempt usage is preserved separately from fina
     }
   }
 });
+
+test("computeEffectiveWindowWatermark: turn-cumulative prefers llmStepCount on parallel tool bursts", () => {
+  // Real seg_049 regression: 99 parallel tools across ~20 LLM waves.
+  // Legacy toolCount + 1 denominator severely underestimated the live window as 12,566.
+  const legacy = computeEffectiveWindowWatermark({
+    inputTokens: 122_533,
+    cacheReadTokens: 1_134_101,
+    outputTokens: 27_089,
+    toolCount: 99,
+    usageSemantics: "turn-cumulative",
+  });
+  assert.equal(legacy, 12_566);
+
+  const accurate = computeEffectiveWindowWatermark({
+    inputTokens: 122_533,
+    cacheReadTokens: 1_134_101,
+    outputTokens: 27_089,
+    toolCount: 99,
+    llmStepCount: 20,
+    usageSemantics: "turn-cumulative",
+  });
+  // avgAll = round((122533 + 1134101) / 20) = 62832; avgCached = round(1134101 / 19) = 59690
+  assert.equal(accurate, 62_832);
+
+  // llmStepCount above toolCount + 1 is clamped to toolCount + 1 so it never underestimates worse than legacy.
+  assert.equal(
+    computeEffectiveWindowWatermark({
+      inputTokens: 1_200,
+      cacheReadTokens: 300,
+      cacheWriteTokens: 500,
+      toolCount: 1,
+      llmStepCount: 10,
+      usageSemantics: "turn-cumulative",
+    }),
+    1_000,
+  );
+
+  // Single LLM step with no cache reads keeps full input + capped output.
+  assert.equal(
+    computeEffectiveWindowWatermark({
+      inputTokens: 9_000,
+      outputTokens: 2_000,
+      toolCount: 0,
+      llmStepCount: 1,
+      usageSemantics: "turn-cumulative",
+    }),
+    11_000,
+  );
+});
+
+test("kernel.postTurn: forwards llmStepCount and triggers rollover on parallel tool burst", () => {
+  const dataDir = makeTempDataDir("tedcub-llm-steps-rollover-");
+  const kernel = new SopKernel({
+    dataDir,
+    rolloverSoftTokenLimit: 32_000,
+    rolloverWindowTurns: 12,
+    sopHubDir: null,
+    workspaceRootDir: path.join(dataDir, "..", "workspaces"),
+    fallbackWorkspaceDir: path.join(dataDir, "..", "fallback"),
+  });
+  try {
+    const room = kernel.createRoom({ name: "ParallelTools", kind: "direct" });
+    kernel.recordRoomMessage(room.id, { role: "user", content: "turn 1" });
+    kernel.postTurn(room.id, "ack 1", {
+      inputTokens: 5_000,
+      outputTokens: 500,
+      usageSemantics: "turn-cumulative",
+      toolCount: 0,
+      llmStepCount: 1,
+    });
+    kernel.recordRoomMessage(room.id, { role: "user", content: "turn 2 with many parallel tools" });
+    const res = kernel.postTurn(room.id, "done", {
+      inputTokens: 122_533,
+      cacheReadTokens: 1_134_101,
+      outputTokens: 27_089,
+      usageSemantics: "turn-cumulative",
+      toolCount: 99,
+      llmStepCount: 20,
+    });
+    assert.equal(res.rollover.triggered, true);
+    assert.equal(res.room.segments.length, 2);
+    assert.equal(res.room.segments[0].estimatedTokens, 62_832);
+  } finally {
+    kernel.dispose();
+    try {
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch {
+      // ignore cleanup lock
+    }
+  }
+});
+
+test("kernel.recordRoomMessage: group room auto-rollovers on assistant reply over soft limit", () => {
+  const dataDir = makeTempDataDir("tedcub-group-rollover-");
+  const kernel = new SopKernel({
+    dataDir,
+    rolloverSoftTokenLimit: 10_000,
+    rolloverWindowTurns: 12,
+    sopHubDir: null,
+    workspaceRootDir: path.join(dataDir, "..", "workspaces"),
+    fallbackWorkspaceDir: path.join(dataDir, "..", "fallback"),
+  });
+  try {
+    const group = kernel.createRoom({ name: "TechGroup", kind: "group" });
+    const bigText = "a".repeat(20_000);
+    kernel.recordRoomMessage(group.id, { role: "user", content: bigText });
+    const r1 = kernel.recordRoomMessage(group.id, { role: "assistant", content: bigText });
+    assert.equal(r1.room.segments.length, 1);
+
+    const r2User = kernel.recordRoomMessage(group.id, { role: "user", content: "follow up" });
+    assert.equal(r2User.room.segments.length, 1);
+
+    const r2Skip = kernel.recordRoomMessage(group.id, {
+      role: "assistant",
+      content: "partial",
+      meta: { skipAutoRollover: true },
+    });
+    assert.equal(r2Skip.room.segments.length, 1);
+
+    const r2Asst = kernel.recordRoomMessage(group.id, { role: "assistant", content: "final reply" });
+    assert.equal(r2Asst.room.segments.length, 2);
+    assert.equal(r2Asst.room.activeSegmentId, "seg_002");
+  } finally {
+    kernel.dispose();
+    try {
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch {
+      // ignore cleanup lock
+    }
+  }
+});

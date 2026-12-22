@@ -1065,6 +1065,12 @@ export async function runAgyAcpTurn(
   let outputTokens = 0;
   let cacheReadTokens = 0;
   let cacheWriteTokens = 0;
+  // Track real LLM inference rounds/waves so parallel tool bursts count as one step instead of
+  // dividing turn-cumulative token usage by `toolCount + 1`.
+  let llmStepCount = 1;
+  let awaitingNextWaveAfterTool = false;
+  let lastToolWaveCompletedAt = 0;
+  const TOOL_WAVE_IDLE_GAP_MS = 400;
   let thinkSegmentIdx = 0;
   let activeThinkStepId: string | null = null;
   let abortedByUser = false;
@@ -1752,6 +1758,10 @@ export async function runAgyAcpTurn(
               : "";
         if (!chunk) return;
         if (ttftMs === null) ttftMs = Date.now() - startedAt;
+        if (awaitingNextWaveAfterTool) {
+          llmStepCount += 1;
+          awaitingNextWaveAfterTool = false;
+        }
 
         closeTransientThinkingSteps();
         if (!activeThinkStepId) {
@@ -1782,6 +1792,10 @@ export async function runAgyAcpTurn(
               ? u.text
               : "";
         if (!chunk) return;
+        if (awaitingNextWaveAfterTool) {
+          llmStepCount += 1;
+          awaitingNextWaveAfterTool = false;
+        }
         closeTransientThinkingSteps();
         closeActiveThoughtStep();
         if (ttftMs === null) ttftMs = Date.now() - startedAt;
@@ -1956,6 +1970,15 @@ export async function runAgyAcpTurn(
           if (!stepStartTimes.has(stepId)) {
             stepStartTimes.set(stepId, toolStartAt);
           }
+          if (
+            !activeToolSteps.has(stepId) &&
+            activeToolSteps.size === 0 &&
+            awaitingNextWaveAfterTool &&
+            Date.now() - lastToolWaveCompletedAt >= TOOL_WAVE_IDLE_GAP_MS
+          ) {
+            llmStepCount += 1;
+            awaitingNextWaveAfterTool = false;
+          }
           activeToolSteps.set(stepId, { title, baseDetail: detail, startedAt: toolStartAt });
           lastToolActivityAt = Date.now();
           touchActivity();
@@ -1968,7 +1991,20 @@ export async function runAgyAcpTurn(
           });
           opts.onStatus?.(`${title}${detail ? `：${detail}` : ""}…`);
         } else {
+          if (
+            !activeToolSteps.has(stepId) &&
+            activeToolSteps.size === 0 &&
+            awaitingNextWaveAfterTool &&
+            Date.now() - lastToolWaveCompletedAt >= TOOL_WAVE_IDLE_GAP_MS
+          ) {
+            llmStepCount += 1;
+            awaitingNextWaveAfterTool = false;
+          }
           activeToolSteps.delete(stepId);
+          if (activeToolSteps.size === 0) {
+            awaitingNextWaveAfterTool = true;
+            lastToolWaveCompletedAt = Date.now();
+          }
           touchActivity();
           const started = stepStartTimes.get(stepId);
           const outputPreview = extractToolOutputPreview(u) ?? stepsMap.get(stepId)?.outputPreview;
@@ -2230,6 +2266,7 @@ export async function runAgyAcpTurn(
           outputTokens,
           cacheReadTokens,
           cacheWriteTokens,
+          llmSteps: llmStepCount,
           steps: finalizeSteps(false),
           error: "用户已停止生成",
         },
@@ -2274,6 +2311,7 @@ export async function runAgyAcpTurn(
           outputTokens,
           cacheReadTokens,
           cacheWriteTokens,
+          llmSteps: llmStepCount,
           steps: finalizeSteps(false),
           error: errMsg,
         },
@@ -2407,6 +2445,7 @@ export async function runAgyAcpTurn(
         outputTokens,
         cacheReadTokens,
         cacheWriteTokens,
+        llmSteps: llmStepCount + (awaitingNextWaveAfterTool ? 1 : 0),
         steps: finalSteps,
         rawToolCalls: capturedRawToolCalls,
         ...(capturedInteractivePrompt ? { interactivePrompt: capturedInteractivePrompt } : {}),

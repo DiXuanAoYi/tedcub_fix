@@ -3783,6 +3783,8 @@ export class SopKernel {
       usageSemantics?: UsageSemantics;
       /** Number of tool calls executed inside this turn (used to normalize cumulative black-box traffic). */
       toolCount?: number;
+      /** Real LLM round/wave count observed inside this turn (groups parallel tool calls as one step). */
+      llmStepCount?: number;
       /** Raw absolute paths / scripts touched during this turn for Post-Turn Action Harvester */
       harvestedPaths?: string[];
       /** Structured raw tool calls captured before UI truncation */
@@ -3865,6 +3867,7 @@ export class SopKernel {
         cacheWriteTokens: options?.cacheWriteTokens,
         outputTokens: options?.outputTokens,
         toolCount: effectiveToolCount,
+        llmStepCount: options?.llmStepCount,
         usageSemantics: options?.usageSemantics,
       });
       if (effectiveWindow > 0) {
@@ -3925,6 +3928,24 @@ export class SopKernel {
       typeof options?.toolCount === "number" && options.toolCount >= 0
         ? options.toolCount
         : Math.max(options?.rawToolCalls?.length || 0, options?.toolCalls?.length || 0);
+    const rollover = this.maybeAutoRolloverRoom(roomId, {
+      provider: options?.provider,
+      model: options?.model,
+      isTaskBoundary: options?.isTaskBoundary ?? true,
+      toolCount: effectiveToolCount,
+    });
+    if (rollover.triggered) {
+      return { assistantMessage, rollover, room: this.requireRoom(roomId) };
+    }
+
+    return {
+      assistantMessage,
+      rollover: { triggered: false },
+      room,
+    };
+  }
+
+  private resolveRolloverConfig(options?: { provider?: string; model?: string }): KernelConfig {
     let rolloverConfig: KernelConfig = this.config;
     if (options?.provider || options?.model) {
       const resolved = resolveEffectiveSoftTokenLimit({
@@ -3941,23 +3962,34 @@ export class SopKernel {
         rolloverConfig = { ...this.config, rolloverSoftTokenLimit: resolved.effectiveLimit };
       }
     }
+    return rolloverConfig;
+  }
+
+  private maybeAutoRolloverRoom(
+    roomId: string,
+    options?: {
+      provider?: string;
+      model?: string;
+      isTaskBoundary?: boolean;
+      toolCount?: number;
+    },
+  ): RolloverEvent {
+    const room = this.requireRoom(roomId);
+    const activeSeg = this.requireActiveSegment(room);
+    const rolloverConfig = this.resolveRolloverConfig({
+      provider: options?.provider ?? room.preferredLlm?.mode,
+      model: options?.model ?? room.preferredLlm?.model,
+    });
     const check = shouldTriggerRollover(
       activeSeg,
       rolloverConfig,
       options?.isTaskBoundary ?? true,
-      { toolCount: effectiveToolCount },
+      { toolCount: options?.toolCount ?? 0 },
     );
-
     if (check.trigger) {
-      const rollover = this.forceRollover(roomId, check.reason || "自动静默切段");
-      return { assistantMessage, rollover, room: this.requireRoom(roomId) };
+      return this.forceRollover(roomId, check.reason || "自动静默切段");
     }
-
-    return {
-      assistantMessage,
-      rollover: { triggered: false },
-      room,
-    };
+    return { triggered: false };
   }
 
   forceRollover(roomId: string, reason = "手动触发无感切段实验"): RolloverEvent {
@@ -4034,6 +4066,9 @@ export class SopKernel {
       ensureDirectRoomForPersona: (personaId, parentGroupId, options) =>
         this.ensureDirectRoomForPersona(personaId, parentGroupId, options),
       smellTrails: (filter) => this.smellTrails(filter),
+      maybeAutoRollover: (roomId) => {
+        this.maybeAutoRolloverRoom(roomId);
+      },
     };
   }
 
@@ -4613,6 +4648,24 @@ export class SopKernel {
     }
     room.updatedAt = now;
     this.storage.saveRoom(room);
+    if (
+      room.kind === "group" &&
+      payload.role === "assistant" &&
+      payload.meta?.skipAutoRollover !== true
+    ) {
+      const metaProvider =
+        typeof payload.meta?.provider === "string" ? payload.meta.provider : undefined;
+      const metaModel =
+        typeof payload.meta?.model === "string" ? payload.meta.model : undefined;
+      const rollover = this.maybeAutoRolloverRoom(roomId, {
+        provider: metaProvider,
+        model: metaModel,
+        isTaskBoundary: true,
+      });
+      if (rollover.triggered) {
+        return { message: msg, room: this.requireRoom(roomId) };
+      }
+    }
     return { message: msg, room };
   }
 

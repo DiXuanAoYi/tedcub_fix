@@ -24,6 +24,7 @@ export interface GroupReviewOpsContext {
     options?: { repackIfUnsetOnly?: boolean; skipRepack?: boolean },
   ) => VirtualRoom;
   smellTrails: (filter?: string) => TrailEntry[];
+  maybeAutoRollover?: (roomId: string) => void;
 }
 
 export function recordGroupReviewTopicOp(
@@ -131,7 +132,8 @@ export function finishGroupReviewOp(
   group.runState.updatedAt = now;
   group.updatedAt = now;
   ctx.storage.saveRoom(group);
-  return group;
+  ctx.maybeAutoRollover?.(groupId);
+  return ctx.requireRoom(groupId);
 }
 
 /**

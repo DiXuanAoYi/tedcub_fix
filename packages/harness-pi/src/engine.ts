@@ -4323,6 +4323,7 @@ export class ChatSopEngine {
         createTouched: (abs, src, toolName) => this.kernel.createTouchedFileRecord(abs, src, toolName),
       });
     let rawToolCalls: RawAgyToolCallEvent[] | undefined;
+    let llmStepCount: number | undefined;
 
     let ttftMs: number | null = null;
     const tLlmStart = Date.now();
@@ -4516,6 +4517,7 @@ export class ChatSopEngine {
         outputTokens = 0;
         cacheReadTokens = 0;
         cacheWriteTokens = 0;
+        llmStepCount = undefined;
         watermarkInputTokens = 0;
         watermarkCacheReadTokens = 0;
         watermarkCacheWriteTokens = 0;
@@ -5277,6 +5279,10 @@ export class ChatSopEngine {
           outputTokens: prevRes.outputTokens + nextRes.outputTokens,
           cacheReadTokens: prevRes.cacheReadTokens + nextRes.cacheReadTokens,
           cacheWriteTokens: prevRes.cacheWriteTokens + nextRes.cacheWriteTokens,
+          llmSteps:
+            prevRes.llmSteps !== undefined || nextRes.llmSteps !== undefined
+              ? (prevRes.llmSteps ?? 0) + (nextRes.llmSteps ?? 0)
+              : undefined,
           steps: [...prevRes.steps, ...nextRes.steps],
           rawToolCalls: [...(prevRes.rawToolCalls || []), ...(nextRes.rawToolCalls || [])],
         };
@@ -5343,6 +5349,10 @@ export class ChatSopEngine {
           outputTokens: prevRes.outputTokens + wrapRes.outputTokens,
           cacheReadTokens: prevRes.cacheReadTokens + wrapRes.cacheReadTokens,
           cacheWriteTokens: prevRes.cacheWriteTokens + wrapRes.cacheWriteTokens,
+          llmSteps:
+            prevRes.llmSteps !== undefined || wrapRes.llmSteps !== undefined
+              ? (prevRes.llmSteps ?? 0) + (wrapRes.llmSteps ?? 0)
+              : undefined,
           steps: [...prevRes.steps, ...wrapRes.steps],
           rawToolCalls: [...(prevRes.rawToolCalls || []), ...(wrapRes.rawToolCalls || [])],
         };
@@ -5490,6 +5500,10 @@ export class ChatSopEngine {
               outputTokens: prevRes.outputTokens + retryRes.outputTokens,
               cacheReadTokens: prevRes.cacheReadTokens + retryRes.cacheReadTokens,
               cacheWriteTokens: prevRes.cacheWriteTokens + retryRes.cacheWriteTokens,
+              llmSteps:
+                prevRes.llmSteps !== undefined || retryRes.llmSteps !== undefined
+                  ? (prevRes.llmSteps ?? 0) + (retryRes.llmSteps ?? 0)
+                  : undefined,
               steps: [...prevRes.steps, ...retryRes.steps],
               rawToolCalls: [...(prevRes.rawToolCalls || []), ...(retryRes.rawToolCalls || [])],
             };
@@ -5521,6 +5535,10 @@ export class ChatSopEngine {
               outputTokens: prevRes.outputTokens + retryRes.outputTokens,
               cacheReadTokens: prevRes.cacheReadTokens + retryRes.cacheReadTokens,
               cacheWriteTokens: prevRes.cacheWriteTokens + retryRes.cacheWriteTokens,
+              llmSteps:
+                prevRes.llmSteps !== undefined || retryRes.llmSteps !== undefined
+                  ? (prevRes.llmSteps ?? 0) + (retryRes.llmSteps ?? 0)
+                  : undefined,
               steps: [...prevRes.steps, ...retryRes.steps],
               rawToolCalls: [...(prevRes.rawToolCalls || []), ...(retryRes.rawToolCalls || [])],
               ...(mergedPrompt ? { interactivePrompt: mergedPrompt } : {}),
@@ -5547,6 +5565,7 @@ export class ChatSopEngine {
       cacheWriteTokens = cliRes.cacheWriteTokens || 0;
       watermarkCacheWriteTokens = cliRes.cacheWriteTokens || 0;
       rawToolCalls = cliRes.rawToolCalls;
+      llmStepCount = cliRes.llmSteps;
 
       for (const s of cliRes.steps) {
         if (s.kind === "tool") {
@@ -7964,6 +7983,7 @@ export class ChatSopEngine {
       cacheWriteTokens: effectiveWatermarkCacheWrite,
       usageSemantics: providerUsageSemantics,
       toolCount: effectiveTurnToolCount,
+      llmStepCount,
       harvestedPaths: harvestedPaths.size > 0 ? Array.from(harvestedPaths) : undefined,
       rawToolCalls,
     });
@@ -8009,6 +8029,7 @@ export class ChatSopEngine {
           cacheReadTokens: effectiveWatermarkCacheRead,
           cacheWriteTokens: effectiveWatermarkCacheWrite,
           toolCount: effectiveTurnToolCount,
+          llmStepCount,
           usageSemantics: providerUsageSemantics,
         }),
         ...(promptBlocksChars ? { promptBlocks: promptBlocksChars } : {}),
