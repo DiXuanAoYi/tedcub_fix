@@ -15,18 +15,18 @@ export function NextStepSettingsSection() {
 
   const modeOptions: Array<{ id: NextStepMode; zh: string; en: string; zhHint: string; enHint: string }> = [
     {
-      id: "auto",
-      zh: "智能生成（默认）",
-      en: "Smart (default)",
-      zhHint: "调模型按本轮回复与改动文件生成 3 条；先显示模板，返回后替换",
-      enHint: "Ask the model for 3 tailored actions; template shows first, then replaced",
+      id: "template",
+      zh: "仅模板（默认）",
+      en: "Template only (default)",
+      zhHint: "零延迟零额度消耗，按本轮改动的文件名/主题具体化",
+      enHint: "Zero latency & zero token cost, tailored to this turn's files and topic",
     },
     {
-      id: "template",
-      zh: "仅模板",
-      en: "Template only",
-      zhHint: "零延迟零成本，按本轮改动的文件名/主题具体化",
-      enHint: "Zero latency, concrete to this turn's changed files and topic",
+      id: "auto",
+      zh: "智能生成",
+      en: "Smart",
+      zhHint: "额外调一次当前 API 模型生成 3 条（CLI 通道不触发；会产生未计入看板的额度消耗）",
+      enHint: "Makes an extra API model call for 3 actions (skipped on CLI channels; uses extra quota)",
     },
   ];
 

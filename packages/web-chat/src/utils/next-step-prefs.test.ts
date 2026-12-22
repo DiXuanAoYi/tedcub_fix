@@ -40,21 +40,24 @@ function installFakeWindow() {
   return { store, listeners };
 }
 
-test("next-step prefs default to enabled + smart mode, and honour the legacy key", () => {
+test("next-step prefs default to enabled + template mode, and honour the legacy key", () => {
   const { store } = installFakeWindow();
   try {
     assert.equal(isNextStepEnabled(), true);
-    assert.equal(getNextStepMode(), "auto");
+    assert.equal(getNextStepMode(), "template");
 
     // 旧版本点过「不再提示」写入的 0 仍视为关闭
     store.set(NEXT_STEP_ENABLED_KEY, "0");
     assert.equal(isNextStepEnabled(), false);
 
+    store.set(NEXT_STEP_MODE_KEY, "auto");
+    assert.equal(getNextStepMode(), "auto");
+
     store.set(NEXT_STEP_MODE_KEY, "template");
     assert.equal(getNextStepMode(), "template");
 
     store.set(NEXT_STEP_MODE_KEY, "garbage");
-    assert.equal(getNextStepMode(), "auto");
+    assert.equal(getNextStepMode(), "template");
   } finally {
     delete (globalThis as { window?: unknown }).window;
   }
@@ -97,7 +100,7 @@ test("setNextStepEnabled / setNextStepMode persist and notify subscribers", () =
 test("next-step prefs stay safe without a window (SSR / node)", () => {
   delete (globalThis as { window?: unknown }).window;
   assert.equal(isNextStepEnabled(), true);
-  assert.equal(getNextStepMode(), "auto");
+  assert.equal(getNextStepMode(), "template");
   assert.doesNotThrow(() => setNextStepEnabled(false));
   const off = subscribeNextStepPrefs(() => {});
   assert.doesNotThrow(() => off());
