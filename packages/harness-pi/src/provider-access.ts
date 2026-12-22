@@ -5,7 +5,8 @@ import { resolveEffectiveRoomAuth } from "./room-auth.js";
 /**
  * Generic external CLIs can bridge local tool execution to their own upstream model/credentials.
  * They are therefore only allowed inside rooms whose effective auth preset is `full-auto`.
- * `gemini-cli` (Antigravity `agy` ACP) has its own permission bridge and is intentionally not gated here.
+ * `gemini-cli` (Antigravity `agy` ACP) and `deepseek-harness` (DSH ACP) have their own
+ * one-shot permission bridge into Tedcub's authorization gate and are intentionally not gated here.
  */
 export const GENERIC_EXTERNAL_CLI_PROVIDER_IDS = [
   "claude-cli",

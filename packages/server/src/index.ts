@@ -252,6 +252,7 @@ kernel.setExplicitRoomWorkDirResolver((roomId) => roomWorkspaceStore.resolveExpl
 function normalizeEngineMode(raw: unknown): EngineMode {
   if (
     raw === "gemini-cli" ||
+    raw === "deepseek-harness" ||
     raw === "claude-cli" ||
     raw === "codebuddy-cli" ||
     raw === "codex-cli" ||

@@ -23,6 +23,17 @@ export const AGY_PLUGIN_PRESET_MODELS = [
   "claude-sonnet-5-5-low",
 ];
 
+/**
+ * Model choices offered for the official DSH account route advertised by the ACP `model`
+ * config option. ACP values are opaque JSON `[provider, model]` tuples; Tedcub exposes them
+ * as `provider/model` and the ACP runner converts back before `session/set_config_option`.
+ * Other advertised routes (for example an API-key route) can still be set explicitly.
+ */
+export const DEEPSEEK_HARNESS_PRESET_MODELS = [
+  "deepseek-account/deepseek-flash",
+  "deepseek-account/deepseek-v4-pro",
+];
+
 export const CLAUDE_CLI_PRESET_MODELS = [
   "claude-sonnet-4-5",
   "claude-opus-4-1",
@@ -105,6 +116,33 @@ export const BUILTIN_PROVIDER_PLUGINS: ProviderPluginDescriptor[] = [
     loginCommand: "agy login",
     setupHint: "Install Antigravity CLI (`agy`) and sign in before enabling this module.",
     setupHintZh: "请先安装 Antigravity CLI（`agy`）并完成登录，再开启本模块。",
+  },
+  {
+    id: "deepseek-harness",
+    name: "External CLI Runner (DeepSeek Harness / dsh ACP)",
+    nameZh: "外接 CLI 运行器 (DeepSeek Harness / dsh ACP)",
+    shortName: "DeepSeek Harness",
+    shortNameZh: "DeepSeek Harness",
+    kind: "external-agent",
+    description:
+      "Bridges the local DeepSeek Harness CLI (`dsh --profile acp`) with streaming thoughts, tool steps, one-shot permission prompts and session resume.",
+    descriptionZh:
+      "桥接本机 DeepSeek Harness CLI（`dsh --profile acp`），复用官方账号/API Key 凭据，支持流式思考、工具步骤、单次授权确认与会话续接。",
+    defaultModel: "deepseek-account/deepseek-flash",
+    presetModels: DEEPSEEK_HARNESS_PRESET_MODELS,
+    capabilities: {
+      streamingThought: true,
+      permissionBridge: true,
+      ownsHarnessTools: false,
+      supportsCustomBaseUrl: false,
+      supportsApiKey: false,
+      usageSemantics: "turn-cumulative",
+    },
+    requiresBinary: "dsh",
+    setupHint:
+      "Uses the locally installed DeepSeek Harness CLI (`dsh --profile acp`) and its official credentials. No separate Tedcub API key is required.",
+    setupHintZh:
+      "使用本机已安装的 DeepSeek Harness CLI（`dsh --profile acp`）及其官方凭据（官方账号登录或 API Key），无需在 Tedcub 另填密钥。",
   },
   {
     id: "claude-cli",

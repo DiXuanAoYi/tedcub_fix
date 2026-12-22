@@ -16,6 +16,10 @@ import { buildPiModel, isLiveModelApiConfig } from "./model-gateway.js";
 import { createDemoStreamFn } from "./demo-stream.js";
 import { sanitizeErrorMessage } from "./error-redaction.js";
 import { runAgyCliTurn, type AgyCliRunOptions } from "./gemini-cli.js";
+import {
+  DEEPSEEK_HARNESS_DEFAULT_MODEL,
+  runDeepSeekHarnessTurn,
+} from "./deepseek-harness.js";
 import { runExternalCliTurn } from "./external-cli.js";
 import { canUseProviderInRoom, launchGenericExternalCliInRoom } from "./provider-access.js";
 import { createNativeSopTools } from "./tools.js";
@@ -244,7 +248,11 @@ export async function runGroupReviewTask(
             const reviewOpts: AgyCliRunOptions = {
               model:
                 reviewLlmConfig.model ||
-                (reviewCliMode === "gemini-cli" ? "gemini-4-hydrogen-high" : ""),
+                (reviewCliMode === "gemini-cli"
+                  ? "gemini-4-hydrogen-high"
+                  : reviewCliMode === "deepseek-harness"
+                    ? DEEPSEEK_HARNESS_DEFAULT_MODEL
+                    : ""),
               prompt: cliPrompt,
               roomId: groupId,
               daemonScopeKey: `${groupId}::${persona.id}`,
@@ -296,7 +304,9 @@ export async function runGroupReviewTask(
             let cliRes =
               reviewCliMode === "gemini-cli"
                 ? await runAgyCliTurn(reviewOpts)
-                : await launchGenericExternalCliInRoom(
+                : reviewCliMode === "deepseek-harness"
+                  ? await runDeepSeekHarnessTurn(reviewOpts)
+                  : await launchGenericExternalCliInRoom(
                     deps.kernel,
                     deps.authManager.getPolicy(),
                     groupId,
@@ -323,7 +333,9 @@ export async function runGroupReviewTask(
               const nextRes =
                 reviewCliMode === "gemini-cli"
                   ? await runAgyCliTurn(continueOpts)
-                  : await launchGenericExternalCliInRoom(
+                  : reviewCliMode === "deepseek-harness"
+                    ? await runDeepSeekHarnessTurn(continueOpts)
+                    : await launchGenericExternalCliInRoom(
                       deps.kernel,
                       deps.authManager.getPolicy(),
                       groupId,

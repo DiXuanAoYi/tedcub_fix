@@ -1409,6 +1409,7 @@ test("provider registry: openai-compatible exposes the standalone four-protocol 
     BUILTIN_PROVIDER_PLUGINS.map((p) => p.id),
     [
       "gemini-cli",
+      "deepseek-harness",
       "claude-cli",
       "codebuddy-cli",
       "codex-cli",

@@ -20,7 +20,11 @@ import {
   resolvePlatformSpawn,
 } from "./process-guard.js";
 
-export type GenericExternalCliProvider = Exclude<ExternalCliPluginId, "gemini-cli">;
+/** External CLIs that drive their own proprietary JSON stream; the two ACP bridges are handled separately. */
+export type GenericExternalCliProvider = Exclude<
+  ExternalCliPluginId,
+  "gemini-cli" | "deepseek-harness"
+>;
 
 export interface DetectedCliRuntime {
   id: ExternalCliPluginId | "ninerouter" | "zengate" | "ollama";
@@ -51,6 +55,10 @@ const CLI_META_MAP: Record<
     label: "Antigravity CLI (agy)",
     binary: "agy",
     loginCommand: "agy login",
+  },
+  "deepseek-harness": {
+    label: "DeepSeek Harness (dsh ACP)",
+    binary: "dsh",
   },
   "claude-cli": {
     label: "Claude Code CLI (claude)",
@@ -284,6 +292,8 @@ function getCliEnvCacheKey(): string {
     process.env.PATH || "",
     process.env.PATHEXT || "",
     process.env.AGY_CLI_BIN || "",
+    process.env.DSH_CLI_BIN || "",
+    process.env.DEEPSEEK_HARNESS_BIN || "",
     process.env.CLAUDE_CLI_BIN || "",
     process.env.CODEBUDDY_CLI_BIN || "",
     process.env.CODEX_CLI_BIN || "",
@@ -322,7 +332,9 @@ function resolveExternalCliBinaryUncached(
   const envOverride =
     provider === "gemini-cli"
       ? process.env.AGY_CLI_BIN
-      : provider === "claude-cli"
+      : provider === "deepseek-harness"
+        ? process.env.DSH_CLI_BIN || process.env.DEEPSEEK_HARNESS_BIN
+        : provider === "claude-cli"
         ? process.env.CLAUDE_CLI_BIN
         : provider === "codebuddy-cli"
           ? process.env.CODEBUDDY_CLI_BIN
@@ -415,6 +427,81 @@ function resolveExternalCliBinaryUncached(
     }
     return null;
   }
+  if (provider === "deepseek-harness") {
+    const home = os.homedir();
+    const candidates: string[] = [];
+    if (process.platform === "win32") {
+      if (process.env.LOCALAPPDATA) {
+        candidates.push(
+          path.join(
+            process.env.LOCALAPPDATA,
+            "Programs",
+            "DeepSeek Harness",
+            "resources",
+            "runtime",
+            "cli",
+            "bin",
+            "dsh.cmd",
+          ),
+        );
+      }
+      if (process.env.ProgramFiles) {
+        candidates.push(
+          path.join(
+            process.env.ProgramFiles,
+            "DeepSeek Harness",
+            "resources",
+            "runtime",
+            "cli",
+            "bin",
+            "dsh.cmd",
+          ),
+        );
+      }
+    } else if (process.platform === "darwin") {
+      candidates.push(
+        "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
+        path.join(
+          home,
+          "Applications",
+          "DeepSeek Harness.app",
+          "Contents",
+          "Resources",
+          "runtime",
+          "cli",
+          "bin",
+          "dsh",
+        ),
+      );
+    } else {
+      candidates.push(
+        "/opt/DeepSeek Harness/resources/runtime/cli/bin/dsh",
+        path.join(
+          home,
+          ".local",
+          "share",
+          "deepseek-harness",
+          "resources",
+          "runtime",
+          "cli",
+          "bin",
+          "dsh",
+        ),
+      );
+    }
+    for (const candidate of candidates) {
+      try {
+        const st = fs.statSync(candidate);
+        if (!st.isFile()) continue;
+        if (process.platform === "win32") return candidate;
+        fs.accessSync(candidate, fs.constants.X_OK);
+        return candidate;
+      } catch {
+        // continue
+      }
+    }
+    return findExecutableInPath("dsh");
+  }
   const binaryName =
     provider === "gemini-cli"
       ? "agy"
@@ -440,6 +527,7 @@ export function detectInstalledExternalClis(
   }
   const targets: Array<{ id: ExternalCliPluginId | "ninerouter" | "zengate" | "ollama"; binary: string }> = [
     { id: "gemini-cli", binary: "agy" },
+    { id: "deepseek-harness", binary: "dsh" },
     { id: "claude-cli", binary: "claude" },
     { id: "codebuddy-cli", binary: "codebuddy" },
     { id: "codex-cli", binary: "codex" },

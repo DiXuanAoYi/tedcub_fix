@@ -266,6 +266,7 @@ test("corrupt or damaged llm config files never throw and invalid fields are dro
     // Every known provider id and API protocol is accepted.
     for (const mode of [
       "gemini-cli",
+      "deepseek-harness",
       "claude-cli",
       "codex-cli",
       "opencode-cli",
