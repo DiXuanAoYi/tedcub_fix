@@ -33,9 +33,9 @@ import {
   shouldRunSafeguard,
 } from "./safeguard-engine.js";
 
-test("BUILTIN_PROMPT_PRESETS contains all 32 bilingual presets across general + 4 model families", () => {
-  assert.equal(BUILTIN_PROMPT_PRESETS.length, 32);
-  assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "general").length, 16);
+test("BUILTIN_PROMPT_PRESETS contains all 38 bilingual presets across general + 4 model families", () => {
+  assert.equal(BUILTIN_PROMPT_PRESETS.length, 38);
+  assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "general").length, 22);
   assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "deepseek").length, 4);
   assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "codex").length, 3);
   assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "claude").length, 5);
@@ -86,6 +86,12 @@ test("BUILTIN_PROMPT_PRESETS contains all 32 bilingual presets across general + 
   assert.ok(generalNames.includes("精炼直给"));
   assert.ok(generalNames.includes("土豆姐·100倍突破"));
   assert.ok(generalNames.includes("土豆姐·去小作文"));
+  assert.ok(generalNames.includes("先别答·深度反问"));
+  assert.ok(generalNames.includes("对抗式找茬·边界盲区"));
+  assert.ok(generalNames.includes("精确工程词·做深不做大"));
+  assert.ok(generalNames.includes("Harness 降本不降智"));
+  assert.ok(generalNames.includes("去 AI 味·禁状语白描"));
+  assert.ok(generalNames.includes("最近发展区·破认知盲区"));
   assert.ok(generalNames.includes("Karpathy·外科手术"));
   assert.ok(generalNames.includes("工程合规"));
   assert.ok(generalNames.includes("先方案后编码"));
@@ -97,6 +103,22 @@ test("BUILTIN_PROMPT_PRESETS contains all 32 bilingual presets across general + 
   assert.ok(generalNames.includes("长程测试·无人值守跑批"));
   assert.ok(generalNames.includes("10x 功能扩展与升维"));
   assert.ok(generalNames.includes("上下游对齐·择优合入"));
+
+  // 验证升级后的核心提示词内容已落库（A1/A2/B5/B6）。
+  const poteto100x = BUILTIN_PROMPT_PRESETS.find((p) => p.id === "gen_poteto_100x")!;
+  assert.ok(poteto100x.template.includes("property test"));
+  assert.ok(poteto100x.template.includes("隐式不变量"));
+  assert.ok(poteto100x.templateEn?.includes("property test"));
+  const potetoNoProse = BUILTIN_PROMPT_PRESETS.find((p) => p.id === "gen_poteto_no_prose")!;
+  assert.ok(potetoNoProse.template.includes("逆金字塔"));
+  assert.ok(potetoNoProse.template.includes("安全红线"));
+  const planTradeoff = BUILTIN_PROMPT_PRESETS.find((p) => p.id === "gen_plan_tradeoff")!;
+  assert.ok(planTradeoff.template.includes("最小原型"));
+  assert.ok(planTradeoff.templateEn?.includes("prototype minimally"));
+  const visualCreate = BUILTIN_PROMPT_PRESETS.find((p) => p.id === "gen_visual_create")!;
+  assert.ok(visualCreate.template.includes("克制去塑料味"));
+  const geminiVisual = BUILTIN_PROMPT_PRESETS.find((p) => p.id === "gemini_visual_design")!;
+  assert.ok(geminiVisual.template.includes("克制去塑料味"));
 
   // Claude Code 分组保留专属特色预设。
   const claudeIds = BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "claude").map((p) => p.id);

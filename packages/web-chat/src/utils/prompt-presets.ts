@@ -110,9 +110,9 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
     badgeEn: "Popular",
     builtin: true,
     template:
-      "不要做局部的“蚊子腿”小修小补，请按 100 倍突破的标准重新审视方案：从底层架构、算法、缓存或数据结构寻找根本性突破，并在不破坏任何现有功能的前提下尽量精简一半冗余实现。三条硬约束：\n1、动手前先测当前基准，并列出绝对不能破坏的核心不变量；\n2、改完后用同环境对比数据与实测结果证明每一处提升，拒绝凭空自夸；\n3、若某个方向已逼近理论上限，直说瓶颈与量化证据。",
+      "不要做局部的“蚊子腿”小修小补，请按 100 倍突破的标准重新审视方案：在不破坏任何现有行为的前提下，敢于重做底层架构、算法、缓存或数据结构，并尽量精简一半冗余实现。四条狠招与三条硬约束：\n1、目标拔高：提速 100x / 删一半代码不报错 / 把历史修过的每个 bug 转成属性测试（property test）/ 挖出全部隐式不变量并形式化证明或给出反例；\n2、先测基准：动手前跑出当前基线并列出绝不能破坏的核心不变量；\n3、实证验收：只认真实同环境对比数据与可复现输出，不认口头“已优化”或假基准；\n4、逼近上限直说：若某方向已触达理论瓶颈，直接摊开量化证据与替代路径。",
     templateEn:
-      "Don't settle for tiny incremental tweaks. Re-examine the solution against a 100x breakthrough bar: seek fundamental gains in architecture, algorithms, caching, or data structures, and cut redundant implementation in half without breaking existing behavior. Three hard rules:\n1. Measure the current baseline first and list core invariants that must never break;\n2. After editing, prove every gain with apples-to-apples benchmarks and real test data—no hand-waving;\n3. If an approach is near its theoretical ceiling, state the bottleneck plainly with quantitative evidence.",
+      "Don't settle for tiny incremental tweaks. Re-examine the solution against a 100x breakthrough bar—willingly rework architecture, algorithms, caching, or data structures and cut redundant code in half without breaking any existing behavior. Four bold moves and hard rules:\n1. Raise the bar: make it 100x faster / delete half the codebase without breaking anything / turn every bug we've fixed into a property test / uncover all implicit invariants and formally prove them or produce counterexamples;\n2. Baseline first: measure the current baseline and list core invariants that must never break;\n3. Empirical proof: accept only real apples-to-apples benchmarks and reproducible output—never hand-waving or fake benchmarks;\n4. Call out ceilings: if an approach hits a theoretical bottleneck, show quantitative evidence and alternative paths.",
   },
   {
     id: "gen_poteto_no_prose",
@@ -121,9 +121,99 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
     nameEn: "No Prose Bloat",
     builtin: true,
     template:
-      "执行「去小作文」原则：删掉空洞注释、重复规则说明与多余长文，不要靠堆砌文字约束行为。凡是能用代码表达的规则，优先下沉为类型签名、Linter 配置、运行时断言或自动化测试；说明文档只保留代码无法表达的关键决策与操作入口，改完同步清理失效的旧描述。",
+      "执行「去小作文·规则下沉」审计（覆盖 AGENTS.md、CLAUDE.md、Skills、Cursor Rules 与架构说明文档）：\n1、按“代码形状/类型 → 静态 Lint → 测试/CI → 文档”逆金字塔下沉：凡能用代码强制的规矩，一律转成类型签名、Lint 规则、运行时断言或测试，再删掉重复文字；\n2、清理废话注释与过时版本号/死规则（参考 /no-comments 思路），不靠堆叠“必须/严禁”长文管束模型；\n3、留下的少量文本规则需给出真实任务对照/消融依据，证明它确实值回所占上下文窗口；\n4、保命提醒：安全红线、不可逆操作警示与按需查阅的操作手册保留，禁止盲目一刀切删光；先列清单与替换方案，确认后再动手删改。",
     templateEn:
-      "Apply the no-prose-bloat rule: delete empty comments, repeated rules, and bloated docs instead of piling up text to constrain behavior. Push every rule that can live in code into type signatures, linter config, runtime assertions, or automated tests; keep docs strictly for decisions and entry points that code cannot express, and remove stale descriptions.",
+      "Run a \"no-prose, push rules into code\" audit across AGENTS.md, CLAUDE.md, Skills, Cursor Rules, and architecture docs:\n1. Push down the inverted pyramid (code shape/types → static lint → tests/CI → docs): turn every enforceable rule into type signatures, lint rules, runtime assertions, or tests, then delete duplicate prose;\n2. Remove empty comments, stale version numbers, and dead rules (/no-comments mindset) instead of piling up MUST/NEVER walls;\n3. Justify any remaining text rules with empirical task comparison or ablation proving they earn their context window;\n4. Safety guardrail: preserve security red lines, irreversible-action warnings, and on-demand playbooks—never blindly delete everything. Present the inventory and replacement plan first, and wait for confirmation before deleting or rewriting.",
+  },
+  {
+    id: "gen_grill_deep_think",
+    family: "general",
+    name: "先别答·深度反问",
+    nameEn: "Grill First · Deep Think",
+    badge: "热门",
+    badgeEn: "Popular",
+    hint: "融合 @3three_AI 与 mattpocock/skills grill-me，先暴露盲区与隐藏假设再动手",
+    hintEn: "Combines @3three_AI & mattpocock/skills grill-me to surface blind spots before acting",
+    builtin: true,
+    template:
+      "先不要回答我的问题，也不要动手改代码。在给出最终方案前，先完成以下反问审计：\n1、指出我问题中默认成立、但没有明说的隐含假设；\n2、告诉我还缺哪些关键信息，以及它们会如何改变你的结论；\n3、指出处理这类问题最常踩的一个坑或误区；\n4、用你自己的话简短复述你理解的真实目标，然后只向我提出 1 个最关键的问题（若有多个依赖决策，按树状先问最上游那个），等我回答后再给出最终输出。",
+    templateEn:
+      "Do not answer my question or edit code yet. Before delivering a final plan, run this quick grill audit:\n1. Call out unstated assumptions implicit in my question;\n2. Identify what critical information is missing and how it would change the answer;\n3. Highlight the single most common mistake people make with this kind of problem;\n4. Briefly restate what you believe my real goal is in your own words, then ask me only 1 most critical question (if multiple decisions depend on each other, walk the tree from the most upstream node first) and wait for my reply before giving the final solution.",
+  },
+  {
+    id: "gen_adversarial_edge",
+    family: "general",
+    name: "对抗式找茬·边界盲区",
+    nameEn: "Adversarial Edge Audit",
+    badge: "X 热门",
+    badgeEn: "X Popular",
+    hint: "融合 @bcherny 一句流与 pstack /arena 交叉评判，专攻系统设计/边界/交互盲区",
+    hintEn: "Inspired by @bcherny & pstack /arena: hunts design, edge-case, and UX blind spots",
+    builtin: true,
+    template:
+      "启用对抗式独立审查（重点抓 AI 最容易漏的系统设计、UI 可用性、并发/状态与漏上下文 bug，而非差一错误）：\n1、不要顺着现有实现“自圆其说”，切换为挑刺者视角，构造能打穿当前方案的极端边界、异常顺序、空态/弱网/并发输入；\n2、若条件允许，可给出 2–3 种竞争思路并交叉评判优劣，或用最小复现脚本/真实环境跑一遍实证；\n3、每条问题按「致命度 → 文件:行号 → 触发路径 → 实证/最小修法」输出；没有确凿证据不瞎报，先列出问题再等我拍板是否修复。",
+    templateEn:
+      "Run an independent adversarial review targeting the bugs AI most often misses—system design, UI usability, concurrency/state, and missing context—rather than simple off-by-one errors:\n1. Don't rationalize the existing implementation; switch to a skeptic lens and construct extreme edge cases, out-of-order events, empty/offline states, and concurrent inputs designed to break it;\n2. Where feasible, compare 2–3 competing approaches head-to-head or prove issues with a minimal repro script or real-environment check;\n3. Report each finding as Severity → File:Line → Trigger Path → Evidence / Minimal Fix. Never speculate without hard evidence; list findings first and wait for my approval before fixing.",
+  },
+  {
+    id: "gen_exact_vocab",
+    family: "general",
+    name: "精确工程词·做深不做大",
+    nameEn: "Exact Vocab & Sharpen",
+    badge: "进阶",
+    badgeEn: "Advanced",
+    hint: "提炼自 @poteto「你只能要求你能想象到的东西」与 pstack /sharpen",
+    hintEn: "From @poteto's exact-vocabulary principle & pstack /sharpen",
+    builtin: true,
+    template:
+      "先别急着堆功能或写代码：把我模糊的口语要求，先“做深不做大”（sharpen）——翻译成行业内精确、可检索的工程/交互术语（如 optimistic UI、perceived latency、coyote time、graceful degradation、progressive disclosure、information scent、liveness、deadlock freedom、linearizability、vacuously true 等），明确每项对应的验收指标与最小边界，确认后再按该专业标准一次做到位。",
+    templateEn:
+      "Don't pile on features or rush into code yet. First sharpen my fuzzy request—go deeper, not bigger—by translating it into exact, searchable engineering and interaction terms (e.g., optimistic UI, perceived latency, coyote time, graceful degradation, progressive disclosure, information scent, liveness, deadlock freedom, linearizability, vacuously true). Define concrete acceptance metrics and minimal boundaries for each, then build cleanly to that standard once confirmed.",
+  },
+  {
+    id: "gen_harness_token_opt",
+    family: "general",
+    name: "Harness 降本不降智",
+    nameEn: "Harness Cost Optimization",
+    badge: "Cursor",
+    badgeEn: "Cursor",
+    hint: "提炼自 Cursor 官方 @ericzakariasson：改 Harness 不压模型努力度",
+    hintEn: "From Cursor's @ericzakariasson: change the harness, not how hard the model tries",
+    builtin: true,
+    template:
+      "目标：在不降低任务完成质量的前提下，降低「每个已完成任务」的价格加权 Token 成本（非单次请求成本，避免省了前缀却多跑几轮）。严格遵循三条反直觉原则：\n1、改 Harness 发送的内容，而不是叫模型“省着点用”（提示词里催模型节流会导致它畏缩摆烂或提前退出）；\n2、强模型需要清晰的边界与工具定义，不需要满屏“DO NOT / 必须 / 重要”的命令式咆哮；\n3、按计费权重（未缓存输入 / 缓存命中 / 输出）分别评估，优先排查前缀缓存破坏点、冗余工具定义、过胖上下文与无效重试。\n流程：先测绘现状与基线 → 按性价比排序机会点 → 直接落低风险改动、高风险项放开关或提案 → 汇报前后量化对比。",
+    templateEn:
+      "Goal: reduce price-weighted token cost per completed task (not per request—never trade smaller prefixes for extra retries) without hurting task quality. Follow three counter-intuitive principles:\n1. Change what the harness sends, not how hard the model tries (telling a model to conserve tokens makes it timid or quit early);\n2. Capable models need crisp boundaries and tool definitions, not walls of shouting DO NOT / MUST / IMPORTANT commands;\n3. Evaluate uncached input, cached input, and output separately by billing weight—target prefix-cache invalidations, bloated tool schemas, oversized context, and wasted retries first.\nWorkflow: baseline current usage → rank opportunities by ROI → apply low-risk wins directly and gate/propose risky ones → report before/after quantitative deltas.",
+  },
+  {
+    id: "gen_humanize_no_adverb",
+    family: "general",
+    name: "去 AI 味·禁状语白描",
+    nameEn: "De-AI · Plain Verbs",
+    badge: "写作",
+    badgeEn: "Writing",
+    hint: "提炼自 @gkxspace 禁状语六字真言与 Humanizer-zh",
+    hintEn: "Inspired by @gkxspace's no-adverb rule & Humanizer-zh",
+    builtin: true,
+    template:
+      "重写或撰写中文内容时严格执行去 AI 味硬约束：\n1、禁止使用状语和廉价修饰副词（如“悄悄地、缓缓地、极其、深刻地、赋能、抓手、闭环”等）；\n2、改用扎实的名词与干净利落的动词做白描，删掉空话过渡句、对称排比套话和假大空结尾；\n3、保留核心事实、情绪张力与自然停顿；能用具体数字/场景说清的，绝不用抽象形容词总结。",
+    templateEn:
+      "When writing or rewriting prose, enforce strict anti-AI-slop rules:\n1. Ban adverbs and cheap filler modifiers (e.g., \"quietly\", \"slowly\", \"deeply\", \"empower\", \"synergy\", \"holistic\", \"seamlessly\");\n2. Rely on concrete nouns and sharp verbs instead; cut filler transitions, forced parallel triads, and grand empty conclusions;\n3. Preserve real facts, tension, and natural cadence—replace abstract adjectives with concrete numbers or observable scenes whenever possible.",
+  },
+  {
+    id: "gen_zpd_growth",
+    family: "general",
+    name: "最近发展区·破认知盲区",
+    nameEn: "ZPD · Stretch Thinking",
+    badge: "思考",
+    badgeEn: "Thinking",
+    hint: "提炼自 @nana_ai_diary 转引卡兹克（维果茨基最近发展区）",
+    hintEn: "Based on Vygotsky's Zone of Proximal Development",
+    builtin: true,
+    template:
+      "基于你对我当前水平与关注领域的了解，结合维果茨基的「最近发展区」理论，为我写一篇拓展认知边界的短文：主动挑选我尚未掌握、但经适当引导即可理解的硬核概念或跨学科规律，动态控制难度，用具体案例、反问和跨学科联想引导我独立思考并真正内化（拒绝百科式名词堆砌与鸡汤）。",
+    templateEn:
+      "Based on what you know about my current level and focus areas, apply Vygotsky's Zone of Proximal Development to write a short piece that stretches my mental frontier: pick a rigorous concept or cross-disciplinary principle I haven't mastered yet but can grasp with scaffolding, tune the difficulty dynamically, and guide me to internalize it through concrete examples, probing questions, and analogies—no encyclopedia dumps or fluff.",
   },
   {
     id: "gen_karpathy_surgical",
@@ -212,9 +302,9 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
     nameEn: "Visual & Creative",
     builtin: true,
     template:
-      "先简述构图层次、色彩体系与信息层级规划，再输出完整成品（独立 HTML / SVG / 组件，可直接预览）。确保亮暗主题与窄屏自适应不溢出，悬停/选中/禁用等交互态一次到位；成品落盘到文件而非只贴大段裸代码，创意上大胆发挥、细节上克制收束。",
+      "先简述构图层次、色彩体系与信息层级规划，再输出完整成品（独立 HTML / SVG / 组件，可直接预览）。确保亮暗主题与窄屏自适应不溢出，悬停/选中/禁用等交互态一次到位；成品落盘到文件而非只贴大段裸代码，创意上大胆发挥、细节上克制收束。克制去塑料味：不要堆砌多余的副标题解释、装饰角标或废话引导文案，让排版层级、留白与信息本身说话。",
     templateEn:
-      "Briefly outline composition, color palette, and information hierarchy first, then deliver a complete, preview-ready artifact (standalone HTML / SVG / component). Ensure light/dark theme support and responsive narrow screens without overflow, with hover/selected/disabled states included; save output to files rather than pasting raw code walls.",
+      "Briefly outline composition, color palette, and information hierarchy first, then deliver a complete, preview-ready artifact (standalone HTML / SVG / component). Ensure light/dark theme support and responsive narrow screens without overflow, with hover/selected/disabled states included; save output to files rather than pasting raw code walls. Keep it crisp and free of generic AI polish: avoid redundant subtitles, decorative badges, or filler helper copy—let typography, whitespace, and the data itself speak.",
   },
   {
     id: "gen_plan_tradeoff",
@@ -223,9 +313,9 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
     nameEn: "Restate & Trade-offs",
     builtin: true,
     template:
-      "先别动手写代码：先用你自己的话复述我的真实目标、要解决的核心问题与硬约束，再列出 2–3 个可行方案及各自代价，明确指出你推荐哪一版与理由，等我确认后再实施。",
+      "先别动手写代码：先用你自己的话复述我的真实目标、要解决的核心问题与硬约束，再列出 2–3 个可行方案及各自代价，明确指出你推荐哪一版与理由，等我确认后再实施。\n对于存在不确定性的开放技术问题，不要一味甩回给我拍板——优先用最小原型或只读验证拿真实数据对比，再带着证据给出推荐。",
     templateEn:
-      "Hold off on writing code: first restate my actual goal, core problem, and hard constraints in your own words. Then lay out 2–3 viable options with their trade-offs, state clearly which option you recommend and why, and wait for my confirmation before implementing.",
+      "Hold off on writing code: first restate my actual goal, core problem, and hard constraints in your own words. Then lay out 2–3 viable options with their trade-offs, state clearly which option you recommend and why, and wait for my confirmation before implementing.\nFor open technical questions with uncertainty, don't just punt them back to me—prototype minimally or run read-only verification to gather real data first, then recommend with evidence.",
   },
   {
     id: "gen_research_verify",
@@ -479,9 +569,9 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
     isDefault: true,
     builtin: true,
     template:
-      "先简述视觉构图、配色体系与信息层级规划，再输出高保真、可直接预览的完整成品（HTML/SVG/组件），保证亮暗主题、悬停/选中/禁用态及窄屏桌面端均自适应不溢出。",
+      "先简述视觉构图、配色体系与信息层级规划，再输出高保真、可直接预览的完整成品（HTML/SVG/组件），保证亮暗主题、悬停/选中/禁用态及窄屏桌面端均自适应不溢出。克制去塑料味：不要堆砌多余的副标题解释、装饰角标或废话引导文案，让排版层级、留白与信息本身说话。",
     templateEn:
-      "Briefly outline visual composition, palette, and information hierarchy first, then produce a high-fidelity, preview-ready artifact (HTML/SVG/component) supporting light/dark themes, hover/selected/disabled states, and responsive narrow desktop widths without overflow.",
+      "Briefly outline visual composition, palette, and information hierarchy first, then produce a high-fidelity, preview-ready artifact (HTML/SVG/component) supporting light/dark themes, hover/selected/disabled states, and responsive narrow desktop widths without overflow. Keep it crisp and free of generic AI polish: avoid redundant subtitles, decorative badges, or filler helper copy—let typography, whitespace, and the data itself speak.",
   },
   {
     id: "gemini_blunt_challenge",
@@ -526,7 +616,7 @@ const PROMPT_LANG_STORAGE_KEY = "tedcub_prompt_lang_v1";
 /** 内置预设/分组的修订号：升级后仅做增量合并（补新内置、清已废弃内置），不动用户自定义内容。 */
 const PRESETS_REV_KEY = "tedcub_prompt_presets_rev";
 const GROUPS_REV_KEY = "tedcub_prompt_groups_rev";
-const CURRENT_BUILTIN_REV = 5;
+const CURRENT_BUILTIN_REV = 6;
 
 export function inferPromptModelFamily(mode?: string | null, model?: string | null): PromptModelFamily {
   const m = `${mode || ""} ${model || ""}`.toLowerCase();
