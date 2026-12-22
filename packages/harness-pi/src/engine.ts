@@ -99,6 +99,16 @@ import {
   type SteerMode,
 } from "./steer-handler.js";
 import {
+  classifyLengthTruncation,
+  createLengthContinuationState,
+  evaluateLengthContinuation,
+  extractTruncatedToolNames,
+  formatLengthContinuationStopHint,
+  recordLengthContinuation,
+  resolveLengthContinuationLimits,
+  type LengthContinuationDecision,
+} from "./length-continuation-guard.js";
+import {
   buildNextStepPrompts,
   parseNextStepSuggestions,
   type NextStepSuggestionItem,
@@ -6230,9 +6240,11 @@ export class ChatSopEngine {
       const priorAssistantCount = agent.state.messages.filter(
         (m): m is AssistantMessage => m.role === "assistant",
       ).length;
-      const MAX_LENGTH_CONTINUATIONS = 6;
+      const lengthLimits = resolveLengthContinuationLimits();
+      const lengthContinuationState = createLengthContinuationState();
       const lengthContinuationChunks: string[] = [];
       let lengthContinuationsUsed = 0;
+      let lengthStopDecision: Extract<LengthContinuationDecision, { allow: false }> | null = null;
 
       if (turnSignal.aborted) {
         wasAborted = true;
@@ -6361,21 +6373,18 @@ export class ChatSopEngine {
               throw firstErr;
             }
           }
-          // Bounded in-turn auto-continuation when the model hits max_tokens (stopReason=length).
-          // Crucial for models with strict per-call output caps (e.g. DeepSeek-Chat 8192) or
-          // reasoning models hitting output limits: reuses the warm KV prefix cache seamlessly.
+          // Bounded, bucketed in-turn auto-continuation when the model hits max_tokens (stopReason=length).
+          // Separate caps for text vs. toolCall vs. thinking truncations plus a cold-cache uncached
+          // input circuit breaker prevent runaway context re-sends on relays without KV caching.
           const extractAsstText = (msg: AssistantMessage): string =>
             msg.content
               .filter((c): c is { type: "text"; text: string } => c.type === "text")
               .map((c) => c.text)
               .join("");
-          let prevTruncatedChunk = "";
-          let consecutiveEmptyTextTruncations = 0;
           while (
             !piTimedOut &&
             !turnSignal.aborted &&
-            !piAndonTrippedReason &&
-            lengthContinuationsUsed < MAX_LENGTH_CONTINUATIONS
+            !piAndonTrippedReason
           ) {
             const turnAssts = agent.state.messages
               .filter((m): m is AssistantMessage => m.role === "assistant")
@@ -6386,56 +6395,73 @@ export class ChatSopEngine {
             }
             const chunkText = extractAsstText(curLast);
             const chunkTrimmed = chunkText.trim();
+            const truncatedToolNames = extractTruncatedToolNames(curLast.content);
             const hasTruncatedToolCall = curLast.content.some((c) => c.type === "toolCall");
-            const hasOnlyThinking =
-              !hasTruncatedToolCall &&
-              !chunkTrimmed &&
-              curLast.content.some((c) => c.type === "thinking");
-            if (!hasTruncatedToolCall && chunkTrimmed && chunkTrimmed === prevTruncatedChunk) {
-              break;
-            }
-            if (!hasTruncatedToolCall && !chunkTrimmed) {
-              consecutiveEmptyTextTruncations += 1;
-              if (consecutiveEmptyTextTruncations > 2) {
-                break;
-              }
-            } else {
-              consecutiveEmptyTextTruncations = 0;
-            }
-            if (chunkTrimmed && chunkTrimmed !== prevTruncatedChunk) {
+            const hasThinking = curLast.content.some((c) => c.type === "thinking");
+            const kind = classifyLengthTruncation({
+              hasTruncatedToolCall,
+              chunkTrimmed,
+              hasThinking,
+            });
+            const hasOnlyThinking = kind === "thinking";
+            const decision = evaluateLengthContinuation(
+              lengthContinuationState,
+              {
+                kind,
+                chunkTrimmed,
+                usage: curLast.usage,
+                toolNames: truncatedToolNames,
+              },
+              lengthLimits,
+            );
+            if (chunkTrimmed && chunkTrimmed !== lengthContinuationState.prevChunkTrimmed) {
               lengthContinuationChunks.push(chunkText);
             }
-            prevTruncatedChunk = chunkTrimmed;
+            if (!decision.allow) {
+              lengthStopDecision = decision;
+              break;
+            }
+            recordLengthContinuation(lengthContinuationState, decision, chunkTrimmed);
+            const toolNamesLabel = truncatedToolNames.join(", ");
             // If a tool call JSON was cut off mid-stream AND no toolResult messages follow it yet,
             // strip the orphaned toolCall block before prompting again so strict OpenAI/DeepSeek APIs
             // do not reject the follow-up with HTTP 400 (missing tool_call_id response).
+            // Preserve the truncated tool name(s) so the model knows which call overflowed.
             if (hasTruncatedToolCall) {
               const lastIdx = agent.state.messages.lastIndexOf(curLast);
               if (lastIdx === agent.state.messages.length - 1 && lastIdx >= 0) {
                 const textOnlyBlocks = curLast.content.filter((c) => c.type === "text");
+                const markerText = isZhTurn
+                  ? toolNamesLabel
+                    ? `[上一次工具调用(${toolNamesLabel})因达到输出上限被截断，未执行]`
+                    : "[上一次工具调用因达到输出上限被截断，未执行]"
+                  : toolNamesLabel
+                    ? `[Previous tool call (${toolNamesLabel}) truncated at max_tokens before execution]`
+                    : "[Previous tool call truncated at max_tokens before execution]";
                 const sanitizedLast: AssistantMessage = {
                   ...curLast,
                   content:
                     textOnlyBlocks.length > 0
-                      ? textOnlyBlocks
-                      : [{ type: "text", text: isZhTurn ? "[上一次工具调用因达到输出上限被截断]" : "[Previous tool call truncated at max_tokens]" }],
+                      ? [...textOnlyBlocks, { type: "text", text: `\n${markerText}` }]
+                      : [{ type: "text", text: markerText }],
                 };
                 const nextMsgs = [...agent.state.messages];
                 nextMsgs[lastIdx] = sanitizedLast;
                 agent.state.messages = nextMsgs;
               }
             }
-            lengthContinuationsUsed += 1;
+            lengthContinuationsUsed = lengthContinuationState.totalUsed;
+            const effectiveTotalLabel = decision.effectiveMaxTotal;
             emitStep({
               id: `pi_length_continue_${lengthContinuationsUsed}`,
               kind: "thinking",
               title: isZhUi
-                ? `输出达单次上限，自动无缝续写 (${lengthContinuationsUsed}/${MAX_LENGTH_CONTINUATIONS})`
-                : `Output limit reached, auto-continuing (${lengthContinuationsUsed}/${MAX_LENGTH_CONTINUATIONS})`,
+                ? `输出达单次上限，自动无缝续写 (${lengthContinuationsUsed}/${effectiveTotalLabel})`
+                : `Output limit reached, auto-continuing (${lengthContinuationsUsed}/${effectiveTotalLabel})`,
               detail: hasTruncatedToolCall
                 ? isZhUi
-                  ? "工具参数被截断，自动提示拆分写入并续跑"
-                  : "Tool arguments truncated; guiding model to split output"
+                  ? `工具参数${toolNamesLabel ? `（${toolNamesLabel}）` : ""}被截断，自动提示拆分写入并续跑`
+                  : `Tool arguments${toolNamesLabel ? ` (${toolNamesLabel})` : ""} truncated; guiding model to split output`
                 : hasOnlyThinking
                   ? isZhUi
                     ? "推理过程耗尽单次上限，自动提示精简思考并直接输出正文"
@@ -6448,15 +6474,15 @@ export class ChatSopEngine {
             onEvent?.({
               type: "status",
               text: isZhUi
-                ? `单次输出已达上限，正在自动无缝续写（${lengthContinuationsUsed}/${MAX_LENGTH_CONTINUATIONS}）…`
-                : `Single output cap reached; continuing seamlessly (${lengthContinuationsUsed}/${MAX_LENGTH_CONTINUATIONS})…`,
+                ? `单次输出已达上限，正在自动无缝续写（${lengthContinuationsUsed}/${effectiveTotalLabel}）…`
+                : `Single output cap reached; continuing seamlessly (${lengthContinuationsUsed}/${effectiveTotalLabel})…`,
             });
             touchPiActivity();
             await agent.prompt(
               hasTruncatedToolCall
                 ? isZhTurn
-                  ? "你上一次输出（含工具调用参数）达到单次 max_tokens 上限被截断，该工具调用未执行。请减小单次输出体积（例如写大文件时先用 write_file 写主干框架，再用 edit_file 分段补全），直接继续完成任务。"
-                  : "Your previous output (including tool call arguments) hit max_tokens and was truncated before execution. Split the operation into smaller chunks (e.g., write a concise skeleton with write_file then incrementally expand with edit_file) and continue."
+                  ? `你上一次输出（含工具调用${toolNamesLabel ? ` ${toolNamesLabel} ` : ""}参数）达到单次 max_tokens 上限被截断，该工具调用未执行。请减小单次输出体积（例如写大文件时先用 write_file 写主干框架，再用 edit_file 分段补全），直接继续完成任务。`
+                  : `Your previous output (including tool call${toolNamesLabel ? ` ${toolNamesLabel}` : ""} arguments) hit max_tokens and was truncated before execution. Split the operation into smaller chunks (e.g., write a concise skeleton with write_file then incrementally expand with edit_file) and continue.`
                 : hasOnlyThinking
                   ? isZhTurn
                     ? "你上一轮推理思考耗尽了单次 max_tokens 输出上限，尚未输出最终正文。请大幅精简思考过程，不要重复分析，直接输出简洁明确的最终正文或拆分为更小的工具调用。"
@@ -6674,7 +6700,14 @@ export class ChatSopEngine {
           }
           const truncatedBody = combinedChunks.join("").trim();
           const activeMaxTokens = agent.state.model?.maxTokens;
-          const capHint = activeMaxTokens ? `（当前模型 maxTokens=${activeMaxTokens}，已自动续写 ${lengthContinuationsUsed} 次）` : "";
+          const stopReasonHint = formatLengthContinuationStopHint(
+            lengthStopDecision,
+            lengthContinuationsUsed,
+            isZhTurn,
+          );
+          const capHint = activeMaxTokens
+            ? `（当前模型 maxTokens=${activeMaxTokens}，${stopReasonHint}）`
+            : `（${stopReasonHint}）`;
           runError =
             `模型回复达到 max_tokens 输出上限被截断（stopReason=length），内容不完整${capHint}；请提高模型最大输出（maxTokens）或继续对话。`;
           assistantText = truncatedBody ? `${truncatedBody}\n\n---\n⚠️ ${runError}` : `⚠️ ${runError}`;

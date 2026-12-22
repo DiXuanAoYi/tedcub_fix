@@ -2418,6 +2418,67 @@ test("engine: stopReason=length during truncated toolCall strips orphan toolCall
   }
 });
 
+test("engine: stopReason=length preserves truncated tool name in sanitized marker and prompt", async () => {
+  const tmp = makeTempDataDir("tedcub-gw-len-toolname-");
+  const originalPrompt = Agent.prototype.prompt;
+  let calls = 0;
+  let followUpPrompt = "";
+  let sanitizedText = "";
+  (Agent.prototype as unknown as { prompt: (msg: string) => Promise<void> }).prompt =
+    async function (this: Agent, msg: string) {
+      calls += 1;
+      if (calls === 2) {
+        followUpPrompt = String(msg || "");
+        const prevAsst = [...this.state.messages].reverse().find((m) => m.role === "assistant") as any;
+        sanitizedText = (prevAsst?.content || []).map((c: any) => c.text || "").join("\n");
+      }
+      const assistant = calls === 1
+        ? {
+            role: "assistant",
+            content: [
+              { type: "toolCall", id: "call_trunc_2", name: "write_file", arguments: { path: "big.ts" } },
+            ],
+            api: "openai-completions",
+            provider: "openai",
+            model: "deepseek-chat",
+            usage: { input: 200, output: 8192, cacheRead: 0, cacheWrite: 0, totalTokens: 8392, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+            stopReason: "length",
+            timestamp: Date.now(),
+          }
+        : {
+            role: "assistant",
+            content: [{ type: "text", text: "OK split" }],
+            api: "openai-completions",
+            provider: "openai",
+            model: "deepseek-chat",
+            usage: { input: 200, output: 100, cacheRead: 0, cacheWrite: 0, totalTokens: 300, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+            stopReason: "stop",
+            timestamp: Date.now(),
+          };
+      this.state.messages = [...this.state.messages, assistant as any];
+    };
+  try {
+    const kernel = makeKernel(tmp);
+    const engine = makeEngine(kernel);
+    await engine.updateProviderModule("openai-compatible", {
+      enabled: true,
+      defaultModel: "deepseek-chat",
+      baseUrl: "https://api.deepseek.com/v1",
+      apiKey: "sk-ds-test",
+      apiProtocol: "openai-completions",
+    });
+    const room = kernel.createRoom({ name: "TruncToolNameRoom", kind: "direct" });
+    const result = await engine.sendMessage(room.id, "Write big.ts");
+    assert.equal(calls, 2);
+    assert.equal(result.error, undefined);
+    assert.match(sanitizedText, /write_file/);
+    assert.match(followUpPrompt, /write_file/);
+  } finally {
+    Agent.prototype.prompt = originalPrompt;
+    cleanupDir(tmp);
+  }
+});
+
 test("tools: read_file supports startLine/endLine surgical reads to save tokens", async () => {
   const tmp = makeTempDataDir("tedcub-read-range-");
   try {
@@ -2439,7 +2500,7 @@ test("tools: read_file supports startLine/endLine surgical reads to save tokens"
   }
 });
 
-test("engine: supports up to 6 auto-continuations for long outputs and recovers from thinking-only truncation", async () => {
+test("engine: enforces bucketed auto-continuation cap (thinking=1, total=2) and stops cold-cache high-input replays", async () => {
   assert.equal(inferKnownModelDefaults("gpt-6.1-sol").maxTokens, 32_768);
   const tmp = makeTempDataDir("tedcub-gw-len-multi-");
   const originalPrompt = Agent.prototype.prompt;
@@ -2449,29 +2510,17 @@ test("engine: supports up to 6 auto-continuations for long outputs and recovers 
     async function (this: Agent, msg: string) {
       calls += 1;
       receivedPrompts.push(String(msg || ""));
-      // Call 1 & 2: thinking-only truncation; Call 3 & 4: partial text truncations; Call 5: final stop
-      const assistant =
-        calls <= 2
-          ? {
-              role: "assistant",
-              content: [{ type: "thinking", thinking: `deep thought ${calls}` }],
-              api: "openai-responses",
-              provider: "openai",
-              model: "deepseek-flash",
-              usage: { input: 100, output: 8192, cacheRead: 0, cacheWrite: 0, totalTokens: 8292, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-              stopReason: "length",
-              timestamp: Date.now(),
-            }
-          : {
-              role: "assistant",
-              content: [{ type: "text", text: `CHUNK_${calls}_` }],
-              api: "openai-responses",
-              provider: "openai",
-              model: "deepseek-flash",
-              usage: { input: 100, output: calls < 5 ? 8192 : 400, cacheRead: 0, cacheWrite: 0, totalTokens: 8292, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-              stopReason: calls < 5 ? "length" : "stop",
-              timestamp: Date.now(),
-            };
+      // Call 1 & 2: thinking-only truncation -> must stop after 1 retry (2 total API calls)
+      const assistant = {
+        role: "assistant",
+        content: [{ type: "thinking", thinking: `deep thought ${calls}` }],
+        api: "openai-responses",
+        provider: "openai",
+        model: "deepseek-flash",
+        usage: { input: 100, output: 8192, cacheRead: 0, cacheWrite: 0, totalTokens: 8292, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        stopReason: "length",
+        timestamp: Date.now(),
+      };
       this.state.messages = [...this.state.messages, assistant as any];
     };
   try {
@@ -2486,11 +2535,36 @@ test("engine: supports up to 6 auto-continuations for long outputs and recovers 
     });
     const room = kernel.createRoom({ name: "MultiContinueRoom", kind: "direct" });
     const result = await engine.sendMessage(room.id, "Generate a comprehensive guide");
-    assert.equal(calls, 5, "should complete across 4 auto-continuations without tripping cap");
-    assert.equal(result.error, undefined);
-    assert.equal(result.assistantMessage.content, "CHUNK_3_CHUNK_4_CHUNK_5_");
+    assert.equal(calls, 2, "thinking-only truncation must stop after 1 auto-continuation retry");
+    assert.ok(result.error, "should surface truncation error after stopping");
+    assert.match(result.error || "", /纯推理思考|thinking-only/i);
     assert.match(receivedPrompts[1] || "", /精简思考|Keep reasoning minimal/i);
-    assert.ok(result.steps.some((s) => s.id === "pi_length_continue_4"));
+    assert.ok(result.steps.some((s) => s.id === "pi_length_continue_1"));
+    assert.equal(result.steps.some((s) => s.id === "pi_length_continue_2"), false);
+
+    // Cold cache with >= 48K input must stop immediately (0 retries)
+    calls = 0;
+    (Agent.prototype as unknown as { prompt: () => Promise<void> }).prompt =
+      async function (this: Agent) {
+        calls += 1;
+        this.state.messages = [
+          ...this.state.messages,
+          {
+            role: "assistant",
+            content: [{ type: "text", text: "PARTIAL_LARGE" }],
+            api: "openai-responses",
+            provider: "openai",
+            model: "deepseek-flash",
+            usage: { input: 52_000, output: 8192, cacheRead: 0, cacheWrite: 0, totalTokens: 60_192, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+            stopReason: "length",
+            timestamp: Date.now(),
+          } as any,
+        ];
+      };
+    const coldRes = await engine.sendMessage(room.id, "Huge uncached prompt");
+    assert.equal(calls, 1, "cold-cache >= 48K input must not auto-continue");
+    assert.match(coldRes.error || "", /KV 缓存|cold KV cache/i);
+    assert.match(coldRes.assistantMessage.content, /PARTIAL_LARGE/);
   } finally {
     Agent.prototype.prompt = originalPrompt;
     cleanupDir(tmp);

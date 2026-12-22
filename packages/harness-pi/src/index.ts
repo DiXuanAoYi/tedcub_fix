@@ -4,6 +4,7 @@ export * from "./host-tools.js";
 export * from "./turn-watermark.js";
 export * from "./turn-recovery.js";
 export * from "./turn-continuation.js";
+export * from "./length-continuation-guard.js";
 export * from "./plan-parser.js";
 export * from "./interactive-prompt-parser.js";
 export * from "./capabilities.js";
