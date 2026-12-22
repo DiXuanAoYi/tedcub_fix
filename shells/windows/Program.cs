@@ -251,7 +251,33 @@ namespace TedcubWindowsShell
             public double ScrollY = 0;
         }
 
+        private sealed class BrowserDownloadEntry
+        {
+            public string Id = "";
+            public string TabId = "";
+            public string Url = "";
+            public string FileName = "";
+            public string SavePath = "";
+            public string MimeType = "";
+            public string State = "in_progress";
+            public long BytesReceived = 0;
+            public long TotalBytes = -1;
+            public bool CanResume = false;
+            public string Error = "";
+            public long StartedAt = 0;
+            public long CompletedAt = 0;
+            public bool Incognito = false;
+            public CoreWebView2DownloadOperation Operation;
+            public CancellationTokenSource DirectCts;
+            public int LastEmitTick = 0;
+        }
+
         private const int MaxBrowserNetworkLogs = 120;
+        private const int MaxBrowserDownloads = 200;
+        private readonly Dictionary<string, BrowserDownloadEntry> _browserDownloads = new Dictionary<string, BrowserDownloadEntry>(StringComparer.Ordinal);
+        private readonly List<string> _browserDownloadOrder = new List<string>();
+        private string _browserDownloadDefaultDir = "";
+        private bool _browserDownloadAskWhereToSave = false;
         private const string BrowserConsoleHookScript = @"(function(){
 if (window.__tedcubLogHookInstalled) return;
 window.__tedcubLogHookInstalled = true;
@@ -1682,6 +1708,71 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                         HandleBrowserListTabs(id);
                         return;
                     }
+                    case "browserListDownloads":
+                    {
+                        List<Dictionary<string, object>> items = new List<Dictionary<string, object>>();
+                        foreach (string dlId in _browserDownloadOrder)
+                        {
+                            BrowserDownloadEntry dlEntry;
+                            if (_browserDownloads.TryGetValue(dlId, out dlEntry))
+                            {
+                                items.Add(SerializeBrowserDownload(dlEntry));
+                            }
+                        }
+                        ResolveBridge(id, true, items);
+                        return;
+                    }
+                    case "browserControlDownload":
+                    {
+                        string dlId = GetStringArg(args, "id");
+                        string dlAction = GetStringArg(args, "action");
+                        bool ok = ControlBrowserDownload(dlId, dlAction);
+                        ResolveBridge(id, true, ok);
+                        return;
+                    }
+                    case "browserConfigureDownloads":
+                    {
+                        if (args.ContainsKey("defaultDir"))
+                        {
+                            string rawDir = GetStringArg(args, "defaultDir").Trim();
+                            if (string.IsNullOrEmpty(rawDir))
+                            {
+                                _browserDownloadDefaultDir = "";
+                            }
+                            else
+                            {
+                                try
+                                {
+                                    string full = Path.GetFullPath(rawDir);
+                                    Directory.CreateDirectory(full);
+                                    _browserDownloadDefaultDir = full;
+                                }
+                                catch (Exception dirEx)
+                                {
+                                    LogShell("browserConfigureDownloads invalid dir: " + dirEx.Message);
+                                }
+                            }
+                        }
+                        if (args.ContainsKey("askWhereToSave"))
+                        {
+                            _browserDownloadAskWhereToSave = GetBoolArg(args, "askWhereToSave", _browserDownloadAskWhereToSave);
+                        }
+                        Dictionary<string, object> cfgRes = new Dictionary<string, object>();
+                        cfgRes["ok"] = true;
+                        cfgRes["defaultDir"] = ResolveDefaultBrowserDownloadDir();
+                        cfgRes["askWhereToSave"] = _browserDownloadAskWhereToSave;
+                        ResolveBridge(id, true, cfgRes);
+                        return;
+                    }
+                    case "browserStartDownload":
+                    {
+                        string tabId = GetStringArg(args, "tabId");
+                        string url = GetStringArg(args, "url");
+                        string fileName = GetStringArg(args, "fileName");
+                        bool incognito = GetBoolArg(args, "incognito", false);
+                        HandleBrowserStartDownloadAsync(id, tabId, url, fileName, incognito);
+                        return;
+                    }
                     case "browserSleepTab":
                     {
                         string tabId = GetStringArg(args, "tabId");
@@ -1975,6 +2066,17 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                     else
                     {
                         ev.Handled = true;
+                    }
+                };
+                core.DownloadStarting += delegate(object s, CoreWebView2DownloadStartingEventArgs ev)
+                {
+                    try
+                    {
+                        AttachWebViewDownload(tabHost, ev);
+                    }
+                    catch (Exception dlEx)
+                    {
+                        LogShell("DownloadStarting handler error: " + dlEx.Message);
                     }
                 };
                 core.ContextMenuRequested += delegate(object s, CoreWebView2ContextMenuRequestedEventArgs ev)
@@ -3128,6 +3230,531 @@ Object.defineProperty(window, '__tedcubGetLogs', {
             try { detail["canGoForward"] = tabHost.Core.CanGoForward; } catch { detail["canGoForward"] = false; }
             detail["isLoading"] = tabHost.IsLoading;
             EmitBrowserEvent(detail);
+        }
+
+        private string ResolveDefaultBrowserDownloadDir()
+        {
+            if (!string.IsNullOrWhiteSpace(_browserDownloadDefaultDir))
+            {
+                try
+                {
+                    Directory.CreateDirectory(_browserDownloadDefaultDir);
+                    return _browserDownloadDefaultDir;
+                }
+                catch { }
+            }
+            string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            string downloads = string.IsNullOrEmpty(userProfile)
+                ? Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
+                : Path.Combine(userProfile, "Downloads");
+            try { Directory.CreateDirectory(downloads); } catch { }
+            return downloads;
+        }
+
+        private static string SanitizeDownloadFileName(string rawName)
+        {
+            string name = (rawName ?? "").Trim();
+            try
+            {
+                if (!string.IsNullOrEmpty(name)) name = Path.GetFileName(name);
+            }
+            catch { }
+            char[] invalid = Path.GetInvalidFileNameChars();
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < name.Length; i++)
+            {
+                char ch = name[i];
+                if (Array.IndexOf(invalid, ch) >= 0) sb.Append('_');
+                else sb.Append(ch);
+            }
+            string cleaned = sb.ToString().Trim().TrimEnd('.');
+            if (string.IsNullOrEmpty(cleaned) || cleaned == "." || cleaned == "..")
+            {
+                cleaned = "download";
+            }
+            if (cleaned.Length > 180)
+            {
+                string ext = Path.GetExtension(cleaned);
+                if (ext.Length > 20) ext = ext.Substring(0, 20);
+                string stem = cleaned.Substring(0, Math.Max(1, 180 - ext.Length));
+                cleaned = stem + ext;
+            }
+            return cleaned;
+        }
+
+        private static string BuildUniqueDownloadPath(string dir, string suggestedName)
+        {
+            string safeName = SanitizeDownloadFileName(suggestedName);
+            string candidate = Path.Combine(dir, safeName);
+            if (!File.Exists(candidate)) return candidate;
+            string stem = Path.GetFileNameWithoutExtension(safeName);
+            string ext = Path.GetExtension(safeName);
+            for (int idx = 1; idx <= 999; idx++)
+            {
+                string alt = Path.Combine(dir, stem + " (" + idx + ")" + ext);
+                if (!File.Exists(alt)) return alt;
+            }
+            return Path.Combine(dir, stem + " (" + Guid.NewGuid().ToString("N").Substring(0, 6) + ")" + ext);
+        }
+
+        private static long NowUnixMs()
+        {
+            return (long)Math.Floor((DateTime.UtcNow - UnixEpochUtc).TotalMilliseconds);
+        }
+
+        private Dictionary<string, object> SerializeBrowserDownload(BrowserDownloadEntry entry)
+        {
+            Dictionary<string, object> map = new Dictionary<string, object>();
+            map["id"] = entry.Id;
+            map["tabId"] = entry.TabId ?? "";
+            map["url"] = entry.Url ?? "";
+            map["fileName"] = entry.FileName ?? "download";
+            map["savePath"] = entry.SavePath ?? "";
+            map["mimeType"] = entry.MimeType ?? "";
+            map["state"] = entry.State ?? "in_progress";
+            map["bytesReceived"] = entry.BytesReceived;
+            map["totalBytes"] = entry.TotalBytes;
+            map["canResume"] = entry.CanResume;
+            if (!string.IsNullOrEmpty(entry.Error)) map["error"] = entry.Error;
+            map["startedAt"] = entry.StartedAt;
+            if (entry.CompletedAt > 0) map["completedAt"] = entry.CompletedAt;
+            map["incognito"] = entry.Incognito;
+            return map;
+        }
+
+        private void RegisterBrowserDownload(BrowserDownloadEntry entry)
+        {
+            _browserDownloads[entry.Id] = entry;
+            _browserDownloadOrder.Remove(entry.Id);
+            _browserDownloadOrder.Insert(0, entry.Id);
+            while (_browserDownloadOrder.Count > MaxBrowserDownloads)
+            {
+                string oldestId = _browserDownloadOrder[_browserDownloadOrder.Count - 1];
+                BrowserDownloadEntry oldest;
+                if (_browserDownloads.TryGetValue(oldestId, out oldest) &&
+                    (oldest.State == "in_progress" || oldest.State == "paused"))
+                {
+                    break;
+                }
+                _browserDownloadOrder.RemoveAt(_browserDownloadOrder.Count - 1);
+                _browserDownloads.Remove(oldestId);
+            }
+        }
+
+        private void EmitBrowserDownloadEvent(BrowserDownloadEntry entry, bool force)
+        {
+            if (entry == null) return;
+            int nowTick = Environment.TickCount;
+            if (!force && unchecked(nowTick - entry.LastEmitTick) < 180) return;
+            entry.LastEmitTick = nowTick;
+
+            Dictionary<string, object> detail = new Dictionary<string, object>();
+            detail["type"] = "download";
+            detail["tabId"] = entry.TabId ?? "";
+            detail["download"] = SerializeBrowserDownload(entry);
+            EmitBrowserEvent(detail);
+        }
+
+        private void AttachWebViewDownload(BrowserTabHost tabHost, CoreWebView2DownloadStartingEventArgs ev)
+        {
+            CoreWebView2DownloadOperation op = ev.DownloadOperation;
+            if (op == null) return;
+            string suggested = "";
+            try { suggested = Path.GetFileName(ev.ResultFilePath ?? ""); } catch { }
+            if (string.IsNullOrWhiteSpace(suggested))
+            {
+                try
+                {
+                    Uri u;
+                    if (Uri.TryCreate(op.Uri ?? "", UriKind.Absolute, out u))
+                    {
+                        suggested = Path.GetFileName(Uri.UnescapeDataString(u.AbsolutePath));
+                    }
+                }
+                catch { }
+            }
+            if (string.IsNullOrWhiteSpace(suggested)) suggested = "download";
+
+            string defaultDir = ResolveDefaultBrowserDownloadDir();
+            string targetPath = BuildUniqueDownloadPath(defaultDir, suggested);
+            if (_browserDownloadAskWhereToSave)
+            {
+                using (SaveFileDialog dlg = new SaveFileDialog())
+                {
+                    dlg.Title = "保存下载文件";
+                    dlg.InitialDirectory = defaultDir;
+                    dlg.FileName = SanitizeDownloadFileName(suggested);
+                    dlg.RestoreDirectory = true;
+                    DialogResult dr = dlg.ShowDialog(this);
+                    if (dr != DialogResult.OK || string.IsNullOrWhiteSpace(dlg.FileName))
+                    {
+                        ev.Cancel = true;
+                        ev.Handled = true;
+                        return;
+                    }
+                    targetPath = dlg.FileName;
+                }
+            }
+
+            ev.ResultFilePath = targetPath;
+            ev.Handled = true;
+
+            BrowserDownloadEntry entry = new BrowserDownloadEntry();
+            entry.Id = "dl_" + Guid.NewGuid().ToString("N").Substring(0, 12);
+            entry.TabId = tabHost != null ? (tabHost.TabId ?? "") : "";
+            entry.Url = op.Uri ?? "";
+            entry.SavePath = targetPath;
+            entry.FileName = Path.GetFileName(targetPath);
+            try { entry.MimeType = op.MimeType ?? ""; } catch { }
+            try { entry.TotalBytes = op.TotalBytesToReceive.HasValue ? (long)op.TotalBytesToReceive.Value : -1; } catch { entry.TotalBytes = -1; }
+            try { entry.BytesReceived = op.BytesReceived; } catch { entry.BytesReceived = 0; }
+            entry.State = "in_progress";
+            entry.CanResume = false;
+            entry.StartedAt = NowUnixMs();
+            entry.Incognito = tabHost != null && tabHost.Incognito;
+            entry.Operation = op;
+
+            RegisterBrowserDownload(entry);
+            EmitBrowserDownloadEvent(entry, true);
+
+            op.BytesReceivedChanged += delegate
+            {
+                try
+                {
+                    entry.BytesReceived = op.BytesReceived;
+                    entry.TotalBytes = op.TotalBytesToReceive.HasValue ? (long)op.TotalBytesToReceive.Value : -1;
+                    entry.CanResume = op.CanResume;
+                }
+                catch { }
+                EmitBrowserDownloadEvent(entry, false);
+            };
+
+            op.StateChanged += delegate
+            {
+                try
+                {
+                    entry.BytesReceived = op.BytesReceived;
+                    entry.TotalBytes = op.TotalBytesToReceive.HasValue ? (long)op.TotalBytesToReceive.Value : -1;
+                    entry.CanResume = op.CanResume;
+                    if (op.State == CoreWebView2DownloadState.InProgress)
+                    {
+                        entry.State = "in_progress";
+                        entry.Error = "";
+                    }
+                    else if (op.State == CoreWebView2DownloadState.Completed)
+                    {
+                        entry.State = "completed";
+                        entry.Error = "";
+                        entry.CanResume = false;
+                        entry.CompletedAt = NowUnixMs();
+                        if (entry.TotalBytes > 0 && entry.BytesReceived < entry.TotalBytes)
+                        {
+                            entry.BytesReceived = entry.TotalBytes;
+                        }
+                    }
+                    else
+                    {
+                        CoreWebView2DownloadInterruptReason reason = op.InterruptReason;
+                        if (reason == CoreWebView2DownloadInterruptReason.UserPaused)
+                        {
+                            entry.State = "paused";
+                            entry.Error = "";
+                        }
+                        else if (reason == CoreWebView2DownloadInterruptReason.UserCanceled)
+                        {
+                            entry.State = "cancelled";
+                            entry.Error = "";
+                            entry.CanResume = false;
+                            entry.CompletedAt = NowUnixMs();
+                        }
+                        else
+                        {
+                            entry.State = "interrupted";
+                            entry.Error = reason.ToString();
+                            entry.CompletedAt = NowUnixMs();
+                        }
+                    }
+                }
+                catch (Exception stEx)
+                {
+                    entry.State = "interrupted";
+                    entry.Error = stEx.Message;
+                }
+                EmitBrowserDownloadEvent(entry, true);
+            };
+        }
+
+        private bool ControlBrowserDownload(string dlId, string action)
+        {
+            if (string.Equals(action, "clear", StringComparison.OrdinalIgnoreCase))
+            {
+                List<string> toRemove = new List<string>();
+                foreach (string k in _browserDownloadOrder)
+                {
+                    BrowserDownloadEntry e;
+                    if (_browserDownloads.TryGetValue(k, out e) &&
+                        e.State != "in_progress" && e.State != "paused")
+                    {
+                        toRemove.Add(k);
+                    }
+                }
+                foreach (string k in toRemove)
+                {
+                    _browserDownloadOrder.Remove(k);
+                    _browserDownloads.Remove(k);
+                }
+                return true;
+            }
+            if (string.Equals(action, "reveal", StringComparison.OrdinalIgnoreCase) && string.IsNullOrWhiteSpace(dlId))
+            {
+                try
+                {
+                    string targetDir = ResolveDefaultBrowserDownloadDir();
+                    if (!string.IsNullOrWhiteSpace(targetDir) && Directory.Exists(targetDir))
+                    {
+                        Process.Start(new ProcessStartInfo("explorer.exe", "\"" + targetDir + "\"") { UseShellExecute = true });
+                        return true;
+                    }
+                }
+                catch (Exception dirEx)
+                {
+                    LogShell("ControlBrowserDownload open folder failed: " + dirEx.Message);
+                }
+                return false;
+            }
+            if (string.IsNullOrWhiteSpace(dlId)) return false;
+            BrowserDownloadEntry entry;
+            if (!_browserDownloads.TryGetValue(dlId, out entry)) return false;
+
+            try
+            {
+                switch ((action ?? "").ToLowerInvariant())
+                {
+                    case "pause":
+                        if (entry.Operation != null && entry.State == "in_progress")
+                        {
+                            entry.Operation.Pause();
+                            entry.State = "paused";
+                            entry.CanResume = true;
+                            EmitBrowserDownloadEvent(entry, true);
+                            return true;
+                        }
+                        return false;
+                    case "resume":
+                        if (entry.Operation != null && entry.Operation.CanResume)
+                        {
+                            entry.Operation.Resume();
+                            entry.State = "in_progress";
+                            EmitBrowserDownloadEvent(entry, true);
+                            return true;
+                        }
+                        return false;
+                    case "cancel":
+                        if (entry.Operation != null && (entry.State == "in_progress" || entry.State == "paused"))
+                        {
+                            entry.Operation.Cancel();
+                            entry.State = "cancelled";
+                            entry.CanResume = false;
+                            entry.CompletedAt = NowUnixMs();
+                            EmitBrowserDownloadEvent(entry, true);
+                            return true;
+                        }
+                        if (entry.DirectCts != null && !entry.DirectCts.IsCancellationRequested)
+                        {
+                            entry.DirectCts.Cancel();
+                            return true;
+                        }
+                        return false;
+                    case "open":
+                        if (!string.IsNullOrWhiteSpace(entry.SavePath) && File.Exists(entry.SavePath))
+                        {
+                            ProcessStartInfo psi = new ProcessStartInfo();
+                            psi.FileName = entry.SavePath;
+                            psi.UseShellExecute = true;
+                            Process.Start(psi);
+                            return true;
+                        }
+                        return false;
+                    case "reveal":
+                        if (!string.IsNullOrWhiteSpace(entry.SavePath))
+                        {
+                            return RevealPathInExplorer(entry.SavePath);
+                        }
+                        return false;
+                    case "remove":
+                        if (entry.Operation != null && (entry.State == "in_progress" || entry.State == "paused"))
+                        {
+                            try { entry.Operation.Cancel(); } catch { }
+                        }
+                        if (entry.DirectCts != null)
+                        {
+                            try { entry.DirectCts.Cancel(); } catch { }
+                        }
+                        _browserDownloadOrder.Remove(dlId);
+                        _browserDownloads.Remove(dlId);
+                        return true;
+                    default:
+                        return false;
+                }
+            }
+            catch (Exception ex)
+            {
+                LogShell("ControlBrowserDownload failed [" + action + "]: " + ex.Message);
+                return false;
+            }
+        }
+
+        private async void HandleBrowserStartDownloadAsync(int id, string tabId, string url, string suggestedName, bool incognito)
+        {
+            if (!IsAllowedBrowserUrl(url))
+            {
+                Dictionary<string, object> bad = new Dictionary<string, object>();
+                bad["ok"] = false;
+                bad["error"] = "仅支持 http/https 下载链接";
+                ResolveBridge(id, true, bad);
+                return;
+            }
+            string cleanUrl = url.Trim();
+            string name = (suggestedName ?? "").Trim();
+            if (string.IsNullOrEmpty(name))
+            {
+                try
+                {
+                    Uri u = new Uri(cleanUrl);
+                    name = Path.GetFileName(Uri.UnescapeDataString(u.AbsolutePath));
+                }
+                catch { }
+            }
+            if (string.IsNullOrWhiteSpace(name)) name = "download";
+
+            string defaultDir = ResolveDefaultBrowserDownloadDir();
+            string targetPath = BuildUniqueDownloadPath(defaultDir, name);
+            if (_browserDownloadAskWhereToSave)
+            {
+                using (SaveFileDialog dlg = new SaveFileDialog())
+                {
+                    dlg.Title = "保存下载文件";
+                    dlg.InitialDirectory = defaultDir;
+                    dlg.FileName = SanitizeDownloadFileName(name);
+                    dlg.RestoreDirectory = true;
+                    DialogResult dr = dlg.ShowDialog(this);
+                    if (dr != DialogResult.OK || string.IsNullOrWhiteSpace(dlg.FileName))
+                    {
+                        Dictionary<string, object> cancelled = new Dictionary<string, object>();
+                        cancelled["ok"] = false;
+                        cancelled["error"] = "已取消保存";
+                        ResolveBridge(id, true, cancelled);
+                        return;
+                    }
+                    targetPath = dlg.FileName;
+                }
+            }
+
+            BrowserDownloadEntry entry = new BrowserDownloadEntry();
+            entry.Id = "dl_" + Guid.NewGuid().ToString("N").Substring(0, 12);
+            entry.TabId = tabId ?? "";
+            entry.Url = cleanUrl;
+            entry.SavePath = targetPath;
+            entry.FileName = Path.GetFileName(targetPath);
+            entry.State = "in_progress";
+            entry.TotalBytes = -1;
+            entry.BytesReceived = 0;
+            entry.StartedAt = NowUnixMs();
+            entry.Incognito = incognito;
+            entry.DirectCts = new CancellationTokenSource();
+
+            RegisterBrowserDownload(entry);
+            EmitBrowserDownloadEvent(entry, true);
+
+            Dictionary<string, object> started = new Dictionary<string, object>();
+            started["ok"] = true;
+            started["id"] = entry.Id;
+            ResolveBridge(id, true, started);
+
+            string tempPath = targetPath + ".tedcub-part";
+            try
+            {
+                using (HttpClient client = new HttpClient { Timeout = Timeout.InfiniteTimeSpan })
+                {
+                    client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) TedcubBrowser/1.1");
+                    using (HttpResponseMessage resp = await client.GetAsync(cleanUrl, HttpCompletionOption.ResponseHeadersRead, entry.DirectCts.Token))
+                    {
+                        resp.EnsureSuccessStatusCode();
+                        if (resp.Content.Headers.ContentType != null)
+                        {
+                            entry.MimeType = resp.Content.Headers.ContentType.MediaType ?? "";
+                        }
+                        if (resp.Content.Headers.ContentLength.HasValue)
+                        {
+                            entry.TotalBytes = resp.Content.Headers.ContentLength.Value;
+                        }
+                        // Prefer Content-Disposition filename when caller didn't explicitly supply one.
+                        if (string.IsNullOrWhiteSpace(suggestedName) &&
+                            resp.Content.Headers.ContentDisposition != null)
+                        {
+                            string cdName = resp.Content.Headers.ContentDisposition.FileNameStar;
+                            if (string.IsNullOrWhiteSpace(cdName)) cdName = resp.Content.Headers.ContentDisposition.FileName;
+                            if (!string.IsNullOrWhiteSpace(cdName))
+                            {
+                                cdName = cdName.Trim().Trim('"');
+                                if (!string.IsNullOrWhiteSpace(cdName))
+                                {
+                                    string nextTarget = BuildUniqueDownloadPath(Path.GetDirectoryName(targetPath) ?? defaultDir, cdName);
+                                    targetPath = nextTarget;
+                                    tempPath = targetPath + ".tedcub-part";
+                                    entry.SavePath = targetPath;
+                                    entry.FileName = Path.GetFileName(targetPath);
+                                }
+                            }
+                        }
+                        EmitBrowserDownloadEvent(entry, true);
+
+                        using (Stream input = await resp.Content.ReadAsStreamAsync())
+                        using (FileStream output = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true))
+                        {
+                            byte[] buffer = new byte[81920];
+                            int read;
+                            while ((read = await input.ReadAsync(buffer, 0, buffer.Length, entry.DirectCts.Token)) > 0)
+                            {
+                                await output.WriteAsync(buffer, 0, read, entry.DirectCts.Token);
+                                entry.BytesReceived += read;
+                                EmitBrowserDownloadEvent(entry, false);
+                            }
+                            await output.FlushAsync();
+                        }
+                    }
+                }
+                if (File.Exists(targetPath)) File.Delete(targetPath);
+                File.Move(tempPath, targetPath);
+                entry.State = "completed";
+                entry.Error = "";
+                entry.CompletedAt = NowUnixMs();
+                EmitBrowserDownloadEvent(entry, true);
+            }
+            catch (OperationCanceledException)
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                entry.State = "cancelled";
+                entry.Error = "";
+                entry.CompletedAt = NowUnixMs();
+                EmitBrowserDownloadEvent(entry, true);
+            }
+            catch (Exception ex)
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                entry.State = "interrupted";
+                entry.Error = ex.Message;
+                entry.CompletedAt = NowUnixMs();
+                EmitBrowserDownloadEvent(entry, true);
+            }
+            finally
+            {
+                if (entry.DirectCts != null)
+                {
+                    entry.DirectCts.Dispose();
+                    entry.DirectCts = null;
+                }
+            }
         }
 
         private void EmitBrowserEvent(Dictionary<string, object> detail)

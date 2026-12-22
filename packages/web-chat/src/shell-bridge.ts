@@ -180,8 +180,53 @@ export interface NativeBrowserWakeTabResult {
   restoredFrom?: "suspended" | "recreated" | "active";
 }
 
+export type NativeBrowserDownloadState =
+  | "in_progress"
+  | "paused"
+  | "completed"
+  | "interrupted"
+  | "cancelled";
+
+export type NativeBrowserDownloadAction =
+  | "pause"
+  | "resume"
+  | "cancel"
+  | "open"
+  | "reveal"
+  | "remove"
+  | "clear";
+
+export interface NativeBrowserDownloadRecord {
+  id: string;
+  tabId: string;
+  url: string;
+  fileName: string;
+  savePath: string;
+  mimeType?: string;
+  state: NativeBrowserDownloadState;
+  bytesReceived: number;
+  totalBytes: number;
+  canResume?: boolean;
+  error?: string;
+  startedAt: number;
+  completedAt?: number;
+  incognito?: boolean;
+}
+
+export interface NativeBrowserConfigureDownloadsPayload {
+  defaultDir?: string;
+  askWhereToSave?: boolean;
+}
+
+export interface NativeBrowserStartDownloadPayload {
+  tabId?: string;
+  url: string;
+  fileName?: string;
+  incognito?: boolean;
+}
+
 export interface NativeBrowserEventDetail {
-  type: "state" | "new-tab" | "error" | "cite-selection";
+  type: "state" | "new-tab" | "error" | "cite-selection" | "download";
   tabId: string;
   url?: string;
   title?: string;
@@ -190,6 +235,7 @@ export interface NativeBrowserEventDetail {
   isLoading?: boolean;
   error?: string;
   selectionText?: string;
+  download?: NativeBrowserDownloadRecord;
 }
 
 export interface DesktopShellBridge {
@@ -248,6 +294,17 @@ export interface DesktopShellBridge {
     sleepLevel?: "awake" | "light" | "deep";
     scrollY?: number;
   }>>;
+  browserListDownloads?(): Promise<NativeBrowserDownloadRecord[]>;
+  browserControlDownload?(payload: {
+    id: string;
+    action: NativeBrowserDownloadAction;
+  }): Promise<boolean>;
+  browserConfigureDownloads?(
+    payload: NativeBrowserConfigureDownloadsPayload,
+  ): Promise<{ ok: boolean; defaultDir?: string; askWhereToSave?: boolean }>;
+  browserStartDownload?(
+    payload: NativeBrowserStartDownloadPayload,
+  ): Promise<{ ok: boolean; id?: string; error?: string }>;
 }
 
 declare global {
@@ -733,6 +790,54 @@ export const shellBridge: DesktopShellBridge = {
       }
     }
     return [];
+  },
+
+  async browserListDownloads(): Promise<NativeBrowserDownloadRecord[]> {
+    if (!window.TedcubNativeShell?.browserListDownloads) return [];
+    try {
+      const res = await window.TedcubNativeShell.browserListDownloads();
+      return Array.isArray(res) ? res : [];
+    } catch {
+      return [];
+    }
+  },
+
+  async browserControlDownload(payload: {
+    id: string;
+    action: NativeBrowserDownloadAction;
+  }): Promise<boolean> {
+    if (!window.TedcubNativeShell?.browserControlDownload) return false;
+    try {
+      return Boolean(await window.TedcubNativeShell.browserControlDownload(payload));
+    } catch {
+      return false;
+    }
+  },
+
+  async browserConfigureDownloads(
+    payload: NativeBrowserConfigureDownloadsPayload,
+  ): Promise<{ ok: boolean; defaultDir?: string; askWhereToSave?: boolean }> {
+    if (!window.TedcubNativeShell?.browserConfigureDownloads) return { ok: false };
+    try {
+      const res = await window.TedcubNativeShell.browserConfigureDownloads(payload);
+      return res && typeof res === "object" ? res : { ok: Boolean(res) };
+    } catch {
+      return { ok: false };
+    }
+  },
+
+  async browserStartDownload(
+    payload: NativeBrowserStartDownloadPayload,
+  ): Promise<{ ok: boolean; id?: string; error?: string }> {
+    if (!window.TedcubNativeShell?.browserStartDownload) {
+      return { ok: false, error: "Native download manager unavailable in this shell build." };
+    }
+    try {
+      const res = await window.TedcubNativeShell.browserStartDownload(payload);
+      return res && typeof res === "object" ? res : { ok: Boolean(res) };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
   },
 };
 

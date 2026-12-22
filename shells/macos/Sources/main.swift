@@ -191,7 +191,7 @@ final class TedcubWebView: WKWebView {
     }
 }
 
-final class BrowserTabDelegate: NSObject, WKNavigationDelegate, WKUIDelegate {
+final class BrowserTabDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     weak var owner: TedcubAppDelegate?
     let tabId: String
 
@@ -229,6 +229,69 @@ final class BrowserTabDelegate: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func webView(
         _ webView: WKWebView,
+        decidePolicyFor navigationResponse: WKNavigationResponse,
+        decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+    ) {
+        if !navigationResponse.canShowMIMEType {
+            decisionHandler(.download)
+            return
+        }
+        if let http = navigationResponse.response as? HTTPURLResponse,
+           let cd = http.value(forHTTPHeaderField: "Content-Disposition"),
+           cd.lowercased().contains("attachment") {
+            decisionHandler(.download)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        navigationAction: WKNavigationAction,
+        didBecome download: WKDownload
+    ) {
+        download.delegate = self
+        owner?.registerWKDownload(tabId: tabId, download: download)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        navigationResponse: WKNavigationResponse,
+        didBecome download: WKDownload
+    ) {
+        download.delegate = self
+        owner?.registerWKDownload(tabId: tabId, download: download)
+    }
+
+    func download(
+        _ download: WKDownload,
+        decideDestinationUsing response: URLResponse,
+        suggestedFilename: String,
+        completionHandler: @escaping (URL?) -> Void
+    ) {
+        guard let owner = owner else {
+            completionHandler(nil)
+            return
+        }
+        owner.decideWKDownloadDestination(
+            tabId: tabId,
+            download: download,
+            response: response,
+            suggestedFilename: suggestedFilename,
+            completionHandler: completionHandler
+        )
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        owner?.finishWKDownload(download)
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        owner?.failWKDownload(download, error: error, resumeData: resumeData)
+    }
+
+    func webView(
+        _ webView: WKWebView,
         createWebViewWith configuration: WKWebViewConfiguration,
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
@@ -239,6 +302,61 @@ final class BrowserTabDelegate: NSObject, WKNavigationDelegate, WKUIDelegate {
             owner?.emitNativeBrowserNewTab(tabId: tabId, url: targetURL.absoluteString)
         }
         return nil
+    }
+}
+
+final class BrowserDirectDownloadDelegate: NSObject, URLSessionDownloadDelegate {
+    weak var owner: TedcubAppDelegate?
+
+    init(owner: TedcubAppDelegate) {
+        self.owner = owner
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        DispatchQueue.main.async { [weak self] in
+            self?.owner?.updateDirectDownloadProgress(
+                task: downloadTask,
+                bytesWritten: totalBytesWritten,
+                totalExpected: totalBytesExpectedToWrite
+            )
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didFinishDownloadingTo location: URL
+    ) {
+        let owner = self.owner
+        let response = downloadTask.response
+        let tempCopy = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tedcub-dl-\(UUID().uuidString)")
+        do {
+            try FileManager.default.moveItem(at: location, to: tempCopy)
+        } catch {
+            DispatchQueue.main.async {
+                owner?.failDirectDownload(task: downloadTask, error: error, resumeData: nil)
+            }
+            return
+        }
+        DispatchQueue.main.async {
+            owner?.finishDirectDownload(task: downloadTask, tempFile: tempCopy, response: response)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let downloadTask = task as? URLSessionDownloadTask, let error = error else { return }
+        let nsErr = error as NSError
+        let resumeData = nsErr.userInfo[NSURLSessionDownloadTaskResumeData] as? Data
+        DispatchQueue.main.async { [weak self] in
+            self?.owner?.failDirectDownload(task: downloadTask, error: error, resumeData: resumeData)
+        }
     }
 }
 
@@ -257,6 +375,63 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         let title: String
         let scrollY: Double
     }
+
+    private final class BrowserDownloadEntry {
+        let id: String
+        let tabId: String
+        let url: String
+        var fileName: String
+        var savePath: String
+        var mimeType: String
+        var state: String
+        var bytesReceived: Int64
+        var totalBytes: Int64
+        var canResume: Bool
+        var error: String
+        let startedAt: Int64
+        var completedAt: Int64?
+        let incognito: Bool
+        weak var wkDownload: WKDownload?
+        var directTask: URLSessionDownloadTask?
+        var resumeData: Data?
+        var isPausing: Bool
+        var lastEmitAt: TimeInterval
+
+        init(id: String, tabId: String, url: String, fileName: String, savePath: String, mimeType: String, incognito: Bool) {
+            self.id = id
+            self.tabId = tabId
+            self.url = url
+            self.fileName = fileName
+            self.savePath = savePath
+            self.mimeType = mimeType
+            self.state = "in_progress"
+            self.bytesReceived = 0
+            self.totalBytes = -1
+            self.canResume = false
+            self.error = ""
+            self.startedAt = Int64(Date().timeIntervalSince1970 * 1000.0)
+            self.completedAt = nil
+            self.incognito = incognito
+            self.wkDownload = nil
+            self.directTask = nil
+            self.resumeData = nil
+            self.isPausing = false
+            self.lastEmitAt = 0
+        }
+    }
+
+    private let maxBrowserDownloads = 200
+    private var browserDownloads: [String: BrowserDownloadEntry] = [:]
+    private var browserDownloadOrder: [String] = []
+    private var browserDownloadByObjectId: [ObjectIdentifier: String] = [:]
+    private var browserDownloadDefaultDir: String = ""
+    private var browserDownloadAskWhereToSave: Bool = false
+    private var browserDownloadPollTimer: Timer? = nil
+    private lazy var browserDirectDownloadDelegate = BrowserDirectDownloadDelegate(owner: self)
+    private lazy var browserDirectDownloadSession: URLSession = {
+        let cfg = URLSessionConfiguration.default
+        return URLSession(configuration: cfg, delegate: browserDirectDownloadDelegate, delegateQueue: nil)
+    }()
 
     private var window: NSWindow!
     private var webView: WKWebView!
@@ -2282,6 +2457,70 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
                 self.resolveBridge(id: id, ok: true, payload: rows)
             }
 
+        case "browserListDownloads":
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                let rows: [[String: Any]] = self.browserDownloadOrder.compactMap { dlId in
+                    guard let entry = self.browserDownloads[dlId] else { return nil }
+                    return self.serializeBrowserDownload(entry)
+                }
+                self.resolveBridge(id: id, ok: true, payload: rows)
+            }
+
+        case "browserControlDownload":
+            let dlId = (args["id"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let dlAction = (args["action"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                let ok = self.controlBrowserDownload(id: dlId, action: dlAction)
+                self.resolveBridge(id: id, ok: true, payload: ok)
+            }
+
+        case "browserConfigureDownloads":
+            let hasDefaultDir = args.keys.contains("defaultDir")
+            let rawDir = (args["defaultDir"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let hasAsk = args.keys.contains("askWhereToSave")
+            let askFlag = args["askWhereToSave"] as? Bool
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                if hasDefaultDir {
+                    if rawDir.isEmpty {
+                        self.browserDownloadDefaultDir = ""
+                    } else {
+                        let expanded = (rawDir as NSString).expandingTildeInPath
+                        let url = URL(fileURLWithPath: expanded).standardizedFileURL
+                        if (try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)) != nil {
+                            self.browserDownloadDefaultDir = url.path
+                        }
+                    }
+                }
+                if hasAsk, let flag = askFlag {
+                    self.browserDownloadAskWhereToSave = flag
+                }
+                let res: [String: Any] = [
+                    "ok": true,
+                    "defaultDir": self.resolveDefaultBrowserDownloadDir(),
+                    "askWhereToSave": self.browserDownloadAskWhereToSave,
+                ]
+                self.resolveBridge(id: id, ok: true, payload: res)
+            }
+
+        case "browserStartDownload":
+            let tabId = (args["tabId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let urlStr = (args["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let suggestedName = (args["fileName"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let incognito = args["incognito"] as? Bool ?? false
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                let res = self.startDirectBrowserDownload(
+                    tabId: tabId,
+                    urlString: urlStr,
+                    suggestedFileName: suggestedName,
+                    incognito: incognito
+                )
+                self.resolveBridge(id: id, ok: true, payload: res)
+            }
+
         default:
             resolveBridge(id: id, ok: false, payload: "Unknown bridge method: \(method)")
         }
@@ -2800,6 +3039,483 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             "url": url,
             "error": message,
         ])
+    }
+
+    // MARK: - Native Browser Downloads (WKDownload + URLSession)
+
+    private func resolveDefaultBrowserDownloadDir() -> String {
+        let fm = FileManager.default
+        if !browserDownloadDefaultDir.isEmpty {
+            if (try? fm.createDirectory(atPath: browserDownloadDefaultDir, withIntermediateDirectories: true)) != nil {
+                return browserDownloadDefaultDir
+            }
+        }
+        let urls = fm.urls(for: .downloadsDirectory, in: .userDomainMask)
+        if let dir = urls.first {
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            return dir.path
+        }
+        return NSTemporaryDirectory()
+    }
+
+    private func sanitizeDownloadFileName(_ raw: String) -> String {
+        let invalid = CharacterSet(charactersIn: "/\\:*?\"<>|\n\r\t")
+        let base = (raw as NSString).lastPathComponent
+        let cleaned = base.unicodeScalars.map { invalid.contains($0) ? "_" : String($0) }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? "download" : cleaned
+    }
+
+    private func buildUniqueDownloadURL(dirPath: String, suggested: String) -> URL {
+        let safe = sanitizeDownloadFileName(suggested)
+        let dirURL = URL(fileURLWithPath: dirPath, isDirectory: true)
+        var candidate = dirURL.appendingPathComponent(safe)
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: candidate.path) {
+            return candidate
+        }
+        let ns = safe as NSString
+        let ext = ns.pathExtension
+        let stem = ext.isEmpty ? safe : ns.deletingPathExtension
+        for idx in 1...999 {
+            let nextName = ext.isEmpty ? "\(stem) (\(idx))" : "\(stem) (\(idx)).\(ext)"
+            candidate = dirURL.appendingPathComponent(nextName)
+            if !fm.fileExists(atPath: candidate.path) {
+                return candidate
+            }
+        }
+        return dirURL.appendingPathComponent("\(stem)-\(UUID().uuidString.prefix(6))\(ext.isEmpty ? "" : ".\(ext)")")
+    }
+
+    private func serializeBrowserDownload(_ entry: BrowserDownloadEntry) -> [String: Any] {
+        var row: [String: Any] = [
+            "id": entry.id,
+            "tabId": entry.tabId,
+            "url": entry.url,
+            "fileName": entry.fileName,
+            "savePath": entry.savePath,
+            "mimeType": entry.mimeType,
+            "state": entry.state,
+            "bytesReceived": entry.bytesReceived,
+            "totalBytes": entry.totalBytes,
+            "canResume": entry.canResume,
+            "error": entry.error,
+            "startedAt": entry.startedAt,
+            "incognito": entry.incognito,
+        ]
+        if let completedAt = entry.completedAt {
+            row["completedAt"] = completedAt
+        }
+        return row
+    }
+
+    private func emitBrowserDownloadEvent(_ entry: BrowserDownloadEntry, force: Bool) {
+        let now = Date().timeIntervalSince1970
+        if !force && (now - entry.lastEmitAt) < 0.18 {
+            return
+        }
+        entry.lastEmitAt = now
+        emitNativeBrowserEvent([
+            "type": "download",
+            "tabId": entry.tabId,
+            "download": serializeBrowserDownload(entry),
+        ])
+    }
+
+    private func registerBrowserDownloadEntry(_ entry: BrowserDownloadEntry) {
+        browserDownloads[entry.id] = entry
+        browserDownloadOrder.removeAll(where: { $0 == entry.id })
+        browserDownloadOrder.insert(entry.id, at: 0)
+        while browserDownloadOrder.count > maxBrowserDownloads {
+            guard let oldestId = browserDownloadOrder.last else { break }
+            if let oldest = browserDownloads[oldestId], (oldest.state == "in_progress" || oldest.state == "paused") {
+                break
+            }
+            browserDownloadOrder.removeLast()
+            browserDownloads.removeValue(forKey: oldestId)
+        }
+        ensureBrowserDownloadPollTimer()
+    }
+
+    private func ensureBrowserDownloadPollTimer() {
+        if browserDownloadPollTimer != nil { return }
+        browserDownloadPollTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            var hasActiveWK = false
+            for entry in self.browserDownloads.values where entry.state == "in_progress" {
+                if let wk = entry.wkDownload {
+                    hasActiveWK = true
+                    let p = wk.progress
+                    entry.bytesReceived = max(entry.bytesReceived, p.completedUnitCount)
+                    if p.totalUnitCount > 0 {
+                        entry.totalBytes = p.totalUnitCount
+                    }
+                    self.emitBrowserDownloadEvent(entry, force: false)
+                }
+            }
+            if !hasActiveWK {
+                self.browserDownloadPollTimer?.invalidate()
+                self.browserDownloadPollTimer = nil
+            }
+        }
+    }
+
+    func registerWKDownload(tabId: String, download: WKDownload) {
+        // Entry is finalized in decideDestinationUsing where filename & response are available.
+        let key = ObjectIdentifier(download)
+        if browserDownloadByObjectId[key] == nil {
+            browserDownloadByObjectId[key] = ""
+        }
+    }
+
+    func decideWKDownloadDestination(
+        tabId: String,
+        download: WKDownload,
+        response: URLResponse,
+        suggestedFilename: String,
+        completionHandler: @escaping (URL?) -> Void
+    ) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else {
+                completionHandler(nil)
+                return
+            }
+            let dirPath = self.resolveDefaultBrowserDownloadDir()
+            var targetURL = self.buildUniqueDownloadURL(dirPath: dirPath, suggested: suggestedFilename)
+            if self.browserDownloadAskWhereToSave {
+                let panel = NSSavePanel()
+                panel.title = "保存下载文件"
+                panel.directoryURL = URL(fileURLWithPath: dirPath, isDirectory: true)
+                panel.nameFieldStringValue = self.sanitizeDownloadFileName(suggestedFilename)
+                panel.canCreateDirectories = true
+                if panel.runModal() != .OK || panel.url == nil {
+                    completionHandler(nil)
+                    return
+                }
+                targetURL = panel.url!
+            }
+
+            let key = ObjectIdentifier(download)
+            let existingId = self.browserDownloadByObjectId[key] ?? ""
+            let incognito = self.browserTabs[tabId]?.incognito ?? false
+            let entry: BrowserDownloadEntry
+            if !existingId.isEmpty, let existing = self.browserDownloads[existingId] {
+                entry = existing
+                entry.savePath = targetURL.path
+                entry.fileName = targetURL.lastPathComponent
+                entry.state = "in_progress"
+                entry.isPausing = false
+                entry.wkDownload = download
+            } else {
+                let dlId = "dl_" + String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12)).lowercased()
+                entry = BrowserDownloadEntry(
+                    id: dlId,
+                    tabId: tabId,
+                    url: response.url?.absoluteString ?? download.originalRequest?.url?.absoluteString ?? "",
+                    fileName: targetURL.lastPathComponent,
+                    savePath: targetURL.path,
+                    mimeType: response.mimeType ?? "",
+                    incognito: incognito
+                )
+                entry.totalBytes = response.expectedContentLength > 0 ? response.expectedContentLength : -1
+                entry.wkDownload = download
+                self.browserDownloadByObjectId[key] = dlId
+                self.registerBrowserDownloadEntry(entry)
+            }
+            self.emitBrowserDownloadEvent(entry, force: true)
+            self.ensureBrowserDownloadPollTimer()
+            completionHandler(targetURL)
+        }
+    }
+
+    func finishWKDownload(_ download: WKDownload) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            let key = ObjectIdentifier(download)
+            guard let dlId = self.browserDownloadByObjectId.removeValue(forKey: key),
+                  let entry = self.browserDownloads[dlId] else { return }
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: entry.savePath),
+               let size = (attrs[.size] as? NSNumber)?.int64Value {
+                entry.bytesReceived = size
+                if entry.totalBytes <= 0 { entry.totalBytes = size }
+            }
+            entry.state = "completed"
+            entry.canResume = false
+            entry.error = ""
+            entry.completedAt = Int64(Date().timeIntervalSince1970 * 1000.0)
+            entry.wkDownload = nil
+            entry.resumeData = nil
+            self.emitBrowserDownloadEvent(entry, force: true)
+        }
+    }
+
+    func failWKDownload(_ download: WKDownload, error: Error, resumeData: Data?) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            let key = ObjectIdentifier(download)
+            guard let dlId = self.browserDownloadByObjectId.removeValue(forKey: key),
+                  let entry = self.browserDownloads[dlId] else { return }
+            entry.wkDownload = nil
+            entry.resumeData = resumeData
+            if entry.isPausing {
+                entry.isPausing = false
+                entry.state = "paused"
+                entry.canResume = resumeData != nil
+                self.emitBrowserDownloadEvent(entry, force: true)
+                return
+            }
+            if entry.state == "cancelled" {
+                self.emitBrowserDownloadEvent(entry, force: true)
+                return
+            }
+            entry.state = "interrupted"
+            entry.canResume = resumeData != nil
+            entry.error = error.localizedDescription
+            entry.completedAt = Int64(Date().timeIntervalSince1970 * 1000.0)
+            self.emitBrowserDownloadEvent(entry, force: true)
+        }
+    }
+
+    private func startDirectBrowserDownload(tabId: String, urlString: String, suggestedFileName: String, incognito: Bool) -> [String: Any] {
+        guard let url = isAllowedBrowserURL(urlString) else {
+            return ["ok": false, "error": "仅支持 http:// 或 https:// 下载链接"]
+        }
+        let fallbackName: String
+        if !suggestedFileName.isEmpty {
+            fallbackName = suggestedFileName
+        } else {
+            let last = url.lastPathComponent
+            fallbackName = (last.isEmpty || last == "/") ? "download" : last
+        }
+        let dirPath = resolveDefaultBrowserDownloadDir()
+        var targetURL = buildUniqueDownloadURL(dirPath: dirPath, suggested: fallbackName)
+        if browserDownloadAskWhereToSave {
+            let panel = NSSavePanel()
+            panel.title = "保存下载文件"
+            panel.directoryURL = URL(fileURLWithPath: dirPath, isDirectory: true)
+            panel.nameFieldStringValue = sanitizeDownloadFileName(fallbackName)
+            panel.canCreateDirectories = true
+            if panel.runModal() != .OK || panel.url == nil {
+                return ["ok": false, "error": "已取消保存"]
+            }
+            targetURL = panel.url!
+        }
+
+        let dlId = "dl_" + String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12)).lowercased()
+        let entry = BrowserDownloadEntry(
+            id: dlId,
+            tabId: tabId,
+            url: url.absoluteString,
+            fileName: targetURL.lastPathComponent,
+            savePath: targetURL.path,
+            mimeType: "",
+            incognito: incognito
+        )
+        let task = browserDirectDownloadSession.downloadTask(with: url)
+        entry.directTask = task
+        browserDownloadByObjectId[ObjectIdentifier(task)] = dlId
+        registerBrowserDownloadEntry(entry)
+        emitBrowserDownloadEvent(entry, force: true)
+        task.resume()
+        return ["ok": true, "id": dlId]
+    }
+
+    func updateDirectDownloadProgress(task: URLSessionDownloadTask, bytesWritten: Int64, totalExpected: Int64) {
+        let key = ObjectIdentifier(task)
+        guard let dlId = browserDownloadByObjectId[key],
+              let entry = browserDownloads[dlId] else { return }
+        entry.bytesReceived = bytesWritten
+        if totalExpected > 0 { entry.totalBytes = totalExpected }
+        if entry.mimeType.isEmpty, let mime = task.response?.mimeType {
+            entry.mimeType = mime
+        }
+        emitBrowserDownloadEvent(entry, force: false)
+    }
+
+    func finishDirectDownload(task: URLSessionDownloadTask, tempFile: URL, response: URLResponse?) {
+        let key = ObjectIdentifier(task)
+        guard let dlId = browserDownloadByObjectId.removeValue(forKey: key),
+              let entry = browserDownloads[dlId] else {
+            try? FileManager.default.removeItem(at: tempFile)
+            return
+        }
+        let fm = FileManager.default
+        let destURL = URL(fileURLWithPath: entry.savePath)
+        do {
+            try fm.createDirectory(at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if fm.fileExists(atPath: destURL.path) {
+                try fm.removeItem(at: destURL)
+            }
+            try fm.moveItem(at: tempFile, to: destURL)
+            if let attrs = try? fm.attributesOfItem(atPath: destURL.path),
+               let size = (attrs[.size] as? NSNumber)?.int64Value {
+                entry.bytesReceived = size
+                entry.totalBytes = size
+            }
+            if entry.mimeType.isEmpty, let mime = response?.mimeType {
+                entry.mimeType = mime
+            }
+            entry.state = "completed"
+            entry.canResume = false
+            entry.error = ""
+            entry.completedAt = Int64(Date().timeIntervalSince1970 * 1000.0)
+        } catch {
+            try? fm.removeItem(at: tempFile)
+            entry.state = "interrupted"
+            entry.error = error.localizedDescription
+            entry.completedAt = Int64(Date().timeIntervalSince1970 * 1000.0)
+        }
+        entry.directTask = nil
+        entry.resumeData = nil
+        emitBrowserDownloadEvent(entry, force: true)
+    }
+
+    func failDirectDownload(task: URLSessionDownloadTask, error: Error, resumeData: Data?) {
+        let key = ObjectIdentifier(task)
+        guard let dlId = browserDownloadByObjectId.removeValue(forKey: key),
+              let entry = browserDownloads[dlId] else { return }
+        entry.directTask = nil
+        entry.resumeData = resumeData
+        if entry.isPausing {
+            entry.isPausing = false
+            entry.state = "paused"
+            entry.canResume = resumeData != nil
+            emitBrowserDownloadEvent(entry, force: true)
+            return
+        }
+        if entry.state == "cancelled" {
+            emitBrowserDownloadEvent(entry, force: true)
+            return
+        }
+        entry.state = "interrupted"
+        entry.canResume = resumeData != nil
+        entry.error = error.localizedDescription
+        entry.completedAt = Int64(Date().timeIntervalSince1970 * 1000.0)
+        emitBrowserDownloadEvent(entry, force: true)
+    }
+
+    private func controlBrowserDownload(id dlId: String, action: String) -> Bool {
+        let lower = action.lowercased()
+        if lower == "clear" {
+            let removeIds = browserDownloadOrder.filter { key in
+                guard let e = browserDownloads[key] else { return true }
+                return e.state != "in_progress" && e.state != "paused"
+            }
+            for key in removeIds {
+                browserDownloadOrder.removeAll(where: { $0 == key })
+                browserDownloads.removeValue(forKey: key)
+            }
+            return true
+        }
+        if lower == "reveal" && (dlId.isEmpty || dlId == "__folder__") {
+            let dir = resolveDefaultBrowserDownloadDir()
+            return NSWorkspace.shared.open(URL(fileURLWithPath: dir, isDirectory: true))
+        }
+        guard !dlId.isEmpty, let entry = browserDownloads[dlId] else { return false }
+
+        switch lower {
+        case "pause":
+            guard entry.state == "in_progress" else { return false }
+            if let wk = entry.wkDownload {
+                entry.isPausing = true
+                wk.cancel { [weak self] data in
+                    DispatchQueue.main.async {
+                        guard let self = self else { return }
+                        entry.wkDownload = nil
+                        entry.isPausing = false
+                        entry.resumeData = data
+                        entry.state = "paused"
+                        entry.canResume = data != nil
+                        self.emitBrowserDownloadEvent(entry, force: true)
+                    }
+                }
+                return true
+            }
+            if let task = entry.directTask {
+                entry.isPausing = true
+                task.cancel(byProducingResumeData: { [weak self] data in
+                    DispatchQueue.main.async {
+                        guard let self = self else { return }
+                        entry.directTask = nil
+                        entry.isPausing = false
+                        entry.resumeData = data
+                        entry.state = "paused"
+                        entry.canResume = data != nil
+                        self.emitBrowserDownloadEvent(entry, force: true)
+                    }
+                })
+                return true
+            }
+            return false
+
+        case "resume":
+            guard let data = entry.resumeData else { return false }
+            if let tab = resolveBrowserTabForAgent(tabId: entry.tabId) {
+                tab.webView.resumeDownload(fromResumeData: data) { [weak self] newDownload in
+                    DispatchQueue.main.async {
+                        guard let self = self else { return }
+                        newDownload.delegate = tab.delegate
+                        entry.wkDownload = newDownload
+                        entry.resumeData = nil
+                        entry.state = "in_progress"
+                        entry.error = ""
+                        self.browserDownloadByObjectId[ObjectIdentifier(newDownload)] = entry.id
+                        self.emitBrowserDownloadEvent(entry, force: true)
+                        self.ensureBrowserDownloadPollTimer()
+                    }
+                }
+                return true
+            }
+            let task = browserDirectDownloadSession.downloadTask(withResumeData: data)
+            entry.directTask = task
+            entry.resumeData = nil
+            entry.state = "in_progress"
+            entry.error = ""
+            browserDownloadByObjectId[ObjectIdentifier(task)] = entry.id
+            emitBrowserDownloadEvent(entry, force: true)
+            task.resume()
+            return true
+
+        case "cancel":
+            if entry.state == "in_progress" || entry.state == "paused" {
+                entry.state = "cancelled"
+                entry.canResume = false
+                entry.isPausing = false
+                entry.resumeData = nil
+                entry.completedAt = Int64(Date().timeIntervalSince1970 * 1000.0)
+                if let wk = entry.wkDownload {
+                    wk.cancel { _ in }
+                    entry.wkDownload = nil
+                }
+                if let task = entry.directTask {
+                    task.cancel()
+                    entry.directTask = nil
+                }
+                emitBrowserDownloadEvent(entry, force: true)
+                return true
+            }
+            return false
+
+        case "open":
+            guard !entry.savePath.isEmpty, FileManager.default.fileExists(atPath: entry.savePath) else { return false }
+            return NSWorkspace.shared.open(URL(fileURLWithPath: entry.savePath))
+
+        case "reveal":
+            guard !entry.savePath.isEmpty else { return false }
+            return revealPathInFinder(entry.savePath)
+
+        case "remove":
+            if entry.state == "in_progress" || entry.state == "paused" {
+                entry.state = "cancelled"
+                entry.wkDownload?.cancel { _ in }
+                entry.directTask?.cancel()
+            }
+            browserDownloadOrder.removeAll(where: { $0 == dlId })
+            browserDownloads.removeValue(forKey: dlId)
+            return true
+
+        default:
+            return false
+        }
     }
 
     private func emitNativeBrowserEvent(_ detail: [String: Any]) {

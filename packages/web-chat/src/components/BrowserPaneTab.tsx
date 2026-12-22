@@ -14,6 +14,7 @@ import {
   shellBridge,
   type NativeBrowserAnchorMode,
   type NativeBrowserCookieDomainItem,
+  type NativeBrowserDownloadAction,
   type NativeBrowserEventDetail,
   type NativeBrowserSyncStatePayload,
 } from "../shell-bridge";
@@ -61,6 +62,16 @@ import {
   BrowserSiteDataPopover,
   type BrowserCookieImportActionOptions,
 } from "./browser/BrowserSiteDataPopover";
+import { BrowserDownloadsPopover } from "./browser/BrowserDownloadsPopover";
+import {
+  clearFinishedDownloads,
+  loadBrowserDownloads,
+  reconcileDownloadList,
+  removeDownloadRecord,
+  saveBrowserDownloads,
+  upsertDownloadRecord,
+  type BrowserDownloadRecord,
+} from "../utils/browser-downloads";
 import { BrowserPartnerBar } from "./browser/BrowserPartnerBar";
 import {
   BROWSER_TABS_UPDATED_EVENT,
@@ -164,6 +175,13 @@ export function BrowserPaneTab({
   const [findQuery, setFindQuery] = useState("");
   const [reloadNonces, setReloadNonces] = useState<Record<string, number>>({});
   const [sitePopoverOpen, setSitePopoverOpen] = useState(false);
+  const [downloadsOpen, setDownloadsOpen] = useState(false);
+  const [downloads, setDownloads] = useState<BrowserDownloadRecord[]>(() =>
+    loadBrowserDownloads(isEn ? "Session restarted, download interrupted" : "会话已重启，下载已中断"),
+  );
+  const [hasUnseenCompleteDownload, setHasUnseenCompleteDownload] = useState(false);
+  const [downloadFeedback, setDownloadFeedback] = useState<string | null>(null);
+  const [downloadFeedbackTone, setDownloadFeedbackTone] = useState<"ok" | "error">("ok");
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
   const [cookieDomains, setCookieDomains] = useState<NativeBrowserCookieDomainItem[]>([]);
   const [cookieFilter, setCookieFilter] = useState("");
@@ -186,6 +204,10 @@ export function BrowserPaneTab({
   const aiLeasesRef = useRef<Map<string, number>>(new Map());
   const lastHandledReqKeyRef = useRef<string | undefined>(openRequestKey);
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const downloadsPopoverRef = useRef<HTMLDivElement | null>(null);
+  const downloadsOpenRef = useRef(false);
+  downloadsOpenRef.current = downloadsOpen;
+  const downloadFeedbackTimerRef = useRef<number | null>(null);
   const lastSyncPayloadRef = useRef<NativeBrowserSyncStatePayload | null>(null);
   const modalOpenRef = useRef(false);
   const modalAncestorsRef = useRef<Set<Element>>(new Set());
@@ -273,16 +295,63 @@ export function BrowserPaneTab({
   }, [openRequestKey, initialUrl, isEn]);
 
   useEffect(() => {
-    if (!sitePopoverOpen && !contextMenu) return;
+    saveBrowserDownloads(downloads);
+  }, [downloads]);
+
+  useEffect(() => {
+    if (!isNativeEngine) return;
+    let cancelled = false;
+    void shellBridge.browserListDownloads?.().then((remote) => {
+      if (cancelled || !Array.isArray(remote)) return;
+      setDownloads((prev) =>
+        reconcileDownloadList(
+          prev,
+          remote,
+          Date.now(),
+          isEn ? "Download interrupted" : "下载已中断",
+        ),
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isNativeEngine, isEn]);
+
+  useEffect(() => {
+    if (!isNativeEngine) return;
+    void shellBridge.browserConfigureDownloads?.({
+      defaultDir: browserSettings.downloadDir || "",
+      askWhereToSave: Boolean(browserSettings.downloadAskWhereToSave),
+    });
+  }, [isNativeEngine, browserSettings.downloadDir, browserSettings.downloadAskWhereToSave]);
+
+  useEffect(() => {
+    return () => {
+      if (downloadFeedbackTimerRef.current !== null) {
+        window.clearTimeout(downloadFeedbackTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!sitePopoverOpen && !downloadsOpen && !contextMenu) return;
     const onMouseDown = (e: MouseEvent) => {
       if (sitePopoverOpen && popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
         setSitePopoverOpen(false);
+      }
+      if (
+        downloadsOpen &&
+        downloadsPopoverRef.current &&
+        !downloadsPopoverRef.current.contains(e.target as Node)
+      ) {
+        setDownloadsOpen(false);
       }
       if (contextMenu) setContextMenu(null);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setSitePopoverOpen(false);
+        setDownloadsOpen(false);
         setContextMenu(null);
       }
     };
@@ -292,7 +361,7 @@ export function BrowserPaneTab({
       window.removeEventListener("mousedown", onMouseDown);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [sitePopoverOpen, contextMenu]);
+  }, [sitePopoverOpen, downloadsOpen, contextMenu]);
 
   // Targeted MutationObserver with fast pre-filter + rAF batching (skips chat streaming & resize churn).
   // Automatically detects animated modals (even at frame 0 opacity: 0) and any floating popover/menu
@@ -339,11 +408,56 @@ export function BrowserPaneTab({
   const onCiteToPartnerRef = useRef(onCiteToPartner);
   onCiteToPartnerRef.current = onCiteToPartner;
 
+  const showDownloadFeedback = useCallback((msg: string, tone: "ok" | "error" = "ok") => {
+    setDownloadFeedback(msg);
+    setDownloadFeedbackTone(tone);
+    if (downloadFeedbackTimerRef.current !== null) {
+      window.clearTimeout(downloadFeedbackTimerRef.current);
+    }
+    downloadFeedbackTimerRef.current = window.setTimeout(() => {
+      setDownloadFeedback(null);
+      downloadFeedbackTimerRef.current = null;
+    }, 3200);
+  }, []);
+
   useEffect(() => {
     if (!isNativeEngine) return;
     const onNativeEvent = (ev: Event) => {
       const detail = (ev as CustomEvent<NativeBrowserEventDetail>).detail;
-      if (!detail || !detail.tabId) return;
+      if (!detail) return;
+      if (detail.type === "download" && detail.download) {
+        const rec = detail.download;
+        setDownloads((prev) => {
+          const existing = prev.find((item) => item.id === rec.id);
+          const next = upsertDownloadRecord(prev, rec);
+          if (
+            rec.state === "completed" &&
+            existing?.state !== "completed"
+          ) {
+            if (!downloadsOpenRef.current) {
+              setHasUnseenCompleteDownload(true);
+            }
+            if (browserSettingsRef.current.downloadNotifyOnComplete) {
+              showDownloadFeedback(
+                isEn ? `Downloaded: ${rec.fileName}` : `下载完成：${rec.fileName}`,
+                "ok",
+              );
+              try {
+                if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+                  new Notification(isEn ? "Download complete" : "下载完成", {
+                    body: rec.fileName,
+                  });
+                }
+              } catch {
+                // ignore notification errors
+              }
+            }
+          }
+          return next;
+        });
+        return;
+      }
+      if (!detail.tabId) return;
       if (detail.type === "cite-selection") {
         const selected = (detail.selectionText || "").trim();
         if (!selected || !onCiteToPartnerRef.current) return;
@@ -361,7 +475,7 @@ export function BrowserPaneTab({
     };
     window.addEventListener("tedcub:native-browser-event", onNativeEvent);
     return () => window.removeEventListener("tedcub:native-browser-event", onNativeEvent);
-  }, [isNativeEngine, isEn]);
+  }, [isNativeEngine, isEn, showDownloadFeedback]);
 
   useEffect(() => {
     if (!isNativeEngine || isNewTabUrl(activeTab.url)) return;
@@ -383,6 +497,7 @@ export function BrowserPaneTab({
     !modalOpen &&
     !docHidden &&
     !sitePopoverOpen &&
+    !downloadsOpen &&
     !quickSearchOpen &&
     !contextMenu &&
     !isNewTabUrl(activeTab.url);
@@ -790,11 +905,129 @@ export function BrowserPaneTab({
   const toggleSitePopover = () => {
     const next = !sitePopoverOpen;
     setSitePopoverOpen(next);
+    if (next) setDownloadsOpen(false);
     setCookieFeedback(null);
     if (next && isNativeEngine) {
       void loadCookieDomains(Boolean(activeTab.incognito));
     }
   };
+
+  const toggleDownloadsPopover = useCallback(() => {
+    setDownloadsOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setSitePopoverOpen(false);
+        setHasUnseenCompleteDownload(false);
+        if (isNativeEngine) {
+          void shellBridge.browserListDownloads?.().then((remote) => {
+            if (!Array.isArray(remote)) return;
+            setDownloads((cur) =>
+              reconcileDownloadList(
+                cur,
+                remote,
+                Date.now(),
+                isEn ? "Download interrupted" : "下载已中断",
+              ),
+            );
+          });
+        }
+      }
+      return next;
+    });
+  }, [isNativeEngine, isEn]);
+
+  const handleDownloadAction = useCallback(
+    (id: string, action: NativeBrowserDownloadAction) => {
+      if (action === "remove") {
+        setDownloads((prev) => removeDownloadRecord(prev, id));
+        if (isNativeEngine) {
+          void shellBridge.browserControlDownload?.({ id, action: "remove" });
+        }
+        return;
+      }
+      if (!isNativeEngine) return;
+      void shellBridge.browserControlDownload?.({ id, action }).then((ok) => {
+        if (!ok) {
+          showDownloadFeedback(
+            action === "open"
+              ? isEn
+                ? "Failed to open file (it may have been moved or deleted)."
+                : "打开文件失败（文件可能已被移动或删除）。"
+              : action === "reveal"
+                ? isEn
+                  ? "Failed to reveal file in folder."
+                  : "定位文件失败，请确认文件仍存在。"
+                : isEn
+                  ? "Action failed."
+                  : "操作失败，任务状态可能已变化。",
+            "error",
+          );
+        }
+      });
+    },
+    [isNativeEngine, isEn, showDownloadFeedback],
+  );
+
+  const handleStartDownload = useCallback(
+    async (url: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!isNativeEngine || !shellBridge.browserStartDownload) {
+        return {
+          ok: false,
+          error: isEn
+            ? "Native download requires desktop shell."
+            : "当前环境不支持原生新建下载。",
+        };
+      }
+      const res = await shellBridge.browserStartDownload({
+        tabId: activeTabIdRef.current,
+        url,
+        incognito: Boolean(
+          stateRef.current.tabs.find((t) => t.id === activeTabIdRef.current)?.incognito,
+        ),
+      });
+      if (res.ok) {
+        showDownloadFeedback(
+          isEn ? "Download started" : "已开始下载任务",
+          "ok",
+        );
+      }
+      return res;
+    },
+    [isNativeEngine, isEn, showDownloadFeedback],
+  );
+
+  const handleRetryDownload = useCallback(
+    (item: BrowserDownloadRecord) => {
+      void handleStartDownload(item.url).then((res) => {
+        if (!res.ok) {
+          showDownloadFeedback(
+            res.error || (isEn ? "Retry failed." : "重新下载失败。"),
+            "error",
+          );
+        }
+      });
+    },
+    [handleStartDownload, isEn, showDownloadFeedback],
+  );
+
+  const handleClearFinishedDownloads = useCallback(() => {
+    setDownloads((prev) => clearFinishedDownloads(prev));
+    if (isNativeEngine) {
+      void shellBridge.browserControlDownload?.({ id: "", action: "clear" });
+    }
+  }, [isNativeEngine]);
+
+  const handleOpenDownloadsFolder = useCallback(() => {
+    if (!isNativeEngine) return;
+    void shellBridge.browserControlDownload?.({ id: "", action: "reveal" }).then((ok) => {
+      if (!ok) {
+        showDownloadFeedback(
+          isEn ? "Failed to open downloads folder." : "打开下载目录失败。",
+          "error",
+        );
+      }
+    });
+  }, [isNativeEngine, isEn, showDownloadFeedback]);
 
   // Auto-refresh cookie domain stats when navigating to X/GitHub so login hints stay accurate
   useEffect(() => {
@@ -1108,6 +1341,9 @@ export function BrowserPaneTab({
     if (sitePopoverOpen) {
       return isEn ? "Paused while Site Data panel is open" : "站点数据面板打开期间已暂停显示原生视图";
     }
+    if (downloadsOpen) {
+      return isEn ? "Paused while Downloads panel is open" : "下载管理面板打开期间已暂停显示原生视图";
+    }
     if (quickSearchOpen) {
       return isEn ? "Paused while Quick Search is open" : "快捷搜索面板打开期间已暂停显示原生视图";
     }
@@ -1124,7 +1360,7 @@ export function BrowserPaneTab({
       return isEn ? "Right pane hidden" : "右侧栏已收起";
     }
     return isEn ? "Native view paused" : "原生视图已暂停";
-  }, [nativeShouldShow, sitePopoverOpen, quickSearchOpen, contextMenu, modalOpen, paneAnimating, occluded, isEn]);
+  }, [nativeShouldShow, sitePopoverOpen, downloadsOpen, quickSearchOpen, contextMenu, modalOpen, paneAnimating, occluded, isEn]);
 
   const handleSelectTab = useCallback(
     (tabId: string) => {
@@ -1182,6 +1418,9 @@ export function BrowserPaneTab({
           e.preventDefault();
           handleReloadTabById(activeTab.id);
         }
+      } else if (key === "j" && !e.shiftKey) {
+        e.preventDefault();
+        toggleDownloadsPopover();
       } else if (key === "f" && !e.shiftKey) {
         if (isNativeEngine && !isNewTabUrl(activeTab.url)) {
           e.preventDefault();
@@ -1212,6 +1451,7 @@ export function BrowserPaneTab({
     handleCloseTab,
     handleReopenLastClosed,
     handleReloadTabById,
+    toggleDownloadsPopover,
   ]);
 
   return (
@@ -1412,6 +1652,31 @@ export function BrowserPaneTab({
             <Moon className="h-3.5 w-3.5" />
           </button>
         )}
+
+        <BrowserDownloadsPopover
+          open={downloadsOpen}
+          isEn={isEn}
+          isNativeEngine={isNativeEngine}
+          incognito={Boolean(activeTab.incognito)}
+          downloads={downloads}
+          hasUnseenComplete={hasUnseenCompleteDownload}
+          feedback={downloadFeedback}
+          feedbackTone={downloadFeedbackTone}
+          popoverRef={downloadsPopoverRef}
+          onToggle={toggleDownloadsPopover}
+          onClose={() => setDownloadsOpen(false)}
+          onAction={handleDownloadAction}
+          onStartDownload={handleStartDownload}
+          onRetryDownload={handleRetryDownload}
+          onClearFinished={handleClearFinishedDownloads}
+          onOpenDownloadsFolder={handleOpenDownloadsFolder}
+          onOpenSettings={() => {
+            setDownloadsOpen(false);
+            window.dispatchEvent(
+              new CustomEvent("tedcub:open-settings", { detail: { tab: "browser" } }),
+            );
+          }}
+        />
 
         <button
           type="button"

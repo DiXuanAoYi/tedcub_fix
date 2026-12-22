@@ -23,6 +23,11 @@ export interface BuiltinBrowserSettings {
   defaultUseProxy: boolean;
   defaultZoom: number;
 
+  // Downloads
+  downloadDir: string;
+  downloadAskWhereToSave: boolean;
+  downloadNotifyOnComplete: boolean;
+
   // AI-friendly controls
   aiOpenInBackground: boolean;
   aiExtractMaxChars: number;
@@ -45,6 +50,10 @@ export const DEFAULT_BROWSER_SETTINGS: BuiltinBrowserSettings = {
   defaultLayoutMode: "vertical",
   defaultUseProxy: true,
   defaultZoom: 1,
+
+  downloadDir: "",
+  downloadAskWhereToSave: false,
+  downloadNotifyOnComplete: true,
 
   aiOpenInBackground: true,
   aiExtractMaxChars: 12000,
@@ -155,6 +164,16 @@ export function normalizeBrowserSettings(raw: unknown): BuiltinBrowserSettings {
         ? obj.defaultUseProxy
         : DEFAULT_BROWSER_SETTINGS.defaultUseProxy,
     defaultZoom: clampFloat(obj.defaultZoom, 0.5, 2, DEFAULT_BROWSER_SETTINGS.defaultZoom),
+
+    downloadDir: typeof obj.downloadDir === "string" ? obj.downloadDir.trim() : "",
+    downloadAskWhereToSave:
+      typeof obj.downloadAskWhereToSave === "boolean"
+        ? obj.downloadAskWhereToSave
+        : DEFAULT_BROWSER_SETTINGS.downloadAskWhereToSave,
+    downloadNotifyOnComplete:
+      typeof obj.downloadNotifyOnComplete === "boolean"
+        ? obj.downloadNotifyOnComplete
+        : DEFAULT_BROWSER_SETTINGS.downloadNotifyOnComplete,
 
     aiOpenInBackground:
       typeof obj.aiOpenInBackground === "boolean"

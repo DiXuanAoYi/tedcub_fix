@@ -66,6 +66,10 @@ const NATIVE_BROWSER_METHODS = [
   "browserCaptureScreenshot: (payload) => invoke('browserCaptureScreenshot', payload || {}),",
   "browserGetLogs: (payload) => invoke('browserGetLogs', payload || {}),",
   "browserListTabs: () => invoke('browserListTabs'),",
+  "browserListDownloads: () => invoke('browserListDownloads'),",
+  "browserControlDownload: (payload) => invoke('browserControlDownload', payload || {}),",
+  "browserConfigureDownloads: (payload) => invoke('browserConfigureDownloads', payload || {}),",
+  "browserStartDownload: (payload) => invoke('browserStartDownload', payload || {}),",
 ];
 
 // macOS-only updater / reload / notification helpers (after the appearance methods).

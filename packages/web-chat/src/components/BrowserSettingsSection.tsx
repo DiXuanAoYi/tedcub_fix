@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { Bot, Globe, Moon, RotateCcw, Sparkles } from "lucide-react";
+import { Bot, Download, FolderOpen, Globe, Moon, RotateCcw, Sparkles } from "lucide-react";
 import { useAppPreferences } from "../preferences";
+import { shellBridge } from "../shell-bridge";
 import {
   DEFAULT_BROWSER_SETTINGS,
   loadBrowserSettings,
@@ -449,6 +450,82 @@ export function BrowserSettingsSection() {
               ? `当前默认值：轻休眠 ${DEFAULT_BROWSER_SETTINGS.sleepTimeoutMinutes}m / 深度卸载 ${DEFAULT_BROWSER_SETTINGS.deepUnloadAfterMinutes}m / 热标签 ${DEFAULT_BROWSER_SETTINGS.maxWarmTabs} 个。`
               : `Defaults: light sleep ${DEFAULT_BROWSER_SETTINGS.sleepTimeoutMinutes}m / deep unload ${DEFAULT_BROWSER_SETTINGS.deepUnloadAfterMinutes}m / ${DEFAULT_BROWSER_SETTINGS.maxWarmTabs} warm tabs.`}
           </div>
+        </div>
+      </div>
+
+      {/* Card 4: Downloads */}
+      <div className="space-y-3 rounded-xl border border-slate-200/80 bg-white p-3.5">
+        <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-slate-900">
+          <Download className="h-3.5 w-3.5 text-sky-600" />
+          <span>{isZh ? "下载管理" : "Downloads"}</span>
+        </div>
+
+        <div className="space-y-1.5">
+          <span className="text-[11px] font-medium text-slate-700">
+            {isZh ? "默认下载目录（留空则使用系统「下载」文件夹）" : "Default download directory"}
+          </span>
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              value={settings.downloadDir}
+              onChange={(e) => applyPatch({ downloadDir: e.target.value })}
+              placeholder={isZh ? "系统默认 Downloads 目录" : "System default Downloads folder"}
+              className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50/60 px-2.5 py-1.5 font-mono text-[11px] text-slate-800 outline-none placeholder:text-slate-400 focus:border-slate-400 focus:bg-white"
+            />
+            <button
+              type="button"
+              onClick={async () => {
+                const picked = await shellBridge.pickDirectory(
+                  isZh ? "选择内置浏览器默认下载目录" : "Choose default download directory",
+                );
+                if (picked) {
+                  applyPatch(
+                    { downloadDir: picked },
+                    isZh ? `已设置下载目录：${picked}` : `Download directory updated: ${picked}`,
+                  );
+                }
+              }}
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50"
+            >
+              <FolderOpen className="h-3.5 w-3.5" />
+              <span>{isZh ? "浏览" : "Browse"}</span>
+            </button>
+            {settings.downloadDir && (
+              <button
+                type="button"
+                onClick={() =>
+                  applyPatch(
+                    { downloadDir: "" },
+                    isZh ? "已恢复为系统默认下载目录" : "Reset to system default Downloads folder",
+                  )
+                }
+                className="shrink-0 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] text-slate-500 transition hover:bg-slate-50 hover:text-slate-800"
+              >
+                {isZh ? "默认" : "Default"}
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-x-5 gap-y-2">
+          <label className="inline-flex cursor-pointer items-center gap-2 text-[11.5px] text-slate-700">
+            <input
+              type="checkbox"
+              checked={settings.downloadAskWhereToSave}
+              onChange={(e) => applyPatch({ downloadAskWhereToSave: e.target.checked })}
+              className="h-3.5 w-3.5 rounded border-slate-300 text-slate-900"
+            />
+            <span>{isZh ? "每次下载前询问保存位置" : "Ask where to save each file before downloading"}</span>
+          </label>
+          <label className="inline-flex cursor-pointer items-center gap-2 text-[11.5px] text-slate-700">
+            <input
+              type="checkbox"
+              checked={settings.downloadNotifyOnComplete}
+              onChange={(e) => applyPatch({ downloadNotifyOnComplete: e.target.checked })}
+              className="h-3.5 w-3.5 rounded border-slate-300 text-slate-900"
+            />
+            <span>{isZh ? "下载完成后在浏览器右下角显示提示" : "Show completion toast inside browser pane"}</span>
+          </label>
         </div>
       </div>
     </section>
