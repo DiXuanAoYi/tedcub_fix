@@ -31,6 +31,7 @@ const CATEGORY_TABS: { value: UnifiedAuditCategory | "all"; zh: string; en: stri
   { value: "template", zh: "模板库", en: "Templates" },
   { value: "plugin", zh: "本地插件", en: "Plugins" },
   { value: "openapi", zh: "OpenAPI", en: "OpenAPI" },
+  { value: "workflow", zh: "工作流剧本", en: "Workflows" },
   { value: "system", zh: "系统", en: "System" },
 ];
 
@@ -72,6 +73,8 @@ function categoryBadgeClass(category: UnifiedAuditCategory): string {
       return "bg-teal-50 text-teal-700";
     case "openapi":
       return "bg-cyan-50 text-cyan-700";
+    case "workflow":
+      return "bg-blue-50 text-blue-700";
     case "turn":
       return "bg-slate-100 text-slate-700";
     default:

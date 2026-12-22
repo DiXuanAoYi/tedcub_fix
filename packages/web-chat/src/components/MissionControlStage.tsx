@@ -33,8 +33,9 @@ import { AuditLogSubPanel } from "./AuditLogSubPanel";
 import { ScopedOpenApiSubPanel } from "./ScopedOpenApiSubPanel";
 import { TemplatesSubPanel } from "./TemplatesSubPanel";
 import { WebhooksHooksSubPanel } from "./WebhooksHooksSubPanel";
+import { WorkflowStudioSubPanel } from "./WorkflowStudioSubPanel";
 
-type MissionControlTab = "overview" | "templates" | "automation" | "openapi" | "audit";
+type MissionControlTab = "overview" | "workflows" | "templates" | "automation" | "openapi" | "audit";
 
 interface MissionControlStageProps {
   rooms?: VirtualRoom[];
@@ -318,6 +319,12 @@ export const MissionControlStage = React.memo(function MissionControlStage({
               en: "Overview",
             },
             {
+              id: "workflows" as const,
+              icon: GitBranch,
+              zh: "可视化剧本",
+              en: "Workflow Studio",
+            },
+            {
               id: "templates" as const,
               icon: LayoutTemplate,
               zh: "剧本与模板库",
@@ -366,7 +373,16 @@ export const MissionControlStage = React.memo(function MissionControlStage({
 
       {/* Body */}
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 md:px-6 md:py-5">
-        {activeTab === "templates" ? (
+        {activeTab === "workflows" ? (
+          <WorkflowStudioSubPanel
+            isEn={isEn}
+            rooms={rooms}
+            onInstantiated={async (roomId) => {
+              await onRoomsChanged?.();
+              onJumpToRoom(roomId);
+            }}
+          />
+        ) : activeTab === "templates" ? (
           <TemplatesSubPanel
             isEn={isEn}
             rooms={rooms}

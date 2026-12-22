@@ -3361,6 +3361,99 @@ export const api = {
     jsonFetch<{ ok: boolean; id: string }>(`/api/openapi/keys/${encodeURIComponent(id)}`, {
       method: "DELETE",
     }),
+
+  listWorkflows: (params?: { category?: string; q?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.category) qs.set("category", params.category);
+    if (params?.q) qs.set("q", params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return jsonFetch<WorkflowsListResponse>(`/api/workflows${suffix}`);
+  },
+
+  getWorkflow: (id: string) =>
+    jsonFetch<{ workflow: WorkflowPlaybook; validation: WorkflowValidationResult }>(
+      `/api/workflows/${encodeURIComponent(id)}`,
+    ),
+
+  createWorkflow: (input: CreateWorkflowPayload) =>
+    jsonFetch<{ workflow: WorkflowPlaybook; validation: WorkflowValidationResult }>(
+      "/api/workflows",
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    ),
+
+  updateWorkflow: (id: string, patch: Partial<CreateWorkflowPayload>) =>
+    jsonFetch<{ workflow: WorkflowPlaybook; validation: WorkflowValidationResult }>(
+      `/api/workflows/${encodeURIComponent(id)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify(patch),
+      },
+    ),
+
+  deleteWorkflow: (id: string) =>
+    jsonFetch<{ ok: boolean }>(`/api/workflows/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+
+  duplicateWorkflow: (id: string, name?: string) =>
+    jsonFetch<{ workflow: WorkflowPlaybook; validation: WorkflowValidationResult }>(
+      `/api/workflows/${encodeURIComponent(id)}/duplicate`,
+      {
+        method: "POST",
+        body: JSON.stringify(name ? { name } : {}),
+      },
+    ),
+
+  validateWorkflow: (nodes: WorkflowNode[], edges: WorkflowEdge[]) =>
+    jsonFetch<{ validation: WorkflowValidationResult }>("/api/workflows/validate", {
+      method: "POST",
+      body: JSON.stringify({ nodes, edges }),
+    }),
+
+  autoLayoutWorkflow: (nodes: WorkflowNode[], edges: WorkflowEdge[]) =>
+    jsonFetch<{ nodes: WorkflowNode[] }>("/api/workflows/auto-layout", {
+      method: "POST",
+      body: JSON.stringify({ nodes, edges }),
+    }),
+
+  createWorkflowFromTemplate: (templateId: string) =>
+    jsonFetch<{ workflow: WorkflowPlaybook; validation: WorkflowValidationResult }>(
+      `/api/workflows/from-template/${encodeURIComponent(templateId)}`,
+      { method: "POST", body: JSON.stringify({}) },
+    ),
+
+  createWorkflowFromRoom: (roomId: string) =>
+    jsonFetch<{ workflow: WorkflowPlaybook; validation: WorkflowValidationResult }>(
+      `/api/workflows/from-room/${encodeURIComponent(roomId)}`,
+      { method: "POST", body: JSON.stringify({}) },
+    ),
+
+  getWorkflowReplay: (
+    id: string,
+    params?: { scope?: "linked" | "room" | "all"; roomId?: string; days?: number; maxSteps?: number },
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.scope) qs.set("scope", params.scope);
+    if (params?.roomId) qs.set("roomId", params.roomId);
+    if (params?.days !== undefined) qs.set("days", String(params.days));
+    if (params?.maxSteps !== undefined) qs.set("maxSteps", String(params.maxSteps));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return jsonFetch<{ report: WorkflowReplayReport }>(
+      `/api/workflows/${encodeURIComponent(id)}/replay${suffix}`,
+    );
+  },
+
+  instantiateWorkflow: (id: string, payload?: { name?: string; goal?: string }) =>
+    jsonFetch<{ room: VirtualRoom; kickoffPrompt: string; rooms: VirtualRoom[] }>(
+      `/api/workflows/${encodeURIComponent(id)}/instantiate`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload || {}),
+      },
+    ),
 };
 
 export type WorkflowTemplateCategory =
@@ -3418,6 +3511,7 @@ export type UnifiedAuditCategory =
   | "template"
   | "plugin"
   | "openapi"
+  | "workflow"
   | "system";
 
 export type UnifiedAuditOutcome = "allow" | "deny" | "ok" | "error" | "info";
@@ -3685,4 +3779,208 @@ export interface PublicScopedApiKey {
   lastUsedAt: string | null;
   lastUsedIp: string | null;
   requestCount: number;
+}
+
+export type WorkflowNodeKind =
+  | "trigger"
+  | "persona_step"
+  | "decision"
+  | "approval"
+  | "tool_action"
+  | "output";
+
+export type WorkflowEdgeBranch = "default" | "true" | "false" | "fallback";
+
+export interface WorkflowNode {
+  id: string;
+  kind: WorkflowNodeKind;
+  title: string;
+  subtitle?: string;
+  x: number;
+  y: number;
+  personaName?: string;
+  personaAvatar?: string;
+  accentColor?: string;
+  model?: string;
+  prompt?: string;
+  condition?: string;
+  sopUnitRef?: string;
+  toolHint?: string;
+  budgetUsd?: number;
+  estimatedInputTokens?: number;
+  estimatedOutputTokens?: number;
+}
+
+export interface WorkflowEdge {
+  id: string;
+  source: string;
+  target: string;
+  label?: string;
+  branch?: WorkflowEdgeBranch;
+}
+
+export interface WorkflowPlaybook {
+  id: string;
+  builtin: boolean;
+  name: string;
+  nameEn: string;
+  description: string;
+  descriptionEn: string;
+  category: WorkflowTemplateCategory;
+  icon: string;
+  tags: string[];
+  sopName?: string;
+  sopGoal: string;
+  sourceTemplateId?: string;
+  linkedRoomIds: string[];
+  nodes: WorkflowNode[];
+  edges: WorkflowEdge[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateWorkflowPayload {
+  name: string;
+  nameEn?: string;
+  description?: string;
+  descriptionEn?: string;
+  category?: WorkflowTemplateCategory;
+  icon?: string;
+  tags?: string[];
+  sopName?: string;
+  sopGoal?: string;
+  sourceTemplateId?: string;
+  linkedRoomIds?: string[];
+  nodes?: WorkflowNode[];
+  edges?: WorkflowEdge[];
+}
+
+export interface WorkflowsListResponse {
+  workflows: WorkflowPlaybook[];
+  summary: {
+    total: number;
+    builtin: number;
+    custom: number;
+  };
+}
+
+export interface WorkflowValidationIssue {
+  level: "error" | "warning";
+  code: string;
+  nodeId?: string;
+  edgeId?: string;
+  message: string;
+  messageEn: string;
+}
+
+export interface WorkflowValidationResult {
+  ok: boolean;
+  nodeCount: number;
+  edgeCount: number;
+  hasCycle: boolean;
+  topologicalOrder: string[];
+  orphanNodeIds: string[];
+  estimatedCostUsd: number;
+  estimatedInputTokens: number;
+  estimatedOutputTokens: number;
+  issues: WorkflowValidationIssue[];
+}
+
+export interface WorkflowNodeReplayStats {
+  nodeId: string;
+  hits: number;
+  okCount: number;
+  slowCount: number;
+  errorCount: number;
+  successRate: number;
+  totalUsd: number;
+  avgUsd: number;
+  avgDurationMs: number;
+  totalTokens: number;
+  toolCalls: number;
+  toolErrors: number;
+  lastStatus: "ok" | "slow" | "error" | null;
+}
+
+export interface WorkflowEdgeFlowStats {
+  edgeId: string;
+  source: string;
+  target: string;
+  count: number;
+}
+
+export interface WorkflowReplayStep {
+  stepIndex: number;
+  traceId: string;
+  timestamp: string;
+  roomId: string;
+  roomName: string;
+  personaName: string;
+  engineMode: string;
+  model: string;
+  status: "ok" | "slow" | "error";
+  mappedNodeId: string | null;
+  prevNodeId: string | null;
+  matchReason: "persona" | "sop_unit" | "approval" | "tool" | "fallback";
+  durationMs: number;
+  ttftMs: number | null;
+  inputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  costUsd: number;
+  costCny: number;
+  toolCalls: number;
+  toolErrors: number;
+  userPreview: string;
+  bottleneckHint: string;
+  error?: string;
+  sopMatched?: string;
+  toolEvents: Array<{ name: string; status: string; durationMs: number }>;
+}
+
+export interface WorkflowReplayReport {
+  workflowId: string;
+  workflowName: string;
+  scope: "linked" | "room" | "all";
+  roomId: string | null;
+  days: number;
+  usdToCnyRate: number;
+  generatedAt: string;
+  summary: {
+    totalRuns: number;
+    okCount: number;
+    slowCount: number;
+    errorCount: number;
+    successRate: number;
+    slowRate: number;
+    errorRate: number;
+    totalTokens: number;
+    freshInputTokens: number;
+    cacheReadTokens: number;
+    cacheWriteTokens: number;
+    outputTokens: number;
+    cacheHitRate: number;
+    totalUsd: number;
+    totalCny: number;
+    avgUsdPerRun: number;
+    avgDurationMs: number;
+    avgTtftMs: number | null;
+    totalToolCalls: number;
+    toolErrorCount: number;
+    toolErrorRate: number;
+    estimatedStaticUsd: number;
+  };
+  nodeStats: WorkflowNodeReplayStats[];
+  edgeFlow: WorkflowEdgeFlowStats[];
+  timeline: WorkflowReplayStep[];
+  roomCandidates: Array<{
+    roomId: string;
+    name: string;
+    runs: number;
+    errorCount: number;
+    lastTimestamp: string;
+    linked: boolean;
+  }>;
 }

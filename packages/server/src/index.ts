@@ -79,6 +79,8 @@ import { TemplateStore } from "./template-store.js";
 import { AuditTrailStore, WebhookAndHookManager } from "./audit-webhooks.js";
 import { LocalPluginManager } from "./local-plugin-manager.js";
 import { registerLocalPluginsRoutes } from "./routes/local-plugins-routes.js";
+import { WorkflowStudioStore } from "./workflow-studio-store.js";
+import { registerWorkflowStudioRoutes } from "./routes/workflow-studio-routes.js";
 import {
   ScopedApiKeyManager,
   extractScopedApiToken,
@@ -354,6 +356,7 @@ app.onError((err, c) => {
 const templateStore = new TemplateStore(defaultDataDir);
 const auditStore = new AuditTrailStore(defaultDataDir);
 const localPluginManager = new LocalPluginManager(defaultDataDir);
+const workflowStore = new WorkflowStudioStore(defaultDataDir);
 const scopedApiKeyManager = new ScopedApiKeyManager(defaultDataDir);
 const webhookManager = new WebhookAndHookManager(
   defaultDataDir,
@@ -1869,6 +1872,17 @@ registerLocalPluginsRoutes(app, {
   templateStore,
   auditStore,
   isLocalDesktopRequest,
+});
+
+// Live Workflow Studio (可视化 SOP 剧本编辑器 + 成本/成功率回放)
+registerWorkflowStudioRoutes(app, {
+  kernel,
+  engine,
+  templateStore,
+  workflowStore,
+  auditStore,
+  isLocalDesktopRequest,
+  emitRoomUpdated,
 });
 
 // Scoped OpenAPI 外部自动化出口 (/api/openapi/* 管理 + /api/v1/* 受限接口)

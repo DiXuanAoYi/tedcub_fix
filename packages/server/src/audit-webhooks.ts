@@ -25,6 +25,7 @@ export type UnifiedAuditCategory =
   | "template"
   | "plugin"
   | "openapi"
+  | "workflow"
   | "system";
 
 export type UnifiedAuditOutcome = "allow" | "deny" | "ok" | "error" | "info";
