@@ -63,6 +63,7 @@ import { StandaloneProviderManager } from "./standalone-providers.js";
 import { AsrConfigStore } from "./asr-config.js";
 import { attachAsrWebSocketProxy } from "./asr-proxy.js";
 import { AndroidEmulatorPluginManager } from "./android-emulator-plugin.js";
+import { BlenderStudioPluginManager } from "./blender-studio-plugin.js";
 import { handleBuiltInBrowserProxy } from "./browser-proxy.js";
 import { attachTerminalWebSocket } from "./terminal-ws.js";
 import { RoomWorkspaceStore } from "./room-workspace.js";
@@ -103,6 +104,7 @@ import { registerAuthPolicyRoutes } from "./routes/auth-policy-routes.js";
 import { registerArtifactRoutes } from "./routes/artifacts-routes.js";
 import { registerAgent2ApiRoutes } from "./routes/agent2api-routes.js";
 import { registerAndroidEmulatorRoutes } from "./routes/android-emulator-routes.js";
+import { registerBlenderStudioRoutes } from "./routes/blender-studio-routes.js";
 import { registerDiagnosticsRoutes } from "./routes/diagnostics-routes.js";
 import { registerLanRoutes } from "./routes/lan-routes.js";
 import { registerCapabilitiesRoutes } from "./routes/capabilities-routes.js";
@@ -246,6 +248,7 @@ const asrConfigStore = new AsrConfigStore(path.join(defaultDataDir, "tedcub-asr-
 const githubMirrorStore = new GithubMirrorConfigStore(path.join(defaultDataDir, "tedcub-github-mirrors.json"));
 setGlobalGithubMirrorStore(githubMirrorStore);
 const androidEmulatorPlugin = new AndroidEmulatorPluginManager(defaultDataDir);
+const blenderStudioPlugin = new BlenderStudioPluginManager(defaultDataDir);
 const roomWorkspaceStore = new RoomWorkspaceStore(defaultDataDir);
 kernel.setExplicitRoomWorkDirResolver((roomId) => roomWorkspaceStore.resolveExplicitDir(roomId));
 
@@ -1604,6 +1607,10 @@ const runtimeHost = {
     isAvailable: () => webSearchService.isAvailable(),
     search: (args: Record<string, unknown>) => webSearchService.search(args),
   },
+  blenderStudio: {
+    isAvailable: () => blenderStudioPlugin.isAvailable(),
+    execute: (args: Record<string, unknown>) => blenderStudioPlugin.executeTool(args),
+  },
 };
 engine.setRuntimeHost(runtimeHost);
 
@@ -1693,6 +1700,9 @@ registerAgent2ApiRoutes(app, {
 
 // On-Demand Android Emulator Extension Routes
 registerAndroidEmulatorRoutes(app, { androidEmulatorPlugin, isLocalDesktopRequest });
+
+// Built-in Blender AI Studio Extension Routes (headless bpy + live bridge + 3D API slots)
+registerBlenderStudioRoutes(app, { blenderStudioPlugin, isLocalDesktopRequest });
 
 // True File Diff endpoint (reuses file-rewind backup snapshots)
 // Explicit Room Workspace & Isolated Temp Sandbox Routes

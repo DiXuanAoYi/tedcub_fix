@@ -29,6 +29,7 @@ import {
 } from "../plugins";
 import { shellBridge, type OsPermissionCheckItem } from "../shell-bridge";
 import { AndroidEmulatorCard } from "./AndroidEmulatorCard";
+import { BlenderStudioCard } from "./BlenderStudioCard";
 import { LocalPluginsSection } from "./LocalPluginsSection";
 
 const CHROME_STORE_URL =
@@ -747,6 +748,7 @@ Walk me through in 3 short, plain steps (no need to pop up a folder window autom
         </div>
 
         <AndroidEmulatorCard isZh={isZh} />
+        <BlenderStudioCard isZh={isZh} />
 
         {(iosSimStatus?.platformSupported !== false ||
           (typeof navigator !== "undefined" && /mac/i.test(navigator.platform || ""))) && (

@@ -27,6 +27,13 @@ export interface WebSearchHost {
   search(args: Record<string, unknown>): Promise<{ ok: boolean; text: string }>;
 }
 
+export interface BlenderStudioHost {
+  /** Whether Blender AI Studio is enabled and a Blender binary is detected. */
+  isAvailable(): boolean;
+  /** Execute a headless or live-bridge Blender studio action. */
+  execute(args: Record<string, unknown>): Promise<{ ok: boolean; text: string }>;
+}
+
 export interface RuntimeHost {
   /** Pre-build the core bundle (refuse on errors) and restart once every room is idle. */
   requestRestartWhenIdle?(requestedByRoomId?: string): Promise<{ ok: boolean; text: string }>;
@@ -34,6 +41,8 @@ export interface RuntimeHost {
   builtinBrowser?: BuiltinBrowserHost | null;
   /** Unified external web search fallback (xAI Grok Search / Tavily / Exa / SearXNG). */
   webSearch?: WebSearchHost | null;
+  /** Built-in Blender AI Studio (headless bpy + optional live viewport bridge + 3D API slots). */
+  blenderStudio?: BlenderStudioHost | null;
 }
 
 export interface HostToolContext {
@@ -226,7 +235,71 @@ const webSearchTool: HostToolSpec = {
   execute: async (ctx, args) => ctx.runtimeHost!.webSearch!.search(args),
 };
 
-export const HOST_TOOLS: readonly HostToolSpec[] = [restartCoreTool, builtinBrowserTool, webSearchTool];
+const blenderStudioTool: HostToolSpec = {
+  name: "tedcub_blender",
+  label: "Blender AI 建模与渲染",
+  description:
+    "Model, texture, light, inspect, and render 3D scenes with local Blender (portable or installed). Mode A (default headless): status, run_script (pre-injected helpers: tc_clear_scene, tc_set_engine, tc_make_material, tc_add_studio_lighting, tc_render_views, tc_export_outputs, tc_scene_stats, tc_emit_result), preset (product_studio|mech_part|arch_room|turntable_preview), render_views / import_and_render, list_jobs. Mode C (optional live viewport bridge on 127.0.0.1:9876): live_ping, live_scene_info, live_exec, live_screenshot, live_import. Mode B (external 3D API slots): generate_3d. Always inspect rendered PNG outputs with read_file to verify geometry, lighting, and materials.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      action: {
+        type: "string",
+        enum: [
+          "status",
+          "run_script",
+          "preset",
+          "render_views",
+          "import_and_render",
+          "list_jobs",
+          "live_ping",
+          "live_scene_info",
+          "live_exec",
+          "live_screenshot",
+          "live_import",
+          "generate_3d",
+        ],
+      },
+      script: { type: "string", description: "Python bpy script for run_script or live_exec" },
+      title: { type: "string", description: "Short job title for run_script" },
+      preset: {
+        type: "string",
+        enum: ["product_studio", "mech_part", "arch_room", "turntable_preview"],
+      },
+      blendPath: { type: "string", description: "Absolute path to an existing .blend file" },
+      modelPath: { type: "string", description: "Absolute path to a .glb/.gltf/.fbx/.obj/.stl model" },
+      outputPath: { type: "string", description: "Optional output PNG path for live_screenshot" },
+      views: {
+        type: "array",
+        items: { type: "string" },
+        description: "Camera view presets, e.g. ['hero','front','side','top']",
+      },
+      engine: { type: "string", enum: ["CYCLES", "EEVEE"] },
+      device: { type: "string", enum: ["AUTO", "OPTIX", "CUDA", "CPU"] },
+      samples: { type: "number", description: "Render samples (e.g. 32 preview, 96-160 final)" },
+      width: { type: "number", description: "Render width in pixels" },
+      height: { type: "number", description: "Render height in pixels" },
+      timeoutMs: { type: "number", description: "Timeout in ms (10000-600000)" },
+      provider: { type: "string", enum: ["tripo", "hunyuan3d", "meshy", "custom"] },
+      mode: { type: "string", enum: ["text", "image"] },
+      prompt: { type: "string", description: "Text prompt for external 3D slot" },
+      imagePath: { type: "string", description: "Reference image path for image-to-3D slot" },
+    },
+    required: ["action"],
+  },
+  minProfile: "work",
+  isAvailable: (ctx) => Boolean(ctx.runtimeHost?.blenderStudio?.isAvailable()),
+  unavailableText:
+    "Blender AI Studio 未启用或未检测到 Blender 可执行文件。请在「设置 → 插件与扩展 → Blender AI Studio」配置便携版路径并启用。",
+  execute: async (ctx, args) => ctx.runtimeHost!.blenderStudio!.execute(args),
+};
+
+export const HOST_TOOLS: readonly HostToolSpec[] = [
+  restartCoreTool,
+  builtinBrowserTool,
+  webSearchTool,
+  blenderStudioTool,
+];
 
 const PROFILE_RANK = { chat: 0, work: 1, full: 2 } as const;
 
