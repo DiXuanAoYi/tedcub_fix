@@ -60,7 +60,7 @@ const TOOL_ITEMS: Array<{
   keyHint: string;
 }> = [
   { id: "pan", icon: Hand, zh: "平移/缩放", en: "Pan/Zoom", keyHint: "H" },
-  { id: "select", icon: MousePointer2, zh: "选择/调整方框", en: "Select / Transform", keyHint: "V" },
+  { id: "select", icon: MousePointer2, zh: "点选元素/移动变换", en: "Pick Element / Transform", keyHint: "V" },
   { id: "pin", icon: MapPin, zh: "编号针", en: "Pin", keyHint: "P" },
   { id: "rect", icon: Square, zh: "矩形框", en: "Rect", keyHint: "R" },
   { id: "ellipse", icon: Circle, zh: "椭圆", en: "Ellipse", keyHint: "O" },

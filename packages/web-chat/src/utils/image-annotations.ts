@@ -37,8 +37,10 @@ export interface ImageAnnotationItem {
   /** Width/height for rect/ellipse/blur */
   w?: number;
   h?: number;
-  /** Optional clockwise rotation around box center in degrees (for rect/ellipse/blur) */
+  /** Optional clockwise rotation around center in degrees (rect/ellipse/blur/text) */
   rotationDeg?: number;
+  /** Optional scale multiplier (pin/text: 0.6..3.0, default 1) */
+  scale?: number;
   /** End point for arrow/measure */
   x2?: number;
   y2?: number;
@@ -283,6 +285,123 @@ export function getRotatedBoxCornerPx(
   };
 }
 
+export function clampAnnotationScale(scale: number): number {
+  if (!Number.isFinite(scale)) return 1;
+  return Number(Math.max(0.6, Math.min(3, scale)).toFixed(2));
+}
+
+export function moveArrowOrMeasure(
+  item: { x: number; y: number; x2?: number; y2?: number },
+  dxNorm: number,
+  dyNorm: number,
+): { x: number; y: number; x2: number; y2: number } {
+  const x2 = item.x2 ?? item.x;
+  const y2 = item.y2 ?? item.y;
+  const minX = Math.min(item.x, x2);
+  const maxX = Math.max(item.x, x2);
+  const minY = Math.min(item.y, y2);
+  const maxY = Math.max(item.y, y2);
+  const clampedDx = Math.max(-minX, Math.min(1 - maxX, dxNorm));
+  const clampedDy = Math.max(-minY, Math.min(1 - maxY, dyNorm));
+  return {
+    x: roundNorm(item.x + clampedDx),
+    y: roundNorm(item.y + clampedDy),
+    x2: roundNorm(x2 + clampedDx),
+    y2: roundNorm(y2 + clampedDy),
+  };
+}
+
+export function getFreehandBounds(points: NormalizedPoint[]): {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+} {
+  if (!points.length) return { x: 0, y: 0, w: 0, h: 0 };
+  let minX = 1;
+  let minY = 1;
+  let maxX = 0;
+  let maxY = 0;
+  for (const p of points) {
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
+  }
+  return {
+    x: minX,
+    y: minY,
+    w: Math.max(0.015, maxX - minX),
+    h: Math.max(0.015, maxY - minY),
+  };
+}
+
+export function moveFreehandPoints(
+  points: NormalizedPoint[],
+  dxNorm: number,
+  dyNorm: number,
+): NormalizedPoint[] {
+  if (!points.length) return points;
+  let minX = 1;
+  let minY = 1;
+  let maxX = 0;
+  let maxY = 0;
+  for (const p of points) {
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
+  }
+  const cdx = Math.max(-minX, Math.min(1 - maxX, dxNorm));
+  const cdy = Math.max(-minY, Math.min(1 - maxY, dyNorm));
+  return points.map((p) => ({
+    x: roundNorm(p.x + cdx),
+    y: roundNorm(p.y + cdy),
+  }));
+}
+
+export function scaleFreehandPoints(
+  points: NormalizedPoint[],
+  fromBox: { x: number; y: number; w: number; h: number },
+  toBox: { x: number; y: number; w: number; h: number },
+): NormalizedPoint[] {
+  const fw = Math.max(0.001, fromBox.w);
+  const fh = Math.max(0.001, fromBox.h);
+  return points.map((p) => {
+    const rx = (p.x - fromBox.x) / fw;
+    const ry = (p.y - fromBox.y) / fh;
+    return {
+      x: roundNorm(toBox.x + rx * toBox.w),
+      y: roundNorm(toBox.y + ry * toBox.h),
+    };
+  });
+}
+
+export function rotateFreehandPoints(
+  points: NormalizedPoint[],
+  centerNorm: NormalizedPoint,
+  deltaDeg: number,
+  containerW: number,
+  containerH: number,
+): NormalizedPoint[] {
+  if (!points.length || !deltaDeg) return points;
+  const W = Math.max(1, containerW);
+  const H = Math.max(1, containerH);
+  const cx = centerNorm.x * W;
+  const cy = centerNorm.y * H;
+  const rad = (deltaDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  return points.map((p) => {
+    const dx = p.x * W - cx;
+    const dy = p.y * H - cy;
+    return {
+      x: roundNorm((cx + dx * cos - dy * sin) / W),
+      y: roundNorm((cy + dx * sin + dy * cos) / H),
+    };
+  });
+}
+
 export function getMeasurementStats(
   item: Pick<ImageAnnotationItem, "x" | "y" | "x2" | "y2">,
   naturalWidth: number,
@@ -457,6 +576,7 @@ export function serializeAnnotationsToServer(
       w: ann.w,
       h: ann.h,
       rotationDeg: ann.rotationDeg,
+      scale: ann.scale,
       x2: ann.x2,
       y2: ann.y2,
       points: ann.points,
@@ -500,6 +620,7 @@ export function deserializeAnnotationsFromServer(
         h: typeof p.h === "number" ? clamp01(p.h) : undefined,
         rotationDeg:
           typeof p.rotationDeg === "number" ? normalizeBoxAngleDeg(p.rotationDeg) : undefined,
+        scale: typeof p.scale === "number" ? clampAnnotationScale(p.scale) : undefined,
         x2: typeof p.x2 === "number" ? clamp01(p.x2) : undefined,
         y2: typeof p.y2 === "number" ? clamp01(p.y2) : undefined,
         points: Array.isArray(p.points)
@@ -677,8 +798,8 @@ export async function renderAnnotatedImageBlob(opts: {
     bctx.lineCap = "round";
     bctx.lineJoin = "round";
 
-    const drawBadge = (bx: number, by: number) => {
-      const r = Math.max(11, 12 * lineScale);
+    const drawBadge = (bx: number, by: number, scale = 1) => {
+      const r = Math.max(11, 12 * lineScale) * clampAnnotationScale(scale);
       bctx.save();
       bctx.beginPath();
       bctx.arc(bx, by, r, 0, Math.PI * 2);
@@ -696,7 +817,7 @@ export async function renderAnnotatedImageBlob(opts: {
     };
 
     if (ann.type === "pin") {
-      drawBadge(ann.x * cw, ann.y * ch);
+      drawBadge(ann.x * cw, ann.y * ch, ann.scale ?? 1);
     } else if (ann.type === "rect" && ann.w && ann.h) {
       const x = ann.x * cw;
       const y = ann.y * ch;
@@ -780,19 +901,26 @@ export async function renderAnnotatedImageBlob(opts: {
       const text = ann.text || ann.comment || `#${num}`;
       const tx = ann.x * cw;
       const ty = ann.y * ch;
-      const fontSize = Math.round(15 * lineScale);
+      const tScale = clampAnnotationScale(ann.scale ?? 1);
+      const fontSize = Math.round(15 * lineScale * tScale);
       bctx.font = `600 ${fontSize}px system-ui, -apple-system, sans-serif`;
       const tw = bctx.measureText(text).width;
-      const pad = 7 * lineScale;
+      const pad = 7 * lineScale * tScale;
+      bctx.save();
+      bctx.translate(tx, ty);
+      if (ann.rotationDeg) {
+        bctx.rotate((ann.rotationDeg * Math.PI) / 180);
+      }
       bctx.fillStyle = "rgba(255, 255, 255, 0.94)";
-      bctx.fillRect(tx - pad, ty - fontSize / 2 - pad * 0.6, tw + pad * 2, fontSize + pad * 1.2);
+      bctx.fillRect(-pad, -fontSize / 2 - pad * 0.6, tw + pad * 2, fontSize + pad * 1.2);
       bctx.strokeStyle = ann.color;
       bctx.lineWidth = Math.max(1.5, 1.5 * lineScale);
-      bctx.strokeRect(tx - pad, ty - fontSize / 2 - pad * 0.6, tw + pad * 2, fontSize + pad * 1.2);
+      bctx.strokeRect(-pad, -fontSize / 2 - pad * 0.6, tw + pad * 2, fontSize + pad * 1.2);
       bctx.fillStyle = ann.color;
       bctx.textAlign = "left";
       bctx.textBaseline = "middle";
-      bctx.fillText(text, tx, ty);
+      bctx.fillText(text, 0, 0);
+      bctx.restore();
     }
     bctx.restore();
   });

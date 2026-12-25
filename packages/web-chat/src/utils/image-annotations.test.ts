@@ -4,7 +4,10 @@ import {
   computeRotatedBoxAngleDeg,
   deserializeAnnotationsFromServer,
   formatImageAnnotationPayload,
+  getFreehandBounds,
   getMeasurementStats,
+  moveArrowOrMeasure,
+  moveFreehandPoints,
   moveNormalizedBox,
   normalizeBox,
   pushAnnotationHistory,
@@ -12,6 +15,8 @@ import {
   resizeRotatedBox,
   rgbToHex,
   rgbToOklchString,
+  rotateFreehandPoints,
+  scaleFreehandPoints,
   serializeAnnotationsToServer,
   undoAnnotationHistory,
   type ImageAnnotationItem,
@@ -143,4 +148,30 @@ test("box move, rotated resize, and angle snap helpers keep geometry consistent"
 
   assert.equal(computeRotatedBoxAngleDeg({ x: 100, y: 100 }, { x: 200, y: 100 }, 0), 90);
   assert.equal(computeRotatedBoxAngleDeg({ x: 100, y: 100 }, { x: 150, y: 40 }, 15), 45);
+});
+
+test("arrow, measure, and freehand move/scale/rotate transform helpers keep bounds accurate", () => {
+  const movedArrow = moveArrowOrMeasure({ x: 0.7, y: 0.8, x2: 0.9, y2: 0.95 }, 0.2, 0.2);
+  assert.deepEqual(movedArrow, { x: 0.8, y: 0.85, x2: 1, y2: 1 });
+
+  const pts = [
+    { x: 0.2, y: 0.2 },
+    { x: 0.4, y: 0.2 },
+    { x: 0.4, y: 0.4 },
+  ];
+  const bounds = getFreehandBounds(pts);
+  assert.equal(bounds.x, 0.2);
+  assert.equal(Number(bounds.w.toFixed(2)), 0.2);
+
+  const movedPts = moveFreehandPoints(pts, 0.1, -0.1);
+  assert.equal(movedPts[0].x, 0.3);
+  assert.equal(movedPts[0].y, 0.1);
+
+  const scaledPts = scaleFreehandPoints(pts, { x: 0.2, y: 0.2, w: 0.2, h: 0.2 }, { x: 0.2, y: 0.2, w: 0.4, h: 0.4 });
+  assert.equal(scaledPts[2].x, 0.6);
+  assert.equal(scaledPts[2].y, 0.6);
+
+  const rotatedPts = rotateFreehandPoints([{ x: 0.7, y: 0.5 }], { x: 0.5, y: 0.5 }, 90, 1000, 1000);
+  assert.equal(rotatedPts[0].x, 0.5);
+  assert.equal(rotatedPts[0].y, 0.7);
 });

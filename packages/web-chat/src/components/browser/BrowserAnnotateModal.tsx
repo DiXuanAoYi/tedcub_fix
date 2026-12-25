@@ -1,10 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { Loader2, Send, Sparkles, X } from "lucide-react";
+import { Crosshair, Loader2, Send, Sparkles, X } from "lucide-react";
 import type { ChatAttachment } from "../../api";
 import { useImageAnnotationSession } from "../../hooks/useImageAnnotationSession";
 import type { ImageAnnotationItem } from "../../utils/image-annotations";
-import { ImageAnnotationOverlay } from "../ImageAnnotationOverlay";
+import {
+  ImageAnnotationOverlay,
+  type ImageOverlayDomElement,
+} from "../ImageAnnotationOverlay";
 import { ImageAnnotationSidebar } from "../ImageAnnotationSidebar";
 import { ImageAnnotationToolbar } from "../ImageAnnotationToolbar";
 
@@ -95,6 +98,7 @@ export function BrowserAnnotateModal({
   onSendAnnotated,
 }: BrowserAnnotateModalProps) {
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [domPickEnabled, setDomPickEnabled] = useState(true);
   const safeName = useMemo(() => {
     try {
       const u = new URL(pageUrl);
@@ -163,10 +167,28 @@ export function BrowserAnnotateModal({
   useEffect(() => {
     if (!open || !screenshotDataUrl) return;
     session.clearAll();
-    session.setTool("rect");
+    session.setTool(domProbe && domProbe.elements.length > 0 ? "select" : "rect");
     session.setSidebarOpen(true);
+    setDomPickEnabled(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, screenshotDataUrl]);
+
+  const normalizedDomElements = useMemo<ImageOverlayDomElement[]>(() => {
+    if (!domProbe || !domProbe.elements.length || !domProbe.vw || !domProbe.vh) {
+      return [];
+    }
+    const vw = Math.max(1, domProbe.vw);
+    const vh = Math.max(1, domProbe.vh);
+    return domProbe.elements.map((el) => ({
+      tag: el.tag,
+      text: el.text,
+      selector: el.selector,
+      nx: Math.max(0, Math.min(1, el.x / vw)),
+      ny: Math.max(0, Math.min(1, el.y / vh)),
+      nw: Math.max(0, Math.min(1, el.w / vw)),
+      nh: Math.max(0, Math.min(1, el.h / vh)),
+    }));
+  }, [domProbe]);
 
   useEffect(() => {
     if (!open) return;
@@ -189,23 +211,45 @@ export function BrowserAnnotateModal({
       role="dialog"
       aria-modal="true"
       aria-label={isEn ? "Web Visual Annotation Studio" : "网页视觉标注工作室"}
-      className="fixed inset-0 z-[1260] flex flex-col bg-slate-950/90 text-slate-900 backdrop-blur-xs"
+      className="fixed inset-0 z-[1260] flex flex-col bg-slate-950/75 text-slate-900 backdrop-blur-xs"
     >
-      {/* Studio Top Bar */}
-      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-800 bg-slate-900 px-4 py-2 text-white">
+      {/* Studio Top Bar (theme-matched surface for crisp readability in both light & dark themes) */}
+      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-2 text-slate-900 shadow-2xs">
         <div className="flex min-w-0 items-center gap-2">
-          <Sparkles className="h-4 w-4 shrink-0 text-amber-400" />
-          <span className="text-[12.5px] font-semibold">
+          <Sparkles className="h-4 w-4 shrink-0 text-amber-500" />
+          <span className="shrink-0 text-[12.5px] font-semibold text-slate-900">
             {isEn ? "Visual Annotation Studio" : "网页视觉标注工作室"}
           </span>
-          <span className="hidden truncate font-mono text-[11px] text-slate-400 sm:inline">
+          <span
+            title={`${pageTitle ? `${pageTitle} · ` : ""}${pageUrl}`}
+            className="hidden min-w-0 max-w-[42vw] truncate rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] text-slate-700 sm:inline-block"
+          >
             {pageTitle ? `${pageTitle} · ` : ""}
             {pageUrl}
           </span>
           {domProbe && (
-            <span className="shrink-0 rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-emerald-300">
-              {domProbe.elements.length} {isEn ? "DOM probes" : "个交互元素"}
-            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setDomPickEnabled((v) => !v);
+                session.setTool("select");
+              }}
+              title={
+                isEn
+                  ? "Click elements directly to annotate (drag empty areas to marquee)"
+                  : "开启后可直接点击页面元素生成标注（点不中时可直接拖拽框选或切换标注工具）"
+              }
+              className={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-medium transition ${
+                domPickEnabled && session.tool === "select"
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-700"
+                  : "border-slate-200 bg-slate-100 text-slate-600 hover:bg-slate-200"
+              }`}
+            >
+              <Crosshair className="h-3 w-3" />
+              <span>
+                {domProbe.elements.length} {isEn ? "DOM pick" : "个可点选元素"}
+              </span>
+            </button>
           )}
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -236,7 +280,7 @@ export function BrowserAnnotateModal({
             type="button"
             onClick={onClose}
             aria-label={isEn ? "Close" : "关闭"}
-            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border border-slate-700 bg-slate-800 text-slate-300 transition hover:bg-slate-700 hover:text-white"
+            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
           >
             <X className="h-4 w-4" />
           </button>
@@ -274,10 +318,10 @@ export function BrowserAnnotateModal({
 
       {/* Stage + Sidebar */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <div className="relative flex min-w-0 flex-1 items-center justify-center overflow-auto bg-slate-950 p-6">
+        <div className="relative flex min-w-0 flex-1 items-center justify-center overflow-auto bg-slate-100 p-6">
           {loading ? (
-            <div className="flex flex-col items-center gap-2.5 text-slate-300">
-              <Loader2 className="h-7 w-7 animate-spin text-amber-400" />
+            <div className="flex flex-col items-center gap-2.5 text-slate-600">
+              <Loader2 className="h-7 w-7 animate-spin text-amber-500" />
               <div className="text-[12.5px] font-medium">
                 {isEn
                   ? "Capturing page screenshot & probing DOM elements…"
@@ -285,11 +329,11 @@ export function BrowserAnnotateModal({
               </div>
             </div>
           ) : error || !screenshotDataUrl ? (
-            <div className="max-w-md space-y-3 rounded-xl border border-rose-500/40 bg-slate-900 p-5 text-center text-slate-200">
-              <div className="text-[13px] font-semibold text-rose-400">
+            <div className="max-w-md space-y-3 rounded-xl border border-rose-200 bg-white p-5 text-center text-slate-800 shadow-lg">
+              <div className="text-[13px] font-semibold text-rose-600">
                 {isEn ? "Unable to launch Annotation Studio" : "无法进入视觉标注工作室"}
               </div>
-              <div className="text-[11.5px] text-slate-400">
+              <div className="text-[11.5px] text-slate-500">
                 {error ||
                   (isEn
                     ? "Native screenshot failed. Make sure the page is loaded in desktop native mode."
@@ -298,13 +342,13 @@ export function BrowserAnnotateModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="rounded-lg bg-slate-800 px-3 py-1.5 text-[11.5px] font-medium text-white hover:bg-slate-700"
+                className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11.5px] font-medium text-slate-700 hover:bg-slate-100"
               >
                 {isEn ? "Close" : "关闭"}
               </button>
             </div>
           ) : (
-            <div className="relative inline-block max-h-full max-w-full overflow-hidden rounded-lg border border-slate-700 bg-white shadow-2xl">
+            <div className="relative inline-block max-h-full max-w-full overflow-hidden rounded-lg border border-slate-300 bg-white shadow-2xl">
               <img
                 src={screenshotDataUrl}
                 alt={pageTitle || pageUrl}
@@ -339,6 +383,8 @@ export function BrowserAnnotateModal({
                 onSelectChange={session.setSelectedId}
                 onCommitAnnotations={session.commitAnnotations}
                 onColorPick={session.handleColorPick}
+                domElements={normalizedDomElements}
+                domPickEnabled={domPickEnabled}
                 isEn={isEn}
               />
             </div>
