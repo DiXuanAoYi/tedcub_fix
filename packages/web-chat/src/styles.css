@@ -852,6 +852,10 @@ html[data-theme="dark"] .hover\:bg-slate-50\/60:hover,
 html[data-theme="dark"] .hover\:bg-slate-50\/50:hover {
   background-color: rgba(42, 50, 68, 0.72);
 }
+html[data-theme="dark"] .hover\:bg-slate-50\/90:hover,
+html[data-theme="dark"] .hover\:bg-slate-50\/95:hover {
+  background-color: rgba(42, 50, 68, 0.78);
+}
 html[data-theme="dark"] .hover\:bg-slate-100:hover,
 html[data-theme="dark"] .hover\:bg-slate-100\/80:hover,
 html[data-theme="dark"] .hover\:bg-slate-100\/70:hover,
@@ -1247,6 +1251,7 @@ html[data-theme="dark"] .hover\:text-amber-900:hover {
 html[data-theme="dark"] .bg-indigo-50,
 html[data-theme="dark"] .bg-indigo-50\/80,
 html[data-theme="dark"] .bg-indigo-50\/70,
+html[data-theme="dark"] .bg-indigo-50\/60,
 html[data-theme="dark"] .bg-indigo-50\/40,
 html[data-theme="dark"] .bg-indigo-100 {
   background-color: rgba(99, 102, 241, 0.17);
@@ -1258,6 +1263,7 @@ html[data-theme="dark"] .text-indigo-600\/90,
 html[data-theme="dark"] .text-indigo-500 {
   color: #a5b4fc;
 }
+html[data-theme="dark"] .border-indigo-100,
 html[data-theme="dark"] .border-indigo-200,
 html[data-theme="dark"] .border-indigo-200\/90,
 html[data-theme="dark"] .border-indigo-200\/80,
@@ -2569,4 +2575,91 @@ html[data-theme="dark"] .tedcub-memory-input:focus,
 html[data-theme="dark"] .tedcub-memory-textarea:focus {
   border-color: #60a5fa;
   box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.2);
+}
+
+/* JumpRail scrollable tick track (hide native scrollbar while keeping smooth wheel/scrollIntoView) */
+.jump-rail-track {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.jump-rail-track::-webkit-scrollbar {
+  display: none;
+}
+
+/* Browser Reader Mode: isolated paper themes immune to global html[data-theme="dark"] overrides */
+.browser-reader-light,
+html[data-theme="dark"] .browser-reader-light {
+  background-color: #faf8f4;
+  color: #0f172a;
+  color-scheme: light;
+}
+.browser-reader-light .browser-reader-header,
+html[data-theme="dark"] .browser-reader-light .browser-reader-header {
+  background-color: #ffffff;
+  border-color: #e2e8f0;
+  color: #0f172a;
+}
+.browser-reader-light .browser-reader-btn,
+html[data-theme="dark"] .browser-reader-light .browser-reader-btn {
+  color: #1e293b;
+  border-color: rgba(148, 163, 184, 0.55);
+  background-color: transparent;
+}
+.browser-reader-light .browser-reader-btn:hover,
+html[data-theme="dark"] .browser-reader-light .browser-reader-btn:hover {
+  background-color: #f1f5f9;
+  color: #0f172a;
+}
+.browser-reader-light .browser-reader-meta,
+html[data-theme="dark"] .browser-reader-light .browser-reader-meta {
+  color: #64748b;
+}
+html[data-theme="dark"] .browser-reader-light .text-slate-900,
+html[data-theme="dark"] .browser-reader-light .text-slate-800 {
+  color: #0f172a;
+}
+html[data-theme="dark"] .bg-\[\#faf8f4\] {
+  color: #0f172a;
+}
+
+.browser-reader-dark,
+html[data-theme="dark"] .browser-reader-dark {
+  background-color: #0f172a;
+  color: #f1f5f9;
+  color-scheme: dark;
+}
+.browser-reader-dark .browser-reader-header,
+html[data-theme="dark"] .browser-reader-dark .browser-reader-header {
+  background-color: #111827;
+  border-color: #1e293b;
+  color: #f1f5f9;
+}
+.browser-reader-dark .browser-reader-btn,
+html[data-theme="dark"] .browser-reader-dark .browser-reader-btn {
+  color: #e2e8f0;
+  border-color: rgba(148, 163, 184, 0.3);
+  background-color: transparent;
+}
+.browser-reader-dark .browser-reader-btn:hover,
+html[data-theme="dark"] .browser-reader-dark .browser-reader-btn:hover {
+  background-color: rgba(51, 65, 85, 0.72);
+  color: #ffffff;
+}
+.browser-reader-dark .browser-reader-meta,
+html[data-theme="dark"] .browser-reader-dark .browser-reader-meta {
+  color: #94a3b8;
+}
+
+/* Browser Popover rows (Bookmarks / Downloads): crisp hover & URL contrast in dark mode */
+html[data-theme="dark"] .browser-popover-item:hover {
+  background-color: rgba(42, 50, 68, 0.78);
+}
+html[data-theme="dark"] .browser-popover-item:hover .text-slate-800 {
+  color: #f8fafc;
+}
+html[data-theme="dark"] .browser-popover-item:hover .text-slate-500 {
+  color: #cbd5e1;
+}
+html[data-theme="dark"] .browser-popover-item:hover .text-slate-400 {
+  color: #b2bfd4;
 }

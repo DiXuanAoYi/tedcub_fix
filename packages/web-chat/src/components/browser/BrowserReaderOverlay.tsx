@@ -1,5 +1,9 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { BookOpen, Check, Copy, Download, Quote, X } from "lucide-react";
+
+function isAppThemeDark(): boolean {
+  return typeof document !== "undefined" && document.documentElement.dataset.theme === "dark";
+}
 
 export interface ReaderArticle {
   title: string;
@@ -38,9 +42,15 @@ export function BrowserReaderOverlay({
   onClose,
   onCiteMarkdown,
 }: BrowserReaderOverlayProps) {
-  const [dark, setDark] = useState(false);
+  const [dark, setDark] = useState<boolean>(isAppThemeDark);
   const [fontSize, setFontSize] = useState(15);
   const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setDark(isAppThemeDark());
+    }
+  }, [open]);
 
   if (!open) return null;
 
@@ -51,13 +61,20 @@ export function BrowserReaderOverlay({
   return (
     <div
       className={`fixed inset-0 z-[105] flex flex-col overflow-hidden ${
-        dark ? "bg-slate-950 text-slate-100" : "bg-[#faf8f4] text-slate-900"
+        dark ? "browser-reader-dark" : "browser-reader-light"
       }`}
+      style={{
+        backgroundColor: dark ? "#0f172a" : "#faf8f4",
+        color: dark ? "#f1f5f9" : "#0f172a",
+      }}
     >
       <div
-        className={`flex shrink-0 items-center justify-between gap-2 border-b px-4 py-2 text-[12px] ${
-          dark ? "border-slate-800 bg-slate-900" : "border-slate-200 bg-white"
-        }`}
+        className="browser-reader-header flex shrink-0 items-center justify-between gap-2 border-b px-4 py-2 text-[12px]"
+        style={{
+          backgroundColor: dark ? "#111827" : "#ffffff",
+          borderColor: dark ? "#1e293b" : "#e2e8f0",
+          color: dark ? "#f1f5f9" : "#0f172a",
+        }}
       >
         <div className="flex min-w-0 items-center gap-2">
           <BookOpen className="h-4 w-4 shrink-0 text-indigo-500" />
@@ -69,21 +86,21 @@ export function BrowserReaderOverlay({
           <button
             type="button"
             onClick={() => setFontSize((s) => Math.max(12, s - 1))}
-            className="rounded border border-slate-300/60 px-2 py-0.5 text-[11px] hover:opacity-80"
+            className="browser-reader-btn rounded border px-2 py-0.5 text-[11px] transition"
           >
             A-
           </button>
           <button
             type="button"
             onClick={() => setFontSize((s) => Math.min(24, s + 1))}
-            className="rounded border border-slate-300/60 px-2 py-0.5 text-[11px] hover:opacity-80"
+            className="browser-reader-btn rounded border px-2 py-0.5 text-[11px] transition"
           >
             A+
           </button>
           <button
             type="button"
             onClick={() => setDark((d) => !d)}
-            className="rounded border border-slate-300/60 px-2 py-0.5 text-[11px] hover:opacity-80"
+            className="browser-reader-btn rounded border px-2 py-0.5 text-[11px] transition"
           >
             {dark ? (isEn ? "Light" : "浅色") : isEn ? "Dark" : "深色"}
           </button>
@@ -97,7 +114,7 @@ export function BrowserReaderOverlay({
                     window.setTimeout(() => setCopied(false), 1400);
                   });
                 }}
-                className="inline-flex items-center gap-1 rounded border border-slate-300/60 px-2 py-0.5 text-[11px] hover:opacity-80"
+                className="browser-reader-btn inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] transition"
               >
                 {copied ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
                 <span>{isEn ? "Copy MD" : "复制 MD"}</span>
@@ -105,7 +122,7 @@ export function BrowserReaderOverlay({
               <button
                 type="button"
                 onClick={() => downloadMd(`${safeName}.md`, article.markdown)}
-                className="inline-flex items-center gap-1 rounded border border-slate-300/60 px-2 py-0.5 text-[11px] hover:opacity-80"
+                className="browser-reader-btn inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] transition"
               >
                 <Download className="h-3 w-3" />
                 <span>{isEn ? "Save MD" : "导出 MD"}</span>
@@ -128,7 +145,8 @@ export function BrowserReaderOverlay({
           <button
             type="button"
             onClick={onClose}
-            className="rounded p-1 hover:bg-slate-200/50"
+            aria-label={isEn ? "Close reader" : "关闭阅读模式"}
+            className="browser-reader-btn rounded p-1 transition"
           >
             <X className="h-4 w-4" />
           </button>
@@ -138,11 +156,11 @@ export function BrowserReaderOverlay({
       <div className="min-h-0 flex-1 overflow-y-auto px-6 py-8">
         <div className="mx-auto max-w-2xl">
           {loading ? (
-            <div className="py-12 text-center text-[13px] opacity-60">
+            <div className="browser-reader-meta py-12 text-center text-[13px]">
               {isEn ? "Extracting clean article text…" : "正在提取正文并去除冗余元素…"}
             </div>
           ) : !article ? (
-            <div className="py-12 text-center text-[13px] opacity-60">
+            <div className="browser-reader-meta py-12 text-center text-[13px]">
               {isEn
                 ? "Could not extract article text (requires native desktop WebView)."
                 : "暂无法提取正文（需在桌面端原生内核下访问网页）。"}
@@ -150,7 +168,7 @@ export function BrowserReaderOverlay({
           ) : (
             <article style={{ fontSize: `${fontSize}px`, lineHeight: 1.78 }}>
               <h1 className="mb-2 text-[1.6em] font-bold leading-snug">{article.title}</h1>
-              <div className="mb-6 truncate font-mono text-[11px] opacity-55">
+              <div className="browser-reader-meta mb-6 truncate font-mono text-[11px]">
                 {article.byline ? `${article.byline} · ` : ""}
                 {article.url}
               </div>

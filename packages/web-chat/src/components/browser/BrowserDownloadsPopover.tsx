@@ -23,7 +23,13 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type { NativeBrowserDownloadAction } from "../../shell-bridge";
+import type {
+  NativeBrowserDownloadAction,
+  NativeBrowserDownloadState,
+} from "../../shell-bridge";
+
+type ExtendedDownloadState = NativeBrowserDownloadState | "pending_confirm";
+type ExtendedDownloadAction = NativeBrowserDownloadAction | "keep" | "discard";
 import {
   classifyDownloadCategory,
   computeDownloadProgress,
@@ -147,10 +153,22 @@ export function BrowserDownloadsPopover({
   );
 
   const activeBadgeCount = summary.activeCount + summary.pausedCount;
-  const hasFinished = summary.completedCount + summary.failedCount > 0;
+  const pendingConfirmCount = useMemo(
+    () =>
+      downloads.filter(
+        (d) => (d.state as ExtendedDownloadState) === "pending_confirm",
+      ).length,
+    [downloads],
+  );
+  const hasFinished =
+    summary.completedCount + summary.failedCount - pendingConfirmCount > 0;
   const ringPct = summary.aggregateProgress ?? 0;
   const ringCirc = 2 * Math.PI * 10;
   const ringOffset = ringCirc * (1 - Math.max(0, Math.min(100, ringPct)) / 100);
+
+  const dispatchDownloadAction = (id: string, action: ExtendedDownloadAction) => {
+    (onAction as (targetId: string, act: ExtendedDownloadAction) => void)(id, action);
+  };
 
   const handleSubmitUrl = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -201,13 +219,17 @@ export function BrowserDownloadsPopover({
         type="button"
         onClick={onToggle}
         title={
-          summary.activeCount > 0
+          pendingConfirmCount > 0
             ? isEn
-              ? `Downloads (${summary.activeCount} active${summary.totalSpeedBytesPerSec > 0 ? ` · ${formatDownloadSpeed(summary.totalSpeedBytesPerSec)}` : ""})`
-              : `下载管理（${summary.activeCount} 项进行中${summary.totalSpeedBytesPerSec > 0 ? ` · ${formatDownloadSpeed(summary.totalSpeedBytesPerSec)}` : ""}）`
-            : isEn
-              ? "Downloads (Ctrl+J / Cmd+J)"
-              : "下载管理（Ctrl+J / Cmd+J）"
+              ? `Downloads (${pendingConfirmCount} awaiting confirmation)`
+              : `下载管理（${pendingConfirmCount} 项「谨慎」文件待确认保留）`
+            : summary.activeCount > 0
+              ? isEn
+                ? `Downloads (${summary.activeCount} active${summary.totalSpeedBytesPerSec > 0 ? ` · ${formatDownloadSpeed(summary.totalSpeedBytesPerSec)}` : ""})`
+                : `下载管理（${summary.activeCount} 项进行中${summary.totalSpeedBytesPerSec > 0 ? ` · ${formatDownloadSpeed(summary.totalSpeedBytesPerSec)}` : ""}）`
+              : isEn
+                ? "Downloads (Ctrl+J / Cmd+J)"
+                : "下载管理（Ctrl+J / Cmd+J）"
         }
         aria-label={isEn ? "Downloads" : "下载管理"}
         aria-expanded={open}
@@ -216,9 +238,13 @@ export function BrowserDownloadsPopover({
             ? incognito
               ? "border-amber-400/70 bg-slate-700 text-amber-200"
               : "border-indigo-300 bg-indigo-50 text-indigo-700"
-            : incognito
-              ? "border-slate-600 bg-slate-700/70 text-slate-200 hover:bg-slate-700 hover:text-white"
-              : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+            : pendingConfirmCount > 0
+              ? incognito
+                ? "border-amber-400/70 bg-amber-950/50 text-amber-200 hover:bg-slate-700"
+                : "border-amber-300 bg-amber-50/80 text-amber-700 hover:bg-amber-100/80"
+              : incognito
+                ? "border-slate-600 bg-slate-700/70 text-slate-200 hover:bg-slate-700 hover:text-white"
+                : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900"
         }`}
       >
         {summary.activeCount > 0 && summary.aggregateProgress !== null && (
@@ -250,10 +276,19 @@ export function BrowserDownloadsPopover({
         )}
         <Download
           className={`h-3.5 w-3.5 ${
-            summary.activeCount > 0 ? "text-indigo-600" : ""
+            pendingConfirmCount > 0 && summary.activeCount === 0
+              ? "text-amber-600"
+              : summary.activeCount > 0
+                ? "text-indigo-600"
+                : ""
           }`}
         />
-        {activeBadgeCount > 0 ? (
+        {pendingConfirmCount > 0 ? (
+          <span className="pointer-events-none absolute -right-1 -top-1 inline-flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-bold leading-none text-white shadow-xs">
+            <span className="absolute inset-0 animate-ping rounded-full bg-amber-400 opacity-75" />
+            <span className="relative">{pendingConfirmCount > 9 ? "9+" : pendingConfirmCount}</span>
+          </span>
+        ) : activeBadgeCount > 0 ? (
           <span className="pointer-events-none absolute -right-1 -top-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-indigo-600 px-1 text-[9px] font-semibold leading-none text-white shadow-xs">
             {activeBadgeCount > 9 ? "9+" : activeBadgeCount}
           </span>
@@ -292,6 +327,12 @@ export function BrowserDownloadsPopover({
                     {summary.aggregateProgress !== null
                       ? ` · ${summary.aggregateProgress}%`
                       : ""}
+                  </span>
+                ) : pendingConfirmCount > 0 ? (
+                  <span className="font-medium text-amber-700">
+                    {isEn
+                      ? `${pendingConfirmCount} downloaded · confirm to keep`
+                      : `${pendingConfirmCount} 项「谨慎」文件待确认是否保留`}
                   </span>
                 ) : summary.pausedCount > 0 ? (
                   <span>
@@ -388,7 +429,7 @@ export function BrowserDownloadsPopover({
                     : "粘贴 http(s):// 文件直链回车下载…"
                 }
                 autoFocus
-                className="min-w-0 flex-1 rounded border border-indigo-200 bg-white px-2 py-1 font-mono text-[11px] outline-none focus:border-indigo-400"
+                className="min-w-0 flex-1 rounded border border-indigo-200 bg-white px-2 py-1 font-mono text-[11px] text-slate-800 outline-none focus:border-indigo-400"
               />
               <button
                 type="submit"
@@ -423,7 +464,7 @@ export function BrowserDownloadsPopover({
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder={isEn ? "Filter by filename or URL…" : "按文件名、来源域名或路径筛选…"}
-                  className="min-w-0 flex-1 bg-transparent text-[11px] outline-none placeholder:text-slate-400"
+                  className="min-w-0 flex-1 bg-transparent text-[11px] text-slate-800 outline-none placeholder:text-slate-400"
                 />
                 {query && (
                   <button
@@ -445,7 +486,7 @@ export function BrowserDownloadsPopover({
                       onClick={() => setCategory(tab.id)}
                       className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium transition ${
                         active
-                          ? "bg-slate-800 text-white"
+                          ? "bg-slate-900 text-white"
                           : "bg-slate-100 text-slate-600 hover:bg-slate-200/80"
                       }`}
                     >
@@ -495,10 +536,24 @@ export function BrowserDownloadsPopover({
                   const dangerous = isDangerousDownloadFile(item.fileName);
                   const host = extractDownloadHost(item.url);
                   const active = isDownloadActiveState(item.state);
+                  const isPendingConfirm =
+                    (item.state as ExtendedDownloadState) === "pending_confirm";
                   const confirmingOpen = confirmOpenId === item.id;
 
                   let statusLine = "";
-                  if (item.state === "in_progress") {
+                  if (isPendingConfirm) {
+                    const sizeBytes =
+                      item.totalBytes > 0 ? item.totalBytes : item.bytesReceived;
+                    statusLine = [
+                      isEn
+                        ? "Downloaded — confirm whether to keep"
+                        : "已下载完毕 · 「谨慎」文件待确认是否保留",
+                      sizeBytes > 0 ? formatDownloadBytes(sizeBytes) : "",
+                      host,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ");
+                  } else if (item.state === "in_progress") {
                     const sizePart =
                       item.totalBytes > 0
                         ? `${formatDownloadBytes(item.bytesReceived)} / ${formatDownloadBytes(item.totalBytes)}`
@@ -557,7 +612,11 @@ export function BrowserDownloadsPopover({
                   return (
                     <div
                       key={item.id}
-                      className="group px-3 py-2 transition hover:bg-slate-50/90"
+                      className={`browser-popover-item group px-3 py-2 transition ${
+                        isPendingConfirm
+                          ? "border-l-2 border-l-amber-500 bg-amber-50/50 hover:bg-amber-50/80"
+                          : "hover:bg-slate-50/90"
+                      }`}
                     >
                       <div className="flex items-start gap-2.5">
                         <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-100 bg-slate-50">
@@ -571,12 +630,16 @@ export function BrowserDownloadsPopover({
                             >
                               {item.fileName}
                             </span>
-                            {dangerous && (
+                            {(dangerous || isPendingConfirm) && (
                               <span
                                 title={
-                                  isEn
-                                    ? "Executable or script file — review before opening"
-                                    : "可执行或脚本文件，打开前请确认来源可信"
+                                  isPendingConfirm
+                                    ? isEn
+                                      ? "Downloaded risky file awaiting confirmation"
+                                      : "检测到「谨慎」风险文件，请确认是否保留"
+                                    : isEn
+                                      ? "Executable or script file — review before opening"
+                                      : "可执行或脚本文件，打开前请确认来源可信"
                                 }
                                 className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-50 px-1 py-0.2 text-[9px] font-semibold text-amber-700 ring-1 ring-amber-200/80"
                               >
@@ -618,15 +681,44 @@ export function BrowserDownloadsPopover({
                           <div
                             title={item.error || statusLine}
                             className={`mt-0.5 truncate text-[10px] ${
-                              item.state === "interrupted"
-                                ? "text-rose-600"
-                                : item.state === "paused"
-                                  ? "text-amber-600"
-                                  : "text-slate-500"
+                              isPendingConfirm
+                                ? "font-medium text-amber-700"
+                                : item.state === "interrupted"
+                                  ? "text-rose-600"
+                                  : item.state === "paused"
+                                    ? "text-amber-600"
+                                    : "text-slate-500"
                             }`}
                           >
                             {statusLine}
                           </div>
+
+                          {/* Pending-confirm risky download keep/discard bar */}
+                          {isPendingConfirm && (
+                            <div className="mt-1.5 rounded-lg border border-amber-200 bg-amber-50/90 px-2.5 py-1.5 text-[10.5px] text-amber-900">
+                              <div className="font-medium leading-snug">
+                                {isEn
+                                  ? "Risky file detected — keep in downloads folder?"
+                                  : "检测到「谨慎」风险文件，是否保留到下载目录？"}
+                              </div>
+                              <div className="mt-1.5 flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => dispatchDownloadAction(item.id, "keep")}
+                                  className="rounded-md bg-emerald-600 px-2 py-0.5 text-[10.5px] font-medium text-white transition hover:bg-emerald-700"
+                                >
+                                  {isEn ? "Keep file" : "确定保留"}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => dispatchDownloadAction(item.id, "discard")}
+                                  className="rounded-md bg-rose-600 px-2 py-0.5 text-[10.5px] font-medium text-white transition hover:bg-rose-700"
+                                >
+                                  {isEn ? "Discard" : "放弃删除"}
+                                </button>
+                              </div>
+                            </div>
+                          )}
 
                           {/* Inline confirmation for dangerous executable open */}
                           {confirmingOpen && (

@@ -204,7 +204,7 @@ export function BrowserBookmarksPopover({
             onChange={(e) => setQuery(e.target.value)}
             placeholder={isEn ? "Search title, URL, tag, note…" : "搜索标题、网址、标签或备注…"}
             autoFocus
-            className="min-w-0 flex-1 bg-transparent text-[11px] outline-none"
+            className="min-w-0 flex-1 bg-transparent text-[11px] text-slate-800 outline-none placeholder:text-slate-400"
           />
           {query && (
             <button type="button" onClick={() => setQuery("")} className="text-slate-400 hover:text-slate-700">
@@ -256,34 +256,34 @@ export function BrowserBookmarksPopover({
             {filtered.map((b) => {
               const isEditing = editingId === b.id;
               return (
-                <div key={b.id} className="group px-3 py-2 hover:bg-slate-50/90">
+                <div key={b.id} className="browser-popover-item group px-3 py-2 transition hover:bg-slate-50/90">
                   {isEditing ? (
                     <div className="space-y-1.5 text-[11px]">
                       <input
                         value={editTitle}
                         onChange={(e) => setEditTitle(e.target.value)}
                         placeholder={isEn ? "Title" : "标题"}
-                        className="w-full rounded border border-slate-200 px-2 py-1 outline-none focus:border-amber-400"
+                        className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-slate-800 outline-none focus:border-amber-400"
                       />
                       <div className="grid grid-cols-2 gap-1.5">
                         <input
                           value={editFolder}
                           onChange={(e) => setEditFolder(e.target.value)}
                           placeholder={isEn ? "Folder" : "分组文件夹"}
-                          className="rounded border border-slate-200 px-2 py-1 outline-none focus:border-amber-400"
+                          className="rounded border border-slate-200 bg-white px-2 py-1 text-slate-800 outline-none focus:border-amber-400"
                         />
                         <input
                           value={editTags}
                           onChange={(e) => setEditTags(e.target.value)}
                           placeholder={isEn ? "Tags (comma)" : "标签（逗号分隔）"}
-                          className="rounded border border-slate-200 px-2 py-1 outline-none focus:border-amber-400"
+                          className="rounded border border-slate-200 bg-white px-2 py-1 text-slate-800 outline-none focus:border-amber-400"
                         />
                       </div>
                       <input
                         value={editNote}
                         onChange={(e) => setEditNote(e.target.value)}
                         placeholder={isEn ? "Note…" : "备注…"}
-                        className="w-full rounded border border-slate-200 px-2 py-1 outline-none focus:border-amber-400"
+                        className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-slate-800 outline-none focus:border-amber-400"
                       />
                       <div className="flex justify-end gap-1.5">
                         <button

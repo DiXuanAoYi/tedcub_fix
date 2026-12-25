@@ -63,6 +63,15 @@ const SLASH_COMMANDS: SlashCmdDef[] = [
     exec: true,
   },
   {
+    cmd: "/goal",
+    labelZh: "/goal · 长程目标自动续跑控制",
+    labelEn: "/goal · Long-horizon auto-continue control",
+    descZh: "用法：/goal <目标描述> 立即开启并运行；或 /goal status|pause|off|reset|10",
+    descEn: "Usage: /goal <objective> to start; or /goal status|pause|off|reset|10",
+    insertText: "/goal ",
+    exec: true,
+  },
+  {
     cmd: "/tree",
     labelZh: "/tree · 打开右栏文件树",
     labelEn: "/tree · Open file tree",
@@ -177,7 +186,9 @@ export const slashCommandPlugin: ComposerTriggerPlugin = {
         !q ||
         item.cmd.toLowerCase().includes(q) ||
         item.labelZh.toLowerCase().includes(q) ||
-        item.descZh.toLowerCase().includes(q),
+        item.labelEn.toLowerCase().includes(q) ||
+        item.descZh.toLowerCase().includes(q) ||
+        item.descEn.toLowerCase().includes(q),
     ).map((item) => ({
       id: `slash:${item.cmd}`,
       label: item.labelZh,
@@ -188,3 +199,42 @@ export const slashCommandPlugin: ComposerTriggerPlugin = {
     }));
   },
 };
+
+export type ParsedGoalSlashAction =
+  | { kind: "status" }
+  | { kind: "off" }
+  | { kind: "pause" }
+  | { kind: "on" }
+  | { kind: "reset" }
+  | { kind: "maxHops"; maxHops: number }
+  | { kind: "invalidMaxHops"; value: number }
+  | { kind: "objective"; objective: string };
+
+/** Parse arguments after `/goal` into a structured control action or objective prompt. */
+export function parseGoalSlashArgs(rawArgs: string): ParsedGoalSlashAction {
+  const trimmed = String(rawArgs || "").trim();
+  const lower = trimmed.toLowerCase();
+  if (!trimmed || lower === "status") {
+    return { kind: "status" };
+  }
+  if (lower === "off" || lower === "stop") {
+    return { kind: "off" };
+  }
+  if (lower === "pause") {
+    return { kind: "pause" };
+  }
+  if (lower === "on" || lower === "resume") {
+    return { kind: "on" };
+  }
+  if (lower === "reset") {
+    return { kind: "reset" };
+  }
+  if (/^\d+$/.test(trimmed)) {
+    const n = Number(trimmed);
+    if (n >= 1 && n <= 20) {
+      return { kind: "maxHops", maxHops: n };
+    }
+    return { kind: "invalidMaxHops", value: n };
+  }
+  return { kind: "objective", objective: trimmed };
+}

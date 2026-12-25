@@ -3251,6 +3251,22 @@ export default function App() {
         handleToggleArtifactDrawer();
         return;
       }
+      // Yield Ctrl/Cmd + = / + / - / 0 to the built-in browser pane so it zooms the webpage per-domain instead of scaling the app UI.
+      const targetEl =
+        e.target instanceof Element
+          ? e.target
+          : e.target instanceof Node
+            ? e.target.parentElement
+            : null;
+      const activeEl =
+        typeof document !== "undefined" && document.activeElement instanceof Element
+          ? document.activeElement
+          : null;
+      const inBrowserPane =
+        Boolean(targetEl?.closest?.('[data-browser-pane="true"]')) ||
+        ((!targetEl || targetEl === document.body || targetEl === document.documentElement) &&
+          Boolean(activeEl?.closest?.('[data-browser-pane="true"]')));
+      if (inBrowserPane) return;
       if (
         e.key === "=" ||
         e.key === "+" ||
@@ -3591,6 +3607,25 @@ export default function App() {
     window.addEventListener("tedcub:context-compacted", onContextCompacted);
     return () => window.removeEventListener("tedcub:context-compacted", onContextCompacted);
   }, [invalidateRoomMessagesCache, loadRoomMessages, upsertFreshRoom]);
+
+  // /goal 更新后（ChatComposer 派发 tedcub:goal-updated）即时同步房间 goalState，让 Goal 胶囊立即可见
+  useEffect(() => {
+    const onGoalUpdated = (ev: Event) => {
+      const detail =
+        (ev as CustomEvent<{
+          roomId?: string;
+          room?: VirtualRoom | null;
+          rooms?: VirtualRoom[] | null;
+        }>).detail || {};
+      if (Array.isArray(detail.rooms) && detail.rooms.length > 0) {
+        reconcileFreshRoomList(detail.rooms);
+      } else if (detail.room) {
+        upsertFreshRoom(detail.room);
+      }
+    };
+    window.addEventListener("tedcub:goal-updated", onGoalUpdated);
+    return () => window.removeEventListener("tedcub:goal-updated", onGoalUpdated);
+  }, [reconcileFreshRoomList, upsertFreshRoom]);
 
   useEffect(() => {
     const onPaletteKey = (e: KeyboardEvent) => {

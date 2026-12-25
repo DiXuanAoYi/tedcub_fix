@@ -43,6 +43,7 @@ import {
 } from "../api";
 import {
   defaultComposerPluginRegistry,
+  parseGoalSlashArgs,
   type ActiveTriggerResolution,
   type ComposerPluginRegistry,
   type ComposerSuggestion,
@@ -517,6 +518,140 @@ ${text}` : text);
             );
           }
           return;
+        }
+        case "goal": {
+          if (!currentRoomId) {
+            onNotice?.(isZh ? "请先进入一个会话再执行 /goal" : "Open a room before running /goal");
+            return;
+          }
+          const dispatchGoalUpdated = (
+            roomId: string,
+            data: { room?: VirtualRoom | null; rooms?: VirtualRoom[]; goalState?: RoomGoalState },
+          ) => {
+            try {
+              window.dispatchEvent(
+                new CustomEvent("tedcub:goal-updated", {
+                  detail: {
+                    roomId,
+                    room: data.room ?? null,
+                    rooms: data.rooms ?? null,
+                    goalState: data.goalState ?? null,
+                  },
+                }),
+              );
+            } catch {
+              // ignore
+            }
+          };
+          const action = parseGoalSlashArgs(slash.rawArgs);
+          if (action.kind === "status") {
+            onChange("");
+            setGoalPickerOpen(true);
+            const g = roomGoalState;
+            const enabledLabel = g?.autoContinue
+              ? isZh
+                ? "已开启"
+                : "Enabled"
+              : isZh
+                ? "未开启"
+                : "Off";
+            const statusText = g?.status || "idle";
+            const hopsText = `${g?.hopsUsed ?? 0}/${g?.maxHops ?? 6}`;
+            const objText = g?.objective
+              ? ` · ${isZh ? "目标" : "Objective"}：${g.objective}`
+              : "";
+            const pauseText = g?.pauseReason ? ` (${g.pauseReason})` : "";
+            onNotice?.(
+              isZh
+                ? `长程目标状态：${enabledLabel} · ${statusText} · 跳数 ${hopsText}${objText}${pauseText}`
+                : `Goal status: ${enabledLabel} · ${statusText} · hops ${hopsText}${objText}${pauseText}`,
+            );
+            return;
+          }
+          if (action.kind === "invalidMaxHops") {
+            onNotice?.(
+              isZh
+                ? `用法：/goal <1..20> 设置最大续跑轮数（当前 ${action.value} 超出范围）`
+                : `Usage: /goal <1..20> for max hops (${action.value} is out of range)`,
+            );
+            return;
+          }
+          setUpdatingGoal(true);
+          try {
+            if (action.kind === "off") {
+              onChange("");
+              const res = await api.updateRoomGoal(currentRoomId, {
+                autoContinue: false,
+                status: "stopped",
+              });
+              dispatchGoalUpdated(currentRoomId, res);
+              onNotice?.(isZh ? "已停止长程目标自动续跑" : "Stopped long-horizon auto-continue");
+              return;
+            }
+            if (action.kind === "pause") {
+              onChange("");
+              const res = await api.updateRoomGoal(currentRoomId, {
+                autoContinue: false,
+                status: "paused",
+                pauseReason: "user_command",
+              });
+              dispatchGoalUpdated(currentRoomId, res);
+              onNotice?.(isZh ? "已暂停长程目标自动续跑" : "Paused long-horizon auto-continue");
+              return;
+            }
+            if (action.kind === "on") {
+              onChange("");
+              const res = await api.updateRoomGoal(currentRoomId, {
+                autoContinue: true,
+                status: "active",
+              });
+              dispatchGoalUpdated(currentRoomId, res);
+              onNotice?.(isZh ? "已开启并激活长程目标自动续跑" : "Enabled and activated auto-continue");
+              return;
+            }
+            if (action.kind === "reset") {
+              onChange("");
+              const res = await api.updateRoomGoal(currentRoomId, { reset: true });
+              dispatchGoalUpdated(currentRoomId, res);
+              onNotice?.(isZh ? "已重置长程目标计数与状态" : "Reset long-horizon goal state");
+              return;
+            }
+            if (action.kind === "maxHops") {
+              onChange("");
+              const res = await api.updateRoomGoal(currentRoomId, {
+                autoContinue: true,
+                maxHops: action.maxHops,
+              });
+              dispatchGoalUpdated(currentRoomId, res);
+              onNotice?.(
+                isZh
+                  ? `已开启自动续跑，最大跳数设为 ${action.maxHops} 轮`
+                  : `Auto-continue enabled with max ${action.maxHops} hops`,
+              );
+              return;
+            }
+            const objectiveText = action.objective;
+            const res = await api.updateRoomGoal(currentRoomId, {
+              autoContinue: true,
+              status: "active",
+              objective: objectiveText,
+              reset: false,
+            });
+            dispatchGoalUpdated(currentRoomId, res);
+            onChange(objectiveText);
+            latestValueRef.current = objectiveText;
+            window.setTimeout(() => onSubmit(), 30);
+            return;
+          } catch (err) {
+            onNotice?.(
+              isZh
+                ? `/goal 更新失败：${(err as Error).message}`
+                : `/goal failed: ${(err as Error).message}`,
+            );
+            return;
+          } finally {
+            setUpdatingGoal(false);
+          }
         }
         default:
           // Unknown `/word` falls through and is sent as a normal message.
@@ -3072,6 +3207,13 @@ ${text}` : text);
                           ))}
                         </div>
                       </div>
+
+                      {roomGoalState?.objective && (
+                        <div className="mt-2 rounded-lg bg-sky-50 px-2 py-1.5 text-[10.5px] leading-snug text-sky-800">
+                          <span className="font-medium">{isZh ? "当前目标：" : "Objective: "}</span>
+                          <span className="break-words">{roomGoalState.objective}</span>
+                        </div>
+                      )}
 
                       {roomGoalState?.pauseReason && (
                         <div className="mt-2 rounded-lg bg-amber-50 px-2 py-1.5 text-[10.5px] leading-snug text-amber-800">

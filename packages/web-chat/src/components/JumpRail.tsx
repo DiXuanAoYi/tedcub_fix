@@ -85,6 +85,26 @@ export function computeJumpStepPos(
   return firstAfter < 0 ? count - 1 : (firstAfter - 1 + count) % count;
 }
 
+/** 计算刻度条拖拽/点击对应的轮次索引，支持溢出滚动后的 scrollTop / scrollHeight 映射。 */
+export function computeJumpScrubIndex(params: {
+  clientY: number;
+  rectTop: number;
+  rectHeight: number;
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+  turnCount: number;
+}): number {
+  const { clientY, rectTop, rectHeight, scrollTop, scrollHeight, clientHeight, turnCount } = params;
+  if (turnCount <= 1) return 0;
+  const overflowing = scrollHeight > clientHeight + 1;
+  const localY = Math.max(0, Math.min(Math.max(1, rectHeight), clientY - rectTop));
+  const contentY = overflowing ? scrollTop + localY : localY;
+  const totalHeight = Math.max(1, overflowing ? scrollHeight : rectHeight);
+  const ratio = Math.max(0, Math.min(1, contentY / totalHeight));
+  return Math.min(turnCount - 1, Math.round(ratio * (turnCount - 1)));
+}
+
 export const JumpRail = React.memo(function JumpRail({
   roomId,
   messages,
@@ -100,6 +120,7 @@ export const JumpRail = React.memo(function JumpRail({
   const [collapsed, setCollapsed] = useState<boolean>(() => loadRailCollapsed());
   const [filter, setFilter] = useState<JumpRailFilter>("all");
   const trackRef = useRef<HTMLDivElement | null>(null);
+  const tickRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const leaveTimerRef = useRef<number | null>(null);
   const unmountPreviewTimerRef = useRef<number | null>(null);
 
@@ -316,13 +337,38 @@ export const JumpRail = React.memo(function JumpRail({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [turns.length, filteredTurns.length, stepTurn]);
 
+  useEffect(() => {
+    if (collapsed || dragging) return;
+    const activeTick = tickRefs.current[activeIdx];
+    if (activeTick && typeof activeTick.scrollIntoView === "function") {
+      activeTick.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  }, [activeIdx, collapsed, dragging]);
+
   const scrubFromClientY = useCallback(
     (clientY: number) => {
       const track = trackRef.current;
       if (!track || turns.length === 0) return;
       const rect = track.getBoundingClientRect();
-      const ratio = Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)));
-      const idx = Math.min(turns.length - 1, Math.round(ratio * (turns.length - 1)));
+      if (track.scrollHeight > track.clientHeight + 1) {
+        if (clientY < rect.top) {
+          track.scrollTop = Math.max(0, track.scrollTop + (clientY - rect.top));
+        } else if (clientY > rect.bottom) {
+          track.scrollTop = Math.min(
+            track.scrollHeight - track.clientHeight,
+            track.scrollTop + (clientY - rect.bottom),
+          );
+        }
+      }
+      const idx = computeJumpScrubIndex({
+        clientY,
+        rectTop: rect.top,
+        rectHeight: rect.height,
+        scrollTop: track.scrollTop,
+        scrollHeight: track.scrollHeight,
+        clientHeight: track.clientHeight,
+        turnCount: turns.length,
+      });
       showHoverPreview(idx);
       scrollToTurn(turns[idx], false);
     },
@@ -422,11 +468,16 @@ export const JumpRail = React.memo(function JumpRail({
 
               <div
                 ref={trackRef}
+                onWheel={(e) => {
+                  e.stopPropagation();
+                }}
                 onPointerDown={(e) => {
                   setDragging(true);
                   scrubFromClientY(e.clientY);
                 }}
-                className="flex max-h-[300px] w-full cursor-ns-resize flex-col items-end justify-between gap-1 px-0.5 py-1"
+                className={`jump-rail-track flex max-h-[280px] w-full cursor-ns-resize flex-col items-end gap-1 overflow-y-auto overscroll-contain px-0.5 py-1 ${
+                  turns.length > 18 ? "justify-start" : "justify-between"
+                }`}
               >
                 {turns.map((turn, idx) => {
                   const isActive = idx === activeIdx;
@@ -449,6 +500,9 @@ export const JumpRail = React.memo(function JumpRail({
                   return (
                     <button
                       key={turn.messageId}
+                      ref={(el) => {
+                        tickRefs.current[idx] = el;
+                      }}
                       type="button"
                       onMouseEnter={() => showHoverPreview(idx)}
                       onClick={(e) => {
@@ -456,7 +510,7 @@ export const JumpRail = React.memo(function JumpRail({
                         scrollToTurn(turn, true);
                       }}
                       aria-label={`Jump to turn ${idx + 1}`}
-                      className="flex h-2.5 items-center justify-end py-0.5"
+                      className="flex h-2.5 shrink-0 items-center justify-end py-0.5"
                     >
                       <span
                         style={{ width: `${widthPx}px` }}
