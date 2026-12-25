@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { detectSiteContextActions } from "../../utils/browser-site-actions";
 import type { BrowserSplitLayout } from "../../utils/browser-tabs";
+import { useHoverIntentPopover } from "./useHoverIntentPopover";
 
 const SITE_SEARCHES = [
   {
@@ -146,6 +147,7 @@ export function BrowserMoreMenuPopover({
   const [quickOpen, setQuickOpen] = useState(false);
   const [quickQuery, setQuickQuery] = useState("");
   const siteActions = detectSiteContextActions(url);
+  const hoverIntent = useHoverIntentPopover(open, onClose);
 
   const itemCls = `flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] transition disabled:cursor-not-allowed disabled:opacity-40 ${
     incognito
@@ -158,7 +160,12 @@ export function BrowserMoreMenuPopover({
   }`;
 
   return (
-    <div ref={popoverRef} className="relative shrink-0">
+    <div
+      ref={popoverRef}
+      onMouseEnter={hoverIntent.onMouseEnter}
+      onMouseLeave={hoverIntent.onMouseLeave}
+      className="relative shrink-0"
+    >
       <button
         type="button"
         onClick={onToggle}
@@ -179,10 +186,11 @@ export function BrowserMoreMenuPopover({
       </button>
 
       {open && (
+        <div className="absolute right-0 top-full z-[95] pt-1.5">
         <div
           role="menu"
           aria-label={isEn ? "Browser more menu" : "浏览器更多菜单"}
-          className={`fixed right-3 top-24 z-[95] flex max-h-[75vh] w-[308px] max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-xl border shadow-xl ${
+          className={`flex max-h-[75vh] w-[308px] max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-xl border shadow-xl ${
             incognito
               ? "border-slate-700 bg-slate-800 text-slate-100"
               : "border-slate-200 bg-white text-slate-800"
@@ -601,6 +609,7 @@ export function BrowserMoreMenuPopover({
               </span>
             </button>
           </div>
+        </div>
         </div>
       )}
     </div>

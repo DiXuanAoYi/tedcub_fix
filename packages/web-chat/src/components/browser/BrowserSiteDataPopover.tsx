@@ -17,6 +17,7 @@ import {
   parseExternalCookies,
   type ParsedBrowserCookie,
 } from "../../utils/browser-cookies";
+import { useHoverIntentPopover } from "./useHoverIntentPopover";
 
 export interface BrowserCookieImportActionOptions {
   cookies: ParsedBrowserCookie[];
@@ -174,8 +175,15 @@ export function BrowserSiteDataPopover({
     </div>
   );
 
+  const hoverIntent = useHoverIntentPopover(open, onClose);
+
   return (
-    <div className="relative" ref={popoverRef}>
+    <div
+      className="relative"
+      ref={popoverRef}
+      onMouseEnter={hoverIntent.onMouseEnter}
+      onMouseLeave={hoverIntent.onMouseLeave}
+    >
       <button
         type="button"
         onClick={onToggle}
@@ -225,7 +233,8 @@ export function BrowserSiteDataPopover({
       </button>
 
       {open && (
-        <div className="absolute top-8 left-0 z-50 w-[348px] rounded-xl border border-slate-200 bg-white p-3 text-slate-800 shadow-xl">
+        <div className="absolute top-full left-0 z-50 pt-1.5">
+        <div className="w-[348px] max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200 bg-white p-3 text-slate-800 shadow-xl">
           <div className="mb-2 flex items-center justify-between border-b border-slate-100 pb-2">
             <div className="flex items-center gap-1.5 text-[12px] font-semibold">
               {isNativeEngine ? (
@@ -690,6 +699,7 @@ export function BrowserSiteDataPopover({
               )}
             </div>
           )}
+        </div>
         </div>
       )}
     </div>

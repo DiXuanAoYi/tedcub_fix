@@ -1,8 +1,10 @@
 import { stripTrackingParams } from "./browser-tabs";
 
 export const BROWSER_BOOKMARKS_STORAGE_KEY = "tedcub.builtinBrowser.bookmarks.v1";
+export const BROWSER_BOOKMARK_FOLDERS_STORAGE_KEY = "tedcub.builtinBrowser.bookmarkFolders.v1";
 export const MAX_BROWSER_BOOKMARKS = 1000;
 export const DEFAULT_BOOKMARK_FOLDER = "默认收藏";
+export const BOOKMARKS_BAR_FOLDER = "收藏栏";
 
 export interface BrowserBookmarkRecord {
   id: string;
@@ -145,13 +147,157 @@ export function removeBrowserBookmark(
   return list.filter((b) => b.id !== id);
 }
 
-export function listBookmarkFolders(list: BrowserBookmarkRecord[]): string[] {
-  const set = new Set<string>();
+export function listBookmarkFolders(
+  list: BrowserBookmarkRecord[],
+  extraFolders: string[] = [],
+): string[] {
+  const set = new Set<string>([DEFAULT_BOOKMARK_FOLDER, BOOKMARKS_BAR_FOLDER]);
+  for (const f of extraFolders) {
+    const clean = (f || "").trim();
+    if (clean) set.add(clean);
+  }
   for (const b of list) {
     const f = (b.folder || "").trim();
     if (f) set.add(f);
   }
   return Array.from(set);
+}
+
+export function loadBookmarkFolders(): string[] {
+  const base = [DEFAULT_BOOKMARK_FOLDER, BOOKMARKS_BAR_FOLDER];
+  if (typeof window === "undefined") return base;
+  try {
+    const raw = window.localStorage.getItem(BROWSER_BOOKMARK_FOLDERS_STORAGE_KEY);
+    if (!raw) return base;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return base;
+    const set = new Set<string>(base);
+    for (const item of parsed) {
+      if (typeof item === "string" && item.trim()) {
+        set.add(item.trim());
+      }
+    }
+    return Array.from(set);
+  } catch {
+    return base;
+  }
+}
+
+export function saveBookmarkFolders(folders: string[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    const set = new Set<string>([DEFAULT_BOOKMARK_FOLDER, BOOKMARKS_BAR_FOLDER]);
+    for (const f of folders) {
+      const clean = (f || "").trim();
+      if (clean) set.add(clean);
+    }
+    window.localStorage.setItem(
+      BROWSER_BOOKMARK_FOLDERS_STORAGE_KEY,
+      JSON.stringify(Array.from(set)),
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function createBookmarkFolder(
+  folders: string[],
+  rawName: string,
+): { folders: string[]; created: string; ok: boolean } {
+  const name = (rawName || "").trim().slice(0, 48);
+  if (!name) return { folders, created: "", ok: false };
+  const exists = folders.find((f) => f.toLowerCase() === name.toLowerCase());
+  if (exists) return { folders, created: exists, ok: true };
+  return { folders: [...folders, name], created: name, ok: true };
+}
+
+export function deleteBookmarkFolder(
+  list: BrowserBookmarkRecord[],
+  folders: string[],
+  folderName: string,
+): { list: BrowserBookmarkRecord[]; folders: string[] } {
+  const target = (folderName || "").trim();
+  if (!target || target === DEFAULT_BOOKMARK_FOLDER || target === BOOKMARKS_BAR_FOLDER) {
+    return { list, folders };
+  }
+  return {
+    list: list.map((b) =>
+      (b.folder || DEFAULT_BOOKMARK_FOLDER) === target
+        ? { ...b, folder: DEFAULT_BOOKMARK_FOLDER }
+        : b,
+    ),
+    folders: folders.filter((f) => f !== target),
+  };
+}
+
+export function findBookmarkByUrl(
+  list: BrowserBookmarkRecord[],
+  rawUrl: string,
+): BrowserBookmarkRecord | null {
+  const norm = normalizeBookmarkUrl(rawUrl);
+  if (!norm) return null;
+  return list.find((b) => normalizeBookmarkUrl(b.url) === norm) ?? null;
+}
+
+export function upsertBrowserBookmark(
+  list: BrowserBookmarkRecord[],
+  payload: { id?: string; url: string; title?: string; folder?: string },
+  now = Date.now(),
+): { list: BrowserBookmarkRecord[]; record: BrowserBookmarkRecord | null; created: boolean } {
+  const norm = normalizeBookmarkUrl(payload.url);
+  if (!norm || !/^https?:\/\//i.test(norm)) {
+    return { list, record: null, created: false };
+  }
+  const folder = (payload.folder || "").trim() || DEFAULT_BOOKMARK_FOLDER;
+  const title = (payload.title || "").trim() || norm;
+  const existingIdx = payload.id
+    ? list.findIndex((b) => b.id === payload.id)
+    : list.findIndex((b) => normalizeBookmarkUrl(b.url) === norm);
+
+  if (existingIdx >= 0) {
+    const existing = list[existingIdx];
+    const updated: BrowserBookmarkRecord = {
+      ...existing,
+      url: norm,
+      title,
+      folder,
+      updatedAt: now,
+    };
+    const next = [...list];
+    next[existingIdx] = updated;
+    return { list: next, record: updated, created: false };
+  }
+
+  const createdRecord: BrowserBookmarkRecord = {
+    id: nextBookmarkId(),
+    url: norm,
+    title,
+    folder,
+    tags: [],
+    note: "",
+    createdAt: now,
+    updatedAt: now,
+  };
+  return {
+    list: [createdRecord, ...list].slice(0, MAX_BROWSER_BOOKMARKS),
+    record: createdRecord,
+    created: true,
+  };
+}
+
+export function reorderBrowserBookmarks(
+  list: BrowserBookmarkRecord[],
+  fromId: string,
+  toId: string,
+): BrowserBookmarkRecord[] {
+  if (!fromId || !toId || fromId === toId) return list;
+  const fromIdx = list.findIndex((b) => b.id === fromId);
+  const toIdx = list.findIndex((b) => b.id === toId);
+  if (fromIdx < 0 || toIdx < 0) return list;
+  const next = [...list];
+  const [moved] = next.splice(fromIdx, 1);
+  next.splice(toIdx, 0, moved);
+  return next;
 }
 
 export function filterBrowserBookmarks(

@@ -4,6 +4,7 @@ import {
   filterBrowserHistory,
   type BrowserHistoryEntry,
 } from "../../utils/browser-history";
+import { useHoverIntentPopover } from "./useHoverIntentPopover";
 
 interface BrowserHistoryPopoverProps {
   open: boolean;
@@ -48,9 +49,15 @@ export function BrowserHistoryPopover({
 }: BrowserHistoryPopoverProps) {
   const [query, setQuery] = useState("");
   const filtered = useMemo(() => filterBrowserHistory(entries, query), [entries, query]);
+  const hoverIntent = useHoverIntentPopover(open, onClose);
 
   return (
-    <div ref={popoverRef} className="relative shrink-0">
+    <div
+      ref={popoverRef}
+      onMouseEnter={hoverIntent.onMouseEnter}
+      onMouseLeave={hoverIntent.onMouseLeave}
+      className="relative shrink-0"
+    >
       <button
         type="button"
         onClick={onToggle}
@@ -70,7 +77,8 @@ export function BrowserHistoryPopover({
       </button>
 
       {open && (
-        <div className="fixed right-4 top-24 z-[90] flex max-h-[65vh] w-[340px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-800 shadow-xl">
+        <div className="absolute right-0 top-full z-[90] pt-1.5">
+        <div className="flex max-h-[65vh] w-[340px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-800 shadow-xl">
           <div className="flex items-center justify-between border-b border-slate-100 px-3 py-2">
             <div className="flex items-center gap-1.5 text-[12px] font-semibold">
               <Clock className="h-3.5 w-3.5 text-indigo-500" />
@@ -171,6 +179,7 @@ export function BrowserHistoryPopover({
               </div>
             )}
           </div>
+        </div>
         </div>
       )}
     </div>

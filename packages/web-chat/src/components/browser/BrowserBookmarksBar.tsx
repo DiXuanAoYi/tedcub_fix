@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import type { BrowserBookmarkRecord } from "../../utils/browser-bookmarks";
 import { extractFaviconUrl } from "../../utils/browser-tabs";
+import { useHoverIntentPopover } from "./useHoverIntentPopover";
 
 export interface BrowserBookmarksBarProps {
   isEn: boolean;
@@ -24,6 +25,7 @@ export interface BrowserBookmarksBarProps {
   onDismissToast?: () => void;
   onNavigate: (url: string) => void;
   onOpenNewTab: (url: string) => void;
+  onReorderBookmark?: (fromId: string, toId: string) => void;
   onOpenBookmarksManager: () => void;
   onOpenCookiePanel: () => void;
   onOverflowOpenChange?: (open: boolean) => void;
@@ -59,6 +61,7 @@ export function BrowserBookmarksBar({
   onDismissToast,
   onNavigate,
   onOpenNewTab,
+  onReorderBookmark,
   onOpenBookmarksManager,
   onOpenCookiePanel,
   onOverflowOpenChange,
@@ -70,9 +73,16 @@ export function BrowserBookmarksBar({
 
   const [visibleCount, setVisibleCount] = useState<number>(bookmarks.length);
   const [overflowOpen, setOverflowOpen] = useState(false);
+  const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [showAllInPopover, setShowAllInPopover] = useState(false);
   const [canScrollUp, setCanScrollUp] = useState(false);
   const [canScrollDown, setCanScrollDown] = useState(false);
+
+  const hoverIntent = useHoverIntentPopover(
+    overflowOpen,
+    () => setOverflowOpen(false),
+    190,
+  );
 
   const stopHoverScroll = useCallback(() => {
     if (hoverRafRef.current) {
@@ -277,22 +287,53 @@ export function BrowserBookmarksBar({
             const isOverflow = idx >= visibleCount;
             const isActiveUrl =
               !isBlankTab && currentUrl && b.url.replace(/\/$/, "") === currentUrl.replace(/\/$/, "");
+            const isDragTarget = dragOverId === b.id;
             return (
               <button
                 key={b.id}
                 type="button"
+                draggable={!isOverflow}
                 tabIndex={isOverflow ? -1 : 0}
                 aria-hidden={isOverflow}
-                title={`${b.title || b.url}\n${b.url}`}
-                onClick={() => onNavigate(b.url)}
+                title={`${b.title || b.url}\n${b.url}\n${isEn ? "Click: open in background tab · Drag to tab bar or reorder" : "点击在下一位置后台打开 · 可拖动至标签栏或调换顺序"}`}
+                onClick={() => onOpenNewTab(b.url)}
                 onMouseDown={(e) => {
                   if (e.button === 1) {
                     e.preventDefault();
                     onOpenNewTab(b.url);
                   }
                 }}
+                onDragStart={(e) => {
+                  e.dataTransfer.setData("text/uri-list", b.url);
+                  e.dataTransfer.setData("text/plain", b.url);
+                  e.dataTransfer.setData("application/x-tedcub-bookmark-id", b.id);
+                  e.dataTransfer.effectAllowed = "copyMove";
+                }}
+                onDragOver={(e) => {
+                  if (isOverflow) return;
+                  if (e.dataTransfer.types.includes("application/x-tedcub-bookmark-id")) {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "move";
+                    if (dragOverId !== b.id) setDragOverId(b.id);
+                  }
+                }}
+                onDragLeave={() => {
+                  if (dragOverId === b.id) setDragOverId(null);
+                }}
+                onDrop={(e) => {
+                  const fromId = e.dataTransfer.getData("application/x-tedcub-bookmark-id");
+                  setDragOverId(null);
+                  if (fromId && fromId !== b.id) {
+                    e.preventDefault();
+                    onReorderBookmark?.(fromId, b.id);
+                  }
+                }}
                 className={`inline-flex h-[22px] max-w-[144px] shrink-0 items-center gap-1.5 rounded-md border px-2 text-[10.5px] transition ${
                   isOverflow ? "pointer-events-none invisible" : ""
+                } ${
+                  isDragTarget
+                    ? "ring-2 ring-amber-400"
+                    : ""
                 } ${
                   isActiveUrl
                     ? incognito
@@ -354,7 +395,12 @@ export function BrowserBookmarksBar({
         )}
 
         {bookmarks.length > 0 && (
-          <div className="relative" ref={popoverWrapRef}>
+          <div
+            className="relative"
+            ref={popoverWrapRef}
+            onMouseEnter={hoverIntent.onMouseEnter}
+            onMouseLeave={hoverIntent.onMouseLeave}
+          >
             <button
               type="button"
               onClick={() => setOverflowOpen((v) => !v)}
@@ -387,10 +433,11 @@ export function BrowserBookmarksBar({
             </button>
 
             {overflowOpen && (
+              <div className="absolute right-0 top-full z-50 pt-1.5">
               <div
                 role="dialog"
                 aria-label={isEn ? "Overflow bookmarks" : "收藏快速列表"}
-                className={`absolute right-0 top-[calc(100%+6px)] z-50 flex w-[280px] flex-col overflow-hidden rounded-xl border shadow-xl ${
+                className={`flex w-[280px] flex-col overflow-hidden rounded-xl border shadow-xl ${
                   incognito
                     ? "border-slate-700 bg-slate-800 text-slate-100"
                     : "border-slate-200 bg-white text-slate-800"
@@ -463,7 +510,6 @@ export function BrowserBookmarksBar({
                       }`}
                     >
                       <ChevronUp className="h-3.5 w-3.5" />
-                      <span className="ml-0.5 text-[9px] leading-none">▲</span>
                     </button>
                   )}
 
@@ -476,10 +522,11 @@ export function BrowserBookmarksBar({
                       <button
                         key={b.id}
                         type="button"
+                        draggable
                         title={`${b.title || b.url}\n${b.url}`}
                         onClick={() => {
                           setOverflowOpen(false);
-                          onNavigate(b.url);
+                          onOpenNewTab(b.url);
                         }}
                         onMouseDown={(e) => {
                           if (e.button === 1) {
@@ -487,6 +534,12 @@ export function BrowserBookmarksBar({
                             setOverflowOpen(false);
                             onOpenNewTab(b.url);
                           }
+                        }}
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData("text/uri-list", b.url);
+                          e.dataTransfer.setData("text/plain", b.url);
+                          e.dataTransfer.setData("application/x-tedcub-bookmark-id", b.id);
+                          e.dataTransfer.effectAllowed = "copyMove";
                         }}
                         className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition ${
                           incognito ? "hover:bg-slate-700/80" : "hover:bg-slate-100"
@@ -524,10 +577,10 @@ export function BrowserBookmarksBar({
                       }`}
                     >
                       <ChevronDown className="h-3.5 w-3.5" />
-                      <span className="ml-0.5 text-[9px] leading-none">▼</span>
                     </button>
                   )}
                 </div>
+              </div>
               </div>
             )}
           </div>

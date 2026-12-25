@@ -4,6 +4,7 @@ import {
   Check,
   Copy,
   Download,
+  FolderPlus,
   Pencil,
   Quote,
   Search,
@@ -13,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  BOOKMARKS_BAR_FOLDER,
   DEFAULT_BOOKMARK_FOLDER,
   bookmarksToHtml,
   bookmarksToMarkdown,
@@ -22,6 +24,7 @@ import {
   parseBookmarksHtml,
   type BrowserBookmarkRecord,
 } from "../../utils/browser-bookmarks";
+import { useHoverIntentPopover } from "./useHoverIntentPopover";
 
 interface BrowserBookmarksPopoverProps {
   open: boolean;
@@ -30,6 +33,9 @@ interface BrowserBookmarksPopoverProps {
   currentUrl: string;
   currentTitle: string;
   bookmarks: BrowserBookmarkRecord[];
+  folders?: string[];
+  onCreateFolder?: (name: string) => string | null;
+  onDeleteFolder?: (name: string) => void;
   onClose: () => void;
   onOpenUrl: (url: string) => void;
   onToggleCurrent: () => void;
@@ -59,6 +65,9 @@ export function BrowserBookmarksPopover({
   isEn,
   currentUrl,
   bookmarks,
+  folders: extraFolders = [],
+  onCreateFolder,
+  onDeleteFolder,
   onClose,
   onOpenUrl,
   onToggleCurrent,
@@ -75,8 +84,14 @@ export function BrowserBookmarksPopover({
   const [editTags, setEditTags] = useState("");
   const [editNote, setEditNote] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [addingFolder, setAddingFolder] = useState(false);
+  const [newFolderInput, setNewFolderInput] = useState("");
 
-  const folders = useMemo(() => listBookmarkFolders(bookmarks), [bookmarks]);
+  const hoverIntent = useHoverIntentPopover(open, onClose);
+  const folders = useMemo(
+    () => listBookmarkFolders(bookmarks, extraFolders),
+    [bookmarks, extraFolders],
+  );
   const filtered = useMemo(
     () => filterBrowserBookmarks(bookmarks, { query, folder: selectedFolder }),
     [bookmarks, query, selectedFolder],
@@ -97,7 +112,12 @@ export function BrowserBookmarksPopover({
   };
 
   return (
-    <div className="fixed right-4 top-28 z-[95] flex max-h-[68vh] w-[390px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-800 shadow-xl">
+    <div
+      onMouseEnter={hoverIntent.onMouseEnter}
+      onMouseLeave={hoverIntent.onMouseLeave}
+      className="fixed right-4 top-20 z-[95] pt-2"
+    >
+      <div className="flex max-h-[68vh] w-[400px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-800 shadow-xl">
       {/* Header */}
       <div className="flex items-center justify-between border-b border-slate-100 px-3 py-2">
         <div className="flex items-center gap-1.5 text-[12px] font-semibold">
@@ -212,29 +232,93 @@ export function BrowserBookmarksPopover({
             </button>
           )}
         </div>
-        {folders.length > 0 && (
-          <div className="flex flex-wrap gap-1">
-            <button
-              type="button"
-              onClick={() => setSelectedFolder("")}
-              className={`rounded-full px-2 py-0.5 text-[10px] font-medium transition ${
-                !selectedFolder ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-              }`}
-            >
-              {isEn ? "All" : "全部"}
-            </button>
-            {folders.map((f) => (
-              <button
+        <div className="flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setSelectedFolder("")}
+            className={`rounded-full px-2 py-0.5 text-[10px] font-medium transition ${
+              !selectedFolder ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+            }`}
+          >
+            {isEn ? "All" : "全部"}
+          </button>
+          {folders.map((f) => {
+            const removable =
+              onDeleteFolder && f !== DEFAULT_BOOKMARK_FOLDER && f !== BOOKMARKS_BAR_FOLDER;
+            return (
+              <span
                 key={f}
-                type="button"
-                onClick={() => setSelectedFolder(f === selectedFolder ? "" : f)}
-                className={`rounded-full px-2 py-0.5 text-[10px] font-medium transition ${
-                  selectedFolder === f ? "bg-amber-500 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium transition ${
+                  selectedFolder === f
+                    ? "bg-amber-500 text-white"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                 }`}
               >
-                {f}
-              </button>
-            ))}
+                <button
+                  type="button"
+                  onClick={() => setSelectedFolder(f === selectedFolder ? "" : f)}
+                >
+                  {f}
+                </button>
+                {removable && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (selectedFolder === f) setSelectedFolder("");
+                      onDeleteFolder(f);
+                    }}
+                    title={isEn ? "Delete folder" : "删除此文件夹"}
+                    className="opacity-70 hover:opacity-100"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                )}
+              </span>
+            );
+          })}
+          {onCreateFolder && (
+            <button
+              type="button"
+              onClick={() => setAddingFolder((v) => !v)}
+              className="inline-flex items-center gap-0.5 rounded-full border border-dashed border-amber-300 bg-amber-50/70 px-2 py-0.5 text-[10px] font-medium text-amber-700 hover:bg-amber-100"
+            >
+              <FolderPlus className="h-2.5 w-2.5" />
+              <span>{isEn ? "New Folder" : "新建文件夹"}</span>
+            </button>
+          )}
+        </div>
+        {addingFolder && onCreateFolder && (
+          <div className="flex items-center gap-1.5 pt-0.5">
+            <input
+              type="text"
+              autoFocus
+              value={newFolderInput}
+              onChange={(e) => setNewFolderInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  const created = onCreateFolder(newFolderInput);
+                  if (created) setSelectedFolder(created);
+                  setNewFolderInput("");
+                  setAddingFolder(false);
+                } else if (e.key === "Escape") {
+                  setAddingFolder(false);
+                }
+              }}
+              placeholder={isEn ? "Folder name…" : "输入新文件夹名称…"}
+              className="min-w-0 flex-1 rounded border border-amber-300 bg-white px-2 py-0.5 text-[11px] text-slate-800 outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                const created = onCreateFolder(newFolderInput);
+                if (created) setSelectedFolder(created);
+                setNewFolderInput("");
+                setAddingFolder(false);
+              }}
+              className="rounded bg-amber-500 px-2 py-0.5 text-[10px] font-medium text-white hover:bg-amber-600"
+            >
+              {isEn ? "Add" : "创建"}
+            </button>
           </div>
         )}
       </div>
@@ -266,12 +350,17 @@ export function BrowserBookmarksPopover({
                         className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-slate-800 outline-none focus:border-amber-400"
                       />
                       <div className="grid grid-cols-2 gap-1.5">
-                        <input
+                        <select
                           value={editFolder}
                           onChange={(e) => setEditFolder(e.target.value)}
-                          placeholder={isEn ? "Folder" : "分组文件夹"}
                           className="rounded border border-slate-200 bg-white px-2 py-1 text-slate-800 outline-none focus:border-amber-400"
-                        />
+                        >
+                          {folders.map((f) => (
+                            <option key={f} value={f}>
+                              {f}
+                            </option>
+                          ))}
+                        </select>
                         <input
                           value={editTags}
                           onChange={(e) => setEditTags(e.target.value)}
@@ -395,6 +484,7 @@ export function BrowserBookmarksPopover({
             })}
           </div>
         )}
+      </div>
       </div>
     </div>
   );

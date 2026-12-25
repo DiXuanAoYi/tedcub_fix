@@ -94,13 +94,22 @@ import {
   type BrowserHistoryEntry,
 } from "../utils/browser-history";
 import { BrowserBookmarksPopover } from "./browser/BrowserBookmarksPopover";
+import { BrowserEditBookmarkPopover } from "./browser/BrowserEditBookmarkPopover";
+import { useHoverIntentPopover } from "./browser/useHoverIntentPopover";
 import {
+  createBookmarkFolder,
+  deleteBookmarkFolder,
+  findBookmarkByUrl,
   isUrlBookmarked,
+  loadBookmarkFolders,
   loadBrowserBookmarks,
   removeBrowserBookmark,
+  reorderBrowserBookmarks,
+  saveBookmarkFolders,
   saveBrowserBookmarks,
   toggleBrowserBookmark,
   updateBrowserBookmarkMeta,
+  upsertBrowserBookmark,
   type BrowserBookmarkRecord,
 } from "../utils/browser-bookmarks";
 import { BrowserTabManagerPopover } from "./browser/BrowserTabManagerPopover";
@@ -308,9 +317,14 @@ export function BrowserPaneTab({
     loadBrowserHistory(),
   );
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
+  const [editBookmarkOpen, setEditBookmarkOpen] = useState(false);
   const [bookmarks, setBookmarks] = useState<BrowserBookmarkRecord[]>(() =>
     loadBrowserBookmarks(),
   );
+  const [bookmarkFolders, setBookmarkFolders] = useState<string[]>(() =>
+    loadBookmarkFolders(),
+  );
+  const [tabSnapshots, setTabSnapshots] = useState<Record<string, string>>({});
   const [tabManagerOpen, setTabManagerOpen] = useState(false);
   const [stashState, setStashState] = useState<BrowserTabStashState>(() => loadTabStashState());
   const [omniboxOpen, setOmniboxOpen] = useState(false);
@@ -354,6 +368,7 @@ export function BrowserPaneTab({
   const tabManagerPopoverRef = useRef<HTMLDivElement | null>(null);
   const downloadsPopoverRef = useRef<HTMLDivElement | null>(null);
   const zoomPopoverRef = useRef<HTMLDivElement | null>(null);
+  const editBookmarkPopoverRef = useRef<HTMLDivElement | null>(null);
   const moreMenuPopoverRef = useRef<HTMLDivElement | null>(null);
   const extensionsPopoverRef = useRef<HTMLDivElement | null>(null);
   const aiReadyPopoverRef = useRef<HTMLDivElement | null>(null);
@@ -383,6 +398,60 @@ export function BrowserPaneTab({
   const syncNativeViewportRef = useRef<() => void>(() => {});
   const resyncTimerRef = useRef<number>(0);
   const resyncRafRef = useRef<number>(0);
+
+  const zoomHover = useHoverIntentPopover(zoomPopoverOpen, () => setZoomPopoverOpen(false));
+  const editBookmarkHover = useHoverIntentPopover(editBookmarkOpen, () =>
+    setEditBookmarkOpen(false),
+  );
+  const aiReadyHover = useHoverIntentPopover(aiReadyInfoOpen, () => setAiReadyInfoOpen(false));
+
+  const lastSnapshotCaptureAtRef = useRef<Record<string, number>>({});
+  const captureTabSnapshot = useCallback(
+    async (tabId: string, force = false) => {
+      if (!isNativeEngine || !tabId || !shellBridge.browserCaptureScreenshot) return;
+      const tab = stateRef.current.tabs.find((t) => t.id === tabId);
+      if (!tab || isNewTabUrl(tab.url) || !ensuredNativeTabsRef.current.has(tabId)) return;
+      const now = Date.now();
+      const prevAt = lastSnapshotCaptureAtRef.current[tabId] || 0;
+      if (!force && now - prevAt < 650) return;
+      lastSnapshotCaptureAtRef.current[tabId] = now;
+      try {
+        const res = await shellBridge.browserCaptureScreenshot({ tabId });
+        const dataUrl = res?.dataUrl;
+        if (dataUrl) {
+          setTabSnapshots((prev) => {
+            if (prev[tabId] === dataUrl) return prev;
+            const keys = Object.keys(prev);
+            const next: Record<string, string> = { ...prev, [tabId]: dataUrl };
+            if (keys.length > 10) {
+              const oldest = keys.find(
+                (k) => k !== tabId && k !== activeTabIdRef.current,
+              );
+              if (oldest) delete next[oldest];
+            }
+            return next;
+          });
+        }
+      } catch {
+        // ignore transient capture failures
+      }
+    },
+    [isNativeEngine],
+  );
+
+  const prewarmActiveSnapshot = useCallback(() => {
+    if (!isNativeEngine) return;
+    if (primaryTabRef.current && !isNewTabUrl(primaryTabRef.current.url)) {
+      void captureTabSnapshot(primaryTabRef.current.id);
+    }
+    if (
+      splitStateRef.current.layout !== "none" &&
+      secondaryTabRef.current &&
+      !isNewTabUrl(secondaryTabRef.current.url)
+    ) {
+      void captureTabSnapshot(secondaryTabRef.current.id);
+    }
+  }, [isNativeEngine, captureTabSnapshot]);
 
   const scheduleForcedNativeResync = useCallback(() => {
     if (!isNativeEngine) return;
@@ -460,16 +529,18 @@ export function BrowserPaneTab({
                 script: `document.documentElement.style.zoom = ${JSON.stringify(clamped === 1 ? "" : String(clamped))};`,
               });
             }
+            window.setTimeout(() => void captureTabSnapshot(tabId, true), 90);
           });
         } else {
           void shellBridge.browserExecScript?.({
             tabId,
             script: `document.documentElement.style.zoom = ${JSON.stringify(clamped === 1 ? "" : String(clamped))};`,
           });
+          window.setTimeout(() => void captureTabSnapshot(tabId, true), 90);
         }
       }
     },
-    [isNativeEngine],
+    [isNativeEngine, captureTabSnapshot],
   );
 
   const ensureNativeTab = useCallback(
@@ -701,6 +772,7 @@ export function BrowserPaneTab({
       !sitePopoverOpen &&
       !downloadsOpen &&
       !zoomPopoverOpen &&
+      !editBookmarkOpen &&
       !moreMenuOpen &&
       !extensionsOpen &&
       !aiReadyInfoOpen &&
@@ -723,6 +795,13 @@ export function BrowserPaneTab({
       if (zoomPopoverOpen && zoomPopoverRef.current && !zoomPopoverRef.current.contains(target)) {
         setZoomPopoverOpen(false);
       }
+      if (
+        editBookmarkOpen &&
+        editBookmarkPopoverRef.current &&
+        !editBookmarkPopoverRef.current.contains(target)
+      ) {
+        setEditBookmarkOpen(false);
+      }
       if (moreMenuOpen && moreMenuPopoverRef.current && !moreMenuPopoverRef.current.contains(target)) {
         setMoreMenuOpen(false);
       }
@@ -743,6 +822,7 @@ export function BrowserPaneTab({
         setSitePopoverOpen(false);
         setDownloadsOpen(false);
         setZoomPopoverOpen(false);
+        setEditBookmarkOpen(false);
         setMoreMenuOpen(false);
         setExtensionsOpen(false);
         setAiReadyInfoOpen(false);
@@ -759,6 +839,7 @@ export function BrowserPaneTab({
     sitePopoverOpen,
     downloadsOpen,
     zoomPopoverOpen,
+    editBookmarkOpen,
     moreMenuOpen,
     extensionsOpen,
     aiReadyInfoOpen,
@@ -1011,6 +1092,7 @@ export function BrowserPaneTab({
     !omniboxOpen &&
     !downloadsOpen &&
     !zoomPopoverOpen &&
+    !editBookmarkOpen &&
     !moreMenuOpen &&
     !extensionsOpen &&
     !aiReadyInfoOpen &&
@@ -1107,8 +1189,12 @@ export function BrowserPaneTab({
     if (!isNativeEngine) return;
     const animJustSettled = prevPaneAnimatingRef.current && !paneAnimating;
     const justBecameVisible = !prevNativeShouldShowRef.current && nativeShouldShow;
+    const justHid = prevNativeShouldShowRef.current && !nativeShouldShow;
     prevPaneAnimatingRef.current = paneAnimating;
     prevNativeShouldShowRef.current = nativeShouldShow;
+    if (justHid && !occluded && !docHidden) {
+      void captureTabSnapshot(activeTabIdRef.current);
+    }
     if (animJustSettled || justBecameVisible) {
       lastSyncPayloadRef.current = null;
     }
@@ -1383,8 +1469,21 @@ export function BrowserPaneTab({
   }, [historyEntries]);
 
   useEffect(() => {
+    if (!isNativeEngine || isNewTabUrl(activeTab.url)) return;
+    if (activeTab.isLoading) return;
+    const t = window.setTimeout(() => {
+      void captureTabSnapshot(activeTab.id);
+    }, 240);
+    return () => window.clearTimeout(t);
+  }, [isNativeEngine, activeTab.id, activeTab.url, activeTab.isLoading, captureTabSnapshot]);
+
+  useEffect(() => {
     saveBrowserBookmarks(bookmarks);
   }, [bookmarks]);
+
+  useEffect(() => {
+    saveBookmarkFolders(bookmarkFolders);
+  }, [bookmarkFolders]);
 
   useEffect(() => {
     saveTabStashState(stashState);
@@ -1495,7 +1594,15 @@ export function BrowserPaneTab({
   }, [handleSleepTab]);
 
   const handleOpenNewTab = useCallback(
-    (url?: string, options?: { incognito?: boolean; forceNew?: boolean }) => {
+    (
+      url?: string,
+      options?: {
+        incognito?: boolean;
+        forceNew?: boolean;
+        background?: boolean;
+        afterTabId?: string;
+      },
+    ) => {
       const fallbackUrl = browserSettingsRef.current.newTabHomeUrl?.trim() || BROWSER_NEW_TAB_URL;
       const resolvedUrl = url ? url : fallbackUrl;
       const { state: next, tabId } = openOrFocusBrowserTab(
@@ -1739,6 +1846,52 @@ export function BrowserPaneTab({
     () => isUrlBookmarked(bookmarks, activeTab.url),
     [bookmarks, activeTab.url],
   );
+
+  const currentBookmarkRecord = useMemo(
+    () => findBookmarkByUrl(bookmarks, activeTab.url),
+    [bookmarks, activeTab.url],
+  );
+
+  const handleCreateBookmarkFolder = useCallback((rawName: string): string | null => {
+    let created: string | null = null;
+    setBookmarkFolders((prev) => {
+      const res = createBookmarkFolder(prev, rawName);
+      if (res.ok && res.created) created = res.created;
+      return res.folders;
+    });
+    return created;
+  }, []);
+
+  const handleDeleteBookmarkFolder = useCallback((folderName: string) => {
+    setBookmarks((prevBm) => {
+      let nextBm = prevBm;
+      setBookmarkFolders((prevFolders) => {
+        const res = deleteBookmarkFolder(prevBm, prevFolders, folderName);
+        nextBm = res.list;
+        return res.folders;
+      });
+      return nextBm;
+    });
+  }, []);
+
+  const handleStarButtonClick = useCallback(() => {
+    if (isNewTabUrl(activeTab.url)) return;
+    void captureTabSnapshot(activeTab.id);
+    setBookmarks((prev) => {
+      if (isUrlBookmarked(prev, activeTab.url)) return prev;
+      return upsertBrowserBookmark(prev, {
+        url: activeTab.url,
+        title: activeTab.title || activeTab.url,
+      }).list;
+    });
+    setSitePopoverOpen(false);
+    setDownloadsOpen(false);
+    setMoreMenuOpen(false);
+    setExtensionsOpen(false);
+    setZoomPopoverOpen(false);
+    setAiReadyInfoOpen(false);
+    setEditBookmarkOpen(true);
+  }, [activeTab.id, activeTab.url, activeTab.title, captureTabSnapshot]);
 
   const handleToggleCurrentBookmark = useCallback(() => {
     if (isNewTabUrl(activeTab.url)) return;
@@ -2871,6 +3024,7 @@ export function BrowserPaneTab({
       );
     }
     if (isNativeEngine) {
+      const snap = tabSnapshots[tab.id];
       return (
         <div className="flex h-full w-full items-center justify-center bg-white">
           {tab.error ? (
@@ -2899,19 +3053,26 @@ export function BrowserPaneTab({
                 </a>
               </div>
             </div>
-          ) : (
+          ) : !nativeShouldShow && snap ? (
+            <img
+              src={snap}
+              alt=""
+              draggable={false}
+              className="h-full w-full select-none object-cover object-top"
+            />
+          ) : nativeShouldShow ? (
             <div className="flex flex-col items-center gap-2">
               <span className="text-[11px] text-slate-400">{pausedReasonText}</span>
-              {nativeShouldShow && (
-                <button
-                  type="button"
-                  onClick={() => void wakeAndResyncNativeTab(tab.id, tab)}
-                  className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] text-slate-600 shadow-2xs transition hover:bg-slate-50 hover:text-slate-900"
-                >
-                  {isEn ? "Wake / Reattach View" : "唤醒 / 重挂载视图"}
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => void wakeAndResyncNativeTab(tab.id, tab)}
+                className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] text-slate-600 shadow-2xs transition hover:bg-slate-50 hover:text-slate-900"
+              >
+                {isEn ? "Wake / Reattach View" : "唤醒 / 重挂载视图"}
+              </button>
             </div>
+          ) : (
+            <div className="h-full w-full bg-white" aria-label={pausedReasonText} />
           )}
         </div>
       );
@@ -2975,6 +3136,7 @@ export function BrowserPaneTab({
     >
       {/* Navigation & Address Bar */}
       <div
+        onMouseEnter={prewarmActiveSnapshot}
         className={`relative z-20 flex shrink-0 items-center gap-1.5 border-b px-2.5 py-1.5 text-[11.5px] ${
           activeTab.incognito
             ? "border-slate-700 bg-slate-800 text-slate-100"
@@ -3117,15 +3279,22 @@ export function BrowserPaneTab({
           <div className="flex shrink-0 items-center gap-0.5">
             {/* Zoom icon + badge strictly to the left of Bookmark ★ */}
             {!isBlankTab && (
-              <div className="relative" ref={zoomPopoverRef}>
+              <div
+                className="relative"
+                ref={zoomPopoverRef}
+                onMouseEnter={zoomHover.onMouseEnter}
+                onMouseLeave={zoomHover.onMouseLeave}
+              >
                 <button
                   type="button"
                   onClick={() => {
+                    void captureTabSnapshot(activeTab.id);
                     setZoomPopoverOpen((v) => !v);
                     setSitePopoverOpen(false);
                     setDownloadsOpen(false);
                     setMoreMenuOpen(false);
                     setExtensionsOpen(false);
+                    setEditBookmarkOpen(false);
                   }}
                   title={
                     isEn
@@ -3153,10 +3322,11 @@ export function BrowserPaneTab({
                 </button>
 
                 {zoomPopoverOpen && (
+                  <div className="absolute right-0 top-full z-50 pt-2">
                   <div
                     role="dialog"
                     aria-label={isEn ? "Zoom controls" : "缩放控制浮条"}
-                    className={`absolute right-0 top-[calc(100%+8px)] z-50 flex items-center gap-1 rounded-xl border px-2 py-1.5 shadow-xl ${
+                    className={`flex items-center gap-1 whitespace-nowrap rounded-xl border px-2 py-1.5 shadow-xl ${
                       activeTab.incognito
                         ? "border-slate-600 bg-slate-800 text-slate-100"
                         : "border-slate-200 bg-white text-slate-800"
@@ -3170,7 +3340,7 @@ export function BrowserPaneTab({
                       }
                       title={isEn ? "Zoom out (-)" : "缩小 (-)"}
                       aria-label={isEn ? "Zoom out" : "缩小"}
-                      className={`flex h-6 w-6 items-center justify-center rounded-md border transition disabled:opacity-35 ${
+                      className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border transition disabled:opacity-35 ${
                         activeTab.incognito
                           ? "border-slate-600 bg-slate-700 hover:bg-slate-600"
                           : "border-slate-200 bg-slate-50 hover:bg-slate-100"
@@ -3178,7 +3348,7 @@ export function BrowserPaneTab({
                     >
                       <Minus className="h-3 w-3" />
                     </button>
-                    <span className="min-w-[42px] text-center font-mono text-[11px] font-semibold">
+                    <span className="min-w-[42px] shrink-0 text-center font-mono text-[11px] font-semibold">
                       {zoomPercent}%
                     </span>
                     <button
@@ -3189,7 +3359,7 @@ export function BrowserPaneTab({
                       }
                       title={isEn ? "Zoom in (+)" : "放大 (+)"}
                       aria-label={isEn ? "Zoom in" : "放大"}
-                      className={`flex h-6 w-6 items-center justify-center rounded-md border transition disabled:opacity-35 ${
+                      className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border transition disabled:opacity-35 ${
                         activeTab.incognito
                           ? "border-slate-600 bg-slate-700 hover:bg-slate-600"
                           : "border-slate-200 bg-slate-50 hover:bg-slate-100"
@@ -3208,15 +3378,16 @@ export function BrowserPaneTab({
                         )
                       }
                       title={isEn ? "Reset zoom (0)" : "重置缩放 (0)"}
-                      className={`inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[10.5px] font-medium transition ${
+                      className={`inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-2 text-[10.5px] font-medium transition ${
                         activeTab.incognito
                           ? "border-slate-600 bg-slate-700 text-slate-200 hover:bg-slate-600"
                           : "border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
                       }`}
                     >
-                      <RotateCcw className="h-2.5 w-2.5" />
-                      <span>{isEn ? "Reset" : "重置"}</span>
+                      <RotateCcw className="h-2.5 w-2.5 shrink-0" />
+                      <span className="whitespace-nowrap">{isEn ? "Reset" : "重置"}</span>
                     </button>
+                  </div>
                   </div>
                 )}
               </div>
@@ -3224,28 +3395,72 @@ export function BrowserPaneTab({
 
             {!isBlankTab && (
               <>
-                <button
-                  type="button"
-                  onClick={handleToggleCurrentBookmark}
-                  title={
-                    currentBookmarked
-                      ? isEn
-                        ? "Remove bookmark"
-                        : "取消收藏当前页"
-                      : isEn
-                        ? "Bookmark this page"
-                        : "收藏当前页"
-                  }
-                  className={`rounded p-0.5 transition ${
-                    currentBookmarked
-                      ? "text-amber-500 hover:bg-amber-50"
-                      : activeTab.incognito
-                        ? "text-slate-400 hover:bg-slate-700 hover:text-amber-300"
-                        : "text-slate-400 hover:bg-slate-200/70 hover:text-amber-600"
-                  }`}
+                <div
+                  className="relative"
+                  ref={editBookmarkPopoverRef}
+                  onMouseEnter={editBookmarkHover.onMouseEnter}
+                  onMouseLeave={editBookmarkHover.onMouseLeave}
                 >
-                  <Star className={`h-3 w-3 ${currentBookmarked ? "fill-amber-400" : ""}`} />
-                </button>
+                  <button
+                    type="button"
+                    onClick={handleStarButtonClick}
+                    title={
+                      currentBookmarked
+                        ? isEn
+                          ? "Edit bookmark"
+                          : "编辑收藏"
+                        : isEn
+                          ? "Bookmark this page"
+                          : "收藏并编辑"
+                    }
+                    className={`rounded p-0.5 transition ${
+                      currentBookmarked || editBookmarkOpen
+                        ? "text-amber-500 hover:bg-amber-50"
+                        : activeTab.incognito
+                          ? "text-slate-400 hover:bg-slate-700 hover:text-amber-300"
+                          : "text-slate-400 hover:bg-slate-200/70 hover:text-amber-600"
+                    }`}
+                  >
+                    <Star className={`h-3 w-3 ${currentBookmarked ? "fill-amber-400" : ""}`} />
+                  </button>
+
+                  <BrowserEditBookmarkPopover
+                    open={editBookmarkOpen}
+                    isEn={isEn}
+                    incognito={Boolean(activeTab.incognito)}
+                    bookmark={currentBookmarkRecord}
+                    draftUrl={activeTab.url}
+                    draftTitle={activeTab.title || activeTab.url}
+                    bookmarks={bookmarks}
+                    folders={bookmarkFolders}
+                    onCreateFolder={handleCreateBookmarkFolder}
+                    onSave={(payload) => {
+                      setBookmarks((prev) => upsertBrowserBookmark(prev, payload).list);
+                      showActionToast(
+                        isEn ? "Bookmark saved" : "已保存收藏设置",
+                        "ok",
+                        2200,
+                      );
+                    }}
+                    onRemove={(id) => {
+                      setBookmarks((prev) => removeBrowserBookmark(prev, id));
+                      showActionToast(
+                        isEn ? "Bookmark removed" : "已移除该收藏",
+                        "info",
+                        2000,
+                      );
+                    }}
+                    onOpenBookmarkUrl={(u) => {
+                      setEditBookmarkOpen(false);
+                      handleOpenNewTab(u, {
+                        forceNew: true,
+                        background: true,
+                        afterTabId: activeTab.id,
+                      });
+                    }}
+                    onClose={() => setEditBookmarkOpen(false)}
+                  />
+                </div>
                 <button
                   type="button"
                   onClick={handleCopyCleanUrl}
@@ -3289,16 +3504,23 @@ export function BrowserPaneTab({
 
         {/* Immediately right of address input: 【人机共驾已就绪】 */}
         {isNativeEngine && (
-          <div className="relative shrink-0" ref={aiReadyPopoverRef}>
+          <div
+            className="relative shrink-0"
+            ref={aiReadyPopoverRef}
+            onMouseEnter={aiReadyHover.onMouseEnter}
+            onMouseLeave={aiReadyHover.onMouseLeave}
+          >
             <button
               type="button"
               onClick={() => {
+                void captureTabSnapshot(activeTab.id);
                 setAiReadyInfoOpen((v) => !v);
                 setSitePopoverOpen(false);
                 setDownloadsOpen(false);
                 setMoreMenuOpen(false);
                 setExtensionsOpen(false);
                 setZoomPopoverOpen(false);
+                setEditBookmarkOpen(false);
               }}
               title={
                 isEn
@@ -3320,10 +3542,11 @@ export function BrowserPaneTab({
             </button>
 
             {aiReadyInfoOpen && (
+              <div className="absolute right-0 top-full z-50 pt-1.5">
               <div
                 role="dialog"
                 aria-label={isEn ? "AI Collaboration Info" : "人机共驾控制说明"}
-                className="absolute right-0 top-[calc(100%+6px)] z-50 w-[300px] rounded-xl border border-slate-200 bg-white p-3 text-[11px] text-slate-700 shadow-xl"
+                className="w-[300px] rounded-xl border border-slate-200 bg-white p-3 text-[11px] text-slate-700 shadow-xl"
               >
                 <div className="mb-1.5 flex items-center justify-between">
                   <div className="flex items-center gap-1.5 font-semibold text-emerald-700">
@@ -3366,6 +3589,7 @@ export function BrowserPaneTab({
                     {isEn ? "Guardrails" : "边界设置"}
                   </button>
                 </div>
+              </div>
               </div>
             )}
           </div>
@@ -3605,7 +3829,16 @@ export function BrowserPaneTab({
         toast={actionToast}
         onDismissToast={() => setActionToast(null)}
         onNavigate={navigateActiveTab}
-        onOpenNewTab={(url) => handleOpenNewTab(url, { forceNew: true })}
+        onOpenNewTab={(url) =>
+          handleOpenNewTab(url, {
+            forceNew: true,
+            background: true,
+            afterTabId: activeTab.id,
+          })
+        }
+        onReorderBookmark={(fromId, toId) =>
+          setBookmarks((prev) => reorderBrowserBookmarks(prev, fromId, toId))
+        }
         onOpenBookmarksManager={() => {
           setBookmarksOpen((v) => {
             const next = !v;
@@ -3683,6 +3916,9 @@ export function BrowserPaneTab({
         currentUrl={isBlankTab ? "" : activeTab.url}
         currentTitle={activeTab.title || ""}
         bookmarks={bookmarks}
+        folders={bookmarkFolders}
+        onCreateFolder={handleCreateBookmarkFolder}
+        onDeleteFolder={handleDeleteBookmarkFolder}
         onClose={() => setBookmarksOpen(false)}
         onOpenUrl={(url) => handleOpenNewTab(url, { forceNew: false })}
         onToggleCurrent={handleToggleCurrentBookmark}

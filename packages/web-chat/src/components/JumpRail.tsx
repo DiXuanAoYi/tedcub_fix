@@ -468,6 +468,7 @@ export const JumpRail = React.memo(function JumpRail({
 
               <div
                 ref={trackRef}
+                data-no-scrollbar="true"
                 onWheel={(e) => {
                   e.stopPropagation();
                 }}

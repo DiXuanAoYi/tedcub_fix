@@ -44,6 +44,7 @@ import {
   type BrowserDownloadCategory,
   type BrowserDownloadRecord,
 } from "../../utils/browser-downloads";
+import { useHoverIntentPopover } from "./useHoverIntentPopover";
 
 export interface BrowserDownloadsPopoverProps {
   open: boolean;
@@ -213,8 +214,15 @@ export function BrowserDownloadsPopover({
     onClearFinished();
   };
 
+  const hoverIntent = useHoverIntentPopover(open, onClose);
+
   return (
-    <div className="relative" ref={popoverRef}>
+    <div
+      className="relative"
+      ref={popoverRef}
+      onMouseEnter={hoverIntent.onMouseEnter}
+      onMouseLeave={hoverIntent.onMouseLeave}
+    >
       <button
         type="button"
         onClick={onToggle}
@@ -298,8 +306,9 @@ export function BrowserDownloadsPopover({
       </button>
 
       {open && (
+        <div className="absolute right-0 top-full z-50 pt-1.5">
         <div
-          className="absolute right-0 top-[calc(100%+6px)] z-50 flex w-[356px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-800 shadow-xl"
+          className="flex w-[356px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-800 shadow-xl"
           role="dialog"
           aria-label={isEn ? "Download manager" : "下载管理面板"}
         >
@@ -885,6 +894,7 @@ export function BrowserDownloadsPopover({
               </div>
             )}
           </div>
+        </div>
         </div>
       )}
     </div>

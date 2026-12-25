@@ -16,6 +16,7 @@ import {
   tabStashToMarkdown,
   type BrowserTabStashState,
 } from "../../utils/browser-tab-stash";
+import { useHoverIntentPopover } from "./useHoverIntentPopover";
 
 interface BrowserTabManagerPopoverProps {
   open: boolean;
@@ -66,7 +67,9 @@ export function BrowserTabManagerPopover({
   const [query, setQuery] = useState("");
   const [selectedCat, setSelectedCat] = useState("");
   const [targetCat, setTargetCat] = useState(DEFAULT_STASH_CATEGORY);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
 
+  const hoverIntent = useHoverIntentPopover(open, onClose);
   const categories = useMemo(() => listStashCategories(stashState), [stashState]);
   const filtered = useMemo(
     () => filterStashedTabs(stashState.items, query, selectedCat),
@@ -74,8 +77,50 @@ export function BrowserTabManagerPopover({
   );
   const totalCount = stashState.items.length;
 
+  const handleExportClick = () => {
+    if (mode === "snapshots") {
+      if (stashState.snapshots.length === 0) {
+        setExportNotice(
+          isEn ? "No snapshots to export" : "当前暂无可下载的会话快照内容",
+        );
+        window.setTimeout(() => setExportNotice(null), 2400);
+        return;
+      }
+      const lines = ["# 内置浏览器会话快照", ""];
+      for (const snap of stashState.snapshots) {
+        lines.push(`## ${snap.label} (${snap.tabs.length})`);
+        for (const t of snap.tabs) {
+          lines.push(`- [${t.title || t.url}](${t.url})`);
+        }
+        lines.push("");
+      }
+      downloadMd(
+        `tedcub-snapshots-${new Date().toISOString().slice(0, 10)}.md`,
+        lines.join("\n"),
+      );
+      return;
+    }
+
+    if (filtered.length === 0) {
+      setExportNotice(
+        isEn ? "No stashed tabs to export" : "当前暂无可下载的标签页内容",
+      );
+      window.setTimeout(() => setExportNotice(null), 2400);
+      return;
+    }
+    downloadMd(
+      `tedcub-tabs-${new Date().toISOString().slice(0, 10)}.md`,
+      tabStashToMarkdown(filtered),
+    );
+  };
+
   return (
-    <div ref={popoverRef} className="relative shrink-0">
+    <div
+      ref={popoverRef}
+      onMouseEnter={hoverIntent.onMouseEnter}
+      onMouseLeave={hoverIntent.onMouseLeave}
+      className="relative shrink-0"
+    >
       <button
         type="button"
         onClick={onToggle}
@@ -100,7 +145,8 @@ export function BrowserTabManagerPopover({
       </button>
 
       {open && (
-        <div className="fixed right-4 top-24 z-[92] flex max-h-[68vh] w-[390px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-800 shadow-xl">
+        <div className="absolute right-0 top-full z-[92] pt-1.5">
+        <div className="flex max-h-[68vh] w-[390px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-800 shadow-xl">
           {/* Header */}
           <div className="flex items-center justify-between border-b border-slate-100 px-3 py-2">
             <div className="flex items-center gap-1.5 text-[12px] font-semibold">
@@ -117,12 +163,7 @@ export function BrowserTabManagerPopover({
             <div className="flex items-center gap-1">
               <button
                 type="button"
-                onClick={() =>
-                  downloadMd(
-                    `tedcub-tabs-${new Date().toISOString().slice(0, 10)}.md`,
-                    tabStashToMarkdown(filtered),
-                  )
-                }
+                onClick={handleExportClick}
                 title={isEn ? "Export Markdown" : "导出 Markdown"}
                 className="rounded-md p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
               >
@@ -137,6 +178,12 @@ export function BrowserTabManagerPopover({
               </button>
             </div>
           </div>
+
+          {exportNotice && (
+            <div className="border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] font-medium text-amber-800">
+              {exportNotice}
+            </div>
+          )}
 
           {/* Mode tabs */}
           <div className="flex border-b border-slate-100 px-2.5 pt-1.5 text-[11px] font-medium">
@@ -359,6 +406,7 @@ export function BrowserTabManagerPopover({
               </div>
             </div>
           )}
+        </div>
         </div>
       )}
     </div>

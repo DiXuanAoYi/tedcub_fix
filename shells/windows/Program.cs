@@ -1058,6 +1058,39 @@ Object.defineProperty(window, '__tedcubGetLogs', {
             core.NewWindowRequested += OnNewWindowRequested;
             core.WebMessageReceived += OnWebMessageReceived;
             core.NavigationCompleted += OnNavigationCompleted;
+            core.DownloadStarting += delegate(object s, CoreWebView2DownloadStartingEventArgs ev)
+            {
+                try
+                {
+                    CoreWebView2DownloadOperation op = ev.DownloadOperation;
+                    string uri = op != null ? (op.Uri ?? "") : "";
+                    if (uri.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                        uri.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                    {
+                        AttachWebViewDownload(null, ev);
+                    }
+                    else
+                    {
+                        string suggested = "";
+                        try { suggested = Path.GetFileName(ev.ResultFilePath ?? ""); } catch { }
+                        if (!string.IsNullOrWhiteSpace(suggested))
+                        {
+                            ev.ResultFilePath = BuildUniqueDownloadPath(ResolveDefaultBrowserDownloadDir(), suggested);
+                        }
+                        ev.Handled = true;
+                    }
+                }
+                catch { }
+                CloseDefaultDownloadDialogSafe(core);
+            };
+            try
+            {
+                core.IsDefaultDownloadDialogOpenChanged += delegate
+                {
+                    CloseDefaultDownloadDialogSafe(core);
+                };
+            }
+            catch { }
             _webView.ZoomFactorChanged += delegate
             {
                 try
@@ -2244,7 +2277,16 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                     {
                         LogShell("DownloadStarting handler error: " + dlEx.Message);
                     }
+                    CloseDefaultDownloadDialogSafe(core);
                 };
+                try
+                {
+                    core.IsDefaultDownloadDialogOpenChanged += delegate
+                    {
+                        CloseDefaultDownloadDialogSafe(core);
+                    };
+                }
+                catch { }
                 core.ContextMenuRequested += delegate(object s, CoreWebView2ContextMenuRequestedEventArgs ev)
                 {
                     try
@@ -3755,8 +3797,23 @@ Object.defineProperty(window, '__tedcubGetLogs', {
             EmitBrowserEvent(detail);
         }
 
+        private static void CloseDefaultDownloadDialogSafe(CoreWebView2 core)
+        {
+            if (core == null) return;
+            try
+            {
+                if (core.IsDefaultDownloadDialogOpen)
+                {
+                    core.CloseDefaultDownloadDialog();
+                }
+            }
+            catch { }
+        }
+
         private void AttachWebViewDownload(BrowserTabHost tabHost, CoreWebView2DownloadStartingEventArgs ev)
         {
+            try { ev.Handled = true; } catch { }
+            if (tabHost != null && tabHost.Core != null) CloseDefaultDownloadDialogSafe(tabHost.Core);
             CoreWebView2DownloadOperation op = ev.DownloadOperation;
             if (op == null) return;
             string suggested = "";

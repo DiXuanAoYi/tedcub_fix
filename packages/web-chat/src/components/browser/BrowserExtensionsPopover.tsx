@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { shellBridge } from "../../shell-bridge";
+import { useHoverIntentPopover } from "./useHoverIntentPopover";
 
 export type ExtensionPlatform = "chrome" | "edge" | "github" | "local";
 
@@ -434,8 +435,15 @@ export function BrowserExtensionsPopover({
     }
   };
 
+  const hoverIntent = useHoverIntentPopover(open, onClose);
+
   return (
-    <div ref={popoverRef} className="relative shrink-0">
+    <div
+      ref={popoverRef}
+      onMouseEnter={hoverIntent.onMouseEnter}
+      onMouseLeave={hoverIntent.onMouseLeave}
+      className="relative shrink-0"
+    >
       <button
         type="button"
         onClick={onToggle}
@@ -461,10 +469,11 @@ export function BrowserExtensionsPopover({
       </button>
 
       {open && (
+        <div className="absolute right-0 top-full z-[95] pt-1.5">
         <div
           role="dialog"
           aria-label={isEn ? "Browser Extensions Manager" : "浏览器扩展插件管理"}
-          className="fixed right-4 top-24 z-[95] flex max-h-[74vh] w-[400px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-800 shadow-xl"
+          className="flex max-h-[74vh] w-[400px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-800 shadow-xl"
         >
           {/* Header */}
           <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/70 px-3 py-2">
@@ -843,6 +852,7 @@ export function BrowserExtensionsPopover({
               )}
             </div>
           </div>
+        </div>
         </div>
       )}
     </div>
