@@ -25,6 +25,12 @@ import {
   type HotScriptEntry,
 } from "./hot-context.js";
 import { SopHubAdapter, type SopHubSnapshot } from "./hub.js";
+import type {
+  CreateRoomGoalInput,
+  GoalEvent,
+  RoomGoal,
+  TransitionRoomGoalInput,
+} from "./goal.js";
 import {
   TrailGovernanceError,
   validateBackpropCandidate,
@@ -5223,6 +5229,46 @@ export class SopKernel {
       this.emitScheduleChanged();
     }
     return deleted;
+  }
+
+  // ==================== Minimal Room Goal State Machine & Audit Log ====================
+
+  createRoomGoal(input: CreateRoomGoalInput): RoomGoal {
+    const goal = this.storage.createRoomGoal(input);
+    this.emitScheduleChanged();
+    return goal;
+  }
+
+  getRoomGoal(goalId: string): RoomGoal | null {
+    return this.storage.getRoomGoal(goalId);
+  }
+
+  getActiveRoomGoal(roomId: string): RoomGoal | null {
+    return this.storage.getActiveRoomGoal(roomId);
+  }
+
+  listOpenRoomGoals(): RoomGoal[] {
+    return this.storage.listOpenRoomGoals();
+  }
+
+  listRoomGoals(roomId?: string, limit = 20): RoomGoal[] {
+    return this.storage.listRoomGoals(roomId, limit);
+  }
+
+  listGoalEvents(goalId: string, limit = 40): GoalEvent[] {
+    return this.storage.listGoalEvents(goalId, limit);
+  }
+
+  transitionRoomGoal(input: TransitionRoomGoalInput): {
+    ok: boolean;
+    goal?: RoomGoal;
+    error?: string;
+  } {
+    const res = this.storage.transitionRoomGoal(input);
+    if (res.ok) {
+      this.emitScheduleChanged();
+    }
+    return res;
   }
 
   dispose(): void {

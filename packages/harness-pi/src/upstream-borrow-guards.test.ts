@@ -16,6 +16,13 @@ import {
 } from "./context-window.js";
 import { parseOpenCodeModelsOutput } from "./external-cli-models.js";
 import { stepCriticallyDampedChase } from "../../web-chat/src/utils/scroll-anchor.js";
+import { didHostSleepDuringDelay } from "./turn-recovery.js";
+import { resolveFastAgyModel } from "./gemini-cli.js";
+import {
+  readAcpConfigOptionValue,
+  resolveAcpThoughtLevelOption,
+} from "./agy-acp-client.js";
+import { buildCliInvocation } from "./external-cli.js";
 
 describe("upstream borrow guards (P0 + P1)", () => {
   it("strips Cloudflare 530/1033 HTML error pages to a single-line summary", () => {
@@ -144,5 +151,67 @@ describe("upstream borrow guards (P0 + P1)", () => {
     }
     assert.equal(value, target);
     assert.equal(velocity, 0);
+  });
+
+  it("ports v0.1.46 resolveFastAgyModel and dynamic ACP thought_level resolution", () => {
+    assert.equal(resolveFastAgyModel("gemini-pro-orchestrator-neon"), "gemini-4-neon-low");
+    assert.equal(resolveFastAgyModel("gemini-4-hydrogen-xhigh"), "gemini-4-hydrogen-low");
+    assert.equal(resolveFastAgyModel("gemini-4-carbon-medium"), "gemini-4-carbon-low");
+
+    const resolved = resolveAcpThoughtLevelOption([
+      {
+        id: "thinking_effort",
+        category: "thought_level",
+        currentValue: "medium",
+        options: [{ value: "low" }, { value: "high" }],
+      },
+    ]);
+    assert.equal(resolved.matchedFromOptions, true);
+    assert.equal(resolved.configId, "thinking_effort");
+    assert.deepEqual(resolved.allowedValues, ["low", "high"]);
+    assert.equal(
+      readAcpConfigOptionValue(
+        { configOptions: [{ id: "thinking_effort", currentValue: "high" }] },
+        "thinking_effort",
+      ),
+      "high",
+    );
+  });
+
+  it("ports v0.1.47 buildCliInvocation per-provider flags and v0.1.44 host sleep detection", () => {
+    const codexResume = buildCliInvocation("codex-cli", {
+      prompt: "continue",
+      rawSessionId: "sess-123",
+      authPolicy: {
+        preset: "workspace",
+        sandboxMode: "workspace-write",
+        approvalPolicy: "on-request",
+      },
+    });
+    assert.deepEqual(codexResume.args.slice(0, 6), [
+      "-a",
+      "never",
+      "-s",
+      "workspace-write",
+      "exec",
+      "resume",
+    ]);
+
+    const claudeReadonly = buildCliInvocation("claude-cli", {
+      prompt: "inspect",
+      authPolicy: {
+        preset: "readonly",
+        sandboxMode: "read-only",
+        approvalPolicy: "never",
+      },
+    });
+    assert.ok(claudeReadonly.args.includes("--disallowedTools"));
+    assert.ok(claudeReadonly.args.includes("Edit,Write,NotebookEdit,Bash"));
+
+    const codebuddy = buildCliInvocation("codebuddy-cli", { prompt: "hi" });
+    assert.ok(codebuddy.args.includes("-y"));
+
+    assert.equal(didHostSleepDuringDelay(120_000, 10_000), true);
+    assert.equal(didHostSleepDuringDelay(10_500, 10_000), false);
   });
 });

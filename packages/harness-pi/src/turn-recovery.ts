@@ -13,6 +13,8 @@ export interface AutoRecoveryDecisionInput {
   hasInteractivePrompt: boolean;
   isDemoMode: boolean;
   permissionDenied: boolean;
+  /** True when permission denial came from approval wait timeout (user away), NOT explicit Deny. */
+  permissionTimedOut?: boolean;
   resourceDeferred: boolean;
   resourceDeferredKind?: "heavy" | "scan";
   timedOut: boolean;
@@ -75,6 +77,21 @@ export function isTransientNetworkError(error?: string): boolean {
   return TRANSIENT_NETWORK_RE.test(error);
 }
 
+/**
+ * Detects OS/host sleep freezing a JS `setTimeout`.
+ * When a timer expected to fire in `expectedDelayMs` wakes up more than `jumpThresholdMs` late,
+ * the host almost certainly slept — callers should grant a bounded grace reset instead of killing
+ * a healthy RPC/session immediately upon wake before Wi-Fi/TCP reconnects.
+ */
+export function didHostSleepDuringDelay(
+  elapsedWallMs: number,
+  expectedDelayMs: number,
+  jumpThresholdMs = 15_000,
+): boolean {
+  if (!Number.isFinite(elapsedWallMs) || !Number.isFinite(expectedDelayMs)) return false;
+  return elapsedWallMs - Math.max(0, expectedDelayMs) > Math.max(5_000, jumpThresholdMs);
+}
+
 function clampAttempts(raw: number | undefined): number {
   if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 1) {
     return DEFAULT_AUTO_RECOVERY_MAX_ATTEMPTS;
@@ -124,6 +141,9 @@ export function classifyAutoRecoveryDecision(
   }
   if (input.timeoutReason === "loop_detected") {
     return { action: "skip", reason: "loop_breaker_terminal" };
+  }
+  if (input.permissionTimedOut && !input.resourceDeferred) {
+    return { action: "skip", reason: "awaiting_approval_timeout" };
   }
   if (input.permissionDenied && !input.resourceDeferred) {
     return { action: "skip", reason: "permission_or_policy_denied" };

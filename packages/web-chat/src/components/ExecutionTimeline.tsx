@@ -20,6 +20,8 @@ import type { ExecutionStep, SopActivationSummary } from "../api";
 import { useAppPreferences } from "../preferences";
 import type { AppLanguage } from "../i18n";
 import { splitStreamTokens, useFramePacedText } from "../utils/streaming-motion";
+import { useProgressiveList } from "../utils/progressive-list";
+import { ProgressiveListFooter } from "./ProgressiveListFooter";
 import {
   buildDoneSummary,
   classifyExecutionPhase,
@@ -363,6 +365,12 @@ export const ExecutionTimeline = React.memo(function ExecutionTimeline({
 
   const { language, fontScale } = useAppPreferences();
   const isEn = language === "en";
+  const progressiveSteps = useProgressiveList(steps || [], {
+    initialCount: 20,
+    step: 20,
+    direction: "tail",
+    resetKey: open,
+  });
   const maxWaterfallHeightPx = Math.round(MAX_WATERFALL_HEIGHT_PX * fontScale);
   const maxWaterfallHeightPxRef = useRef(maxWaterfallHeightPx);
   maxWaterfallHeightPxRef.current = maxWaterfallHeightPx;
@@ -706,8 +714,21 @@ export const ExecutionTimeline = React.memo(function ExecutionTimeline({
       {/* Full expanded view (only shown when user explicitly clicks to inspect the entire trace) */}
       <Collapsible.Content className="mt-1.5 max-w-full overflow-hidden">
         <div className="max-h-80 space-y-1.5 overflow-y-auto border-l-2 border-slate-200/90 pl-3 pr-1 py-0.5 text-xs">
-          {steps.map((step) => (
-            <div key={step.id} className="py-1">
+          <ProgressiveListFooter
+            visibleCount={progressiveSteps.visibleCount}
+            totalCount={progressiveSteps.totalCount}
+            hiddenCount={progressiveSteps.hiddenCount}
+            nextStepCount={progressiveSteps.nextStepCount}
+            isExpanded={progressiveSteps.isExpanded}
+            isZh={!isEn}
+            variant="earlier"
+            onShowMore={progressiveSteps.showMore}
+            onShowAll={progressiveSteps.showAll}
+            onCollapse={progressiveSteps.collapse}
+            className="mb-1"
+          />
+          {progressiveSteps.visibleItems.map((step) => (
+            <div key={step.id} className="tedcub-cv-row py-1">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-1.5">
                   <StepIcon step={step} />

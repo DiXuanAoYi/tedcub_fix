@@ -9,7 +9,8 @@ export type UiPluginId =
   | "squad-board"
   | "scheduler"
   | "pi-capabilities"
-  | "persona-mention";
+  | "persona-mention"
+  | "goal-command";
 
 export interface UiPluginDescriptor {
   id: UiPluginId;
@@ -76,6 +77,19 @@ export const BUILTIN_UI_PLUGINS: UiPluginDescriptor[] = [
       "在输入框键入 @ 选择已有搭档，将对方的背景摘要轻量接入当前对话。",
     defaultEnabled: true,
   },
+  {
+    id: "goal-command",
+    name: "/goal Durable Long-Task Loop",
+    nameZh: "/goal 长任务目标闭环",
+    version: "1.0.0",
+    layer: "ui-layer",
+    category: "composer",
+    description:
+      "Use /goal <objective> (optionally anywhere in the message) to keep long tasks moving across phase boundaries, pauses cleanly on approval timeout, and runs optional --verify checks.",
+    descriptionZh:
+      "在输入框使用 /goal <目标>（支持放在句首或句中）开启长任务目标闭环：防 phase-1 早退、等待后台任务零耗跳数、审批超时保断点、可选 --verify 命令验收。",
+    defaultEnabled: true,
+  },
 ];
 
 const PLUGIN_STORAGE_KEY = "tedcub_ui_plugins_enabled_v1";
@@ -89,6 +103,7 @@ export function loadUiPluginStates(): UiPluginStateMap {
     scheduler: true,
     "pi-capabilities": true,
     "persona-mention": true,
+    "goal-command": true,
   };
   try {
     const raw = window.localStorage.getItem(PLUGIN_STORAGE_KEY);
@@ -115,6 +130,10 @@ export function loadUiPluginStates(): UiPluginStateMap {
         typeof parsed["persona-mention"] === "boolean"
           ? parsed["persona-mention"]
           : defaults["persona-mention"],
+      "goal-command":
+        typeof parsed["goal-command"] === "boolean"
+          ? parsed["goal-command"]
+          : defaults["goal-command"],
     };
   } catch {
     return defaults;

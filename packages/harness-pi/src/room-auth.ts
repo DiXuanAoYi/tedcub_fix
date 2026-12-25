@@ -235,9 +235,16 @@ export function updateRoomAuthState(
 
   const parentGroup = room.parentGroupId ? kernel.getRoom(room.parentGroupId) : null;
   const base = room.authState ?? parentGroup?.authState;
-  const presetChanged = Boolean(patch.preset && patch.preset !== (base?.preset || defaultPolicy.preset));
+  const prevPreset: RoomAuthPreset = base?.preset || defaultPolicy.preset;
+  const presetChanged = Boolean(patch.preset && patch.preset !== prevPreset);
 
-  const nextPreset: RoomAuthPreset = patch.preset || base?.preset || defaultPolicy.preset;
+  const nextPreset: RoomAuthPreset = patch.preset || prevPreset;
+  const PRESET_RANK: Record<RoomAuthPreset, number> = {
+    readonly: 0,
+    workspace: 1,
+    "full-auto": 2,
+  };
+  const presetDowngraded = presetChanged && PRESET_RANK[nextPreset] < PRESET_RANK[prevPreset];
   const keptOrchestrate = base?.capabilities?.orchestrate;
   let nextCapabilities: Partial<Record<RoomAuthCapability, RoomAuthAction>> | undefined =
     presetChanged
@@ -278,14 +285,25 @@ export function updateRoomAuthState(
   let nextGrants = patch.clearSessionGrants
     ? []
     : [...(base?.sessionGrants || [])];
+  if (presetDowngraded) {
+    // SECURITY: Downgrading a room's preset (e.g. full-auto -> workspace, workspace -> readonly)
+    // MUST immediately revoke tool/dir/host session grants so prior grants cannot silently bypass
+    // the stricter mode, while preserving orthogonal cross-room `@mention` read grants (`room_read:*`).
+    nextGrants = nextGrants.filter((g) => g.trim().toLowerCase().startsWith("room_read:"));
+    for (const liveKey of authManager.listSessionGrants(roomId)) {
+      if (!liveKey.trim().toLowerCase().startsWith("room_read:")) {
+        authManager.removeSessionGrant(roomId, liveKey);
+      }
+    }
+    // Cancel any in-flight pending approval created under the looser preset to prevent TOCTOU races.
+    authManager.cancelPendingForRoom(roomId);
+  }
   if (patch.removeSessionGrant) {
     nextGrants = nextGrants.filter((g) => g !== patch.removeSessionGrant);
     authManager.removeSessionGrant(roomId, patch.removeSessionGrant);
   }
-  if (patch.clearSessionGrants || presetChanged) {
-    if (patch.clearSessionGrants) {
-      authManager.clearSessionGrants(roomId);
-    }
+  if (patch.clearSessionGrants) {
+    authManager.clearSessionGrants(roomId);
   }
 
   const nextState: RoomAuthState = {

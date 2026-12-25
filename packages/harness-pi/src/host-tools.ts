@@ -1,4 +1,5 @@
 import type { SopKernel } from "@chat-sop/sop-kernel";
+import { tedcubGoalHostTool } from "./goal-plugin.js";
 
 /**
  * Tedcub Host Tool Registry — single source of truth for tools whose capability lives in the
@@ -361,6 +362,7 @@ const visualReviewTool: HostToolSpec = {
 
 export const HOST_TOOLS: readonly HostToolSpec[] = [
   restartCoreTool,
+  tedcubGoalHostTool,
   builtinBrowserTool,
   webSearchTool,
   blenderStudioTool,

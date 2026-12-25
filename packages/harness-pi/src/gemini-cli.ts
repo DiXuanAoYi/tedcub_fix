@@ -9,8 +9,11 @@ import type {
   TaskPlanStep,
 } from "@chat-sop/sop-kernel";
 import type {
+  ApprovalPolicy,
   AuthorizationResult,
   PermissionOptionMeta,
+  PermissionProfilePreset,
+  SandboxMode,
 } from "@chat-sop/harness-auth";
 import { AGY_PLUGIN_PRESET_MODELS } from "@chat-sop/provider-plugins";
 import {
@@ -86,6 +89,13 @@ export interface AgyPermissionPrompt {
   onPending?: () => void;
 }
 
+export interface ExternalCliAuthPolicy {
+  preset: PermissionProfilePreset;
+  sandboxMode: SandboxMode;
+  approvalPolicy: ApprovalPolicy;
+  allowedDirectories?: string[];
+}
+
 export interface AgyCliRunOptions {
   model: string;
   prompt: string;
@@ -97,6 +107,8 @@ export interface AgyCliRunOptions {
   cliAccount?: CliAccountLaunchContext;
   existingSessionId?: string;
   cwd?: string;
+  /** Effective room authorization policy mapped to external non-interactive CLI sandbox/approval flags. */
+  authPolicy?: ExternalCliAuthPolicy;
   /** Optional HTTP MCP servers appended into ACP session/new and session/resume (merges with host MCPs). */
   mcpServers?: AcpMcpServerConfig[];
   effort?: "low" | "medium" | "high" | "xhigh" | "max";
@@ -135,6 +147,9 @@ export interface AgyCliRunResult {
   timedOut?: boolean;
   timeoutReason?: "idle" | "tool_idle" | "max_wall_clock" | "loop_detected" | "context_rollover";
   permissionDenied?: boolean;
+  /** True when denial came specifically from approval-card wait timeout (user away), NOT explicit user rejection. */
+  permissionTimedOut?: boolean;
+  permissionTimeoutReason?: string;
   /** True when ACP aborted the sub-turn solely due to a SOP `[x]` guardrail rejection (safe to auto-continue). */
   sopGuardBlocked?: boolean;
   sopGuardReason?: string;
@@ -149,6 +164,8 @@ export interface AgyCliRunResult {
   abortedMidTask?: boolean;
   /** True when the ACP model stopped due to max_tokens output limit (aligned with Pi engine). */
   outputTruncated?: boolean;
+  /** Non-fatal ACP session config warnings (e.g. unsupported effort value, RPC rejection, or readback mismatch). */
+  configWarnings?: string[];
   text: string;
   sessionId: string;
   resumed: boolean;
@@ -549,6 +566,22 @@ function extractThinkingChunk(su: Record<string, any>): { delta?: string; full?:
             ? su.summary
             : undefined;
   return { delta, full };
+}
+
+/**
+ * Maps high/medium reasoning-tier `agy` CLI models to a fast `-low` sibling for lightweight
+ * non-tool jobs (summarization, secondary review). Also handles Orchestrator slugs that have no
+ * `-low` suffix and reject `thought_level: "low"` in `agy acp`.
+ */
+export function resolveFastAgyModel(model: string): string {
+  const m = (model || "gemini-4-hydrogen-low").trim();
+  if (m === "gemini-pro-orchestrator-neon") return "gemini-4-neon-low";
+  if (m === "gemini-pro-orchestrator") return "gemini-4-carbon-low";
+  if (m === "gemini-pro-orchestrator-argon") return "gemini-4-hydrogen-low";
+  if (/(?:-(?:xhigh|high|medium))$/.test(m)) {
+    return m.replace(/(?:-(?:xhigh|high|medium))$/, "-low");
+  }
+  return m;
 }
 
 /**

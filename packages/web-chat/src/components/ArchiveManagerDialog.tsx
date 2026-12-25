@@ -501,7 +501,7 @@ export function ArchiveManagerDialog({
               return (
                 <div
                   key={rec.id}
-                  className={`flex flex-col ${isUser ? "items-end" : "items-start"}`}
+                  className={`tedcub-cv-card flex flex-col ${isUser ? "items-end" : "items-start"}`}
                 >
                   <div className="mb-1 flex items-center gap-1.5 px-1 text-[10.5px] text-slate-400">
                     <span className="font-medium text-slate-500">
@@ -791,7 +791,7 @@ export function ArchiveManagerDialog({
                       const y = Math.min(e.clientY, window.innerHeight - 132);
                       setTrashContextMenu({ x: Math.max(8, x), y: Math.max(8, y), item: room });
                     }}
-                    className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 transition ${
+                    className={`tedcub-cv-row flex cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 transition ${
                       selectMode
                         ? isSelected
                           ? "border-slate-900/30 bg-slate-900/[0.04]"

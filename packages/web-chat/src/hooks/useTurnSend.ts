@@ -485,6 +485,7 @@ export function useTurnSend(options: UseTurnSendOptions) {
     if (!uiPlugins["persona-mention"]) disabledContextPlugins.push("persona-mention-summary");
     if (!uiPlugins["squad-board"]) disabledContextPlugins.push("squad-dispatch");
     if (!uiPlugins.scheduler) disabledContextPlugins.push("scheduler");
+    if (!uiPlugins["goal-command"]) disabledContextPlugins.push("goal-contract");
 
     // If user was viewing an older segment, snap back to active segment cleanly
     if (

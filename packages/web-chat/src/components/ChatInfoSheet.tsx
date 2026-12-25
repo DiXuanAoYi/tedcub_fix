@@ -34,6 +34,8 @@ import {
   resolveSupervisorForRoom,
 } from "../utils/manager-registry";
 import { PersonaAvatar } from "./PersonaAvatar";
+import { ProgressiveListFooter } from "./ProgressiveListFooter";
+import { useProgressiveList } from "../utils/progressive-list";
 
 type InfoSubView = "overview" | "pick_member" | "create_persona";
 
@@ -255,6 +257,12 @@ export function ChatInfoSheet({
     );
   }, [allPersonas, room, memberFilter, candidateMetaByPersonaId]);
 
+  const progressiveAvailablePersonas = useProgressiveList(availablePersonas, {
+    initialCount: 24,
+    step: 24,
+    resetKey: `${room?.id || ""}|${subView}|${memberFilter}`,
+  });
+
   if (!open) return null;
 
   if (!room) {
@@ -423,73 +431,88 @@ export function ChatInfoSheet({
                   </button>
                 </div>
               ) : (
-                availablePersonas.map((p) => {
-                  const checked = selectedIds.includes(p.id);
-                  const meta = candidateMetaByPersonaId.get(p.id);
-                  const directRoom = meta?.room;
-                  const isLive = meta ? isActiveRoomStatus(meta.activeStatus) : false;
-                  const rawTopic = directRoom?.latestTopicSummary?.trim();
-                  const cleanedTopic = rawTopic
-                    ? rawTopic
-                        .replace(/^由首轮对话初始化[：:]\s*[「「"]?/, "")
-                        .replace(/[」」"]$/, "")
-                        .trim()
-                    : "";
-                  const subtitle = cleanedTopic || p.bio || p.role || "AI 搭档";
-                  const timeLabel =
-                    directRoom && !directRoom.archived
-                      ? formatSidebarListTime(directRoom.updatedAt, language)
+                <>
+                  {progressiveAvailablePersonas.visibleItems.map((p) => {
+                    const checked = selectedIds.includes(p.id);
+                    const meta = candidateMetaByPersonaId.get(p.id);
+                    const directRoom = meta?.room;
+                    const isLive = meta ? isActiveRoomStatus(meta.activeStatus) : false;
+                    const rawTopic = directRoom?.latestTopicSummary?.trim();
+                    const cleanedTopic = rawTopic
+                      ? rawTopic
+                          .replace(/^由首轮对话初始化[：:]\s*[「「"]?/, "")
+                          .replace(/[」」"]$/, "")
+                          .trim()
                       : "";
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      disabled={busy}
-                      onClick={() => toggleSelectMember(p.id)}
-                      className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition disabled:opacity-50 ${
-                        checked
-                          ? "bg-slate-900/[0.05] ring-1 ring-slate-900/15"
-                          : "hover:bg-slate-50"
-                      }`}
-                    >
-                      <span
-                        className={`flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-md border transition ${
+                    const subtitle = cleanedTopic || p.bio || p.role || "AI 搭档";
+                    const timeLabel =
+                      directRoom && !directRoom.archived
+                        ? formatSidebarListTime(directRoom.updatedAt, language)
+                        : "";
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => toggleSelectMember(p.id)}
+                        className={`tedcub-cv-row flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition disabled:opacity-50 ${
                           checked
-                            ? "border-slate-900 bg-slate-900 text-white"
-                            : "border-slate-300 bg-white"
+                            ? "bg-slate-900/[0.05] ring-1 ring-slate-900/15"
+                            : "hover:bg-slate-50"
                         }`}
                       >
-                        {checked && <Check className="h-3 w-3" />}
-                      </span>
-                      <PersonaAvatar
-                        avatar={p.avatar}
-                        name={p.name}
-                        unknown={p.profileInitialized === false}
-                        className="h-9 w-9 shrink-0 rounded-xl"
-                        emojiClassName="text-base"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="truncate text-[13px] font-medium text-slate-900">
-                            {p.name}
-                          </span>
-                          {isLive ? (
-                            <span className="shrink-0 text-[10.5px] font-medium text-emerald-600">
-                              {meta?.activeStatus === "waiting_approval" ? "待确认" : "处理中"}
+                        <span
+                          className={`flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-md border transition ${
+                            checked
+                              ? "border-slate-900 bg-slate-900 text-white"
+                              : "border-slate-300 bg-white"
+                          }`}
+                        >
+                          {checked && <Check className="h-3 w-3" />}
+                        </span>
+                        <PersonaAvatar
+                          avatar={p.avatar}
+                          name={p.name}
+                          unknown={p.profileInitialized === false}
+                          className="h-9 w-9 shrink-0 rounded-xl"
+                          emojiClassName="text-base"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="truncate text-[13px] font-medium text-slate-900">
+                              {p.name}
                             </span>
-                          ) : timeLabel ? (
-                            <span className="shrink-0 text-[10.5px] text-slate-400">
-                              {timeLabel}
-                            </span>
-                          ) : null}
+                            {isLive ? (
+                              <span className="shrink-0 text-[10.5px] font-medium text-emerald-600">
+                                {meta?.activeStatus === "waiting_approval" ? "待确认" : "处理中"}
+                              </span>
+                            ) : timeLabel ? (
+                              <span className="shrink-0 text-[10.5px] text-slate-400">
+                                {timeLabel}
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="truncate text-[11px] text-slate-500">
+                            {subtitle}
+                          </div>
                         </div>
-                        <div className="truncate text-[11px] text-slate-500">
-                          {subtitle}
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })
+                      </button>
+                    );
+                  })}
+                  <ProgressiveListFooter
+                    visibleCount={progressiveAvailablePersonas.visibleCount}
+                    totalCount={progressiveAvailablePersonas.totalCount}
+                    hiddenCount={progressiveAvailablePersonas.hiddenCount}
+                    nextStepCount={progressiveAvailablePersonas.nextStepCount}
+                    isExpanded={progressiveAvailablePersonas.isExpanded}
+                    isZh={language !== "en"}
+                    onShowMore={progressiveAvailablePersonas.showMore}
+                    onShowAll={progressiveAvailablePersonas.showAll}
+                    onCollapse={progressiveAvailablePersonas.collapse}
+                    compact
+                    className="mt-2"
+                  />
+                </>
               )}
             </div>
 

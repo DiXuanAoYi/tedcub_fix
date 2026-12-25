@@ -15,4 +15,5 @@ export * from "./fallback-workspace.js";
 export * from "./trail-governance.js";
 export * from "./room-export.js";
 export * from "./room-fork.js";
+export * from "./goal.js";
 export * from "./kernel.js";

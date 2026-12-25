@@ -22,7 +22,9 @@ import {
   type VirtualRoom,
 } from "../../api";
 import { PersonaAvatar } from "../../components/PersonaAvatar";
+import { ProgressiveListFooter } from "../../components/ProgressiveListFooter";
 import { useAppPreferences } from "../../preferences";
+import { useProgressiveList } from "../../utils/progressive-list";
 import {
   computeScheduleIndicator,
   filterVisibleScheduledTasks,
@@ -36,8 +38,6 @@ import {
   type ScheduleIndicatorState,
 } from "./scheduleDisplay";
 import { useCountdownNowMs } from "./useCountdownNowMs";
-
-const MAX_VISIBLE_TASKS = 50;
 
 function formatCountdown(iso: string | null | undefined, nowMs: number, isEn: boolean): string {
   if (!iso) return "";
@@ -292,20 +292,27 @@ export function SchedulerTab({
     [filteredTasks, nowMs],
   );
 
-  const visibleTasks = useMemo(
-    () => filteredTasks.slice(0, MAX_VISIBLE_TASKS),
+  const pendingOrErrorTasks = useMemo(
+    () => filteredTasks.filter((t) => t.status !== "completed"),
     [filteredTasks],
   );
 
-  const pendingOrErrorTasks = useMemo(
-    () => visibleTasks.filter((t) => t.status !== "completed"),
-    [visibleTasks],
+  const completedTasks = useMemo(
+    () => filteredTasks.filter((t) => t.status === "completed"),
+    [filteredTasks],
   );
 
-  const completedTasks = useMemo(
-    () => visibleTasks.filter((t) => t.status === "completed"),
-    [visibleTasks],
-  );
+  const progressivePending = useProgressiveList(pendingOrErrorTasks, {
+    initialCount: 20,
+    step: 20,
+    resetKey: modeTab,
+  });
+
+  const progressiveCompleted = useProgressiveList(completedTasks, {
+    initialCount: 10,
+    step: 20,
+    resetKey: `${modeTab}|${completedExpanded}`,
+  });
 
   const markTaskViewed = useCallback(
     (task: ScheduledTask) => {
@@ -960,7 +967,7 @@ export function SchedulerTab({
           </div>
         )}
 
-        {visibleTasks.length === 0 ? (
+        {filteredTasks.length === 0 ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-1.5 px-4 py-12 text-center">
             {modeTab === "notify" ? (
               <Bell className="h-5 w-5 text-slate-300" />
@@ -990,7 +997,19 @@ export function SchedulerTab({
           <div className="min-w-0 space-y-2.5">
             {pendingOrErrorTasks.length > 0 && (
               <div className="min-w-0 space-y-1.5">
-                {pendingOrErrorTasks.map(renderTaskCard)}
+                {progressivePending.visibleItems.map(renderTaskCard)}
+                <ProgressiveListFooter
+                  visibleCount={progressivePending.visibleCount}
+                  totalCount={progressivePending.totalCount}
+                  hiddenCount={progressivePending.hiddenCount}
+                  nextStepCount={progressivePending.nextStepCount}
+                  isExpanded={progressivePending.isExpanded}
+                  isZh={!isEn}
+                  onShowMore={progressivePending.showMore}
+                  onShowAll={progressivePending.showAll}
+                  onCollapse={progressivePending.collapse}
+                  compact
+                />
               </div>
             )}
 
@@ -1030,18 +1049,22 @@ export function SchedulerTab({
                 </div>
                 {completedExpanded && (
                   <div className="min-w-0 space-y-1.5">
-                    {completedTasks.map(renderTaskCard)}
+                    {progressiveCompleted.visibleItems.map(renderTaskCard)}
+                    <ProgressiveListFooter
+                      visibleCount={progressiveCompleted.visibleCount}
+                      totalCount={progressiveCompleted.totalCount}
+                      hiddenCount={progressiveCompleted.hiddenCount}
+                      nextStepCount={progressiveCompleted.nextStepCount}
+                      isExpanded={progressiveCompleted.isExpanded}
+                      isZh={!isEn}
+                      onShowMore={progressiveCompleted.showMore}
+                      onShowAll={progressiveCompleted.showAll}
+                      onCollapse={progressiveCompleted.collapse}
+                      compact
+                    />
                   </div>
                 )}
               </div>
-            )}
-
-            {filteredTasks.length > MAX_VISIBLE_TASKS && (
-              <p className="pt-1 text-center text-[11px] text-slate-400">
-                {isEn
-                  ? `Showing nearest ${MAX_VISIBLE_TASKS} of ${filteredTasks.length}`
-                  : `仅显示最近 ${MAX_VISIBLE_TASKS} 条（共 ${filteredTasks.length} 条）`}
-              </p>
             )}
           </div>
         )}

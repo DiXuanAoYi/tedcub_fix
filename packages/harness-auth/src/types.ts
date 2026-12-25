@@ -15,6 +15,8 @@ export type ToolCapability =
 
 export type PermissionProfilePreset = "readonly" | "workspace" | "full-auto";
 
+export type ApprovalRiskLevel = "normal" | "sensitive" | "high";
+
 export type ManagerDispatchMode = "allow" | "ask";
 
 export type CreatedEmployeePresetPolicy = "inherit" | PermissionProfilePreset;
@@ -81,6 +83,14 @@ export interface PendingApprovalRequest {
   createdAt: string;
   /** When false, allow_session / allow_always are demoted to allow_once and nothing is persisted. */
   rememberable?: boolean;
+  /** High-risk or sensitive-path tier hint surfaced in the approval prompt. */
+  riskLevel?: ApprovalRiskLevel;
+  /** Exact rule or path pattern that triggered the approval prompt. */
+  matchedRule?: string;
+  /** When true, allow_session stays strictly in memory for the current process and allow_always is demoted. */
+  ephemeralSessionGrant?: boolean;
+  /** Remote host when approval targets an external machine over SSH/SCP/Expect. */
+  remoteHost?: string;
 }
 
 export type ApprovalDecision = "allow_once" | "allow_session" | "allow_always" | "deny";
@@ -106,6 +116,8 @@ export interface AuthorizationResult {
   resourceDeferred?: boolean;
   /** Host compute slot kind associated with `resourceDeferred`. */
   resourceKind?: "heavy" | "scan";
+  /** True when allow_session stays strictly in memory and never persists. */
+  ephemeralSessionGrant?: boolean;
 }
 
 export interface AuthAuditEntry {

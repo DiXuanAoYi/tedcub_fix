@@ -10,12 +10,13 @@ import {
   type SopKernel,
   type VirtualRoom,
 } from "@chat-sop/sop-kernel";
-import { runAgyCliTurn } from "./gemini-cli.js";
+import { resolveFastAgyModel, runAgyCliTurn } from "./gemini-cli.js";
 import {
   DEEPSEEK_HARNESS_DEFAULT_MODEL,
   runDeepSeekHarnessTurn,
 } from "./deepseek-harness.js";
 import { runExternalCliTurn } from "./external-cli.js";
+import { resolveEffectiveRoomAuth } from "./room-auth.js";
 import { CliAccountError, runWithCliAccountLease } from "./cli-account-manager.js";
 import { createPresetPolicy, type HarnessAuthPolicy } from "@chat-sop/harness-auth";
 import type { ProviderPluginId } from "@chat-sop/provider-plugins";
@@ -115,19 +116,6 @@ function formatForLlmTranscript(raw: string, maxLen: number): string {
     .trim();
   if (normalized.length <= maxLen) return normalized;
   return `${normalized.slice(0, maxLen)}\n…(已截断)`;
-}
-
-/**
- * Maps high/medium reasoning-tier `agy` CLI models to their `-low` sibling for pure text
- * summarization (no tools needed), cutting latency from ~23s down to ~4-6s while staying
- * within the same model family.
- */
-function resolveFastSummaryAgyModel(model: string): string {
-  const m = (model || "gemini-4-hydrogen-low").trim();
-  if (/(?:-(?:xhigh|high|medium))$/.test(m)) {
-    return m.replace(/(?:-(?:xhigh|high|medium))$/, "-low");
-  }
-  return m;
 }
 
 function createAbortError(): Error {
@@ -469,7 +457,7 @@ async function runLlmSynthesis(
     roomPref?.mode === mode ? roomPref.accountId : undefined;
 
   if (llmConfig.mode === "gemini-cli") {
-    const summaryModel = resolveFastSummaryAgyModel(llmConfig.model || "gemini-4-hydrogen-low");
+    const summaryModel = resolveFastAgyModel(llmConfig.model || "gemini-4-hydrogen-low");
     try {
       const res = await runWithCliAccountLease(
         "gemini-cli",
@@ -558,6 +546,12 @@ async function runLlmSynthesis(
       return null;
     }
     try {
+      const summaryPolicy =
+        resolveEffectiveRoomAuth(
+          roomAccess.kernel,
+          roomAccess.defaultPolicy,
+          roomAccess.roomId,
+        )?.effectivePolicy ?? roomAccess.defaultPolicy;
       const res = await runWithCliAccountLease(
         genericCliMode,
         boundAccountFor(genericCliMode),
@@ -573,6 +567,12 @@ async function runLlmSynthesis(
                 model: llmConfig.model || "",
                 prompt,
                 existingSessionId: undefined,
+                authPolicy: {
+                  preset: summaryPolicy.preset,
+                  sandboxMode: summaryPolicy.sandboxMode,
+                  approvalPolicy: summaryPolicy.approvalPolicy,
+                  allowedDirectories: summaryPolicy.allowedDirectories,
+                },
                 timeoutMs: 45_000,
                 signal,
                 cliAccount,

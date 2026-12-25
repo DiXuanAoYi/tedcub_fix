@@ -1,11 +1,20 @@
 import type { Persona, VirtualRoom } from "../../api";
 import { filterWorkspaceFiles } from "../../utils/composer-assists";
 import type {
+  ComposerHighlightSpan,
   ComposerPluginContext,
   ComposerSuggestion,
   ComposerTriggerMatch,
   ComposerTriggerPlugin,
 } from "../types";
+
+const MENTION_BOUNDARY_CHAR = /[\s，。！？,.;:：()（）]/;
+
+function maskCodeSpansPreserveOffsets(text: string): string {
+  return text
+    .replace(/```[\s\S]*?```/g, (m) => " ".repeat(m.length))
+    .replace(/`[^`\n]*`/g, (m) => " ".repeat(m.length));
+}
 
 function extractShortName(fullName: string): string {
   const cleaned = fullName.trim();
@@ -347,7 +356,64 @@ export const personaMentionPlugin: ComposerTriggerPlugin = {
       }),
     );
 
-    // Context-ref keyword hits come first (explicit intent), then partners, then file hits.
-    return [...ctxItems, ...partnerHits, ...fileHits];
+    return [
+      ...ctxItems,
+      ...partnerHits,
+      ...fileHits,
+    ];
+  },
+
+  findActiveHighlights(text: string, ctx: ComposerPluginContext): ComposerHighlightSpan[] {
+    if (!text || !text.includes("@")) return [];
+    const masked = maskCodeSpansPreserveOffsets(text);
+    const candidates = this.getSuggestions("", ctx);
+    if (candidates.length === 0) return [];
+
+    const nameSet = new Set<string>(["所有人", "everyone", "all"]);
+    for (const cand of candidates) {
+      const token = cand.insertText.trim();
+      if (token.startsWith("@") && token.length > 1) {
+        nameSet.add(token.slice(1));
+      }
+      const label = cand.label.trim();
+      if (label && !cand.id.startsWith("ctx:")) nameSet.add(label);
+    }
+    const sortedNames = Array.from(nameSet).sort((a, b) => b.length - a.length);
+    if (sortedNames.length === 0) return [];
+
+    const spans: ComposerHighlightSpan[] = [];
+    let i = 0;
+    while (i < masked.length) {
+      const atIdx = masked.indexOf("@", i);
+      if (atIdx === -1) break;
+      const prevChar = atIdx > 0 ? masked[atIdx - 1] : "";
+      if (prevChar && !MENTION_BOUNDARY_CHAR.test(prevChar)) {
+        i = atIdx + 1;
+        continue;
+      }
+      let matchedLen = 0;
+      for (const name of sortedNames) {
+        const end = atIdx + 1 + name.length;
+        if (end > masked.length) continue;
+        if (masked.slice(atIdx + 1, end).toLowerCase() !== name.toLowerCase()) continue;
+        const nextChar = end < masked.length ? masked[end] : "";
+        if (nextChar && !MENTION_BOUNDARY_CHAR.test(nextChar)) continue;
+        matchedLen = 1 + name.length;
+        break;
+      }
+      if (matchedLen > 0) {
+        const end = atIdx + matchedLen;
+        spans.push({
+          pluginId: this.id,
+          start: atIdx,
+          end,
+          text: text.slice(atIdx, end),
+        });
+        i = end;
+      } else {
+        i = atIdx + 1;
+      }
+    }
+    return spans;
   },
 };

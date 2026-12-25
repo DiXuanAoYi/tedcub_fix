@@ -510,7 +510,31 @@ const sleepGuard = new SleepGuard({
   listRunningTurnRoomIds: () => activeTurnHub.listRunningRoomIds(),
   listRunningInteractiveTurnRoomIds: () => activeTurnHub.listRunningInteractiveRoomIds(),
   isSquadGroupRunning: (groupRoomId) => squadRunner.isGroupRunning(groupRoomId),
-  hasRunningScheduledWork: () => activeTurnHub.hasRunningScheduleTurn(),
+  hasRunningScheduledWork: () => {
+    if (activeTurnHub.hasRunningScheduleTurn()) return true;
+    // Hold sleep-guard across detached background jobs, pending `self_check` hops, and open
+    // `active` / `waiting_job` goals — releasing immediately once paused/done/stopped/failed.
+    try {
+      if (resourceGate.listDetachedJobs().length > 0) return true;
+    } catch {
+      // non-fatal
+    }
+    try {
+      const pendingSelfChecks = kernel
+        .listScheduledTasks({ status: "active" })
+        .some((t) => t.purpose === "self_check");
+      if (pendingSelfChecks) return true;
+    } catch {
+      // non-fatal
+    }
+    try {
+      return kernel
+        .listOpenRoomGoals()
+        .some((g) => g.state === "active" || g.state === "waiting_job");
+    } catch {
+      return false;
+    }
+  },
   getGlobalMode: () => lanAccess.getEffectiveSleepGuardMode(),
   getGlobalIdleTimeoutMs: () => lanAccess.getEffectiveSleepGuardIdleMs(),
   autoResetDelayMs: 300,

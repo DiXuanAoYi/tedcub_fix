@@ -31,6 +31,7 @@ const SURFACE_LABELS: Record<string, string> = {
   tedcub_sop_backprop: "沉淀 SOP 实盘经验",
   tedcub_sop_update_run: "更新 SOP 运行账本",
   tedcub_schedule: "定时提醒与后台复查",
+  tedcub_goal: "长任务目标状态机",
   tedcub_workspace: "主管工作区管理",
   tedcub_restart_core: "安全重启内核",
   tedcub_builtin_browser: "内置浏览器操控",

@@ -7,6 +7,19 @@ import {
   buildMessageSearchSnippet,
   parseChatSearchQuery,
 } from "./search.js";
+import {
+  canTransitionGoal,
+  DEFAULT_GOAL_MAX_HOPS,
+  DEFAULT_GOAL_MAX_HOURS,
+  isTerminalGoalState,
+  type CreateRoomGoalInput,
+  type GoalActiveJob,
+  type GoalActor,
+  type GoalEvent,
+  type GoalState,
+  type RoomGoal,
+  type TransitionRoomGoalInput,
+} from "./goal.js";
 import type {
   ChatArchiveStats,
   ChatAttachment,
@@ -297,6 +310,40 @@ export class LocalSopStorage {
       );
       CREATE INDEX IF NOT EXISTS idx_inflight_turns_status
         ON inflight_turns(status, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS room_goals (
+        id TEXT PRIMARY KEY,
+        room_id TEXT NOT NULL,
+        objective TEXT NOT NULL,
+        verify_cmd TEXT,
+        state TEXT NOT NULL,
+        hop_count INTEGER NOT NULL DEFAULT 0,
+        max_hops INTEGER NOT NULL DEFAULT 40,
+        consecutive_errors INTEGER NOT NULL DEFAULT 0,
+        active_job_json TEXT,
+        pause_reason TEXT,
+        last_evidence TEXT,
+        deadline_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        closed_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_room_goals_room_state
+        ON room_goals(room_id, state, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS goal_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        goal_id TEXT NOT NULL,
+        room_id TEXT NOT NULL,
+        from_state TEXT,
+        to_state TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        evidence TEXT,
+        ts TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_goal_events_goal
+        ON goal_events(goal_id, id DESC);
     `);
 
     this.ensurePersonasColumns();
@@ -2539,6 +2586,259 @@ export class LocalSopStorage {
       removed += res.changes ?? 0;
     }
     return removed;
+  }
+
+  // ==================== Minimal Room Goal State Machine & Audit Log ====================
+
+  private mapRoomGoalRow(r: Record<string, any>): RoomGoal {
+    return {
+      id: String(r.id),
+      roomId: String(r.room_id),
+      objective: String(r.objective),
+      ...(r.verify_cmd ? { verifyCmd: String(r.verify_cmd) } : {}),
+      state: String(r.state) as GoalState,
+      hopCount: Number(r.hop_count ?? 0),
+      maxHops: Number(r.max_hops ?? DEFAULT_GOAL_MAX_HOPS),
+      consecutiveErrors: Number(r.consecutive_errors ?? 0),
+      ...(r.active_job_json
+        ? { activeJob: safeParseJson<GoalActiveJob | undefined>(String(r.active_job_json), undefined) }
+        : {}),
+      ...(r.pause_reason ? { pauseReason: String(r.pause_reason) } : {}),
+      ...(r.last_evidence ? { lastEvidence: String(r.last_evidence) } : {}),
+      ...(r.deadline_at ? { deadlineAt: String(r.deadline_at) } : {}),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+      ...(r.closed_at ? { closedAt: String(r.closed_at) } : {}),
+    };
+  }
+
+  createRoomGoal(input: CreateRoomGoalInput): RoomGoal {
+    const now = new Date().toISOString();
+    const id = `goal_${crypto.randomBytes(4).toString("hex")}`;
+    const maxHops =
+      typeof input.maxHops === "number" && Number.isFinite(input.maxHops) && input.maxHops >= 1
+        ? Math.min(200, Math.round(input.maxHops))
+        : DEFAULT_GOAL_MAX_HOPS;
+    const maxHours =
+      typeof input.maxHours === "number" && Number.isFinite(input.maxHours) && input.maxHours > 0
+        ? Math.min(168, input.maxHours)
+        : DEFAULT_GOAL_MAX_HOURS;
+    const deadlineAt = new Date(Date.now() + maxHours * 3_600_000).toISOString();
+    const actor: GoalActor = input.actor ?? "user";
+    const reason = (input.reason || "goal_created").slice(0, 400);
+    const verifyCmd = input.verifyCmd?.trim() || null;
+
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      // Single open goal per room: supersede any prior open goal cleanly with an audit record.
+      const prevRows = this.db
+        .prepare(
+          "SELECT * FROM room_goals WHERE room_id = ? AND state IN ('active', 'waiting_job', 'paused_approval', 'paused')",
+        )
+        .all(input.roomId) as Array<Record<string, any>>;
+      for (const prev of prevRows) {
+        this.db
+          .prepare(
+            "UPDATE room_goals SET state = 'stopped', pause_reason = ?, active_job_json = NULL, updated_at = ?, closed_at = ? WHERE id = ?",
+          )
+          .run("superseded_by_new_goal", now, now, String(prev.id));
+        this.db
+          .prepare(
+            "INSERT INTO goal_events (goal_id, room_id, from_state, to_state, actor, reason, evidence, ts) VALUES (?, ?, ?, 'stopped', ?, ?, ?, ?)",
+          )
+          .run(String(prev.id), input.roomId, String(prev.state), actor, "superseded_by_new_goal", id, now);
+      }
+
+      this.db
+        .prepare(
+          `INSERT INTO room_goals (
+             id, room_id, objective, verify_cmd, state, hop_count, max_hops,
+             consecutive_errors, active_job_json, pause_reason, last_evidence,
+             deadline_at, created_at, updated_at, closed_at
+           ) VALUES (?, ?, ?, ?, 'active', 0, ?, 0, NULL, NULL, NULL, ?, ?, ?, NULL)`,
+        )
+        .run(
+          id,
+          input.roomId,
+          input.objective.trim().slice(0, 1000),
+          verifyCmd,
+          maxHops,
+          deadlineAt,
+          now,
+          now,
+        );
+      this.db
+        .prepare(
+          "INSERT INTO goal_events (goal_id, room_id, from_state, to_state, actor, reason, evidence, ts) VALUES (?, ?, NULL, 'active', ?, ?, ?, ?)",
+        )
+        .run(id, input.roomId, actor, reason, verifyCmd ? `verify=${verifyCmd.slice(0, 200)}` : null, now);
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+    return this.getRoomGoal(id)!;
+  }
+
+  getRoomGoal(goalId: string): RoomGoal | null {
+    const row = this.db
+      .prepare("SELECT * FROM room_goals WHERE id = ? LIMIT 1")
+      .get(goalId) as Record<string, any> | undefined;
+    return row ? this.mapRoomGoalRow(row) : null;
+  }
+
+  getActiveRoomGoal(roomId: string): RoomGoal | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM room_goals
+         WHERE room_id = ? AND state IN ('active', 'waiting_job', 'paused_approval', 'paused')
+         ORDER BY updated_at DESC LIMIT 1`,
+      )
+      .get(roomId) as Record<string, any> | undefined;
+    return row ? this.mapRoomGoalRow(row) : null;
+  }
+
+  listOpenRoomGoals(): RoomGoal[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM room_goals
+         WHERE state IN ('active', 'waiting_job', 'paused_approval', 'paused')
+         ORDER BY updated_at DESC`,
+      )
+      .all() as Array<Record<string, any>>;
+    return rows.map((r) => this.mapRoomGoalRow(r));
+  }
+
+  listRoomGoals(roomId?: string, limit = 20): RoomGoal[] {
+    const capped = Math.max(1, Math.min(100, Math.round(limit)));
+    const rows = roomId
+      ? (this.db
+          .prepare("SELECT * FROM room_goals WHERE room_id = ? ORDER BY updated_at DESC LIMIT ?")
+          .all(roomId, capped) as Array<Record<string, any>>)
+      : (this.db
+          .prepare("SELECT * FROM room_goals ORDER BY updated_at DESC LIMIT ?")
+          .all(capped) as Array<Record<string, any>>);
+    return rows.map((r) => this.mapRoomGoalRow(r));
+  }
+
+  listGoalEvents(goalId: string, limit = 40): GoalEvent[] {
+    const capped = Math.max(1, Math.min(200, Math.round(limit)));
+    const rows = this.db
+      .prepare("SELECT * FROM goal_events WHERE goal_id = ? ORDER BY id DESC LIMIT ?")
+      .all(goalId, capped) as Array<Record<string, any>>;
+    return rows
+      .reverse()
+      .map((r) => ({
+        id: Number(r.id),
+        goalId: String(r.goal_id),
+        roomId: String(r.room_id),
+        fromState: r.from_state ? (String(r.from_state) as GoalState) : null,
+        toState: String(r.to_state) as GoalState,
+        actor: String(r.actor) as GoalActor,
+        reason: String(r.reason),
+        ...(r.evidence ? { evidence: String(r.evidence) } : {}),
+        ts: String(r.ts),
+      }));
+  }
+
+  transitionRoomGoal(input: TransitionRoomGoalInput): {
+    ok: boolean;
+    goal?: RoomGoal;
+    error?: string;
+  } {
+    const now = new Date().toISOString();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.db
+        .prepare("SELECT * FROM room_goals WHERE id = ? LIMIT 1")
+        .get(input.goalId) as Record<string, any> | undefined;
+      if (!row) {
+        this.db.exec("ROLLBACK");
+        return { ok: false, error: `Goal not found: ${input.goalId}` };
+      }
+      const current = this.mapRoomGoalRow(row);
+      if (!canTransitionGoal(current.state, input.toState)) {
+        this.db.exec("ROLLBACK");
+        return {
+          ok: false,
+          goal: current,
+          error: `Illegal goal transition: ${current.state} -> ${input.toState}`,
+        };
+      }
+
+      const nextHopCount = input.incrementHop ? current.hopCount + 1 : current.hopCount;
+      const nextConsecutiveErrors =
+        typeof input.consecutiveErrors === "number"
+          ? Math.max(0, Math.round(input.consecutiveErrors))
+          : current.consecutiveErrors;
+      const nextActiveJob =
+        input.activeJob === null
+          ? null
+          : input.activeJob !== undefined
+            ? input.activeJob
+            : isTerminalGoalState(input.toState) ||
+                input.toState === "paused" ||
+                input.toState === "paused_approval"
+              ? null
+              : current.activeJob ?? null;
+      const nextPauseReason =
+        input.pauseReason === null
+          ? null
+          : input.pauseReason !== undefined
+            ? input.pauseReason.slice(0, 500)
+            : input.toState === "active" || isTerminalGoalState(input.toState)
+              ? null
+              : current.pauseReason ?? null;
+      const nextEvidence =
+        input.evidence !== undefined ? input.evidence.slice(0, 1200) : current.lastEvidence ?? null;
+      const closedAt = isTerminalGoalState(input.toState) ? now : null;
+      const reason = String(input.reason || "transition").slice(0, 400);
+
+      this.db
+        .prepare(
+          `UPDATE room_goals SET
+             state = ?,
+             hop_count = ?,
+             consecutive_errors = ?,
+             active_job_json = ?,
+             pause_reason = ?,
+             last_evidence = ?,
+             updated_at = ?,
+             closed_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          input.toState,
+          nextHopCount,
+          nextConsecutiveErrors,
+          nextActiveJob ? JSON.stringify(nextActiveJob) : null,
+          nextPauseReason,
+          nextEvidence,
+          now,
+          closedAt,
+          current.id,
+        );
+      this.db
+        .prepare(
+          `INSERT INTO goal_events (goal_id, room_id, from_state, to_state, actor, reason, evidence, ts)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          current.id,
+          current.roomId,
+          current.state,
+          input.toState,
+          input.actor,
+          reason,
+          input.evidence ? input.evidence.slice(0, 600) : null,
+          now,
+        );
+      this.db.exec("COMMIT");
+      return { ok: true, goal: this.getRoomGoal(current.id)! };
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      return { ok: false, error: (err as Error).message || String(err) };
+    }
   }
 }
 

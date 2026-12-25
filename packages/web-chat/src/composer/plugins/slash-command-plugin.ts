@@ -1,9 +1,16 @@
 import type {
+  ComposerHighlightSpan,
   ComposerPluginContext,
   ComposerSuggestion,
   ComposerTriggerMatch,
   ComposerTriggerPlugin,
 } from "../types";
+
+function maskCodeSpansPreserveOffsets(text: string): string {
+  return text
+    .replace(/```[\s\S]*?```/g, (m) => " ".repeat(m.length))
+    .replace(/`[^`\n]*`/g, (m) => " ".repeat(m.length));
+}
 
 interface SlashCmdDef {
   cmd: string;
@@ -164,20 +171,50 @@ export const slashCommandPlugin: ComposerTriggerPlugin = {
   headerText: "斜杠命令 · 回车直接执行（「执行」）/ 插入模板（「模板」）",
   headerTextEn: "Slash commands · Enter runs「Run」items / inserts templates",
   multiSelect: false,
+  menuItem: {
+    label: "长任务目标",
+    labelEn: "Durable Goal",
+    description: "插入 /goal，后面文字即成为长任务目标",
+    descriptionEn: "Insert /goal; trailing text becomes the goal",
+    shortcutHint: "/goal",
+    insertToken: "/goal ",
+    icon: "target",
+    openSuggestionsAfterInsert: false,
+    order: 20,
+  },
   emptyText: (query) =>
     query ? `未找到匹配「/${query}」的斜杠命令` : "输入 / 选择斜杠命令",
   match(beforeCaret: string, caretIndex: number): ComposerTriggerMatch | null {
-    // Only match `/` at line start or start of input
+    // 1. Line/input start `/`
     const m = /(?:^|\n)(\/[a-zA-Z0-9 _-]{0,24})$/.exec(beforeCaret);
-    if (!m) return null;
-    const token = m[1];
-    const startIndex = caretIndex - token.length;
-    return {
-      pluginId: this.id,
-      trigger: "/",
-      startIndex,
-      query: token.slice(1).trim().toLowerCase(),
-    };
+    if (m) {
+      const token = m[1];
+      const query = token.slice(1).trim().toLowerCase();
+      // Never block freeform English objectives after `/goal `
+      if (query.startsWith("goal ") && !/^(?:status|events|audit|log|pause|resume|stop|off|on|reset)/i.test(query.slice(5))) {
+        return null;
+      }
+      return {
+        pluginId: this.id,
+        trigger: "/",
+        startIndex: caretIndex - token.length,
+        query,
+      };
+    }
+    // 2. Mid-sentence after whitespace specifically for `/g`..`/goal`
+    const mid = /(?:^|\s)(\/(g|go|goa|goal(?:\s+[a-zA-Z]*)?))$/i.exec(beforeCaret);
+    if (mid) {
+      const token = mid[1];
+      const query = (mid[2] || "").trim().toLowerCase();
+      if (query.startsWith("goal ")) return null;
+      return {
+        pluginId: this.id,
+        trigger: "/",
+        startIndex: beforeCaret.length - token.length,
+        query,
+      };
+    }
+    return null;
   },
   getSuggestions(query: string, _ctx: ComposerPluginContext): ComposerSuggestion[] {
     const q = query.trim().toLowerCase();
@@ -196,7 +233,26 @@ export const slashCommandPlugin: ComposerTriggerPlugin = {
       avatar: item.exec ? "⚡" : "🧩",
       badge: item.exec ? "执行" : "模板",
       insertText: item.insertText,
+      actionLabel: item.exec ? "执行" : "填入",
+      actionLabelEn: item.exec ? "Run" : "Insert",
     }));
+  },
+  findActiveHighlights(text: string): ComposerHighlightSpan[] {
+    if (!text || !/\/goal/i.test(text)) return [];
+    const masked = maskCodeSpansPreserveOffsets(text);
+    const startMatch = masked.match(
+      /^(\s*)(\/goal(?:\s+(?:status|events|audit|log|pause|resume|stop|off|on|reset))?)(?=\s|$)/i,
+    );
+    if (startMatch) {
+      const start = startMatch[1].length;
+      const end = start + startMatch[2].length;
+      return [{ pluginId: this.id, start, end, text: text.slice(start, end) }];
+    }
+    const midMatch = masked.match(/(?:^|\s)(\/goal)(?=\s|$)/i);
+    if (!midMatch || typeof midMatch.index !== "number") return [];
+    const start = midMatch.index + midMatch[0].length - midMatch[1].length;
+    const end = start + midMatch[1].length;
+    return [{ pluginId: this.id, start, end, text: text.slice(start, end) }];
   },
 };
 

@@ -35,6 +35,8 @@ import {
   restoreEncryptedSettingsBackup,
   restoreFullSettingsBackup,
 } from "../utils/settings-backup";
+import { useProgressiveList } from "../utils/progressive-list";
+import { ProgressiveListFooter } from "./ProgressiveListFooter";
 
 interface BrowserAuditEntry {
   id: string;
@@ -202,6 +204,37 @@ export function SystemDashboardPanel({
     () => piSnap?.providerPlugins?.find((p) => p.active || p.id === engineMode) ?? null,
     [piSnap, engineMode],
   );
+
+  const visibleTracesAll = useMemo(
+    () =>
+      diagOnlyErrors
+        ? traces.filter(
+            (tr) =>
+              tr.status === "error" ||
+              Boolean(tr.error) ||
+              tr.toolEvents.some((te) => te.status === "error" || te.status === "blocked"),
+          )
+        : traces,
+    [traces, diagOnlyErrors],
+  );
+
+  const progressiveTraces = useProgressiveList(visibleTracesAll, {
+    initialCount: 15,
+    step: 20,
+    resetKey: `${diagOnlyErrors}|${open}|${activeSubTab}`,
+  });
+
+  const progressiveToolErrors = useProgressiveList(toolErrors, {
+    initialCount: 10,
+    step: 20,
+    resetKey: `${open}|${activeSubTab}`,
+  });
+
+  const progressiveSkills = useProgressiveList(piSnap?.skills ?? [], {
+    initialCount: 20,
+    step: 30,
+    resetKey: `${showSkillsList}|${open}`,
+  });
   const isHostCliMode = activeProvider
     ? activeProvider.kind === "external-agent"
     : ["gemini-cli", "claude-cli", "codebuddy-cli", "codex-cli", "opencode-cli", "deepseek-harness"].includes(engineMode);
@@ -594,11 +627,11 @@ export function SystemDashboardPanel({
                     ? `工具与 MCP 异常（${toolErrors.length}）`
                     : `Tool & MCP Errors (${toolErrors.length})`}
                 </div>
-                <div className="max-h-44 space-y-1.5 overflow-y-auto pr-0.5">
-                  {toolErrors.slice(0, 15).map((te, idx) => (
+                <div className="max-h-56 space-y-1.5 overflow-y-auto pr-0.5">
+                  {progressiveToolErrors.visibleItems.map((te, idx) => (
                     <div
                       key={`${te.timestamp}-${te.toolName}-${idx}`}
-                      className="rounded-lg border border-rose-100 bg-white px-2.5 py-1.5 text-[11px]"
+                      className="tedcub-cv-row rounded-lg border border-rose-100 bg-white px-2.5 py-1.5 text-[11px]"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="truncate font-mono font-semibold text-rose-700">
@@ -611,6 +644,18 @@ export function SystemDashboardPanel({
                       <div className="mt-0.5 break-all text-slate-700">{te.error}</div>
                     </div>
                   ))}
+                  <ProgressiveListFooter
+                    visibleCount={progressiveToolErrors.visibleCount}
+                    totalCount={progressiveToolErrors.totalCount}
+                    hiddenCount={progressiveToolErrors.hiddenCount}
+                    nextStepCount={progressiveToolErrors.nextStepCount}
+                    isExpanded={progressiveToolErrors.isExpanded}
+                    isZh={isZh}
+                    onShowMore={progressiveToolErrors.showMore}
+                    onShowAll={progressiveToolErrors.showAll}
+                    onCollapse={progressiveToolErrors.collapse}
+                    compact
+                  />
                 </div>
               </div>
             )}
@@ -651,15 +696,7 @@ export function SystemDashboardPanel({
               </div>
 
               {(() => {
-                const visibleTraces = diagOnlyErrors
-                  ? traces.filter(
-                      (tr) =>
-                        tr.status === "error" ||
-                        Boolean(tr.error) ||
-                        tr.toolEvents.some((te) => te.status === "error" || te.status === "blocked"),
-                    )
-                  : traces;
-                if (visibleTraces.length === 0) {
+                if (visibleTracesAll.length === 0) {
                   return (
                     <div className="rounded-xl border border-dashed border-slate-200 py-10 text-center text-slate-400">
                       {diagOnlyErrors
@@ -672,72 +709,88 @@ export function SystemDashboardPanel({
                     </div>
                   );
                 }
-                return visibleTraces.map((tr) => {
-                  const abnormalTools = tr.toolEvents.filter(
-                    (te) => te.status === "error" || te.status === "blocked",
-                  );
-                  return (
-                    <div
-                      key={tr.traceId}
-                      className="space-y-1 rounded-xl border border-slate-200/80 bg-white p-3"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="flex min-w-0 items-center gap-1.5">
-                          <span className="truncate font-semibold text-slate-900">{tr.model}</span>
-                          {tr.kind === "aux_next_steps" && (
-                            <span className="shrink-0 rounded-full bg-blue-50 px-1.5 py-0.5 text-[9.5px] font-semibold leading-none text-blue-600">
-                              {isZh ? "推荐下一步" : "Next-step"}
-                            </span>
-                          )}
-                        </span>
-                        <span
-                          className={`rounded-md px-1.5 py-0.5 font-mono text-[10.5px] font-semibold ${
-                            tr.status === "error" || abnormalTools.length > 0
-                              ? "bg-rose-100 text-rose-700"
-                              : tr.status === "slow"
-                                ? "bg-amber-100 text-amber-800"
-                                : "bg-emerald-100 text-emerald-700"
-                          }`}
+                return (
+                  <>
+                    {progressiveTraces.visibleItems.map((tr) => {
+                      const abnormalTools = tr.toolEvents.filter(
+                        (te) => te.status === "error" || te.status === "blocked",
+                      );
+                      return (
+                        <div
+                          key={tr.traceId}
+                          className="tedcub-cv-card space-y-1 rounded-xl border border-slate-200/80 bg-white p-3"
                         >
-                          {(tr.timings.totalMs / 1000).toFixed(2)}s
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-slate-500">
-                        SOP {tr.timings.preTurnMs}ms · {isZh ? "首字" : "TTFT"}{" "}
-                        {tr.timings.ttftMs ?? "-"}ms · {isZh ? "模型" : "LLM"}{" "}
-                        {tr.timings.llmTotalMs}ms
-                      </div>
-                      {tr.error && (
-                        <div className="rounded-md bg-rose-50 px-2 py-1 text-[11px] text-rose-700">
-                          {tr.error}
-                        </div>
-                      )}
-                      {abnormalTools.length > 0 && (
-                        <div className="space-y-1 pt-0.5">
-                          {abnormalTools.map((te, idx) => (
-                            <div
-                              key={`${tr.traceId}-te-${idx}`}
-                              className="rounded-md border border-rose-100 bg-rose-50/70 px-2 py-1 text-[10.5px] text-rose-700"
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              <span className="truncate font-semibold text-slate-900">{tr.model}</span>
+                              {tr.kind === "aux_next_steps" && (
+                                <span className="shrink-0 rounded-full bg-blue-50 px-1.5 py-0.5 text-[9.5px] font-semibold leading-none text-blue-600">
+                                  {isZh ? "推荐下一步" : "Next-step"}
+                                </span>
+                              )}
+                            </span>
+                            <span
+                              className={`rounded-md px-1.5 py-0.5 font-mono text-[10.5px] font-semibold ${
+                                tr.status === "error" || abnormalTools.length > 0
+                                  ? "bg-rose-100 text-rose-700"
+                                  : tr.status === "slow"
+                                    ? "bg-amber-100 text-amber-800"
+                                    : "bg-emerald-100 text-emerald-700"
+                              }`}
                             >
-                              <span className="font-semibold">
-                                [{te.status === "blocked" ? (isZh ? "拦截" : "Blocked") : isZh ? "异常" : "Error"}]{" "}
-                                {te.name}
-                              </span>
-                              {te.summary ? <span className="ml-1.5 break-all">{te.summary}</span> : null}
+                              {(tr.timings.totalMs / 1000).toFixed(2)}s
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            SOP {tr.timings.preTurnMs}ms · {isZh ? "首字" : "TTFT"}{" "}
+                            {tr.timings.ttftMs ?? "-"}ms · {isZh ? "模型" : "LLM"}{" "}
+                            {tr.timings.llmTotalMs}ms
+                          </div>
+                          {tr.error && (
+                            <div className="rounded-md bg-rose-50 px-2 py-1 text-[11px] text-rose-700">
+                              {tr.error}
                             </div>
-                          ))}
+                          )}
+                          {abnormalTools.length > 0 && (
+                            <div className="space-y-1 pt-0.5">
+                              {abnormalTools.map((te, idx) => (
+                                <div
+                                  key={`${tr.traceId}-te-${idx}`}
+                                  className="rounded-md border border-rose-100 bg-rose-50/70 px-2 py-1 text-[10.5px] text-rose-700"
+                                >
+                                  <span className="font-semibold">
+                                    [{te.status === "blocked" ? (isZh ? "拦截" : "Blocked") : isZh ? "异常" : "Error"}]{" "}
+                                    {te.name}
+                                  </span>
+                                  {te.summary ? <span className="ml-1.5 break-all">{te.summary}</span> : null}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                          <div className="truncate text-[10.5px] text-slate-400">
+                            「{tr.userPreview}」 · in:{tr.contextStats.inputTokens} out:
+                            {tr.contextStats.outputTokens}
+                            {tr.contextStats.cacheWriteTokens
+                              ? ` · write:${tr.contextStats.cacheWriteTokens}`
+                              : ""}
+                          </div>
                         </div>
-                      )}
-                      <div className="truncate text-[10.5px] text-slate-400">
-                        「{tr.userPreview}」 · in:{tr.contextStats.inputTokens} out:
-                        {tr.contextStats.outputTokens}
-                        {tr.contextStats.cacheWriteTokens
-                          ? ` · write:${tr.contextStats.cacheWriteTokens}`
-                          : ""}
-                      </div>
-                    </div>
-                  );
-                });
+                      );
+                    })}
+                    <ProgressiveListFooter
+                      visibleCount={progressiveTraces.visibleCount}
+                      totalCount={progressiveTraces.totalCount}
+                      hiddenCount={progressiveTraces.hiddenCount}
+                      nextStepCount={progressiveTraces.nextStepCount}
+                      isExpanded={progressiveTraces.isExpanded}
+                      isZh={isZh}
+                      onShowMore={progressiveTraces.showMore}
+                      onShowAll={progressiveTraces.showAll}
+                      onCollapse={progressiveTraces.collapse}
+                      compact
+                    />
+                  </>
+                );
               })()}
             </div>
 
@@ -1208,11 +1261,11 @@ export function SystemDashboardPanel({
                       )}
                     </button>
                     {showSkillsList && (
-                      <div className="max-h-56 space-y-1 overflow-y-auto border-t border-slate-100 p-2.5">
-                        {piSnap.skills.map((s) => (
+                      <div className="max-h-64 space-y-1 overflow-y-auto border-t border-slate-100 p-2.5">
+                        {progressiveSkills.visibleItems.map((s) => (
                           <div
                             key={`${s.source}-${s.name}`}
-                            className="flex items-center justify-between gap-2 rounded-lg px-2 py-1 hover:bg-slate-50"
+                            className="tedcub-cv-row flex items-center justify-between gap-2 rounded-lg px-2 py-1 hover:bg-slate-50"
                           >
                             <span className="truncate font-mono text-[11px] font-medium text-slate-800">
                               {s.name}
@@ -1222,6 +1275,19 @@ export function SystemDashboardPanel({
                             </span>
                           </div>
                         ))}
+                        <ProgressiveListFooter
+                          visibleCount={progressiveSkills.visibleCount}
+                          totalCount={progressiveSkills.totalCount}
+                          hiddenCount={progressiveSkills.hiddenCount}
+                          nextStepCount={progressiveSkills.nextStepCount}
+                          isExpanded={progressiveSkills.isExpanded}
+                          isZh={isZh}
+                          onShowMore={progressiveSkills.showMore}
+                          onShowAll={progressiveSkills.showAll}
+                          onCollapse={progressiveSkills.collapse}
+                          compact
+                          className="mt-1.5"
+                        />
                       </div>
                     )}
                   </section>

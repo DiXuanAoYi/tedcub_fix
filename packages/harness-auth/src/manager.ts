@@ -249,6 +249,10 @@ export class HarnessAuthManager {
     }
   }
 
+  listSessionGrants(roomId: string): string[] {
+    return Array.from(this.sessionGrants.get(roomId) || []);
+  }
+
   removeSessionGrant(roomId: string, grantKey: string): void {
     const grants = this.sessionGrants.get(roomId);
     if (!grants) return;
@@ -316,8 +320,12 @@ export class HarnessAuthManager {
   resolveRequest(requestId: string, decisionIn: ApprovalDecision): boolean {
     const entry = this.pending.get(requestId);
     if (!entry) return false;
-    const decision: ApprovalDecision =
-      entry.request.rememberable === false && decisionIn !== "deny" ? "allow_once" : decisionIn;
+    let decision: ApprovalDecision = decisionIn;
+    if (entry.request.rememberable === false && decision !== "deny") {
+      decision = "allow_once";
+    } else if (entry.request.ephemeralSessionGrant === true && decision === "allow_always") {
+      decision = "allow_session";
+    }
     clearTimeout(entry.timer);
     entry.cleanupAbort?.();
     this.pending.delete(requestId);
@@ -331,7 +339,7 @@ export class HarnessAuthManager {
         this.sessionGrants.set(roomKey, set);
       }
       set.add(entry.grantKey);
-      if (roomId && this.onRoomAuthGrant) {
+      if (roomId && this.onRoomAuthGrant && entry.request.ephemeralSessionGrant !== true) {
         this.onRoomAuthGrant({
           roomId,
           decision: "allow_session",
@@ -522,6 +530,13 @@ export class HarnessAuthManager {
       targetPaths: evaluated.targetPaths.length > 0 ? evaluated.targetPaths : undefined,
       reason: evaluated.reason,
       createdAt: new Date().toISOString(),
+      ...(evaluated.riskLevel ? { riskLevel: evaluated.riskLevel } : {}),
+      ...(evaluated.matchedRule ? { matchedRule: evaluated.matchedRule } : {}),
+      ...(evaluated.rememberable !== undefined ? { rememberable: evaluated.rememberable } : {}),
+      ...(evaluated.ephemeralSessionGrant
+        ? { ephemeralSessionGrant: evaluated.ephemeralSessionGrant }
+        : {}),
+      ...(evaluated.remoteHost ? { remoteHost: evaluated.remoteHost } : {}),
     };
 
     const userOutcome = await this.awaitUserDecision(
@@ -535,7 +550,11 @@ export class HarnessAuthManager {
     if (userOutcome === "allow_once" || userOutcome === "allow_session" || userOutcome === "allow_always") {
       const reasonMap: Record<ApprovalDecision, string> = {
         allow_once: "用户已批准本次执行",
-        allow_session: "用户已批准本会话同类操作放行",
+        allow_session: request.remoteHost
+          ? `用户已批准本聊天临时授权远程主机 ${request.remoteHost} 高危运维（仅内存生效、重启自动回收）`
+          : request.ephemeralSessionGrant
+            ? `用户已批准本聊天临时放行敏感规则（${request.matchedRule || "受保护路径"}，仅内存生效、重启自动回收）`
+            : "用户已批准本会话同类操作放行",
         allow_always: "用户已设为持久放行策略",
         deny: "用户拒绝了本次操作",
       };
@@ -545,6 +564,7 @@ export class HarnessAuthManager {
         reason: reasonMap[userOutcome],
         capability: evaluated.capability,
         requestId,
+        ...(request.ephemeralSessionGrant ? { ephemeralSessionGrant: true } : {}),
       };
     } else if (userOutcome === "timeout") {
       result = {

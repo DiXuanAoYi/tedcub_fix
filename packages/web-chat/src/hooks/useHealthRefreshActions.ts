@@ -64,12 +64,11 @@ export function useHealthRefreshActions(options: UseHealthRefreshActionsOptions)
 
   const refreshAll = useCallback(async () => {
     const healthGeneration = ++healthGenerationRef.current;
-    const [h, r, t, hubRes, trRes] = await Promise.all([
+    const [h, r, t, hubRes] = await Promise.all([
       api.health(),
       api.listRooms(),
       api.listTrails(),
       api.getHub(),
-      api.listTraces(),
     ]);
     if (healthGeneration === healthGenerationRef.current) {
       setHealth(h);
@@ -79,7 +78,6 @@ export function useHealthRefreshActions(options: UseHealthRefreshActionsOptions)
     reconcileFreshRoomList(r.rooms);
     setPersonas(r.personas);
     setTrails(t.trails);
-    setTraces(trRes.traces);
     return { rooms: r.rooms, personas: r.personas };
   }, []);
 

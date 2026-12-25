@@ -809,6 +809,8 @@ export function handleTedcubMcpRequest(
             let location = pickStringArg(item, [
               "location",
               "path",
+              "absPath",
+              "abs_path",
               "filePath",
               "file_path",
               "filepath",
@@ -930,10 +932,12 @@ export function handleTedcubMcpRequest(
 
         case "tedcub_append_trail":
         case "append_trail": {
-          const sign = String(args.sign || "").trim() as TrailSign;
+          const validSigns: ReadonlySet<string> = new Set(["+", "-", "x", "~", "!"]);
+          const rawSign = pickStringArg(args, ["sign", "status", "kind"]);
+          const sign = (validSigns.has(rawSign) ? rawSign : "") as TrailSign;
           const target = pickStringArg(args, ["target", "slug", "channel", "domain"]);
           const note = pickStringArg(args, ["note", "reason", "message", "detail"]);
-          if (!["+", "-", "x", "~", "!"].includes(sign) || !target || !note) {
+          if (!validSigns.has(sign) || !target || !note) {
             return jsonRpcResult(
               req.id,
               logAndReturnToolErr(

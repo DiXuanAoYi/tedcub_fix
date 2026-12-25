@@ -265,6 +265,10 @@ const CONTEXT_PLUGIN_META: Record<
     description: "识别消息中的 @搭档 并注入目标搭档的轻量跨会话摘要（关联 UI 插件 @ 搭档摘要接入）",
     linkedUiPluginId: "persona-mention",
   },
+  "goal-contract": {
+    description: "存在活跃 /goal 时注入 4 行短锚点并挂载回合末尾 Stop Hook（关联 UI 插件 /goal 长任务目标闭环）",
+    linkedUiPluginId: "goal-command",
+  },
   "squad-dispatch": {
     description: "在协作群自动注入实时任务脑图快照与增量合并派单协议（关联 UI 插件 分线协作看板）",
     linkedUiPluginId: "squad-board",

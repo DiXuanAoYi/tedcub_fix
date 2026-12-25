@@ -8,6 +8,7 @@ import {
   resolveTurnTimeouts,
   type AgyCliRunOptions,
   type AgyCliRunResult,
+  type ExternalCliAuthPolicy,
   type RawAgyToolCallEvent,
 } from "./gemini-cli.js";
 import { extractRawPathsFromToolInput } from "./agy-acp-client.js";
@@ -571,10 +572,89 @@ function wrapScopedSessionId(provider: GenericExternalCliProvider, rawSessionId:
   return clean.startsWith(prefix) ? clean : `${prefix}${clean}`;
 }
 
-function buildCliInvocation(
+export interface ResolvedExternalCliAuthSummary {
+  effectiveTier: "readonly" | "workspace" | "full-auto";
+  codexSandbox: "read-only" | "workspace-write" | "danger-full-access";
+  codexApproval: "never";
+  claudePermissionMode: "plan" | "acceptEdits" | "bypassPermissions";
+  opencodeAuto: boolean;
+  labelZh: string;
+  labelEn: string;
+}
+
+export function resolveExternalCliAuthSummary(
+  authPolicy?: ExternalCliAuthPolicy,
+): ResolvedExternalCliAuthSummary {
+  const preset = authPolicy?.preset;
+  const sandboxMode = authPolicy?.sandboxMode;
+  if (preset === "full-auto" || sandboxMode === "full-access") {
+    return {
+      effectiveTier: "full-auto",
+      codexSandbox: "danger-full-access",
+      codexApproval: "never",
+      claudePermissionMode: "bypassPermissions",
+      opencodeAuto: true,
+      labelZh: "全自动 → danger-full-access / never",
+      labelEn: "Full Auto → danger-full-access / never",
+    };
+  }
+  if (preset === "workspace" || sandboxMode === "workspace-write") {
+    return {
+      effectiveTier: "workspace",
+      codexSandbox: "workspace-write",
+      codexApproval: "never",
+      claudePermissionMode: "acceptEdits",
+      opencodeAuto: false,
+      labelZh: "审批执行 → workspace-write / never",
+      labelEn: "Ask to Act → workspace-write / never",
+    };
+  }
+  return {
+    effectiveTier: "readonly",
+    codexSandbox: "read-only",
+    codexApproval: "never",
+    claudePermissionMode: "plan",
+    opencodeAuto: false,
+    labelZh: "只读观察 → read-only / never",
+    labelEn: "Read-Only → read-only / never",
+  };
+}
+
+function collectExtraWritableDirs(authPolicy: ExternalCliAuthPolicy | undefined, cwd?: string): string[] {
+  const dirs = authPolicy?.allowedDirectories;
+  if (!Array.isArray(dirs) || dirs.length === 0) return [];
+  const normCwd = cwd ? path.resolve(cwd).toLowerCase() : "";
+  const seen = new Set<string>();
+  const extras: string[] = [];
+  for (const raw of dirs) {
+    const clean = (raw || "").trim();
+    if (!clean) continue;
+    const resolved = path.resolve(clean);
+    const key = resolved.toLowerCase();
+    if (key === normCwd || seen.has(key)) continue;
+    seen.add(key);
+    try {
+      if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
+        extras.push(resolved);
+      }
+    } catch {
+      // Skip inaccessible paths
+    }
+    if (extras.length >= 8) break;
+  }
+  return extras;
+}
+
+export function buildCliInvocation(
   provider: GenericExternalCliProvider,
-  opts: { model?: string; prompt: string; rawSessionId?: string },
-): { args: string[]; stdinText: string | null } {
+  opts: {
+    model?: string;
+    prompt: string;
+    rawSessionId?: string;
+    cwd?: string;
+    authPolicy?: ExternalCliAuthPolicy;
+  },
+): { args: string[]; stdinText: string | null; authSummary: ResolvedExternalCliAuthSummary } {
   const cleanModel = (opts.model || "").trim();
   const useModel =
     cleanModel &&
@@ -583,11 +663,22 @@ function buildCliInvocation(
     cleanModel !== "demo-local"
       ? cleanModel
       : "";
+  const authSummary = resolveExternalCliAuthSummary(opts.authPolicy);
+  const extraDirs = collectExtraWritableDirs(opts.authPolicy, opts.cwd);
 
   if (provider === "claude-cli" || provider === "codebuddy-cli") {
     const args = ["-p", "--output-format", "stream-json", "--verbose"];
     if (provider === "codebuddy-cli") {
       args.push("-y");
+    } else {
+      args.push("--permission-mode", authSummary.claudePermissionMode);
+      if (authSummary.effectiveTier === "readonly") {
+        args.push("--disallowedTools", "Edit,Write,NotebookEdit,Bash");
+      } else if (authSummary.effectiveTier === "workspace" && extraDirs.length > 0) {
+        for (const dir of extraDirs) {
+          args.push("--add-dir", dir);
+        }
+      }
     }
     if (useModel) {
       args.push("--model", useModel);
@@ -595,22 +686,42 @@ function buildCliInvocation(
     if (opts.rawSessionId) {
       args.push("--resume", opts.rawSessionId);
     }
-    return { args, stdinText: opts.prompt };
+    return { args, stdinText: opts.prompt, authSummary };
   }
 
   if (provider === "codex-cli") {
-    const args: string[] = opts.rawSessionId
-      ? ["exec", "resume", opts.rawSessionId, "--json"]
-      : ["exec", "--json", "--skip-git-repo-check"];
+    // Pass top-level `-a <approval_policy>` and `-s <sandbox_mode>` BEFORE `exec` / `exec resume`
+    // so BOTH fresh sessions and resumed sessions deterministically apply the room's active tier
+    // (non-interactive `codex exec` has no TTY approval channel, so `never` prevents 25ms
+    // `approval request failed` loops while sandbox_mode enforces read-only / workspace-write / full-access).
+    const args: string[] = [
+      "-a",
+      authSummary.codexApproval,
+      "-s",
+      authSummary.codexSandbox,
+    ];
+    if (opts.rawSessionId) {
+      args.push("exec", "resume", opts.rawSessionId, "--json", "--skip-git-repo-check");
+    } else {
+      args.push("exec", "--json", "--skip-git-repo-check");
+      if (authSummary.codexSandbox === "workspace-write" && extraDirs.length > 0) {
+        for (const dir of extraDirs) {
+          args.push("--add-dir", dir);
+        }
+      }
+    }
     if (useModel) {
       args.push("--model", useModel);
     }
     args.push("-");
-    return { args, stdinText: opts.prompt };
+    return { args, stdinText: opts.prompt, authSummary };
   }
 
-  // opencode-cli: `opencode run --format json [--model <m>] [--session <sid>] <prompt>`
+  // opencode-cli: `opencode run --format json [--auto] [--model <m>] [--session <sid>] <prompt>`
   const args = ["run", "--format", "json"];
+  if (authSummary.opencodeAuto) {
+    args.push("--auto");
+  }
   if (useModel) {
     args.push("--model", useModel);
   }
@@ -618,7 +729,7 @@ function buildCliInvocation(
     args.push("--session", opts.rawSessionId);
   }
   args.push(opts.prompt);
-  return { args, stdinText: null };
+  return { args, stdinText: null, authSummary };
 }
 
 function extractTextFromContentBlocks(blocks: unknown): string {
@@ -668,11 +779,14 @@ export async function runExternalCliTurn(
     };
   }
 
+  const cwd = opts.cwd && fs.existsSync(opts.cwd) ? opts.cwd : os.homedir();
   const rawSessionId = unwrapScopedSessionId(provider, opts.existingSessionId);
-  const { args, stdinText } = buildCliInvocation(provider, {
+  const { args, stdinText, authSummary } = buildCliInvocation(provider, {
     model: opts.model,
     prompt: opts.prompt,
     rawSessionId,
+    cwd,
+    authPolicy: opts.authPolicy,
   });
 
   const timeouts = resolveTurnTimeouts({
@@ -681,8 +795,6 @@ export async function runExternalCliTurn(
     toolIdleTimeoutMs: opts.toolIdleTimeoutMs,
     maxTimeoutMs: opts.maxTimeoutMs,
   });
-
-  const cwd = opts.cwd && fs.existsSync(opts.cwd) ? opts.cwd : os.homedir();
   const steps: ExecutionStep[] = [];
   const stepMap = new Map<string, ExecutionStep>();
   const rawToolCallsById = new Map<string, RawAgyToolCallEvent>();
@@ -726,6 +838,7 @@ export async function runExternalCliTurn(
   let cacheReadTokens = 0;
   let cacheWriteTokens = 0;
   let stderrBuf = "";
+  let structuredErrorMsg = "";
   let plainStdoutFallback = "";
   let sawStructuredEvent = false;
   let aborted = false;
@@ -978,6 +1091,12 @@ export async function runExternalCliTurn(
           });
         }
       }
+      if (evType === "turn.failed" && obj.error && typeof obj.error === "object") {
+        const msg = String((obj.error as Record<string, unknown>).message || "").trim();
+        if (msg) structuredErrorMsg = msg;
+      } else if (evType === "error" && typeof obj.message === "string" && obj.message.trim()) {
+        structuredErrorMsg = obj.message.trim();
+      }
       if (evType === "turn.completed" && obj.usage && typeof obj.usage === "object") {
         const usage = obj.usage as Record<string, unknown>;
         const rawInputTokens = Number(usage.input_tokens || 0) || 0;
@@ -1045,8 +1164,8 @@ export async function runExternalCliTurn(
 
   opts.onStatus?.(
     isZh
-      ? `正在通过 ${label} 执行…`
-      : `Running via ${label}…`,
+      ? `正在通过 ${label} 执行（${authSummary.labelZh}${rawSessionId ? " · 恢复会话" : ""}）…`
+      : `Running via ${label} (${authSummary.labelEn}${rawSessionId ? " · resumed" : ""})…`,
   );
 
   return await new Promise<AgyCliRunResult>((resolve) => {
@@ -1182,6 +1301,14 @@ export async function runExternalCliTurn(
         }
       }
 
+      const rawErrTail = (errMsg || structuredErrorMsg || stderrBuf.trim().slice(-320) || "").trim();
+      const approvalPipeHint =
+        !ok && /approval request failed/i.test(`${rawErrTail}\n${resolvedText}`)
+          ? isZh
+            ? `（当前 ${label} 运行在非交互管道模式，无法弹出 UI 审批；生效映射：${authSummary.labelZh}）`
+            : ` (${label} runs in non-interactive pipe mode without interactive UI approval; effective mapping: ${authSummary.labelEn})`
+          : "";
+
       resolve({
         ok,
         aborted,
@@ -1212,9 +1339,7 @@ export async function runExternalCliTurn(
                 : isZh
                 ? `${label} 执行超时，已安全中止`
                 : `${label} timed out`
-              : errMsg ||
-                stderrBuf.trim().slice(-320) ||
-                `${label} exited with code ${code ?? -1}`,
+              : `${rawErrTail || `${label} exited with code ${code ?? -1}`}${approvalPipeHint}`,
       });
     };
 

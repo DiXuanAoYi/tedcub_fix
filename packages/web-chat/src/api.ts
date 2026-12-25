@@ -19,6 +19,10 @@ import type {
   ContextStrategyConfig,
   ConversationSummaryBaton,
   ExecutionStep,
+  GoalActiveJob,
+  GoalActor,
+  GoalEvent,
+  GoalState,
   GroupOriginContext,
   GroupOriginExcerpt,
   LogicalAsset,
@@ -34,6 +38,7 @@ import type {
   RoomAuthCapability,
   RoomAuthPreset,
   RoomAuthState,
+  RoomGoal,
   RoomGoalState,
   RoomGoalStatus,
   RoomSquadState,
@@ -113,6 +118,10 @@ export type {
   ContextStrategyConfig,
   ConversationSummaryBaton,
   ExecutionStep,
+  GoalActiveJob,
+  GoalActor,
+  GoalEvent,
+  GoalState,
   GroupOriginContext,
   GroupOriginExcerpt,
   LogicalAsset,
@@ -128,6 +137,7 @@ export type {
   RoomAuthCapability,
   RoomAuthPreset,
   RoomAuthState,
+  RoomGoal,
   RoomGoalState,
   RoomGoalStatus,
   RoomSquadState,
@@ -1413,6 +1423,10 @@ export type { CliProviderAccountsPublicState, CliAccountPublicState, CliRoutingP
 const cliAccountsUrl = (provider: string, ...rest: string[]) =>
   ["/api/config/llm/cli-accounts", encodeURIComponent(provider), ...rest.map(encodeURIComponent)].join("/");
 
+export function isOpenGoalState(state: GoalState | string | undefined | null): boolean {
+  return state === "active" || state === "waiting_job" || state === "paused_approval" || state === "paused";
+}
+
 export const api = {
   getCliAccounts: (provider: string) =>
     jsonFetch<{ ok: boolean; providers: import("@chat-sop/provider-plugins").CliProviderAccountsPublicState[] }>(
@@ -1599,6 +1613,24 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(payload),
     }),
+
+  getRoomGoal: (roomId: string) =>
+    jsonFetch<{ goal: RoomGoal | null; events: GoalEvent[] }>(
+      `/api/rooms/${encodeURIComponent(roomId)}/goal`,
+    ),
+
+  postRoomGoalAction: (
+    roomId: string,
+    action: "pause" | "resume" | "stop",
+    reason?: string,
+  ) =>
+    jsonFetch<{ goal: RoomGoal | null; events: GoalEvent[] }>(
+      `/api/rooms/${encodeURIComponent(roomId)}/goal/action`,
+      {
+        method: "POST",
+        body: JSON.stringify({ action, ...(reason ? { reason } : {}) }),
+      },
+    ),
 
   getRoom: (roomId: string) =>
     jsonFetch<{ room: VirtualRoom }>(`/api/rooms/${roomId}`),

@@ -536,6 +536,76 @@ app.patch("/api/rooms/:id/goal", async (c) => {
   return c.json({ room, goalState: room.goalState, rooms: kernel.listRooms(), personas: kernel.listPersonas() });
 });
 
+app.get("/api/rooms/:id/goal", (c) => {
+  const roomId = c.req.param("id");
+  const room = kernel.getRoom(roomId);
+  if (!room) return c.json({ error: "Room not found" }, 404);
+  const goal = kernel.getActiveRoomGoal(roomId) || kernel.listRoomGoals(roomId, 1)[0] || null;
+  const events = goal ? kernel.listGoalEvents(goal.id, 60) : [];
+  return c.json({ goal, events });
+});
+
+app.post("/api/rooms/:id/goal/action", async (c) => {
+  const roomId = c.req.param("id");
+  const room = kernel.getRoom(roomId);
+  if (!room) return c.json({ error: "Room not found" }, 404);
+  const body = (await c.req.json().catch(() => ({}))) as { action?: string; reason?: string };
+  const action = String(body.action || "").trim().toLowerCase();
+  const active = kernel.getActiveRoomGoal(roomId);
+  if (!active) return c.json({ error: "No active goal in this room" }, 404);
+
+  if (action === "pause" || action === "stop") {
+    const res = kernel.transitionRoomGoal({
+      goalId: active.id,
+      toState: action === "pause" ? "paused" : "stopped",
+      actor: "user",
+      reason: body.reason?.trim() || `api_${action}`,
+      pauseReason: action === "pause" ? body.reason?.trim() || "用户在界面暂停" : undefined,
+    });
+    if (!res.ok) return c.json({ error: res.error }, 400);
+    for (const st of kernel.listScheduledTasks({ roomId, status: "active" })) {
+      if (st.purpose === "self_check") kernel.deleteScheduledTask(st.id);
+    }
+    if (room.goalState) {
+      const updated = kernel.updateRoom(roomId, {
+        goalState: normalizeRoomGoalState({
+          ...room.goalState,
+          autoContinue: false,
+          status: action === "pause" ? "paused" : "stopped",
+          ...(action === "pause" ? { pauseReason: res.goal?.pauseReason } : {}),
+        }),
+      });
+      emitRoomUpdated(updated);
+    }
+    sleepGuard.sync();
+    return c.json({ goal: res.goal, events: kernel.listGoalEvents(active.id, 60) });
+  }
+  if (action === "resume") {
+    const res = kernel.transitionRoomGoal({
+      goalId: active.id,
+      toState: "active",
+      actor: "user",
+      reason: body.reason?.trim() || "api_resume",
+      consecutiveErrors: 0,
+    });
+    if (!res.ok) return c.json({ error: res.error }, 400);
+    if (room.goalState) {
+      const updated = kernel.updateRoom(roomId, {
+        goalState: normalizeRoomGoalState({
+          ...room.goalState,
+          autoContinue: true,
+          status: "active",
+          objective: active.objective,
+        }),
+      });
+      emitRoomUpdated(updated);
+    }
+    sleepGuard.sync();
+    return c.json({ goal: res.goal, events: kernel.listGoalEvents(active.id, 60) });
+  }
+  return c.json({ error: `Unsupported action: ${action}` }, 400);
+});
+
 app.post("/api/rooms/:id/clear-chat", (c) => {
   const roomId = c.req.param("id");
   const res = kernel.clearRoomChat(roomId);

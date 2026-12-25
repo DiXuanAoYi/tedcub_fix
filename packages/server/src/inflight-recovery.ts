@@ -83,7 +83,7 @@ export function createInflightTurnHooks(kernel: SopKernel): ActiveTurnHubHooks {
  */
 export function reconcileInterruptedTurns(kernel: SopKernel): number {
   const rows = kernel.listInflightTurns();
-  if (rows.length === 0) return 0;
+  if (rows.length === 0) return reconcileOrphanedActiveGoals(kernel);
 
   let recovered = 0;
   for (const row of rows) {
@@ -195,6 +195,47 @@ export function reconcileInterruptedTurns(kernel: SopKernel): number {
           interactivePrompt,
         },
       });
+      // For rooms carrying an active `/goal`, automatically queue a single bounded resume hop
+      // after server restart instead of stalling overnight waiting for a manual button click.
+      const openGoal = kernel.getActiveRoomGoal(row.roomId);
+      if (openGoal && (openGoal.state === "active" || openGoal.state === "waiting_job")) {
+        const hasPendingSelfCheck = kernel
+          .listScheduledTasks({ roomId: row.roomId, status: "active" })
+          .some((t) => t.purpose === "self_check");
+        if (!hasPendingSelfCheck) {
+          const persona = row.personaId ? kernel.getPersona(row.personaId) : null;
+          kernel.createScheduledTask({
+            roomId: row.roomId,
+            personaId: persona?.id || room.activePersonaId,
+            personaName: persona?.name,
+            personaAvatar: persona?.avatar,
+            purpose: "self_check",
+            mode: "execute",
+            kind: "once",
+            delaySeconds: 15,
+            title: isEn
+              ? `Restart auto-resume (${openGoal.id})`
+              : `重启后自动续跑 (${openGoal.id})`,
+            prompt: isEn
+              ? `[Goal Restart Recovery · ${openGoal.id}]\nApp restarted mid-turn. Inspect existing files/logs/runtime-jobs first (do NOT repeat finished steps), then resume objective: ${openGoal.objective}`
+              : `[Goal 重启自愈续跑 · ${openGoal.id}]\n软件刚重启，请先核查现有磁盘产物、日志与后台进程（切勿重复已完成步骤），再继续推进目标：${openGoal.objective}`,
+            selfCheckMeta: {
+              attempt: Math.max(1, openGoal.hopCount + 1),
+              maxAttempts: Math.max(1, openGoal.maxHops),
+              jobStartedAt: openGoal.createdAt,
+              estimatedSeconds: 15,
+              originObjective: openGoal.objective.slice(0, 220),
+            },
+            createdBy: "ai",
+          });
+          kernel.transitionRoomGoal({
+            goalId: openGoal.id,
+            toState: "waiting_job",
+            actor: "system",
+            reason: "restart_auto_resume_scheduled",
+          });
+        }
+      }
       recovered += 1;
       console.log(
         `[InflightRecovery] reconciled interrupted turn room=${row.roomId} run=${row.runId}`,
@@ -203,5 +244,52 @@ export function reconcileInterruptedTurns(kernel: SopKernel): number {
       kernel.deleteInflightTurn(row.roomId);
     }
   }
+  recovered += reconcileOrphanedActiveGoals(kernel);
   return recovered;
+}
+
+/**
+ * Recovers open `/goal` rows left in `active` with zero scheduled wakeup (e.g. restart happened
+ * cleanly right between two Stop-Hook hops when `inflight_turns` was already empty).
+ */
+export function reconcileOrphanedActiveGoals(kernel: SopKernel): number {
+  let scheduled = 0;
+  for (const goal of kernel.listOpenRoomGoals()) {
+    if (goal.state !== "active") continue;
+    const room = kernel.getRoom(goal.roomId);
+    if (!room || room.archived || room.parentGroupId) continue;
+    const hasPendingSelfCheck = kernel
+      .listScheduledTasks({ roomId: goal.roomId, status: "active" })
+      .some((t) => t.purpose === "self_check");
+    if (hasPendingSelfCheck) continue;
+    const persona = kernel.getPersona(room.activePersonaId);
+    kernel.createScheduledTask({
+      roomId: goal.roomId,
+      personaId: persona?.id || room.activePersonaId,
+      personaName: persona?.name,
+      personaAvatar: persona?.avatar,
+      purpose: "self_check",
+      mode: "execute",
+      kind: "once",
+      delaySeconds: 15,
+      title: `重启后恢复目标 (${goal.id})`,
+      prompt: `[Goal 重启自愈续跑 · ${goal.id}]\n检测到重启前目标仍处于 active 且无等待定时器，请先核查现有磁盘产物、日志与后台进程（勿重复已完成步骤），再继续目标：${goal.objective}`,
+      selfCheckMeta: {
+        attempt: Math.max(1, goal.hopCount + 1),
+        maxAttempts: Math.max(1, goal.maxHops),
+        jobStartedAt: goal.createdAt,
+        estimatedSeconds: 15,
+        originObjective: goal.objective.slice(0, 220),
+      },
+      createdBy: "ai",
+    });
+    kernel.transitionRoomGoal({
+      goalId: goal.id,
+      toState: "waiting_job",
+      actor: "system",
+      reason: "restart_orphan_goal_resumed",
+    });
+    scheduled += 1;
+  }
+  return scheduled;
 }

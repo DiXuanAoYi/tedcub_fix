@@ -21,6 +21,7 @@ import {
   runDeepSeekHarnessTurn,
 } from "./deepseek-harness.js";
 import { runExternalCliTurn } from "./external-cli.js";
+import { resolveEffectiveRoomAuth } from "./room-auth.js";
 import { CliAccountError, runWithCliAccountLease } from "./cli-account-manager.js";
 import { canUseProviderInRoom, launchGenericExternalCliInRoom } from "./provider-access.js";
 import { createNativeSopTools } from "./tools.js";
@@ -305,9 +306,21 @@ export async function runGroupReviewTask(
             const groupRoomPref = deps.kernel.getRoom(groupId)?.preferredLlm;
             const boundAccountId =
               groupRoomPref?.mode === reviewCliMode ? groupRoomPref.accountId : undefined;
+            const reviewCliPolicy =
+              resolveEffectiveRoomAuth(deps.kernel, deps.authManager.getPolicy(), groupId)?.effectivePolicy ??
+              deps.authManager.getPolicy();
             const runReviewCliOnce = (opts: AgyCliRunOptions) =>
               runWithCliAccountLease(reviewCliMode, boundAccountId, turnSignal, (cliAccount) => {
-                const withAccount: AgyCliRunOptions = { ...opts, cliAccount };
+                const withAccount: AgyCliRunOptions = {
+                  ...opts,
+                  cliAccount,
+                  authPolicy: {
+                    preset: reviewCliPolicy.preset,
+                    sandboxMode: reviewCliPolicy.sandboxMode,
+                    approvalPolicy: reviewCliPolicy.approvalPolicy,
+                    allowedDirectories: reviewCliPolicy.allowedDirectories,
+                  },
+                };
                 return reviewCliMode === "gemini-cli"
                   ? runAgyCliTurn(withAccount)
                   : reviewCliMode === "deepseek-harness"

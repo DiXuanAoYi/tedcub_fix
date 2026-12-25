@@ -36,6 +36,7 @@ import {
 import { isPlanToolName, normalizePlanPayload, planSignature } from "./plan-parser.js";
 import { TurnProgressMonitor } from "./turn-progress-monitor.js";
 import { AUTONOMOUS_EXECUTION_POLICY_EN } from "./turn-continuation.js";
+import { didHostSleepDuringDelay } from "./turn-recovery.js";
 import { InTurnWatermark, payloadChars } from "./turn-watermark.js";
 import { extractCacheWriteTokens } from "./usage-accounting.js";
 import {
@@ -838,12 +839,26 @@ class WarmAgyAcpDaemon {
   call<T = any>(method: string, params: Record<string, unknown>, timeoutMs = 60_000): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const id = this.reqId++;
-      const timer = setTimeout(() => {
-        if (this.pending.has(id)) {
+      let sleepGraceLeft = 3;
+      const armTimer = (): NodeJS.Timeout => {
+        const armedAt = Date.now();
+        return setTimeout(() => {
+          if (!this.pending.has(id)) return;
+          const elapsed = Date.now() - armedAt;
+          // Host slept (e.g. idle sleep froze Node timer): grant a bounded grace window
+          // so Wi-Fi/TCP/ACP can recover instead of falsely killing the session on wake.
+          if (sleepGraceLeft > 0 && didHostSleepDuringDelay(elapsed, timeoutMs)) {
+            sleepGraceLeft -= 1;
+            const nextTimer = armTimer();
+            const entry = this.pending.get(id);
+            if (entry) entry.timer = nextTimer;
+            return;
+          }
           this.pending.delete(id);
           reject(new Error(`ACP RPC timeout (${method}, ${Math.round(timeoutMs / 1000)}s)`));
-        }
-      }, timeoutMs);
+        }, timeoutMs);
+      };
+      const timer = armTimer();
       this.pending.set(id, { method, resolve, reject, timer });
       try {
         this.writeJson({ jsonrpc: "2.0", id, method, params });
@@ -1065,6 +1080,120 @@ export interface AcpRunOutcome {
   result: AgyCliRunResult;
 }
 
+export interface AcpConfigOptionEntry {
+  id?: string;
+  name?: string;
+  category?: string;
+  type?: string;
+  currentValue?: unknown;
+  options?: unknown[];
+}
+
+export interface AcpThoughtLevelResolution {
+  configId: string;
+  matchedFromOptions: boolean;
+  allowedValues?: string[];
+  currentValue?: string;
+}
+
+export function extractAcpConfigOptions(payload: unknown): AcpConfigOptionEntry[] {
+  if (!payload || typeof payload !== "object") return [];
+  const raw = (payload as { configOptions?: unknown }).configOptions;
+  return Array.isArray(raw) ? (raw as AcpConfigOptionEntry[]) : [];
+}
+
+function extractAllowedOptionValues(option: AcpConfigOptionEntry): string[] | undefined {
+  if (!Array.isArray(option.options)) return undefined;
+  const values: string[] = [];
+  for (const item of option.options) {
+    if (typeof item === "string" && item.trim()) {
+      values.push(item.trim());
+      continue;
+    }
+    if (item && typeof item === "object") {
+      const rec = item as { value?: unknown; options?: unknown };
+      if (typeof rec.value === "string" && rec.value.trim()) {
+        values.push(rec.value.trim());
+      } else if (Array.isArray(rec.options)) {
+        for (const sub of rec.options) {
+          if (typeof sub === "string" && sub.trim()) {
+            values.push(sub.trim());
+          } else if (
+            sub &&
+            typeof sub === "object" &&
+            typeof (sub as { value?: unknown }).value === "string"
+          ) {
+            const v = (sub as { value: string }).value.trim();
+            if (v) values.push(v);
+          }
+        }
+      }
+    }
+  }
+  return values.length > 0 ? Array.from(new Set(values)) : undefined;
+}
+
+export function resolveAcpThoughtLevelOption(
+  configOptions: AcpConfigOptionEntry[],
+): AcpThoughtLevelResolution {
+  const byCategory = configOptions.find(
+    (opt) =>
+      opt?.category === "thought_level" &&
+      typeof opt?.id === "string" &&
+      opt.id.trim().length > 0,
+  );
+  const byId =
+    byCategory ||
+    configOptions.find(
+      (opt) => typeof opt?.id === "string" && opt.id.trim() === "thought_level",
+    );
+  if (!byId || typeof byId.id !== "string" || !byId.id.trim()) {
+    return { configId: "thought_level", matchedFromOptions: false };
+  }
+  return {
+    configId: byId.id.trim(),
+    matchedFromOptions: true,
+    allowedValues: extractAllowedOptionValues(byId),
+    currentValue: typeof byId.currentValue === "string" ? byId.currentValue : undefined,
+  };
+}
+
+export function readAcpConfigOptionValue(payload: unknown, configId: string): string | undefined {
+  if (!payload || typeof payload !== "object") return undefined;
+  const rec = payload as {
+    currentValue?: unknown;
+    value?: unknown;
+    configOption?: { currentValue?: unknown; value?: unknown };
+  };
+  const opts = extractAcpConfigOptions(payload);
+  const matched =
+    opts.find((opt) => typeof opt?.id === "string" && opt.id.trim() === configId) ||
+    opts.find((opt) => opt?.category === "thought_level");
+  if (matched && typeof matched.currentValue === "string") {
+    return matched.currentValue;
+  }
+  if (typeof rec.currentValue === "string") return rec.currentValue;
+  if (typeof rec.value === "string") return rec.value;
+  if (rec.configOption) {
+    if (typeof rec.configOption.currentValue === "string") return rec.configOption.currentValue;
+    if (typeof rec.configOption.value === "string") return rec.configOption.value;
+  }
+  return undefined;
+}
+
+function attachConfigWarnings(
+  outcome: AcpRunOutcome,
+  warnings: string[],
+): AcpRunOutcome {
+  if (warnings.length > 0) {
+    outcome.result.configWarnings = [
+      ...(outcome.result.configWarnings || []),
+      ...warnings,
+    ];
+  }
+  return outcome;
+}
+
 /**
  * Executes one turn over Antigravity's native ACP JSON-RPC stdio server (`agy acp`).
  * Streams live `agent_thought_chunk` thinking text, `tool_call`/`tool_call_update`,
@@ -1134,11 +1263,15 @@ export async function runAgyAcpTurn(
   });
   let lastDeniedReason = "";
   let lastDeniedByPolicy = false;
+  let lastDeniedByTimeout = false;
+  let lastTimeoutDeniedReason = "";
   let lastDeniedBySopGuard = false;
   let lastSopGuardReason = "";
   let lastDeniedByResource = false;
   let lastResourceDeferredKind: "heavy" | "scan" | undefined;
   let lastResourceDeferredReason = "";
+  let sleepGraceResetsLeft = 3;
+  const configWarnings: string[] = [];
   let textCharsSinceLastDenial = 0;
   let textCharsSinceLastToolError = 0;
   let sawToolErrorAfterLastText = false;
@@ -1299,7 +1432,14 @@ export async function runAgyAcpTurn(
     }
     stopToolHeartbeat();
     if (idleTimeoutTimer) clearTimeout(idleTimeoutTimer);
+    const armedAt = Date.now();
     idleTimeoutTimer = setTimeout(() => {
+      if (sleepGraceResetsLeft > 0 && didHostSleepDuringDelay(Date.now() - armedAt, idleTimeoutMs)) {
+        sleepGraceResetsLeft -= 1;
+        opts.onStatus?.("检测到宿主机刚从休眠唤醒，已自动重置无响应等待计时…");
+        touchActivity();
+        return;
+      }
       triggerWatchdogTimeout?.("idle");
     }, idleTimeoutMs);
   };
@@ -1450,6 +1590,9 @@ export async function runAgyAcpTurn(
             headers: srv.headers || [],
           },
     );
+    let sessionConfigOptions: AcpConfigOptionEntry[] = [];
+    let initialModelId: string | undefined;
+    let initialModelValue: string | undefined;
     // DSH rejects `session/resume` for a session that is still active in this daemon.
     // Reuse it in place; only ask DSH to restore from persistence after a daemon restart.
     const reuseActiveDshSession =
@@ -1461,20 +1604,55 @@ export async function runAgyAcpTurn(
       conversationId = opts.existingSessionId;
     } else if (resumed && opts.existingSessionId) {
       try {
-        const res = await daemon.call(
-          "session/resume",
-          {
-            sessionId: opts.existingSessionId,
-            cwd,
-            mcpServers: mcpServersPayload,
-          },
-          20_000,
+        const resRace = await racePromiseWithAbort(
+          daemon.call(
+            "session/resume",
+            {
+              sessionId: opts.existingSessionId,
+              cwd,
+              mcpServers: mcpServersPayload,
+            },
+            20_000,
+          ),
+          opts.signal,
+          { graceMs: 0, onAbort: () => daemon.markTainted() },
         );
+        if (!resRace.settled) {
+          abortedByUser = true;
+          return attachConfigWarnings({
+            result: {
+              ok: false,
+              aborted: true,
+              text: "",
+              sessionId: conversationId,
+              resumed,
+              ttftMs: null,
+              durationMs: Date.now() - startedAt,
+              inputTokens: 0,
+              outputTokens: 0,
+              cacheReadTokens: 0,
+              cacheWriteTokens: 0,
+              steps: finalizeSteps(false),
+              error: "用户已停止生成",
+            },
+          }, configWarnings);
+        }
+        const res = resRace.value;
         conversationId = res?.sessionId || opts.existingSessionId;
+        sessionConfigOptions = extractAcpConfigOptions(res);
+        initialModelId =
+          typeof res?.models?.currentModelId === "string"
+            ? res.models.currentModelId
+            : undefined;
+        const modelOpt = sessionConfigOptions.find(
+          (o) => o?.category === "model" || o?.id === "model",
+        );
+        initialModelValue =
+          typeof modelOpt?.currentValue === "string" ? modelOpt.currentValue : undefined;
         if (flavor === "deepseek-harness") daemon.markSessionKnown(conversationId);
       } catch (resumeErr) {
         // Return clean zero-output failure so ChatSopEngine triggers its lossless sliding-window retry
-        return {
+        return attachConfigWarnings({
           result: {
             ok: false,
             text: "",
@@ -1489,21 +1667,56 @@ export async function runAgyAcpTurn(
             steps: finalizeSteps(false),
             error: `ACP 续接会话失败: ${(resumeErr as Error).message}`,
           },
-        };
+        }, configWarnings);
       }
     } else {
-      const created = await daemon.call(
-        "session/new",
-        {
-          cwd,
-          mcpServers: mcpServersPayload,
-        },
-        30_000,
+      const createdRace = await racePromiseWithAbort(
+        daemon.call(
+          "session/new",
+          {
+            cwd,
+            mcpServers: mcpServersPayload,
+          },
+          30_000,
+        ),
+        opts.signal,
+        { graceMs: 0, onAbort: () => daemon.markTainted() },
       );
+      if (!createdRace.settled) {
+        abortedByUser = true;
+        return attachConfigWarnings({
+          result: {
+            ok: false,
+            aborted: true,
+            text: "",
+            sessionId: conversationId,
+            resumed,
+            ttftMs: null,
+            durationMs: Date.now() - startedAt,
+            inputTokens: 0,
+            outputTokens: 0,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            steps: finalizeSteps(false),
+            error: "用户已停止生成",
+          },
+        }, configWarnings);
+      }
+      const created = createdRace.value;
       conversationId = created?.sessionId || "";
       if (!conversationId) {
         throw new Error("ACP session/new 未返回 sessionId");
       }
+      sessionConfigOptions = extractAcpConfigOptions(created);
+      initialModelId =
+        typeof created?.models?.currentModelId === "string"
+          ? created.models.currentModelId
+          : undefined;
+      const modelOpt = sessionConfigOptions.find(
+        (o) => o?.category === "model" || o?.id === "model",
+      );
+      initialModelValue =
+        typeof modelOpt?.currentValue === "string" ? modelOpt.currentValue : undefined;
       if (flavor === "deepseek-harness") daemon.markSessionKnown(conversationId);
     }
 
@@ -1540,32 +1753,127 @@ export async function runAgyAcpTurn(
         }
       }
     } else {
+      let modelSwitched = false;
       try {
-        await daemon.call(
-          "session/set_model",
-          {
-            sessionId: conversationId,
-            modelId: targetModel,
-          },
-          10_000,
+        const modelRace = await racePromiseWithAbort(
+          daemon.call(
+            "session/set_model",
+            {
+              sessionId: conversationId,
+              modelId: targetModel,
+            },
+            10_000,
+          ),
+          opts.signal,
+          { graceMs: 0, onAbort: () => daemon.markTainted() },
         );
+        if (!modelRace.settled) {
+          abortedByUser = true;
+          return attachConfigWarnings({
+            result: {
+              ok: false,
+              aborted: true,
+              text: "",
+              sessionId: conversationId,
+              resumed,
+              ttftMs: null,
+              durationMs: Date.now() - startedAt,
+              inputTokens: 0,
+              outputTokens: 0,
+              cacheReadTokens: 0,
+              cacheWriteTokens: 0,
+              steps: finalizeSteps(false),
+              error: "用户已停止生成",
+            },
+          }, configWarnings);
+        }
+        const refreshedOptions = extractAcpConfigOptions(modelRace.value);
+        if (refreshedOptions.length > 0) {
+          sessionConfigOptions = refreshedOptions;
+          modelSwitched = false;
+        } else {
+          const stayedOnInitial =
+            (Boolean(initialModelId) && targetModel === initialModelId) ||
+            (!initialModelId &&
+              Boolean(initialModelValue) &&
+              targetModel === initialModelValue);
+          modelSwitched = !stayedOnInitial;
+        }
       } catch {
         // Best-effort: continue with session default if custom slug is not recognized
+        modelSwitched = false;
       }
 
       if (opts.effort) {
-        try {
-          await daemon.call(
-            "session/set_config_option",
-            {
-              sessionId: conversationId,
-              configId: "thought_level",
-              value: opts.effort,
-            },
-            10_000,
+        const thoughtOption = resolveAcpThoughtLevelOption(sessionConfigOptions);
+        const recordConfigWarning = (msg: string) => {
+          configWarnings.push(msg);
+          console.warn(`[AgyAcp] ${msg}`);
+        };
+
+        // Note: `session/set_model` in real `agy acp` returns `{}` without refreshed `configOptions`,
+        // so only pre-validate against `allowedValues` when the options reflect the active model.
+        if (
+          !modelSwitched &&
+          thoughtOption.allowedValues &&
+          !thoughtOption.allowedValues.includes(opts.effort)
+        ) {
+          recordConfigWarning(
+            `跳过 session/set_config_option(${thoughtOption.configId}=${opts.effort})：模型 ${targetModel} 可选值为 [${thoughtOption.allowedValues.join(", ")}]`,
           );
-        } catch {
-          // Ignore if model does not expose thought_level config option
+        } else {
+          try {
+            const effortRace = await racePromiseWithAbort(
+              daemon.call(
+                "session/set_config_option",
+                {
+                  sessionId: conversationId,
+                  configId: thoughtOption.configId,
+                  value: opts.effort,
+                },
+                10_000,
+              ),
+              opts.signal,
+              { graceMs: 0, onAbort: () => daemon.markTainted() },
+            );
+            if (!effortRace.settled) {
+              abortedByUser = true;
+              return attachConfigWarnings({
+                result: {
+                  ok: false,
+                  aborted: true,
+                  text: "",
+                  sessionId: conversationId,
+                  resumed,
+                  ttftMs: null,
+                  durationMs: Date.now() - startedAt,
+                  inputTokens: 0,
+                  outputTokens: 0,
+                  cacheReadTokens: 0,
+                  cacheWriteTokens: 0,
+                  steps: finalizeSteps(false),
+                  error: "用户已停止生成",
+                },
+              }, configWarnings);
+            }
+            const refreshedAfterSet = extractAcpConfigOptions(effortRace.value);
+            if (refreshedAfterSet.length > 0) {
+              sessionConfigOptions = refreshedAfterSet;
+            }
+            const appliedValue = readAcpConfigOptionValue(
+              effortRace.value,
+              thoughtOption.configId,
+            );
+            if (appliedValue !== undefined && appliedValue !== opts.effort) {
+              recordConfigWarning(
+                `ACP ${thoughtOption.configId} 回读不一致：请求 ${opts.effort}，实际 ${appliedValue}（模型 ${targetModel}）`,
+              );
+            }
+          } catch (effortErr) {
+            recordConfigWarning(
+              `ACP session/set_config_option(${thoughtOption.configId}=${opts.effort}) 失败（模型 ${targetModel}）：${(effortErr as Error).message}`,
+            );
+          }
         }
       }
     }
@@ -1718,6 +2026,10 @@ export async function runAgyAcpTurn(
         lastSopGuardReason = authRes.reason;
       }
       lastDeniedByPolicy = !lastDeniedByResource && authRes.decision === "deny_policy";
+      if (!lastDeniedByResource && authRes.decision === "deny_timeout") {
+        lastDeniedByTimeout = true;
+        lastTimeoutDeniedReason = `操作「${title}」等待审批超时（${authRes.reason}）`;
+      }
       lastDeniedReason = `操作「${title}」未获授权（${authRes.reason}）`;
       return { optionId: rejectOptionId };
     });
@@ -2244,7 +2556,14 @@ export async function runAgyAcpTurn(
       touchActivity();
       const armMaxWallTimer = (delayMs: number) => {
         if (maxWallTimeoutTimer) clearTimeout(maxWallTimeoutTimer);
+        const armedAt = Date.now();
         maxWallTimeoutTimer = setTimeout(() => {
+          if (sleepGraceResetsLeft > 0 && didHostSleepDuringDelay(Date.now() - armedAt, delayMs)) {
+            sleepGraceResetsLeft -= 1;
+            opts.onStatus?.("检测到宿主机刚从休眠唤醒，已为长任务补回宽限窗口…");
+            armMaxWallTimer(Math.min(delayMs, 300_000));
+            return;
+          }
           const grace = progressMonitor.tryGrantGraceExtension();
           if (grace.granted) {
             const extraMs = Math.min(600_000, Math.max(60_000, Math.round(maxTimeoutMs * 0.25)));
@@ -2421,6 +2740,13 @@ export async function runAgyAcpTurn(
       lastDeniedByPolicy &&
       permissionDenialCount > 0 &&
       (wasBlockedWithoutReply || isCancelledStop);
+    const wasBlockedByApprovalTimeout =
+      !wasDeferredByResourceAbort &&
+      !wasBlockedBySopGuardAbort &&
+      !wasBlockedByPolicyGuardAbort &&
+      lastDeniedByTimeout &&
+      permissionDenialCount > 0 &&
+      (wasBlockedWithoutReply || isCancelledStop);
     const endedSilentlyAfterToolError =
       !isCancelledStop &&
       !wasBlockedWithoutReply &&
@@ -2432,6 +2758,7 @@ export async function runAgyAcpTurn(
       isCancelledStop &&
       !wasBlockedWithoutReply &&
       !lastDeniedByPolicy &&
+      !lastDeniedByTimeout &&
       !lastDeniedByResource &&
       !lastDeniedBySopGuard;
     let effectiveText = fullText.trim();
@@ -2474,7 +2801,7 @@ export async function runAgyAcpTurn(
     const isOk = !isCancelledStop && hasUsableReply && !hadMidTaskDrop;
     const finalSteps = finalizeSteps(isOk);
 
-    return {
+    return attachConfigWarnings({
       result: {
         ok: isOk,
         aborted: isUserCancelledStop || undefined,
@@ -2482,6 +2809,10 @@ export async function runAgyAcpTurn(
           (!wasDeferredByResourceAbort &&
             (wasBlockedWithoutReply || wasBlockedBySopGuardAbort || wasBlockedByPolicyGuardAbort)) ||
           undefined,
+        permissionTimedOut: wasBlockedByApprovalTimeout || undefined,
+        permissionTimeoutReason: wasBlockedByApprovalTimeout
+          ? lastTimeoutDeniedReason || lastDeniedReason
+          : undefined,
         resourceDeferred: wasDeferredByResourceAbort || undefined,
         resourceDeferredKind: wasDeferredByResourceAbort ? lastResourceDeferredKind : undefined,
         resourceDeferredReason: wasDeferredByResourceAbort
@@ -2517,14 +2848,16 @@ export async function runAgyAcpTurn(
               : endedSilentlyAfterToolError
                 ? `工具执行出错后回合意外中断${lastToolErrorDetail ? `（${lastToolErrorDetail}）` : ""}`
                 : wasBlockedWithoutReply
-                  ? lastDeniedByPolicy
-                    ? `${lastDeniedReason}。该操作命中安全策略保护红线，已被直接拦截。`
-                    : `${lastDeniedReason}。如需放行，可在聊天审批卡点击允许，或点击输入框旁权限胶囊调整本对话授权规则。`
+                  ? wasBlockedByApprovalTimeout
+                    ? `${lastTimeoutDeniedReason || lastDeniedReason}。这不是你的拒绝，进度已保留；回来后点击继续或调整本对话权限即可接着跑。`
+                    : lastDeniedByPolicy
+                      ? `${lastDeniedReason}。该操作命中安全策略保护红线，已被直接拦截。`
+                      : `${lastDeniedReason}。如需放行，可在聊天审批卡点击允许，或点击输入框旁权限胶囊调整本对话授权规则。`
                   : "ACP 未返回文本内容",
       },
-    };
+    }, configWarnings);
   } catch (err) {
-    return {
+    return attachConfigWarnings({
       result: {
         ok: false,
         text: fullText.trim(),
@@ -2539,7 +2872,7 @@ export async function runAgyAcpTurn(
         steps: finalizeSteps(false),
         error: `${runnerLabel} ACP 执行失败: ${(err as Error).message}`,
       },
-    };
+    }, configWarnings);
   } finally {
     triggerWatchdogTimeout = null;
     if (idleTimeoutTimer) clearTimeout(idleTimeoutTimer);

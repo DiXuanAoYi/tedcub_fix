@@ -22,6 +22,8 @@ import {
 } from "../api";
 import { useAppPreferences } from "../preferences";
 import { handleFramelessTopbarMouseDown } from "../shell-bridge";
+import { useProgressiveList } from "../utils/progressive-list";
+import { ProgressiveListFooter } from "./ProgressiveListFooter";
 
 interface TokenOptimizationStageProps {
   health: HealthInfo | null;
@@ -392,6 +394,11 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
   const quotaStretchMultiplier =
     rawApiUsd > 0.005 ? officialEstimatedUsd / rawApiUsd : 1;
   const rawByModel = rawUsage?.byModel ?? [];
+  const progressiveByModel = useProgressiveList(rawByModel, {
+    initialCount: 8,
+    step: 12,
+    resetKey: `${rawByModel.length}|${rawTotalTokens}`,
+  });
 
   const freshSharePct = rawTotalTokens > 0 ? ((rawFreshInput / rawTotalTokens) * 100).toFixed(1) : "0.0";
   const cacheSharePct = rawTotalTokens > 0 ? ((rawCacheRead / rawTotalTokens) * 100).toFixed(1) : "0.0";
@@ -1348,13 +1355,13 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
                 </div>
               ) : (
                 <div className="mt-2.5 divide-y divide-slate-100">
-                  {rawByModel.map((item) => {
+                  {progressiveByModel.visibleItems.map((item) => {
                     const share =
                       rawTotalTokens > 0
                         ? Math.max(2, Math.round((item.totalTokens / rawTotalTokens) * 100))
                         : 0;
                     return (
-                      <div key={`${item.provider}::${item.model}`} className="py-2.5 first:pt-1 last:pb-1">
+                      <div key={`${item.provider}::${item.model}`} className="tedcub-cv-row py-2.5 first:pt-1 last:pb-1">
                         <div className="flex items-center justify-between gap-3">
                           <div className="flex min-w-0 items-center gap-2">
                             <span className="truncate text-[12.5px] font-medium text-slate-900">
@@ -1392,6 +1399,19 @@ export const TokenOptimizationStage = React.memo(function TokenOptimizationStage
                       </div>
                     );
                   })}
+                  <ProgressiveListFooter
+                    visibleCount={progressiveByModel.visibleCount}
+                    totalCount={progressiveByModel.totalCount}
+                    hiddenCount={progressiveByModel.hiddenCount}
+                    nextStepCount={progressiveByModel.nextStepCount}
+                    isExpanded={progressiveByModel.isExpanded}
+                    isZh={isZh}
+                    onShowMore={progressiveByModel.showMore}
+                    onShowAll={progressiveByModel.showAll}
+                    onCollapse={progressiveByModel.collapse}
+                    compact
+                    className="mt-2.5"
+                  />
                 </div>
               )}
             </div>
