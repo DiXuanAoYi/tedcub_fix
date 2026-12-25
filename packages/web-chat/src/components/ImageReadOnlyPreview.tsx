@@ -577,6 +577,7 @@ export function ImageReadOnlyPreview({
           totalCount={session.annotations.length}
           sending={session.sending}
           canSend={session.unresolvedCount > 0}
+          onClearAll={session.clearAll}
           onSend={() => void session.sendToAgent()}
           isEn={isEn}
         />

@@ -177,6 +177,22 @@ export function ImageAnnotationOverlay({
     onSelectChange(item.id);
   }, [onSelectChange]);
 
+  // Dismiss stale editor/transform states when items are cleared or removed
+  useEffect(() => {
+    if (editingId && !annotations.some((a) => a.id === editingId)) {
+      setEditingId(null);
+      setEditComment("");
+      setEditTag(undefined);
+    }
+    if (annotations.length === 0) {
+      transformRef.current = null;
+      setTransformPreview(null);
+      setDraft(null);
+      isDrawingRef.current = false;
+      selectPendingRef.current = null;
+    }
+  }, [annotations, editingId]);
+
   // Reset sampler when src changes
   useEffect(() => {
     samplerCanvasRef.current = null;

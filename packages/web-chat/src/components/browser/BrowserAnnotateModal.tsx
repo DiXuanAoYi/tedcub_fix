@@ -311,6 +311,7 @@ export function BrowserAnnotateModal({
           totalCount={session.annotations.length}
           sending={session.sending}
           canSend={true}
+          onClearAll={session.clearAll}
           onSend={() => void session.sendToAgent()}
           isEn={isEn}
         />

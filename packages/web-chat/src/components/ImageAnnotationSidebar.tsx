@@ -86,13 +86,27 @@ export function ImageAnnotationSidebar({
         <div className="font-semibold text-slate-900">
           {isEn ? "Review Pins" : "图面批注"} ({annotations.length})
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="cursor-pointer rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
+        <div className="flex items-center gap-1">
+          {annotations.length > 0 && (
+            <button
+              type="button"
+              onClick={onClearAll}
+              title={isEn ? "Clear all annotations" : "清空全部标注"}
+              aria-label={isEn ? "Clear all annotations" : "清空全部标注"}
+              className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-rose-600 hover:bg-rose-50"
+            >
+              <Trash2 className="h-3 w-3" />
+              <span>{isEn ? "Clear" : "清空"}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            className="cursor-pointer rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
 
       {/* Stale version warning */}

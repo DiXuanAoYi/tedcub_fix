@@ -17,6 +17,7 @@ import {
   Ruler,
   Send,
   Square,
+  Trash2,
   Type,
   Undo2,
 } from "lucide-react";
@@ -48,6 +49,7 @@ export interface ImageAnnotationToolbarProps {
   totalCount: number;
   sending: boolean;
   canSend: boolean;
+  onClearAll?: () => void;
   onSend: () => void;
   isEn: boolean;
 }
@@ -95,6 +97,7 @@ export function ImageAnnotationToolbar({
   totalCount,
   sending,
   canSend,
+  onClearAll,
   onSend,
   isEn,
 }: ImageAnnotationToolbarProps) {
@@ -224,6 +227,22 @@ export function ImageAnnotationToolbar({
         </button>
 
         <span className="mx-0.5 h-4 w-px bg-slate-200" />
+
+        {onClearAll && (
+          <button
+            type="button"
+            disabled={totalCount === 0}
+            onClick={onClearAll}
+            title={isEn ? "Clear all annotations (undoable)" : "清空全部标注（可撤销）"}
+            aria-label={isEn ? "Clear all annotations" : "清空全部标注"}
+            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 text-slate-600 transition hover:bg-rose-50 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-35"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span className="hidden min-[640px]:inline text-[10.5px] font-medium">
+              {isEn ? "Clear" : "清空"}
+            </span>
+          </button>
+        )}
 
         <button
           type="button"
