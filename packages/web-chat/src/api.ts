@@ -1449,6 +1449,8 @@ export const api = {
     provider: string,
     body: {
       routingPolicy?: "sticky" | "auto-failover";
+      rebalanceToPrimary?: boolean;
+      primaryAccountId?: string;
       maxConcurrentPerAccount?: number;
       minSwitchIntervalSec?: number;
       minRequestGapMs?: number;

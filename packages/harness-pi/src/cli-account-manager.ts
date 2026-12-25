@@ -263,8 +263,12 @@ export function probeCliAccountProfile(
 interface AccountRuntime {
   status: CliAccountHealthStatus;
   activeRequests: number;
+  cooldownStartedAt: number;
   cooldownUntil: number;
   consecutiveFailures: number;
+  totalRequests: number;
+  totalRateLimits: number;
+  totalAuthFailures: number;
   lastUsedAt: number;
   lastStartAt: number;
   lastErrorMessage: string | null;
@@ -420,8 +424,12 @@ export class CliAccountManager {
       r = {
         status: "ready",
         activeRequests: 0,
+        cooldownStartedAt: 0,
         cooldownUntil: 0,
         consecutiveFailures: 0,
+        totalRequests: 0,
+        totalRateLimits: 0,
+        totalAuthFailures: 0,
         lastUsedAt: 0,
         lastStartAt: 0,
         lastErrorMessage: null,
@@ -450,14 +458,33 @@ export class CliAccountManager {
     return Boolean(acct?.enabled) && this.effectiveStatus(provider, accountId) === "ready";
   }
 
-  /** Resolve the target account: room binding (if valid) → active account. */
+  /** Resolve the target account: room binding (if valid) → active account (with optional primary rebalance). */
   resolveAccountId(provider: ExternalCliPluginId, roomBinding?: string): string {
     const s = this.getSettings(provider);
     if (roomBinding) {
       const a = s.accounts.find((x) => x.id === roomBinding);
       if (a?.enabled) return a.id;
     }
-    return s.activeAccountId;
+    this.maybeRebalanceToPrimary(provider);
+    return this.getSettings(provider).activeAccountId;
+  }
+
+  /**
+   * When auto-failover + rebalanceToPrimary are enabled and the primary account has recovered,
+   * smoothly switch back after the anti-flap debounce window (`minSwitchIntervalSec`).
+   */
+  maybeRebalanceToPrimary(provider: ExternalCliPluginId): boolean {
+    const s = this.getSettings(provider);
+    if (s.routingPolicy !== "auto-failover" || !s.rebalanceToPrimary) return false;
+    const primaryId = s.primaryAccountId;
+    if (!primaryId || primaryId === s.activeAccountId) return false;
+    if (!this.isUsable(provider, primaryId)) return false;
+    const last = this.lastAutoSwitchAt.get(provider) || 0;
+    if (last && this.now() - last < s.minSwitchIntervalSec * 1000) return false;
+    this.onAccountReset?.(provider, s.activeAccountId, { idleOnly: true });
+    this.settings.set(provider, { ...s, activeAccountId: primaryId });
+    this.lastAutoSwitchAt.set(provider, this.now());
+    return true;
   }
 
   /** Throws a CliAccountError (fail-closed) if the account may not be scheduled. */
@@ -513,6 +540,7 @@ export class CliAccountManager {
     }
     // Reserve the slot immediately so concurrent callers see it while pacing.
     r.activeRequests += 1;
+    r.totalRequests += 1;
     let released = false;
     const release = () => {
       if (released) return;
@@ -558,20 +586,25 @@ export class CliAccountManager {
     if (cls.kind !== "other") queueMicrotask(() => this.onHealthChange?.());
     if (cls.kind === "blocked") {
       r.status = "blocked";
+      r.cooldownStartedAt = this.now();
       r.cooldownUntil = this.now() + BLOCKED_AUTO_EXPIRE_MS;
     } else if (cls.kind === "auth_expired") {
       r.status = "auth_expired";
+      r.totalAuthFailures += 1;
     } else if (cls.kind === "rate_limited") {
       r.consecutiveFailures += 1;
+      r.totalRateLimits += 1;
       r.status = "cooling";
-      r.cooldownUntil = this.now() + computeCooldownSec(r.consecutiveFailures, cls.retryAfterSec) * 1000;
+      const durMs = computeCooldownSec(r.consecutiveFailures, cls.retryAfterSec) * 1000;
+      r.cooldownStartedAt = this.now();
+      r.cooldownUntil = this.now() + durMs;
     } else {
       r.consecutiveFailures += 1;
       if (r.consecutiveFailures >= OTHER_CIRCUIT_BREAKER_THRESHOLD) {
         r.status = "cooling";
-        r.cooldownUntil =
-          this.now() +
-          computeCooldownSec(r.consecutiveFailures - OTHER_CIRCUIT_BREAKER_THRESHOLD + 1) * 1000;
+        const durMs = computeCooldownSec(r.consecutiveFailures - OTHER_CIRCUIT_BREAKER_THRESHOLD + 1) * 1000;
+        r.cooldownStartedAt = this.now();
+        r.cooldownUntil = this.now() + durMs;
         queueMicrotask(() => this.onHealthChange?.());
       }
     }
@@ -626,9 +659,16 @@ export class CliAccountManager {
     const status = this.effectiveStatus(provider, account.id);
     const probe = probeCliAccountProfile(provider, account.id, this.root);
     const remaining = status === "cooling" ? Math.max(0, Math.ceil((r.cooldownUntil - this.now()) / 1000)) : 0;
+    const totalMs = status === "cooling" && r.cooldownStartedAt > 0 ? Math.max(1000, r.cooldownUntil - r.cooldownStartedAt) : 0;
+    const totalSec = totalMs > 0 ? Math.ceil(totalMs / 1000) : remaining;
+    const progressPct =
+      status === "cooling" && totalMs > 0
+        ? Math.max(0, Math.min(100, Math.round(((r.cooldownUntil - this.now()) / totalMs) * 100)))
+        : 0;
     return {
       ...account,
       isActive: s.activeAccountId === account.id,
+      isPrimary: (s.primaryAccountId || s.activeAccountId) === account.id,
       profileDir: this.getProfileDirDisplay(provider, account.id),
       authConfigured: status === "auth_expired" ? false : probe.authConfigured,
       authSummary: probe.authSummary,
@@ -636,7 +676,12 @@ export class CliAccountManager {
       activeRequests: r.activeRequests,
       cooldownUntil: status === "cooling" ? new Date(r.cooldownUntil).toISOString() : null,
       cooldownRemainingSec: remaining,
+      cooldownTotalSec: status === "cooling" ? totalSec : 0,
+      cooldownProgressPct: progressPct,
       consecutiveFailures: r.consecutiveFailures,
+      totalRequests: r.totalRequests,
+      totalRateLimits: r.totalRateLimits,
+      totalAuthFailures: r.totalAuthFailures,
       lastUsedAt: r.lastUsedAt ? new Date(r.lastUsedAt).toISOString() : null,
       lastErrorMessage: r.lastErrorMessage,
       loginCommand: buildCliAccountLoginCommand(provider, account.id, this.root),
@@ -649,6 +694,8 @@ export class CliAccountManager {
     return {
       provider,
       activeAccountId: s.activeAccountId,
+      primaryAccountId: s.primaryAccountId || s.activeAccountId,
+      rebalanceToPrimary: Boolean(s.rebalanceToPrimary),
       routingPolicy: s.routingPolicy,
       maxConcurrentPerAccount: s.maxConcurrentPerAccount,
       minSwitchIntervalSec: s.minSwitchIntervalSec,
@@ -741,19 +788,30 @@ export class CliAccountManager {
     if (s.activeAccountId !== accountId) {
       this.onAccountReset?.(provider, s.activeAccountId, { idleOnly: true });
     }
-    this.settings.set(provider, { ...s, activeAccountId: accountId });
+    this.settings.set(provider, { ...s, activeAccountId: accountId, primaryAccountId: accountId });
   }
 
   updatePolicy(
     provider: ExternalCliPluginId,
-    patch: Partial<Pick<CliProviderAccountSettings, "routingPolicy" | "maxConcurrentPerAccount" | "minSwitchIntervalSec" | "minRequestGapMs">>,
+    patch: Partial<
+      Pick<
+        CliProviderAccountSettings,
+        "routingPolicy" | "maxConcurrentPerAccount" | "minSwitchIntervalSec" | "minRequestGapMs" | "rebalanceToPrimary" | "primaryAccountId"
+      >
+    >,
   ): CliProviderAccountSettings {
     const s = this.getSettings(provider);
     const clamp = (v: unknown, lo: number, hi: number, d: number) =>
       typeof v === "number" && Number.isFinite(v) ? Math.max(lo, Math.min(hi, Math.floor(v))) : d;
+    const validPrimary =
+      typeof patch.primaryAccountId === "string" && s.accounts.some((a) => a.id === patch.primaryAccountId && a.enabled)
+        ? patch.primaryAccountId
+        : s.primaryAccountId;
     const next: CliProviderAccountSettings = {
       ...s,
       routingPolicy: patch.routingPolicy === "auto-failover" ? "auto-failover" : patch.routingPolicy === "sticky" ? "sticky" : s.routingPolicy,
+      rebalanceToPrimary: typeof patch.rebalanceToPrimary === "boolean" ? patch.rebalanceToPrimary : s.rebalanceToPrimary,
+      primaryAccountId: validPrimary,
       maxConcurrentPerAccount: clamp(patch.maxConcurrentPerAccount, 1, 3, s.maxConcurrentPerAccount),
       minSwitchIntervalSec: clamp(patch.minSwitchIntervalSec, 30, 600, s.minSwitchIntervalSec),
       minRequestGapMs: clamp(patch.minRequestGapMs, 0, 10_000, s.minRequestGapMs),

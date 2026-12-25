@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AcpMcpServerConfig } from "./gemini-cli.js";
 import type { McpToolDefinition } from "./mcp-bridge.js";
+import { CuaControlBus, type CuaGuardStats, type DesktopControlMode } from "./cua-guard.js";
 
 export type CoreCapabilityId = "desktop-control" | "browser-control";
 
@@ -461,6 +462,15 @@ export class CoreCapabilitiesManager {
   private browserClient: StdioMcpProxyClient | null = null;
   private desktopClient: StdioMcpProxyClient | null = null;
   private extensionAutoSyncedFrom: string | null = null;
+  readonly cuaBus = new CuaControlBus();
+
+  setDesktopControlMode(mode: DesktopControlMode): void {
+    this.cuaBus.setMode(mode);
+  }
+
+  getDesktopControlStats(): CuaGuardStats {
+    return this.cuaBus.getStats();
+  }
 
   constructor(opts: { dataDir: string; homeDir?: string }) {
     this.homeDir = opts.homeDir || os.homedir();
@@ -934,16 +944,30 @@ export class CoreCapabilitiesManager {
     try {
       if (!tool || tool === "list_tools") {
         const tools = await this.desktopClient.listTools();
+        const extra = [
+          {
+            name: "run_action_graph",
+            description:
+              "Batch-resolve declarative UI queries against one window snapshot (zero cursor hijack, 100x faster than VLM loop)",
+          },
+          {
+            name: "get_guard_stats",
+            description: "Inspect CuaControlBus anti-hijack, TOCTOU stale-rejection, and Action Graph cache metrics",
+          },
+        ];
         return {
           ok: true,
           text: JSON.stringify(
-            tools.map((t) => ({ name: t.name, description: (t.description || "").slice(0, 120) })),
+            [
+              ...tools.map((t) => ({ name: t.name, description: (t.description || "").slice(0, 120) })),
+              ...extra,
+            ],
             null,
             2,
           ),
         };
       }
-      return await this.desktopClient.callTool(tool, args);
+      return await this.cuaBus.execute(tool, args, (t, a) => this.desktopClient!.callTool(t, a));
     } catch (err) {
       return { ok: false, text: `cua-driver 调用失败: ${(err as Error).message}` };
     }

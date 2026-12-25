@@ -339,3 +339,39 @@ test("acquire handles pre-aborted signal, mid-queue abort, and queue timeout wit
   lease1.release();
   assert.equal(mgr.publicState("claude-cli").accounts[0].activeRequests, 0);
 });
+
+test("observability counters, cooldownProgressPct, and primary rebalance respect anti-flap debounce", async () => {
+  const { mgr, advance } = mkManager();
+  const primary = mgr.addAccount("codex-cli", { label: "Primary", priority: 1 });
+  const backup = mgr.addAccount("codex-cli", { label: "Backup", priority: 2 });
+  mgr.updateAccount("codex-cli", HOST_DEFAULT_ACCOUNT_ID, { enabled: false });
+  mgr.activateAccount("codex-cli", primary.id);
+  mgr.updatePolicy("codex-cli", {
+    routingPolicy: "auto-failover",
+    rebalanceToPrimary: true,
+    minSwitchIntervalSec: 120,
+    minRequestGapMs: 0,
+  });
+
+  const lease = await mgr.acquire("codex-cli", primary.id);
+  lease.release();
+  mgr.reportOutcome("codex-cli", primary.id, false, "429 rate limit retry-after: 300");
+
+  const midState = mgr.publicState("codex-cli");
+  const pInfo = midState.accounts.find((x) => x.id === primary.id)!;
+  assert.equal(pInfo.isPrimary, true);
+  assert.equal(pInfo.totalRequests, 1);
+  assert.equal(pInfo.totalRateLimits, 1);
+  assert.equal(pInfo.cooldownProgressPct, 100);
+
+  // Failover to backup
+  const next = mgr.pickFailoverAccount("codex-cli", primary.id);
+  assert.equal(next, backup.id);
+  mgr.setSettings("codex-cli", { ...mgr.getSettings("codex-cli"), activeAccountId: backup.id });
+  mgr.markAutoSwitched("codex-cli");
+
+  // Cooldown expires after 301s and debounce (120s) has passed -> resolveAccountId rebalances back to primary
+  advance(301_000);
+  assert.equal(mgr.resolveAccountId("codex-cli"), primary.id);
+  assert.equal(mgr.publicState("codex-cli").activeAccountId, primary.id);
+});

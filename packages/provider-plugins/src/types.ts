@@ -201,6 +201,8 @@ export interface CliAccountConfig {
 
 export interface CliProviderAccountSettings {
   activeAccountId: string;
+  primaryAccountId?: string;
+  rebalanceToPrimary?: boolean;
   routingPolicy: CliRoutingPolicy;
   maxConcurrentPerAccount: number;
   minSwitchIntervalSec: number;
@@ -210,6 +212,7 @@ export interface CliProviderAccountSettings {
 
 export interface CliAccountPublicState extends CliAccountConfig {
   isActive: boolean;
+  isPrimary?: boolean;
   profileDir: string;
   authConfigured: boolean | null;
   authSummary?: string;
@@ -217,7 +220,13 @@ export interface CliAccountPublicState extends CliAccountConfig {
   activeRequests: number;
   cooldownUntil: string | null;
   cooldownRemainingSec: number;
+  cooldownTotalSec?: number;
+  cooldownProgressPct?: number;
   consecutiveFailures: number;
+  totalRequests?: number;
+  totalRateLimits?: number;
+  totalAuthFailures?: number;
+  boundRooms?: Array<{ id: string; title: string }>;
   lastUsedAt: string | null;
   lastErrorMessage: string | null;
   loginCommand: string;
@@ -226,6 +235,8 @@ export interface CliAccountPublicState extends CliAccountConfig {
 export interface CliProviderAccountsPublicState {
   provider: ExternalCliPluginId;
   activeAccountId: string;
+  primaryAccountId?: string;
+  rebalanceToPrimary?: boolean;
   routingPolicy: CliRoutingPolicy;
   maxConcurrentPerAccount: number;
   minSwitchIntervalSec: number;

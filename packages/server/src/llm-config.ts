@@ -139,8 +139,15 @@ function normalizeCliAccountSettings(
     accounts.find((a) => a.enabled)?.id ||
     accounts[0]?.id ||
     "host-default";
+  const primaryCandidate =
+    typeof raw.primaryAccountId === "string" ? raw.primaryAccountId.trim() : "";
+  const primaryAccountId =
+    primaryCandidate && accounts.some((a) => a.id === primaryCandidate) ? primaryCandidate : undefined;
+  const rebalanceToPrimary = raw.rebalanceToPrimary === true ? true : undefined;
   return {
     activeAccountId,
+    ...(primaryAccountId ? { primaryAccountId } : {}),
+    ...(rebalanceToPrimary ? { rebalanceToPrimary } : {}),
     routingPolicy,
     maxConcurrentPerAccount,
     minSwitchIntervalSec,

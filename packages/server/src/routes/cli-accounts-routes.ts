@@ -48,6 +48,8 @@ export function registerCliAccountsRoutes(app: Hono, deps: CliAccountsRouteDeps)
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
     cliAccountManager.updatePolicy(provider, {
       routingPolicy: body.routingPolicy === "auto-failover" || body.routingPolicy === "sticky" ? body.routingPolicy : undefined,
+      rebalanceToPrimary: typeof body.rebalanceToPrimary === "boolean" ? body.rebalanceToPrimary : undefined,
+      primaryAccountId: typeof body.primaryAccountId === "string" ? body.primaryAccountId : undefined,
       maxConcurrentPerAccount: typeof body.maxConcurrentPerAccount === "number" ? body.maxConcurrentPerAccount : undefined,
       minSwitchIntervalSec: typeof body.minSwitchIntervalSec === "number" ? body.minSwitchIntervalSec : undefined,
       minRequestGapMs: typeof body.minRequestGapMs === "number" ? body.minRequestGapMs : undefined,

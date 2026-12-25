@@ -119,8 +119,22 @@ export function CliAccountsManagerPanel({ provider, isZh }: { provider: string; 
           )}
           <span className="ml-auto text-[10px] text-slate-400">
             {isZh ? "并发" : "Running"} {a.activeRequests}
+            {typeof a.totalRequests === "number" && a.totalRequests > 0
+              ? ` · ${isZh ? "请求" : "Req"} ${a.totalRequests}`
+              : ""}
+            {typeof a.totalRateLimits === "number" && a.totalRateLimits > 0
+              ? ` · 429:${a.totalRateLimits}`
+              : ""}
           </span>
         </div>
+        {a.healthStatus === "cooling" && typeof a.cooldownProgressPct === "number" && (
+          <div className="h-1 w-full overflow-hidden rounded-full bg-amber-100">
+            <div
+              className="h-full bg-amber-500 transition-all"
+              style={{ width: `${Math.max(4, Math.min(100, a.cooldownProgressPct))}%` }}
+            />
+          </div>
+        )}
         {a.authSummary && <div className="text-[10.5px] text-slate-500">{a.authSummary}</div>}
         {a.lastErrorMessage && (
           <div className="truncate text-[10.5px] text-rose-600" title={a.lastErrorMessage}>
@@ -239,6 +253,22 @@ export function CliAccountsManagerPanel({ provider, isZh }: { provider: string; 
                     <option value="auto-failover">{isZh ? "自动故障转移" : "Auto-failover"}</option>
                   </select>
                 </label>
+                {state.routingPolicy === "auto-failover" && (
+                  <label className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
+                    <span>{isZh ? "主号恢复后自动回切（防抖）" : "Rebalance to primary after cooldown"}</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(state.rebalanceToPrimary)}
+                      disabled={busy}
+                      onChange={(e) =>
+                        void run(() =>
+                          api.updateCliAccountPolicy(provider, { rebalanceToPrimary: e.target.checked }),
+                        )
+                      }
+                      className="h-3.5 w-3.5 rounded border-slate-300"
+                    />
+                  </label>
+                )}
                 {numField(isZh ? "单账号并发上限 (1-3)" : "Max concurrent / account (1-3)", state.maxConcurrentPerAccount, "maxConcurrentPerAccount", 1, 3, 1)}
                 {numField(isZh ? "最小切号间隔秒 (30-600)" : "Min switch interval s (30-600)", state.minSwitchIntervalSec, "minSwitchIntervalSec", 30, 600, 10)}
                 {numField(isZh ? "最小请求间隔 ms (0-10000)" : "Min request gap ms (0-10000)", state.minRequestGapMs, "minRequestGapMs", 0, 10000, 100)}
