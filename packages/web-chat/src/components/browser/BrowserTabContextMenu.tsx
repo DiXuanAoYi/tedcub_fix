@@ -1,5 +1,6 @@
 import React from "react";
 import {
+  Columns2,
   Copy,
   CopyPlus,
   ExternalLink,
@@ -23,11 +24,15 @@ interface BrowserTabContextMenuProps {
   isActive: boolean;
   isEn: boolean;
   hasTabsToRight?: boolean;
+  hasOtherUnpinnedTabs?: boolean;
+  hasSleepableBackground?: boolean;
+  isSplitActive?: boolean;
   onCloseMenu: () => void;
   onNewTab: () => void;
   onReloadTab: (tabId: string) => void;
   onDuplicateTab?: (tabId: string) => void;
   onToggleMute?: (tabId: string) => void;
+  onOpenInSplit?: (tabId: string) => void;
   onCopyUrl: (url: string) => void;
   onTogglePin: (tabId: string) => void;
   onSleepTab: (tabId: string, level: "light" | "deep") => void;
@@ -45,11 +50,15 @@ export function BrowserTabContextMenu({
   isActive,
   isEn,
   hasTabsToRight = false,
+  hasOtherUnpinnedTabs = false,
+  hasSleepableBackground = true,
+  isSplitActive = false,
   onCloseMenu,
   onNewTab,
   onReloadTab,
   onDuplicateTab,
   onToggleMute,
+  onOpenInSplit,
   onCopyUrl,
   onTogglePin,
   onSleepTab,
@@ -66,11 +75,11 @@ export function BrowserTabContextMenu({
   return (
     <div
       style={{
-        left: Math.min(x, window.innerWidth - 208),
-        top: Math.min(y, window.innerHeight - 300),
+        left: Math.min(x, window.innerWidth - 224),
+        top: Math.min(y, window.innerHeight - 360),
       }}
       onMouseDown={(e) => e.stopPropagation()}
-      className="fixed z-[100] w-50 rounded-lg border border-slate-200 bg-white py-1 text-[11.5px] text-slate-700 shadow-lg"
+      className="fixed z-[100] w-54 rounded-lg border border-slate-200 bg-white py-1 text-[11.5px] text-slate-700 shadow-lg"
     >
       <button
         type="button"
@@ -129,6 +138,27 @@ export function BrowserTabContextMenu({
               <span>{isEn ? "Mute Tab" : "静音此标签"}</span>
             </>
           )}
+        </button>
+      )}
+      {!isBlank && onOpenInSplit && (
+        <button
+          type="button"
+          onClick={() => {
+            onOpenInSplit(tab.id);
+            onCloseMenu();
+          }}
+          className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-slate-100"
+        >
+          <Columns2 className="h-3.5 w-3.5 text-indigo-500" />
+          <span>
+            {isSplitActive
+              ? isEn
+                ? "Show in Split Pane"
+                : "在分屏窗格打开"
+              : isEn
+                ? "Open in Split View"
+                : "在分屏窗格打开"}
+          </span>
         </button>
       )}
       <button
@@ -222,54 +252,101 @@ export function BrowserTabContextMenu({
       )}
       <button
         type="button"
+        disabled={!hasSleepableBackground}
+        title={
+          hasSleepableBackground
+            ? undefined
+            : isEn
+              ? "No active background tabs to sleep"
+              : "当前没有可休眠的后台标签页"
+        }
         onClick={() => {
           onSleepAllBackground();
           onCloseMenu();
         }}
-        className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-slate-100"
+        className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
       >
-        <Moon className="h-3.5 w-3.5 text-slate-400" />
-        <span>{isEn ? "Sleep All Background" : "休眠全部后台标签"}</span>
+        <span className="flex items-center gap-2">
+          <Moon className="h-3.5 w-3.5 text-slate-400" />
+          <span>{isEn ? "Sleep All Background" : "休眠全部后台标签"}</span>
+        </span>
       </button>
 
       <div className="my-1 border-t border-slate-100" />
-      {onCloseRight && hasTabsToRight && (
+      {onCloseRight && (
         <button
           type="button"
+          disabled={!hasTabsToRight}
+          title={
+            hasTabsToRight
+              ? undefined
+              : isEn
+                ? "No closable unpinned tabs to the right"
+                : "右侧没有可关闭的非固定标签"
+          }
           onClick={() => {
             onCloseRight(tab.id);
             onCloseMenu();
           }}
-          className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-slate-100"
+          className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
         >
-          <X className="h-3.5 w-3.5 text-slate-400" />
-          <span>{isEn ? "Close Tabs to the Right" : "关闭右侧标签"}</span>
+          <span className="flex items-center gap-2">
+            <X className="h-3.5 w-3.5 text-slate-400" />
+            <span>{isEn ? "Close Tabs to the Right" : "关闭右侧标签"}</span>
+          </span>
+          {!hasTabsToRight && (
+            <span className="text-[10px] text-slate-400">{isEn ? "None" : "无"}</span>
+          )}
         </button>
       )}
       <button
         type="button"
+        disabled={!hasOtherUnpinnedTabs}
+        title={
+          hasOtherUnpinnedTabs
+            ? undefined
+            : isEn
+              ? "No other non-pinned tabs to close"
+              : "没有其他可关闭的非固定标签"
+        }
         onClick={() => {
           onCloseOthers(tab.id);
           onCloseMenu();
         }}
-        className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-slate-100"
+        className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
       >
-        <X className="h-3.5 w-3.5 text-slate-400" />
-        <span>{isEn ? "Close Other Tabs" : "关闭其他标签"}</span>
+        <span className="flex items-center gap-2">
+          <X className="h-3.5 w-3.5 text-slate-400" />
+          <span>{isEn ? "Close Other Tabs" : "关闭其他标签"}</span>
+        </span>
+        {!hasOtherUnpinnedTabs && (
+          <span className="text-[10px] text-slate-400">{isEn ? "None" : "无"}</span>
+        )}
       </button>
-      {!tab.pinned && (
-        <button
-          type="button"
-          onClick={() => {
-            onCloseTab(tab.id);
-            onCloseMenu();
-          }}
-          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-rose-600 hover:bg-rose-50"
-        >
+      <button
+        type="button"
+        disabled={Boolean(tab.pinned)}
+        title={
+          tab.pinned
+            ? isEn
+              ? "Unpin tab before closing"
+              : "固定标签需先取消固定才可关闭"
+            : undefined
+        }
+        onClick={() => {
+          onCloseTab(tab.id);
+          onCloseMenu();
+        }}
+        className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-rose-600 hover:bg-rose-50 disabled:cursor-not-allowed disabled:text-slate-400 disabled:opacity-45 disabled:hover:bg-transparent"
+      >
+        <span className="flex items-center gap-2">
           <Trash2 className="h-3.5 w-3.5" />
           <span>{isEn ? "Close Tab" : "关闭此标签"}</span>
-        </button>
-      )}
+        </span>
+        {tab.pinned && (
+          <span className="text-[10px] text-slate-400">{isEn ? "Pinned" : "已固定"}</span>
+        )}
+      </button>
     </div>
   );
 }

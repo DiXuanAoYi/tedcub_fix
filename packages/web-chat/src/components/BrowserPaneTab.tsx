@@ -2,17 +2,22 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ArrowLeft,
   ArrowRight,
+  Bot,
   Check,
-  Code2,
+  Columns2,
   Copy,
-  ExternalLink,
   Info,
-  Moon,
+  Minus,
+  Plus,
   Quote,
   RefreshCw,
-  Settings,
+  RotateCcw,
+  Rows2,
+  Sparkles,
   Square,
   Star,
+  X,
+  ZoomIn,
 } from "lucide-react";
 import {
   shellBridge,
@@ -26,6 +31,8 @@ import {
   collectVisibleModalInfo,
   hasRelevantModalMutation,
   shouldSendBrowserSync,
+  type NativeBrowserSplitPaneSync,
+  type SyncPayloadWithPanes,
 } from "../utils/browser-geometry";
 import {
   buildBrowserSearchUrl,
@@ -37,14 +44,17 @@ import {
   BROWSER_NEW_TAB_URL,
   BROWSER_TABS_STORAGE_KEY,
   applyNativeBrowserEvent,
+  clampSplitRatio,
   clearDomainZoom,
   closeBrowserTab,
   closeOtherBrowserTabs,
   closeTabsToRight,
   deserializeBrowserTabsState,
   duplicateBrowserTab,
+  enterSplitView,
   extractDomainFromUrl,
   getDomainZoom,
+  insertBrowserTabAt,
   isGitHubRepoLikeUrl,
   isLocalOriginUrl,
   isNewTabUrl,
@@ -53,6 +63,7 @@ import {
   navigateBrowserTab,
   normalizeBrowserInput,
   openOrFocusBrowserTab,
+  reconcileSplitAfterTabChange,
   reopenLastClosedBrowserTab,
   reorderBrowserTab,
   selectBrowserTab,
@@ -67,6 +78,9 @@ import {
   toggleMuteBrowserTab,
   togglePinBrowserTab,
   wakeBrowserTab,
+  type BrowserFocusedPane,
+  type BrowserSplitLayout,
+  type BrowserSplitViewState,
   type BrowserTabRecord,
   type BrowserTabsState,
 } from "../utils/browser-tabs";
@@ -119,7 +133,13 @@ import {
   upsertDownloadRecord,
   type BrowserDownloadRecord,
 } from "../utils/browser-downloads";
-import { BrowserPartnerBar } from "./browser/BrowserPartnerBar";
+import { BrowserBookmarksBar } from "./browser/BrowserBookmarksBar";
+import { BrowserMoreMenuPopover } from "./browser/BrowserMoreMenuPopover";
+import { BrowserExtensionsPopover } from "./browser/BrowserExtensionsPopover";
+import {
+  BrowserAnnotateModal,
+  type BrowserDomProbeResult,
+} from "./browser/BrowserAnnotateModal";
 import {
   BROWSER_TABS_UPDATED_EVENT,
   respondBrowserApproval,
@@ -144,6 +164,36 @@ import { BrowserTabContextMenu } from "./browser/BrowserTabContextMenu";
 
 const BROWSER_LAYOUT_STORAGE_KEY = "tedcub.builtinBrowser.layout.v1";
 const BROWSER_VTAB_COLLAPSED_KEY = "tedcub.builtinBrowser.vtabCollapsed.v1";
+
+interface ExtendedNativeBrowserBridge {
+  browserSyncState?: (payload: SyncPayloadWithPanes) => Promise<boolean>;
+  browserSetTabMuted?: (payload: { tabId: string; muted: boolean }) => Promise<boolean>;
+  browserSetTabZoom?: (payload: { tabId: string; zoomFactor: number }) => Promise<boolean>;
+  browserControlDownload?: (payload: {
+    id: string;
+    action: NativeBrowserDownloadAction | "keep" | "discard";
+  }) => Promise<boolean>;
+}
+
+type ExtendedBrowserEventDetail =
+  | NativeBrowserEventDetail
+  | { type: "focus"; tabId: string }
+  | { type: "zoom-shortcut"; tabId: string; delta: "in" | "out" | "reset" }
+  | { type: "new-tab"; tabId: string; url?: string; fromCtrlClick?: boolean };
+
+function getExtendedNativeBridge(): ExtendedNativeBrowserBridge {
+  const sb = shellBridge as unknown as ExtendedNativeBrowserBridge;
+  const raw =
+    typeof window !== "undefined"
+      ? (window as unknown as { TedcubNativeShell?: ExtendedNativeBrowserBridge }).TedcubNativeShell
+      : undefined;
+  return {
+    browserSyncState: sb.browserSyncState?.bind(shellBridge) ?? raw?.browserSyncState?.bind(raw),
+    browserSetTabMuted: sb.browserSetTabMuted ?? raw?.browserSetTabMuted,
+    browserSetTabZoom: sb.browserSetTabZoom ?? raw?.browserSetTabZoom,
+    browserControlDownload: sb.browserControlDownload?.bind(shellBridge),
+  };
+}
 
 export interface BrowserPaneTabProps {
   initialUrl?: string;
@@ -204,6 +254,13 @@ export function BrowserPaneTab({
     loadBrowserSettings(),
   );
   const [state, setState] = useState<BrowserTabsState>(() => loadInitialState(initialUrl, isEn));
+  const [splitState, setSplitState] = useState<BrowserSplitViewState>(() => ({
+    layout: "none",
+    ratio: 0.5,
+    primaryTabId: "",
+    secondaryTabId: null,
+    focusedPane: "primary",
+  }));
   const [layoutMode, setLayoutMode] = useState<BrowserTabLayoutMode>(() => loadLayoutMode());
   const [verticalCollapsed, setVerticalCollapsed] = useState<boolean>(() => loadVerticalCollapsed());
 
@@ -212,12 +269,36 @@ export function BrowserPaneTab({
     [state.tabs, state.activeTabId],
   );
 
+  const primaryTab = useMemo<BrowserTabRecord>(() => {
+    if (splitState.layout === "none") return activeTab;
+    return state.tabs.find((t) => t.id === splitState.primaryTabId) || activeTab;
+  }, [splitState.layout, splitState.primaryTabId, state.tabs, activeTab]);
+
+  const secondaryTab = useMemo<BrowserTabRecord | null>(() => {
+    if (splitState.layout === "none" || !splitState.secondaryTabId) return null;
+    const found = state.tabs.find((t) => t.id === splitState.secondaryTabId);
+    return found && found.id !== primaryTab.id ? found : null;
+  }, [splitState.layout, splitState.secondaryTabId, state.tabs, primaryTab.id]);
+
   const [inputVal, setInputVal] = useState(() =>
     isNewTabUrl(activeTab.url) ? "" : activeTab.url,
   );
   const [newTabQuery, setNewTabQuery] = useState("");
   const [useProxy, setUseProxy] = useState(() => loadBrowserSettings().defaultUseProxy);
   const [zoomLevel, setZoomLevel] = useState(() => loadBrowserSettings().defaultZoom);
+  const [zoomPopoverOpen, setZoomPopoverOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [aiReadyInfoOpen, setAiReadyInfoOpen] = useState(false);
+  const [bookmarksOverflowOpen, setBookmarksOverflowOpen] = useState(false);
+  const [extensionsOpen, setExtensionsOpen] = useState(false);
+  const [installedExtensionCount, setInstalledExtensionCount] = useState(0);
+  const [annotateOpen, setAnnotateOpen] = useState(false);
+  const [annotateLoading, setAnnotateLoading] = useState(false);
+  const [annotateError, setAnnotateError] = useState<string | null>(null);
+  const [annotateScreenshot, setAnnotateScreenshot] = useState<string | null>(null);
+  const [annotateDomProbe, setAnnotateDomProbe] = useState<BrowserDomProbeResult | null>(null);
+  const [busyAction, setBusyAction] = useState<"cite" | "shot" | "sum" | "annotate" | "debug" | null>(null);
+  const [actionToast, setActionToast] = useState<{ text: string; tone: "ok" | "error" | "info" } | null>(null);
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
   const [reloadNonces, setReloadNonces] = useState<Record<string, number>>({});
@@ -263,6 +344,8 @@ export function BrowserPaneTab({
   const addressInputRef = useRef<HTMLInputElement | null>(null);
   const findInputRef = useRef<HTMLInputElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const secondaryViewportRef = useRef<HTMLDivElement | null>(null);
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const iframeRefs = useRef<Record<string, HTMLIFrameElement | null>>({});
   const ensuredNativeTabsRef = useRef<Set<string>>(new Set());
   const aiLeasesRef = useRef<Map<string, number>>(new Map());
@@ -271,16 +354,27 @@ export function BrowserPaneTab({
   const historyPopoverRef = useRef<HTMLDivElement | null>(null);
   const tabManagerPopoverRef = useRef<HTMLDivElement | null>(null);
   const downloadsPopoverRef = useRef<HTMLDivElement | null>(null);
+  const zoomPopoverRef = useRef<HTMLDivElement | null>(null);
+  const moreMenuPopoverRef = useRef<HTMLDivElement | null>(null);
+  const extensionsPopoverRef = useRef<HTMLDivElement | null>(null);
+  const aiReadyPopoverRef = useRef<HTMLDivElement | null>(null);
   const downloadsOpenRef = useRef(false);
   downloadsOpenRef.current = downloadsOpen;
   const downloadFeedbackTimerRef = useRef<number | null>(null);
-  const lastSyncPayloadRef = useRef<NativeBrowserSyncStatePayload | null>(null);
+  const actionToastTimerRef = useRef<number | null>(null);
+  const lastSyncPayloadRef = useRef<SyncPayloadWithPanes | null>(null);
   const modalOpenRef = useRef(false);
   const modalAncestorsRef = useRef<Set<Element>>(new Set());
   const activeTabIdRef = useRef(activeTab.id);
   activeTabIdRef.current = activeTab.id;
   const stateRef = useRef(state);
   stateRef.current = state;
+  const splitStateRef = useRef(splitState);
+  splitStateRef.current = splitState;
+  const primaryTabRef = useRef(primaryTab);
+  primaryTabRef.current = primaryTab;
+  const secondaryTabRef = useRef(secondaryTab);
+  secondaryTabRef.current = secondaryTab;
   const browserSettingsRef = useRef(browserSettings);
   browserSettingsRef.current = browserSettings;
   const syncNativeViewportRef = useRef<() => void>(() => {});
@@ -305,8 +399,108 @@ export function BrowserPaneTab({
     }, 60);
   }, [isNativeEngine]);
 
+  const showActionToast = useCallback(
+    (text: string, tone: "ok" | "error" | "info" = "ok", durationMs = 3600) => {
+      setActionToast({ text, tone });
+      if (actionToastTimerRef.current !== null) {
+        window.clearTimeout(actionToastTimerRef.current);
+      }
+      actionToastTimerRef.current = window.setTimeout(() => {
+        setActionToast(null);
+        actionToastTimerRef.current = null;
+      }, durationMs);
+    },
+    [],
+  );
+
+  const syncNativeTabMuted = useCallback(
+    async (tabId: string, muted: boolean) => {
+      if (!isNativeEngine || !tabId) return;
+      const ext = getExtendedNativeBridge();
+      if (ext.browserSetTabMuted) {
+        try {
+          const ok = await ext.browserSetTabMuted({ tabId, muted });
+          if (ok) return;
+        } catch {
+          // fall back to script injection
+        }
+      }
+      if (ensuredNativeTabsRef.current.has(tabId)) {
+        void shellBridge.browserExecScript?.({
+          tabId,
+          script: `document.querySelectorAll('audio,video').forEach(function(m){try{m.muted=${muted};}catch(e){}});`,
+        });
+      }
+    },
+    [isNativeEngine],
+  );
+
+  const applyTabZoom = useCallback(
+    (tabId: string, url: string, nextZoomRaw: number, isReset = false) => {
+      const clamped = Math.max(0.5, Math.min(2.0, Math.round(nextZoomRaw * 100) / 100));
+      const dom = extractDomainFromUrl(url);
+      if (isReset) {
+        clearDomainZoom(dom);
+      } else {
+        setDomainZoom(dom, clamped);
+      }
+      if (tabId === activeTabIdRef.current) {
+        setZoomLevel(clamped);
+      }
+      if (isNativeEngine && !isNewTabUrl(url) && ensuredNativeTabsRef.current.has(tabId)) {
+        const ext = getExtendedNativeBridge();
+        if (ext.browserSetTabZoom) {
+          void ext.browserSetTabZoom({ tabId, zoomFactor: clamped }).then((ok) => {
+            if (!ok) {
+              void shellBridge.browserExecScript?.({
+                tabId,
+                script: `document.documentElement.style.zoom = ${JSON.stringify(clamped === 1 ? "" : String(clamped))};`,
+              });
+            }
+          });
+        } else {
+          void shellBridge.browserExecScript?.({
+            tabId,
+            script: `document.documentElement.style.zoom = ${JSON.stringify(clamped === 1 ? "" : String(clamped))};`,
+          });
+        }
+      }
+    },
+    [isNativeEngine],
+  );
+
+  const ensureNativeTab = useCallback(
+    (tab: Pick<BrowserTabRecord, "id" | "url" | "incognito" | "muted">) => {
+      if (!isNativeEngine || isNewTabUrl(tab.url)) return Promise.resolve(false);
+      ensuredNativeTabsRef.current.add(tab.id);
+      const ext = getExtendedNativeBridge();
+      const domZoom = getDomainZoom(
+        extractDomainFromUrl(tab.url),
+        browserSettingsRef.current.defaultZoom,
+      );
+      return (
+        shellBridge
+          .browserEnsureTab?.({
+            tabId: tab.id,
+            url: tab.url,
+            incognito: Boolean(tab.incognito),
+          })
+          ?.then((ok) => {
+            if (tab.muted) {
+              void syncNativeTabMuted(tab.id, true);
+            }
+            if (domZoom !== 1) {
+              void ext.browserSetTabZoom?.({ tabId: tab.id, zoomFactor: domZoom });
+            }
+            return ok;
+          }) ?? Promise.resolve(false)
+      );
+    },
+    [isNativeEngine, syncNativeTabMuted],
+  );
+
   const wakeAndResyncNativeTab = useCallback(
-    async (tabId: string, target?: Pick<BrowserTabRecord, "url" | "scrollY" | "incognito">): Promise<void> => {
+    async (tabId: string, target?: Pick<BrowserTabRecord, "url" | "scrollY" | "incognito" | "muted">): Promise<void> => {
       if (!isNativeEngine || !tabId) return;
       const tab = target || stateRef.current.tabs.find((t) => t.id === tabId);
       if (!tab || isNewTabUrl(tab.url)) return;
@@ -328,20 +522,27 @@ export function BrowserPaneTab({
       }
       if (!woke && shellBridge.browserEnsureTab) {
         try {
-          await shellBridge.browserEnsureTab({
-            tabId,
+          await ensureNativeTab({
+            id: tabId,
             url: tab.url,
-            incognito: Boolean(tab.incognito),
+            incognito: tab.incognito,
+            muted: tab.muted,
           });
         } catch {
           // ignore fallback ensure error; forced resync below will retry mount
         }
+      } else if (tab.muted) {
+        void syncNativeTabMuted(tabId, true);
       }
-      if (activeTabIdRef.current === tabId) {
+      if (
+        activeTabIdRef.current === tabId ||
+        primaryTabRef.current.id === tabId ||
+        secondaryTabRef.current?.id === tabId
+      ) {
         scheduleForcedNativeResync();
       }
     },
-    [isNativeEngine, scheduleForcedNativeResync],
+    [ensureNativeTab, isNativeEngine, scheduleForcedNativeResync, syncNativeTabMuted],
   );
 
   useEffect(() => {
@@ -478,25 +679,59 @@ export function BrowserPaneTab({
   }, [isNativeEngine, browserSettings.downloadDir, browserSettings.downloadAskWhereToSave]);
 
   useEffect(() => {
+    setSplitState((prev) => reconcileSplitAfterTabChange(state.tabs, prev, state.activeTabId));
+  }, [state.tabs, state.activeTabId]);
+
+  useEffect(() => {
     return () => {
       if (downloadFeedbackTimerRef.current !== null) {
         window.clearTimeout(downloadFeedbackTimerRef.current);
+      }
+      if (actionToastTimerRef.current !== null) {
+        window.clearTimeout(actionToastTimerRef.current);
       }
     };
   }, []);
 
   useEffect(() => {
-    if (!sitePopoverOpen && !downloadsOpen && !contextMenu) return;
+    if (
+      !sitePopoverOpen &&
+      !downloadsOpen &&
+      !zoomPopoverOpen &&
+      !moreMenuOpen &&
+      !extensionsOpen &&
+      !aiReadyInfoOpen &&
+      !contextMenu
+    ) {
+      return;
+    }
     const onMouseDown = (e: MouseEvent) => {
-      if (sitePopoverOpen && popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (sitePopoverOpen && popoverRef.current && !popoverRef.current.contains(target)) {
         setSitePopoverOpen(false);
       }
       if (
         downloadsOpen &&
         downloadsPopoverRef.current &&
-        !downloadsPopoverRef.current.contains(e.target as Node)
+        !downloadsPopoverRef.current.contains(target)
       ) {
         setDownloadsOpen(false);
+      }
+      if (zoomPopoverOpen && zoomPopoverRef.current && !zoomPopoverRef.current.contains(target)) {
+        setZoomPopoverOpen(false);
+      }
+      if (moreMenuOpen && moreMenuPopoverRef.current && !moreMenuPopoverRef.current.contains(target)) {
+        setMoreMenuOpen(false);
+      }
+      if (
+        extensionsOpen &&
+        extensionsPopoverRef.current &&
+        !extensionsPopoverRef.current.contains(target)
+      ) {
+        setExtensionsOpen(false);
+      }
+      if (aiReadyInfoOpen && aiReadyPopoverRef.current && !aiReadyPopoverRef.current.contains(target)) {
+        setAiReadyInfoOpen(false);
       }
       if (contextMenu) setContextMenu(null);
     };
@@ -504,6 +739,10 @@ export function BrowserPaneTab({
       if (e.key === "Escape") {
         setSitePopoverOpen(false);
         setDownloadsOpen(false);
+        setZoomPopoverOpen(false);
+        setMoreMenuOpen(false);
+        setExtensionsOpen(false);
+        setAiReadyInfoOpen(false);
         setContextMenu(null);
       }
     };
@@ -513,7 +752,15 @@ export function BrowserPaneTab({
       window.removeEventListener("mousedown", onMouseDown);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [sitePopoverOpen, downloadsOpen, contextMenu]);
+  }, [
+    sitePopoverOpen,
+    downloadsOpen,
+    zoomPopoverOpen,
+    moreMenuOpen,
+    extensionsOpen,
+    aiReadyInfoOpen,
+    contextMenu,
+  ]);
 
   // Targeted MutationObserver with fast pre-filter + rAF batching (skips chat streaming & resize churn).
   // Automatically detects animated modals (even at frame 0 opacity: 0) and any floating popover/menu
@@ -575,10 +822,28 @@ export function BrowserPaneTab({
   useEffect(() => {
     if (!isNativeEngine) return;
     const onNativeEvent = (ev: Event) => {
-      const detail = (ev as CustomEvent<NativeBrowserEventDetail>).detail;
+      const detail = (ev as CustomEvent<ExtendedBrowserEventDetail>).detail;
       if (!detail) return;
       if (detail.type === "download" && detail.download) {
         const rec = detail.download;
+        const isPendingConfirm = (rec.state as string) === "pending_confirm";
+        if (isPendingConfirm) {
+          setSitePopoverOpen(false);
+          setHistoryOpen(false);
+          setBookmarksOpen(false);
+          setTabManagerOpen(false);
+          setMoreMenuOpen(false);
+          setExtensionsOpen(false);
+          setZoomPopoverOpen(false);
+          setDownloadsOpen(true);
+          setHasUnseenCompleteDownload(true);
+          showDownloadFeedback(
+            isEn
+              ? `Safety check required: ${rec.fileName}`
+              : `下载需确认（谨慎）：${rec.fileName}`,
+            "error",
+          );
+        }
         setDownloads((prev) => {
           const existing = prev.find((item) => item.id === rec.id);
           const next = upsertDownloadRecord(prev, rec);
@@ -610,6 +875,40 @@ export function BrowserPaneTab({
         return;
       }
       if (!detail.tabId) return;
+      if (detail.type === "focus") {
+        const focusedTabId = detail.tabId;
+        const curSplit = splitStateRef.current;
+        if (curSplit.layout !== "none") {
+          if (focusedTabId === curSplit.secondaryTabId) {
+            setSplitState((prev) => ({ ...prev, focusedPane: "secondary" }));
+            setState((prev) => selectBrowserTab(prev, focusedTabId));
+          } else if (focusedTabId === curSplit.primaryTabId) {
+            setSplitState((prev) => ({ ...prev, focusedPane: "primary" }));
+            setState((prev) => selectBrowserTab(prev, focusedTabId));
+          }
+        } else {
+          setState((prev) => selectBrowserTab(prev, focusedTabId));
+        }
+        return;
+      }
+      if (detail.type === "zoom-shortcut") {
+        const targetId = detail.tabId || activeTabIdRef.current;
+        const targetTab = stateRef.current.tabs.find((t) => t.id === targetId);
+        if (!targetTab) return;
+        const dom = extractDomainFromUrl(targetTab.url);
+        const curZoom =
+          targetId === activeTabIdRef.current
+            ? zoomLevel
+            : getDomainZoom(dom, browserSettingsRef.current.defaultZoom);
+        if (detail.delta === "in") {
+          applyTabZoom(targetId, targetTab.url, curZoom + 0.1, false);
+        } else if (detail.delta === "out") {
+          applyTabZoom(targetId, targetTab.url, curZoom - 0.1, false);
+        } else {
+          applyTabZoom(targetId, targetTab.url, browserSettingsRef.current.defaultZoom, true);
+        }
+        return;
+      }
       if (detail.type === "cite-selection") {
         const selected = (detail.selectionText || "").trim();
         if (!selected || !onCiteToPartnerRef.current) return;
@@ -623,43 +922,76 @@ export function BrowserPaneTab({
         });
         return;
       }
+      if (detail.type === "new-tab") {
+        const fromCtrlClick = Boolean((detail as { fromCtrlClick?: boolean }).fromCtrlClick);
+        const ctrlBg = browserSettingsRef.current.ctrlClickOpenInBackground;
+        const prevState = stateRef.current;
+        const nextState = applyNativeBrowserEvent(prevState, detail, isEn, {
+          ctrlClickOpenInBackground: ctrlBg,
+        });
+        setState(nextState);
+        const existingIds = new Set(prevState.tabs.map((t) => t.id));
+        const created = nextState.tabs.find((t) => !existingIds.has(t.id));
+        if (created && !isNewTabUrl(created.url)) {
+          // Immediately ensure background/new tab so it begins loading without waiting to focus
+          void ensureNativeTab(created);
+        } else if (created && fromCtrlClick && ctrlBg) {
+          ensuredNativeTabsRef.current.add(created.id);
+        }
+        return;
+      }
       setState((prev) => applyNativeBrowserEvent(prev, detail, isEn));
     };
     window.addEventListener("tedcub:native-browser-event", onNativeEvent);
     return () => window.removeEventListener("tedcub:native-browser-event", onNativeEvent);
-  }, [isNativeEngine, isEn, showDownloadFeedback]);
+  }, [isNativeEngine, isEn, showDownloadFeedback, applyTabZoom, ensureNativeTab, zoomLevel]);
 
   useEffect(() => {
-    if (!isNativeEngine || isNewTabUrl(activeTab.url)) return;
-    const tabId = activeTab.id;
-    const isSleeping = (activeTab.sleepLevel || "awake") !== "awake";
-    if (!ensuredNativeTabsRef.current.has(tabId)) {
-      ensuredNativeTabsRef.current.add(tabId);
-      lastSyncPayloadRef.current = null;
-      void shellBridge
-        .browserEnsureTab?.({
-          tabId,
-          url: activeTab.url,
-          incognito: Boolean(activeTab.incognito),
-        })
-        ?.finally(() => {
-          if (activeTabIdRef.current === tabId) {
+    if (!isNativeEngine) return;
+    const tabsToEnsure: BrowserTabRecord[] = [primaryTab];
+    if (splitState.layout !== "none" && secondaryTab && secondaryTab.id !== primaryTab.id) {
+      tabsToEnsure.push(secondaryTab);
+    }
+    for (const tab of tabsToEnsure) {
+      if (isNewTabUrl(tab.url)) continue;
+      const isSleeping = (tab.sleepLevel || "awake") !== "awake";
+      if (!ensuredNativeTabsRef.current.has(tab.id)) {
+        lastSyncPayloadRef.current = null;
+        void ensureNativeTab(tab)?.finally(() => {
+          if (
+            activeTabIdRef.current === tab.id ||
+            primaryTabRef.current.id === tab.id ||
+            secondaryTabRef.current?.id === tab.id
+          ) {
             scheduleForcedNativeResync();
           }
         });
-    } else if (isSleeping) {
-      setState((prev) => wakeBrowserTab(prev, tabId));
-      void wakeAndResyncNativeTab(tabId, activeTab);
+      } else if (isSleeping) {
+        setState((prev) => wakeBrowserTab(prev, tab.id));
+        void wakeAndResyncNativeTab(tab.id, tab);
+      }
     }
   }, [
     isNativeEngine,
-    activeTab.id,
-    activeTab.url,
-    activeTab.incognito,
-    activeTab.sleepLevel,
+    primaryTab.id,
+    primaryTab.url,
+    primaryTab.incognito,
+    primaryTab.sleepLevel,
+    primaryTab.muted,
+    secondaryTab?.id,
+    secondaryTab?.url,
+    secondaryTab?.incognito,
+    secondaryTab?.sleepLevel,
+    secondaryTab?.muted,
+    splitState.layout,
+    ensureNativeTab,
     scheduleForcedNativeResync,
     wakeAndResyncNativeTab,
   ]);
+
+  const anyVisibleTabNonBlank =
+    !isNewTabUrl(primaryTab.url) ||
+    (splitState.layout !== "none" && Boolean(secondaryTab && !isNewTabUrl(secondaryTab.url)));
 
   const nativeShouldShow =
     isNativeEngine &&
@@ -676,20 +1008,33 @@ export function BrowserPaneTab({
     !omniboxOpen &&
     !downloadsOpen &&
     !quickSearchOpen &&
+    !zoomPopoverOpen &&
+    !moreMenuOpen &&
+    !extensionsOpen &&
+    !aiReadyInfoOpen &&
+    !bookmarksOverflowOpen &&
+    !annotateOpen &&
     !contextMenu &&
-    !isNewTabUrl(activeTab.url);
+    anyVisibleTabNonBlank;
 
   const prevNativeShouldShowRef = useRef(false);
   const prevPaneAnimatingRef = useRef(paneAnimating);
 
-  // Fire-and-forget sync with exact integer deduplication + native resize anchor baseline.
+  // Fire-and-forget sync with exact integer deduplication + native resize anchor baseline (single or split panes).
   const syncNativeViewport = useCallback(() => {
     if (!isNativeEngine) return;
     const el = viewportRef.current;
     const dpr = typeof window !== "undefined" && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
     const clientWidth = typeof window !== "undefined" ? Math.round(window.innerWidth * dpr) : 0;
     const clientHeight = typeof window !== "undefined" ? Math.round(window.innerHeight * dpr) : 0;
-    let payload: NativeBrowserSyncStatePayload;
+    let payload: SyncPayloadWithPanes;
+
+    const toBounds = (rect: DOMRect) => ({
+      x: Math.round(rect.left),
+      y: Math.round(rect.top),
+      width: Math.round(rect.width),
+      height: Math.round(rect.height),
+    });
 
     if (!el || !nativeShouldShow) {
       payload = {
@@ -700,18 +1045,49 @@ export function BrowserPaneTab({
         clientWidth,
         clientHeight,
       };
+    } else if (splitStateRef.current.layout !== "none" && secondaryTabRef.current) {
+      const pTab = primaryTabRef.current;
+      const sTab = secondaryTabRef.current;
+      const rect1 = viewportRef.current?.getBoundingClientRect();
+      const rect2 = secondaryViewportRef.current?.getBoundingClientRect();
+      const panes: NativeBrowserSplitPaneSync[] = [];
+      if (rect1 && rect1.width >= 20 && rect1.height >= 20 && !isNewTabUrl(pTab.url)) {
+        panes.push({ paneId: "primary", tabId: pTab.id, bounds: toBounds(rect1) });
+      }
+      if (rect2 && rect2.width >= 20 && rect2.height >= 20 && !isNewTabUrl(sTab.url)) {
+        panes.push({ paneId: "secondary", tabId: sTab.id, bounds: toBounds(rect2) });
+      }
+      if (panes.length === 0) {
+        payload = {
+          visible: false,
+          activeTabId: null,
+          bounds: { x: 0, y: 0, width: 0, height: 0 },
+          anchorMode,
+          clientWidth,
+          clientHeight,
+        };
+      } else {
+        const focusedPaneSpec =
+          splitStateRef.current.focusedPane === "secondary"
+            ? panes.find((p) => p.paneId === "secondary") || panes[0]
+            : panes.find((p) => p.paneId === "primary") || panes[0];
+        payload = {
+          visible: true,
+          activeTabId: focusedPaneSpec.tabId,
+          bounds: focusedPaneSpec.bounds,
+          anchorMode,
+          clientWidth,
+          clientHeight,
+          panes,
+        };
+      }
     } else {
       const rect = el.getBoundingClientRect();
       const visible = rect.width >= 20 && rect.height >= 20;
       payload = {
         visible,
         activeTabId: visible ? activeTabIdRef.current : null,
-        bounds: {
-          x: Math.round(rect.left),
-          y: Math.round(rect.top),
-          width: Math.round(rect.width),
-          height: Math.round(rect.height),
-        },
+        bounds: toBounds(rect),
         anchorMode,
         clientWidth,
         clientHeight,
@@ -720,14 +1096,13 @@ export function BrowserPaneTab({
 
     if (!shouldSendBrowserSync(lastSyncPayloadRef.current, payload)) return;
     lastSyncPayloadRef.current = payload;
-    void shellBridge.browserSyncState?.(payload);
+    const ext = getExtendedNativeBridge();
+    void (ext.browserSyncState ?? shellBridge.browserSyncState)?.(payload);
   }, [isNativeEngine, nativeShouldShow, anchorMode]);
   syncNativeViewportRef.current = syncNativeViewport;
 
   useEffect(() => {
     if (!isNativeEngine) return;
-    // Clear dedup cache whenever pane slide finishes or visibility flips false -> true,
-    // so settled post-transform coordinates always cross the bridge (fixes stuck placeholder).
     const animJustSettled = prevPaneAnimatingRef.current && !paneAnimating;
     const justBecameVisible = !prevNativeShouldShowRef.current && nativeShouldShow;
     prevPaneAnimatingRef.current = paneAnimating;
@@ -753,9 +1128,11 @@ export function BrowserPaneTab({
         syncNativeViewport();
       }, 60);
     }
-    const el = viewportRef.current;
-    const ro = el && typeof ResizeObserver !== "undefined" ? new ResizeObserver(scheduleSync) : null;
-    if (el && ro) ro.observe(el);
+    const el1 = viewportRef.current;
+    const el2 = secondaryViewportRef.current;
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(scheduleSync) : null;
+    if (el1 && ro) ro.observe(el1);
+    if (el2 && ro) ro.observe(el2);
     window.addEventListener("resize", scheduleSync);
     return () => {
       if (rafId) cancelAnimationFrame(rafId);
@@ -763,7 +1140,23 @@ export function BrowserPaneTab({
       ro?.disconnect();
       window.removeEventListener("resize", scheduleSync);
     };
-  }, [isNativeEngine, syncNativeViewport, paneAnimating, nativeShouldShow, activeTab.id, activeTab.url, layoutMode, verticalCollapsed]);
+  }, [
+    isNativeEngine,
+    syncNativeViewport,
+    paneAnimating,
+    nativeShouldShow,
+    activeTab.id,
+    activeTab.url,
+    primaryTab.id,
+    primaryTab.url,
+    secondaryTab?.id,
+    secondaryTab?.url,
+    splitState.layout,
+    splitState.ratio,
+    splitState.focusedPane,
+    layoutMode,
+    verticalCollapsed,
+  ]);
 
   useEffect(() => {
     if (!isNativeEngine) return;
@@ -784,7 +1177,25 @@ export function BrowserPaneTab({
         try {
           const parsed = new URL(ev.data.url);
           if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-            setState((prev) => navigateBrowserTab(prev, sourceTabId, parsed.href, isEn));
+            if (ev.data.ctrlClick === true) {
+              const sourceTab = stateRef.current.tabs.find((t) => t.id === sourceTabId);
+              const openBg = browserSettingsRef.current.ctrlClickOpenInBackground;
+              setState((prev) =>
+                openOrFocusBrowserTab(
+                  prev,
+                  parsed.href,
+                  {
+                    incognito: sourceTab?.incognito,
+                    forceNew: true,
+                    afterTabId: sourceTabId,
+                    background: openBg,
+                  },
+                  isEn,
+                ).state,
+              );
+            } else {
+              setState((prev) => navigateBrowserTab(prev, sourceTabId, parsed.href, isEn));
+            }
           }
         } catch {
           // ignore invalid URL
@@ -812,18 +1223,18 @@ export function BrowserPaneTab({
     return normalized;
   }, []);
 
-  const navigateActiveTab = useCallback(
-    (rawUrl: string) => {
+  const navigateTabById = useCallback(
+    (tabId: string, rawUrl: string) => {
       const normalized = resolveInputUrl(rawUrl);
-      const tabId = activeTab.id;
+      const target = stateRef.current.tabs.find((t) => t.id === tabId);
       setState((prev) => navigateBrowserTab(prev, tabId, normalized, isEn));
       if (isNativeEngine && !isNewTabUrl(normalized)) {
         if (!ensuredNativeTabsRef.current.has(tabId)) {
-          ensuredNativeTabsRef.current.add(tabId);
-          void shellBridge.browserEnsureTab?.({
-            tabId,
+          void ensureNativeTab({
+            id: tabId,
             url: normalized,
-            incognito: Boolean(activeTab.incognito),
+            incognito: Boolean(target?.incognito),
+            muted: Boolean(target?.muted),
           });
         } else {
           void shellBridge.browserNavigate?.({ tabId, url: normalized });
@@ -832,7 +1243,14 @@ export function BrowserPaneTab({
         setReloadNonces((prev) => ({ ...prev, [tabId]: (prev[tabId] || 0) + 1 }));
       }
     },
-    [activeTab.id, activeTab.incognito, isEn, isNativeEngine, resolveInputUrl],
+    [ensureNativeTab, isEn, isNativeEngine, resolveInputUrl],
+  );
+
+  const navigateActiveTab = useCallback(
+    (rawUrl: string) => {
+      navigateTabById(activeTab.id, rawUrl);
+    },
+    [activeTab.id, navigateTabById],
   );
 
   const handleSleepTab = useCallback(
@@ -1025,21 +1443,29 @@ export function BrowserPaneTab({
     if (!isNativeEngine || isNewTabUrl(activeTab.url)) return;
     if (!ensuredNativeTabsRef.current.has(activeTab.id)) return;
     const clamped = Math.max(0.5, Math.min(2.0, zoomLevel));
-    void shellBridge.browserExecScript?.({
-      tabId: activeTab.id,
-      script: `document.documentElement.style.zoom = ${JSON.stringify(clamped === 1 ? "" : String(clamped))};`,
-    });
+    const ext = getExtendedNativeBridge();
+    if (ext.browserSetTabZoom) {
+      void ext.browserSetTabZoom({ tabId: activeTab.id, zoomFactor: clamped }).then((ok) => {
+        if (!ok) {
+          void shellBridge.browserExecScript?.({
+            tabId: activeTab.id,
+            script: `document.documentElement.style.zoom = ${JSON.stringify(clamped === 1 ? "" : String(clamped))};`,
+          });
+        }
+      });
+    } else {
+      void shellBridge.browserExecScript?.({
+        tabId: activeTab.id,
+        script: `document.documentElement.style.zoom = ${JSON.stringify(clamped === 1 ? "" : String(clamped))};`,
+      });
+    }
   }, [isNativeEngine, activeTab.id, activeTab.url, zoomLevel]);
 
   useEffect(() => {
     if (!isNativeEngine || isNewTabUrl(activeTab.url)) return;
     if (!ensuredNativeTabsRef.current.has(activeTab.id)) return;
-    const mutedFlag = Boolean(activeTab.muted);
-    void shellBridge.browserExecScript?.({
-      tabId: activeTab.id,
-      script: `document.querySelectorAll('audio,video').forEach(function(m){try{m.muted=${mutedFlag};}catch(e){}});`,
-    });
-  }, [isNativeEngine, activeTab.id, activeTab.url, activeTab.muted]);
+    void syncNativeTabMuted(activeTab.id, Boolean(activeTab.muted));
+  }, [isNativeEngine, activeTab.id, activeTab.url, activeTab.muted, syncNativeTabMuted]);
 
   // Periodic automatic two-level background tab sleep timer (respects AI leases, pinned, localhost & whitelist).
   useEffect(() => {
@@ -1150,9 +1576,144 @@ export function BrowserPaneTab({
     [isEn, isNativeEngine],
   );
 
-  const handleToggleMuteTab = useCallback((tabId: string) => {
-    setState((prev) => toggleMuteBrowserTab(prev, tabId));
+  const handleToggleMuteTab = useCallback(
+    (tabId: string) => {
+      const target = stateRef.current.tabs.find((t) => t.id === tabId);
+      const nextMuted = !target?.muted;
+      setState((prev) => toggleMuteBrowserTab(prev, tabId));
+      void syncNativeTabMuted(tabId, nextMuted);
+    },
+    [syncNativeTabMuted],
+  );
+
+  const handleDropUrlOnTab = useCallback(
+    (tabId: string, url: string) => {
+      const target = stateRef.current.tabs.find((t) => t.id === tabId);
+      if (!target) return;
+      if ((target.sleepLevel || "awake") !== "awake") {
+        setState((prev) => wakeBrowserTab(prev, tabId));
+      }
+      navigateTabById(tabId, url);
+    },
+    [navigateTabById],
+  );
+
+  const handleDropUrlInsertAt = useCallback(
+    (insertIndex: number, url: string) => {
+      const normalized = resolveInputUrl(url);
+      const { state: next, tabId } = insertBrowserTabAt(
+        stateRef.current,
+        normalized,
+        insertIndex,
+        { background: false },
+        isEn,
+      );
+      setState(next);
+      const created = next.tabs.find((t) => t.id === tabId);
+      if (isNativeEngine && created && !isNewTabUrl(created.url)) {
+        void ensureNativeTab(created)?.finally(() => {
+          if (activeTabIdRef.current === tabId) scheduleForcedNativeResync();
+        });
+      }
+    },
+    [ensureNativeTab, isEn, isNativeEngine, resolveInputUrl, scheduleForcedNativeResync],
+  );
+
+  const handleReorderTab = useCallback((fromTabId: string, toIndex: number) => {
+    setState((prev) => reorderBrowserTab(prev, fromTabId, toIndex));
   }, []);
+
+  const handleSetSplitLayout = useCallback(
+    (layout: BrowserSplitLayout, targetSecondaryTabId?: string | null) => {
+      if (layout === "none") {
+        setSplitState((prev) => ({
+          layout: "none",
+          ratio: prev.ratio,
+          primaryTabId: activeTabIdRef.current,
+          secondaryTabId: null,
+          focusedPane: "primary",
+        }));
+        scheduleForcedNativeResync();
+        return;
+      }
+      const res = enterSplitView(
+        stateRef.current,
+        splitStateRef.current,
+        layout,
+        targetSecondaryTabId,
+        isEn,
+      );
+      setState(res.state);
+      setSplitState(res.split);
+      if (res.createdTabId && isNativeEngine) {
+        const created = res.state.tabs.find((t) => t.id === res.createdTabId);
+        if (created && !isNewTabUrl(created.url)) {
+          void ensureNativeTab(created);
+        }
+      }
+      scheduleForcedNativeResync();
+    },
+    [ensureNativeTab, isEn, isNativeEngine, scheduleForcedNativeResync],
+  );
+
+  const handleFocusPane = useCallback(
+    (pane: BrowserFocusedPane) => {
+      const curSplit = splitStateRef.current;
+      if (curSplit.layout === "none") return;
+      const targetTabId = pane === "secondary" ? curSplit.secondaryTabId : curSplit.primaryTabId;
+      setSplitState((prev) => ({ ...prev, focusedPane: pane }));
+      if (targetTabId && stateRef.current.activeTabId !== targetTabId) {
+        setState((prev) => selectBrowserTab(prev, targetTabId));
+      }
+    },
+    [],
+  );
+
+  const handleOpenInSplit = useCallback(
+    (tabId: string) => {
+      const curSplit = splitStateRef.current;
+      const nextLayout: Exclude<BrowserSplitLayout, "none"> =
+        curSplit.layout === "none" ? "horizontal" : curSplit.layout;
+      if (curSplit.layout === "none" && tabId === stateRef.current.activeTabId) {
+        // Put another tab in primary if available, or just open split with a new secondary tab
+        handleSetSplitLayout(nextLayout);
+        return;
+      }
+      handleSetSplitLayout(nextLayout, tabId);
+    },
+    [handleSetSplitLayout],
+  );
+
+  const handleSplitDividerPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (splitStateRef.current.layout === "none") return;
+      e.preventDefault();
+      const container = splitContainerRef.current;
+      if (!container) return;
+      const isHorizontal = splitStateRef.current.layout === "horizontal";
+
+      const updateFromPointer = (clientX: number, clientY: number) => {
+        const rect = container.getBoundingClientRect();
+        const rawRatio = isHorizontal
+          ? (clientX - rect.left) / Math.max(1, rect.width)
+          : (clientY - rect.top) / Math.max(1, rect.height);
+        const clamped = clampSplitRatio(rawRatio);
+        setSplitState((prev) => ({ ...prev, ratio: clamped }));
+      };
+
+      const onMove = (moveEv: PointerEvent) => {
+        updateFromPointer(moveEv.clientX, moveEv.clientY);
+      };
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        scheduleForcedNativeResync();
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    },
+    [scheduleForcedNativeResync],
+  );
 
   const handleCopyCleanUrl = useCallback(() => {
     const clean = stripTrackingParams(activeTab.url);
@@ -1277,43 +1838,328 @@ export function BrowserPaneTab({
     }
   }, [isNativeEngine, activeTab.id, activeTab.url, activeTab.title]);
 
-  const handleAnnotatePage = useCallback(async () => {
-    if (!isNativeEngine || isNewTabUrl(activeTab.url) || !onCiteToPartnerRef.current) return;
-    try {
-      const probeRes = await shellBridge.browserExecScript?.({
-        tabId: activeTab.id,
-        script: `(function(){var els=Array.from(document.querySelectorAll('h1,h2,button,a,input,[role="button"]')).slice(0,25).map(function(el){var r=el.getBoundingClientRect();return {tag:el.tagName.toLowerCase(),text:(el.innerText||el.getAttribute('aria-label')||'').trim().slice(0,40),x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height)}});return JSON.stringify({title:document.title,url:location.href,vw:innerWidth,vh:innerHeight,elements:els});})()`,
-      });
-      const probeStr = typeof probeRes === "string" ? probeRes : (probeRes as { result?: unknown } | null)?.result;
-      const summary = typeof probeStr === "string" ? probeStr.slice(0, 2000) : "";
-      onCiteToPartnerRef.current({
-        text: isEn
-          ? `Page Annotation Context: ${activeTab.title || activeTab.url}\n${activeTab.url}\n\`\`\`json\n${summary}\n\`\`\``
-          : `页面标注与 DOM 元素上下文：${activeTab.title || activeTab.url}\n${activeTab.url}\n\`\`\`json\n${summary}\n\`\`\``,
-      });
-    } catch {
-      // ignore probe failure
+  const dispatchToPartnerOrToast = useCallback(
+    (payload: { text: string; attachment?: ChatAttachment }, successMsg: string) => {
+      const hasTextarea =
+        typeof document !== "undefined" && Boolean(document.querySelector("textarea"));
+      if (onCiteToPartnerRef.current) {
+        onCiteToPartnerRef.current(payload);
+        if (!hasTextarea) {
+          showActionToast(
+            isEn
+              ? `${successMsg} (chat panel may be collapsed)`
+              : `${successMsg}（若未看到输入框请展开对话区）`,
+            "info",
+            4200,
+          );
+        } else {
+          showActionToast(successMsg, "ok", 3800);
+        }
+        return true;
+      }
+      window.dispatchEvent(
+        new CustomEvent("tedcub:insert-composer-quote", { detail: { text: payload.text } }),
+      );
+      showActionToast(
+        isEn
+          ? `${successMsg} (dispatched to composer)`
+          : `${successMsg}（已写入草稿事件）`,
+        "info",
+        4000,
+      );
+      return true;
+    },
+    [isEn, showActionToast],
+  );
+
+  const extractCurrentPageExcerpt = useCallback(async () => {
+    const tab = activeTab;
+    if (!isNativeEngine || !shellBridge.browserExecScript) {
+      return { title: tab.title || tab.url, url: tab.url, excerpt: "" };
     }
-  }, [isNativeEngine, isEn, activeTab.id, activeTab.url, activeTab.title]);
+    try {
+      const res = await shellBridge.browserExecScript({
+        tabId: tab.id,
+        script: `(function(){var main=document.querySelector('main, article, [role="main"]')||document.body;var txt=(main?(main.innerText||main.textContent||''):'').replace(/\\n{3,}/g,'\\n\\n').trim();return {title:document.title||'',url:location.href,excerpt:txt.slice(0,1800)};})()`,
+      });
+      const r = (res?.result || {}) as { title?: string; url?: string; excerpt?: string };
+      return {
+        title: r.title || tab.title || tab.url,
+        url: r.url || tab.url,
+        excerpt: typeof r.excerpt === "string" ? r.excerpt.trim() : "",
+      };
+    } catch {
+      return { title: tab.title || tab.url, url: tab.url, excerpt: "" };
+    }
+  }, [activeTab, isNativeEngine]);
+
+  const handleCitePageWithExcerpt = useCallback(async () => {
+    if (isNewTabUrl(activeTab.url)) return;
+    setBusyAction("cite");
+    try {
+      const info = await extractCurrentPageExcerpt();
+      const snippet = info.excerpt
+        ? `参考网页：${info.title}\n${info.url}\n\n> ${info.excerpt.slice(0, 700).replace(/\n/g, "\n> ")}`
+        : `参考网页：[${info.title || info.url}](${info.url})`;
+      dispatchToPartnerOrToast(
+        { text: snippet },
+        isEn ? "Cited page to chat input" : "已引用当前页到输入框",
+      );
+    } finally {
+      setBusyAction(null);
+    }
+  }, [activeTab.url, dispatchToPartnerOrToast, extractCurrentPageExcerpt, isEn]);
+
+  const handleSummarizePageWithExcerpt = useCallback(async () => {
+    if (isNewTabUrl(activeTab.url)) return;
+    setBusyAction("sum");
+    try {
+      const info = await extractCurrentPageExcerpt();
+      const prompt = info.excerpt
+        ? `请总结以下网页的核心要点与关键结论：\n\n标题：${info.title}\n链接：${info.url}\n\n正文摘录：\n${info.excerpt}`
+        : `请读取并总结这个网页的核心要点（可直接使用 tedcub_builtin_browser）：${info.url}`;
+      dispatchToPartnerOrToast(
+        { text: prompt },
+        isEn ? "Summary prompt ready in chat input" : "已填入总结指令到输入框",
+      );
+    } finally {
+      setBusyAction(null);
+    }
+  }, [activeTab.url, dispatchToPartnerOrToast, extractCurrentPageExcerpt, isEn]);
+
+  const handleScreenshotToPartner = useCallback(async () => {
+    if (isNewTabUrl(activeTab.url)) return;
+    if (!isNativeEngine || !shellBridge.browserCaptureScreenshot) {
+      showActionToast(isEn ? "Requires native desktop engine" : "截图功能需桌面原生内核", "error");
+      return;
+    }
+    setBusyAction("shot");
+    try {
+      const shot = await shellBridge.browserCaptureScreenshot({ tabId: activeTab.id });
+      if (!shot?.dataUrl) {
+        showActionToast(isEn ? "Screenshot capture failed" : "截图失败，请稍后重试", "error");
+        return;
+      }
+      const saveRes = await fetch("/api/builtin-browser/save-screenshot", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dataUrl: shot.dataUrl, prefix: "browser" }),
+      });
+      const saved = (await saveRes.json()) as { ok?: boolean; filePath?: string; bytes?: number };
+      if (!saved.ok || !saved.filePath) {
+        showActionToast(isEn ? "Failed to save screenshot" : "保存截图失败", "error");
+        return;
+      }
+      const fileName = saved.filePath.split(/[/\\]/).pop() || "screenshot.png";
+      dispatchToPartnerOrToast(
+        {
+          text: `内置浏览器当前页面截图（${shot.title || activeTab.title || activeTab.url}，${shot.url || activeTab.url}）：`,
+          attachment: {
+            id: `bshot_${Date.now()}`,
+            name: fileName,
+            mimeType: "image/png",
+            size: saved.bytes || 0,
+            kind: "image",
+            localPath: saved.filePath,
+            url: `/api/artifacts/raw?path=${encodeURIComponent(saved.filePath)}`,
+          },
+        },
+        isEn ? "Screenshot attached to chat input" : "截图已附带到对话输入框",
+      );
+    } catch {
+      showActionToast(isEn ? "Screenshot failed" : "截图失败", "error");
+    } finally {
+      setBusyAction(null);
+    }
+  }, [activeTab.id, activeTab.title, activeTab.url, dispatchToPartnerOrToast, isEn, isNativeEngine, showActionToast]);
+
+  const handleAnnotatePage = useCallback(async () => {
+    if (!isNativeEngine || isNewTabUrl(activeTab.url)) {
+      showActionToast(
+        isEn
+          ? "Visual annotation requires native desktop engine on an open page"
+          : "视觉标注需在桌面原生内核下打开网页后使用",
+        "error",
+      );
+      return;
+    }
+    setBusyAction("annotate");
+    setAnnotateOpen(true);
+    setAnnotateLoading(true);
+    setAnnotateError(null);
+    setAnnotateScreenshot(null);
+    setAnnotateDomProbe(null);
+    try {
+      const [shotRes, probeRes] = await Promise.allSettled([
+        shellBridge.browserCaptureScreenshot?.({ tabId: activeTab.id }),
+        shellBridge.browserExecScript?.({
+          tabId: activeTab.id,
+          script: `(function(){var els=Array.from(document.querySelectorAll('h1,h2,h3,button,a,input,select,textarea,[role="button"],[role="link"],img')).map(function(el){var r=el.getBoundingClientRect();if(r.width<2||r.height<2||r.bottom<0||r.top>innerHeight)return null;var id=el.id?'#'+el.id:'';var cls=typeof el.className==='string'&&el.className.trim()?'.'+el.className.trim().split(/\\s+/).slice(0,2).join('.'):'';return {tag:el.tagName.toLowerCase(),text:(el.innerText||el.getAttribute('aria-label')||el.getAttribute('placeholder')||el.getAttribute('alt')||'').trim().slice(0,48),selector:(el.tagName.toLowerCase()+id+cls).slice(0,64),x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height)};}).filter(Boolean).slice(0,40);return JSON.stringify({title:document.title,url:location.href,vw:innerWidth,vh:innerHeight,elements:els});})()`,
+        }),
+      ]);
+
+      const shotVal = shotRes.status === "fulfilled" ? shotRes.value : null;
+      if (!shotVal?.dataUrl) {
+        setAnnotateError(
+          isEn
+            ? "Failed to capture webpage screenshot."
+            : "截取网页画面失败，请确认页面已加载完成。",
+        );
+        return;
+      }
+      setAnnotateScreenshot(shotVal.dataUrl);
+
+      if (probeRes.status === "fulfilled" && probeRes.value) {
+        const rawProbe =
+          typeof probeRes.value === "string"
+            ? probeRes.value
+            : (probeRes.value as { result?: unknown }).result;
+        if (typeof rawProbe === "string" && rawProbe.trim()) {
+          try {
+            const parsed = JSON.parse(rawProbe) as BrowserDomProbeResult;
+            if (parsed && Array.isArray(parsed.elements)) {
+              setAnnotateDomProbe(parsed);
+            }
+          } catch {
+            // ignore probe JSON parse error
+          }
+        }
+      }
+    } catch (err) {
+      setAnnotateError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAnnotateLoading(false);
+      setBusyAction(null);
+    }
+  }, [isNativeEngine, isEn, activeTab.id, activeTab.url, showActionToast]);
 
   const handleSendDebugPack = useCallback(async () => {
-    if (!isNativeEngine || isNewTabUrl(activeTab.url) || !onCiteToPartnerRef.current) return;
-    try {
-      const res = await shellBridge.browserExecScript?.({
-        tabId: activeTab.id,
-        script: `(function(){var logs=(window.__tedcubGetLogs?window.__tedcubGetLogs():[]);var failed=(performance.getEntriesByType?performance.getEntriesByType('resource').filter(function(r){return r.responseStatus>=400}).slice(-10).map(function(r){return r.responseStatus+' '+r.name}):[]);return JSON.stringify({url:location.href,title:document.title,ua:navigator.userAgent.slice(0,80),errors:Array.isArray(logs)?logs.slice(-15):[],failedRequests:failed});})()`,
-      });
-      const raw = typeof res === "string" ? res : (res as { result?: unknown } | null)?.result;
-      const jsonText = typeof raw === "string" ? raw : "{}";
-      onCiteToPartnerRef.current({
-        text: isEn
-          ? `Browser Debug Pack (${activeTab.title || activeTab.url}):\n\`\`\`json\n${jsonText.slice(0, 3500)}\n\`\`\``
-          : `内置浏览器诊断体检包（${activeTab.title || activeTab.url}）：\n\`\`\`json\n${jsonText.slice(0, 3500)}\n\`\`\``,
-      });
-    } catch {
-      // ignore script failure
+    if (isNewTabUrl(activeTab.url)) {
+      showActionToast(
+        isEn ? "Open a web page first to run diagnostics" : "请先打开网页再执行页面体检",
+        "error",
+      );
+      return;
     }
-  }, [isNativeEngine, isEn, activeTab.id, activeTab.url, activeTab.title]);
+    if (!isNativeEngine) {
+      const fallbackDiag = JSON.stringify(
+        {
+          url: activeTab.url,
+          title: activeTab.title,
+          mode: useProxy ? "proxy" : "direct",
+          error: activeTab.error || null,
+        },
+        null,
+        2,
+      );
+      dispatchToPartnerOrToast(
+        {
+          text: isEn
+            ? `Page Health Diagnostics (${activeTab.title || activeTab.url}):\n\`\`\`json\n${fallbackDiag}\n\`\`\``
+            : `内置浏览器页面体检诊断结果（${activeTab.title || activeTab.url}）：\n\`\`\`json\n${fallbackDiag}\n\`\`\``,
+        },
+        isEn
+          ? "Page health diagnostics added to chat input — ready to send"
+          : "已将页面体检诊断结果填入对话输入框，可直接发送给 AI 排查",
+      );
+      return;
+    }
+    setBusyAction("debug");
+    try {
+      const [scriptRes, nativeLogsRes, shotRes] = await Promise.allSettled([
+        shellBridge.browserExecScript?.({
+          tabId: activeTab.id,
+          script: `(function(){var logs=(window.__tedcubGetLogs?window.__tedcubGetLogs():[]);var failed=(performance.getEntriesByType?performance.getEntriesByType('resource').filter(function(r){return r.responseStatus>=400}).slice(-12).map(function(r){return r.responseStatus+' '+r.name}):[]);return JSON.stringify({url:location.href,title:document.title,readyState:document.readyState,viewport:{w:innerWidth,h:innerHeight},ua:navigator.userAgent.slice(0,96),pageLogs:Array.isArray(logs)?logs.slice(-20):[],failedResources:failed});})()`,
+        }),
+        shellBridge.browserGetLogs?.({ tabId: activeTab.id }),
+        shellBridge.browserCaptureScreenshot?.({ tabId: activeTab.id }),
+      ]);
+
+      let pageDiag: Record<string, unknown> = {
+        url: activeTab.url,
+        title: activeTab.title,
+      };
+      if (scriptRes.status === "fulfilled" && scriptRes.value) {
+        const raw =
+          typeof scriptRes.value === "string"
+            ? scriptRes.value
+            : (scriptRes.value as { result?: unknown }).result;
+        if (typeof raw === "string" && raw.trim()) {
+          try {
+            pageDiag = JSON.parse(raw) as Record<string, unknown>;
+          } catch {
+            pageDiag.rawScriptResult = raw.slice(0, 600);
+          }
+        }
+      }
+      if (nativeLogsRes.status === "fulfilled" && nativeLogsRes.value) {
+        pageDiag.nativeConsole = (nativeLogsRes.value.console || []).slice(-15);
+        pageDiag.nativeNetwork = (nativeLogsRes.value.network || []).slice(-15);
+      }
+
+      let attachment: ChatAttachment | undefined;
+      if (shotRes.status === "fulfilled" && shotRes.value?.dataUrl) {
+        try {
+          const saveRes = await fetch("/api/builtin-browser/save-screenshot", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ dataUrl: shotRes.value.dataUrl, prefix: "health" }),
+          });
+          const saved = (await saveRes.json()) as {
+            ok?: boolean;
+            filePath?: string;
+            bytes?: number;
+          };
+          if (saved.ok && saved.filePath) {
+            const fileName = saved.filePath.split(/[/\\]/).pop() || "health.png";
+            attachment = {
+              id: `bhealth_${Date.now()}`,
+              name: fileName,
+              mimeType: "image/png",
+              size: saved.bytes || 0,
+              kind: "image",
+              localPath: saved.filePath,
+              url: `/api/artifacts/raw?path=${encodeURIComponent(saved.filePath)}`,
+            };
+          }
+        } catch {
+          // Screenshot attachment is optional; proceed with diagnostics JSON
+        }
+      }
+
+      const jsonText = JSON.stringify(pageDiag, null, 2).slice(0, 3500);
+      dispatchToPartnerOrToast(
+        {
+          text: isEn
+            ? `Browser Page Health Check (${activeTab.title || activeTab.url}):\n\`\`\`json\n${jsonText}\n\`\`\``
+            : `内置浏览器页面体检诊断结果（${activeTab.title || activeTab.url}）：\n\`\`\`json\n${jsonText}\n\`\`\``,
+          attachment,
+        },
+        isEn
+          ? "Page health diagnostics added to chat input — ready to send"
+          : "已将页面体检诊断结果填入对话输入框，可直接发送给 AI 排查",
+      );
+    } catch (err) {
+      showActionToast(
+        isEn
+          ? `Page health check failed: ${err instanceof Error ? err.message : String(err)}`
+          : `页面体检执行失败：${err instanceof Error ? err.message : String(err)}`,
+        "error",
+      );
+    } finally {
+      setBusyAction(null);
+    }
+  }, [
+    isNativeEngine,
+    isEn,
+    activeTab.id,
+    activeTab.url,
+    activeTab.title,
+    activeTab.error,
+    useProxy,
+    dispatchToPartnerOrToast,
+    showActionToast,
+  ]);
 
   const handleRestoreBatchTabs = useCallback(
     (tabs: Array<{ url: string; title?: string }>) => {
@@ -1834,6 +2680,24 @@ export function BrowserPaneTab({
     if (quickSearchOpen) {
       return isEn ? "Paused while Quick Search is open" : "快捷搜索面板打开期间已暂停显示原生视图";
     }
+    if (zoomPopoverOpen) {
+      return isEn ? "Paused while Zoom bar is open" : "缩放调节浮条打开期间已暂停显示原生视图";
+    }
+    if (moreMenuOpen) {
+      return isEn ? "Paused while More menu is open" : "更多工具菜单打开期间已暂停显示原生视图";
+    }
+    if (extensionsOpen) {
+      return isEn ? "Paused while Extensions manager is open" : "扩展插件管理弹窗打开期间已暂停显示原生视图";
+    }
+    if (aiReadyInfoOpen) {
+      return isEn ? "Paused while AI collaboration info is open" : "人机共驾说明打开期间已暂停显示原生视图";
+    }
+    if (bookmarksOverflowOpen) {
+      return isEn ? "Paused while Bookmarks list is open" : "收藏列表浮窗打开期间已暂停显示原生视图";
+    }
+    if (annotateOpen) {
+      return isEn ? "Paused while Annotation Studio is open" : "视觉标注工作室打开期间已暂停显示原生视图";
+    }
     if (contextMenu) {
       return isEn ? "Paused while tab menu is open" : "标签菜单打开期间已暂停显示原生视图";
     }
@@ -1847,7 +2711,26 @@ export function BrowserPaneTab({
       return isEn ? "Right pane hidden" : "右侧栏已收起";
     }
     return isEn ? "Native view paused" : "原生视图已暂停";
-  }, [nativeShouldShow, sitePopoverOpen, downloadsOpen, quickSearchOpen, contextMenu, modalOpen, paneAnimating, occluded, isEn]);
+  }, [
+    nativeShouldShow,
+    sitePopoverOpen,
+    historyOpen,
+    bookmarksOpen,
+    tabManagerOpen,
+    downloadsOpen,
+    quickSearchOpen,
+    zoomPopoverOpen,
+    moreMenuOpen,
+    extensionsOpen,
+    aiReadyInfoOpen,
+    bookmarksOverflowOpen,
+    annotateOpen,
+    contextMenu,
+    modalOpen,
+    paneAnimating,
+    occluded,
+    isEn,
+  ]);
 
   const handleSelectTab = useCallback(
     (tabId: string) => {
@@ -1915,24 +2798,6 @@ export function BrowserPaneTab({
           setFindOpen(true);
           window.setTimeout(() => findInputRef.current?.focus(), 0);
         }
-      } else if (key === "=" || key === "+") {
-        e.preventDefault();
-        setZoomLevel((z) => {
-          const next = Math.min(2.0, Math.round((z + 0.1) * 10) / 10);
-          setDomainZoom(extractDomainFromUrl(activeTab.url), next);
-          return next;
-        });
-      } else if (key === "-") {
-        e.preventDefault();
-        setZoomLevel((z) => {
-          const next = Math.max(0.5, Math.round((z - 0.1) * 10) / 10);
-          setDomainZoom(extractDomainFromUrl(activeTab.url), next);
-          return next;
-        });
-      } else if (key === "0") {
-        e.preventDefault();
-        clearDomainZoom(extractDomainFromUrl(activeTab.url));
-        setZoomLevel(browserSettingsRef.current.defaultZoom);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -1951,10 +2816,163 @@ export function BrowserPaneTab({
     toggleDownloadsPopover,
   ]);
 
+  const handleContainerKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+      if (
+        e.key === "=" ||
+        e.key === "+" ||
+        e.code === "Equal" ||
+        e.code === "NumpadAdd"
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.nativeEvent.stopPropagation();
+        applyTabZoom(activeTab.id, activeTab.url, zoomLevel + 0.1, false);
+      } else if (
+        e.key === "-" ||
+        e.key === "_" ||
+        e.code === "Minus" ||
+        e.code === "NumpadSubtract"
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.nativeEvent.stopPropagation();
+        applyTabZoom(activeTab.id, activeTab.url, zoomLevel - 0.1, false);
+      } else if (!e.shiftKey && (e.key === "0" || e.code === "Digit0" || e.code === "Numpad0")) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.nativeEvent.stopPropagation();
+        applyTabZoom(activeTab.id, activeTab.url, browserSettingsRef.current.defaultZoom, true);
+      }
+    },
+    [activeTab.id, activeTab.url, applyTabZoom, zoomLevel],
+  );
+
+  const zoomPercent = Math.round(zoomLevel * 100);
+  const splitActive = splitState.layout !== "none" && Boolean(secondaryTab);
+
+  const renderViewportContent = (tab: BrowserTabRecord, isSecondaryPane: boolean) => {
+    const tabIsBlank = isNewTabUrl(tab.url);
+    if (tabIsBlank) {
+      return (
+        <BrowserNewTabView
+          isEn={isEn}
+          isNativeEngine={isNativeEngine}
+          incognito={Boolean(tab.incognito)}
+          query={newTabQuery}
+          recentlyClosed={state.recentlyClosed}
+          bookmarks={bookmarks}
+          history={historyEntries}
+          stashedCount={stashState.items.length}
+          onChangeQuery={setNewTabQuery}
+          onNavigate={(u) => navigateTabById(tab.id, u)}
+          onOpenBookmarks={() => setBookmarksOpen(true)}
+          onOpenTabManager={() => setTabManagerOpen(true)}
+        />
+      );
+    }
+    if (isNativeEngine) {
+      return (
+        <div className="flex h-full w-full items-center justify-center bg-white">
+          {tab.error ? (
+            <div className="max-w-sm space-y-3 px-4 text-center">
+              <div className="text-[13px] font-semibold text-rose-700">
+                {isEn ? "Failed to load page" : "页面加载失败"}
+              </div>
+              <div className="rounded-md bg-rose-50 px-2.5 py-1.5 font-mono text-[11px] text-rose-600">
+                {tab.error}
+              </div>
+              <div className="flex items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleReloadTabById(tab.id)}
+                  className="rounded-md bg-slate-900 px-3 py-1.5 text-[11.5px] font-medium text-white hover:bg-slate-800"
+                >
+                  {isEn ? "Retry" : "重试"}
+                </button>
+                <a
+                  href={tab.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-[11.5px] font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  {isEn ? "Open Externally" : "外部打开"}
+                </a>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-col items-center gap-2">
+              <span className="text-[11px] text-slate-400">{pausedReasonText}</span>
+              {nativeShouldShow && (
+                <button
+                  type="button"
+                  onClick={() => void wakeAndResyncNativeTab(tab.id, tab)}
+                  className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] text-slate-600 shadow-2xs transition hover:bg-slate-50 hover:text-slate-900"
+                >
+                  {isEn ? "Wake / Reattach View" : "唤醒 / 重挂载视图"}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    const tabsToRender = isSecondaryPane
+      ? [tab]
+      : state.tabs.filter((t) => {
+          if (splitActive && secondaryTab && t.id === secondaryTab.id) return false;
+          return shouldKeepIframeTabWarm(
+            t,
+            primaryTab.id,
+            state.tabs,
+            undefined,
+            secondaryTab?.id,
+          );
+        });
+
+    return tabsToRender.map((t) => {
+      const isTabLocal = isLocalOriginUrl(t.url);
+      const isTabSelf = isTedcubSelfOriginUrl(t.url);
+      const tabUseProxy = useProxy && !isTabLocal;
+      const nonce = reloadNonces[t.id] || 0;
+      const src = tabUseProxy
+        ? `/api/browser/proxy?url=${encodeURIComponent(t.url)}&_r=${nonce}`
+        : t.url;
+      const sandbox =
+        tabUseProxy || isTabSelf
+          ? "allow-scripts allow-forms allow-popups"
+          : "allow-scripts allow-forms allow-popups allow-same-origin";
+      const tabZoom =
+        t.id === activeTab.id
+          ? zoomLevel
+          : getDomainZoom(extractDomainFromUrl(t.url), browserSettings.defaultZoom);
+      return (
+        <iframe
+          key={`${t.id}:${src}`}
+          ref={(node) => {
+            iframeRefs.current[t.id] = node;
+          }}
+          title={t.title || "Tedcub Built-in Browser"}
+          src={src}
+          sandbox={sandbox}
+          style={tabZoom !== 1 ? { zoom: tabZoom } : undefined}
+          onLoad={() => setState((prev) => setBrowserTabLoading(prev, t.id, false))}
+          className={`h-full w-full rounded-lg border border-slate-200/80 bg-white shadow-xs ${
+            t.id === tab.id ? "block" : "hidden"
+          }`}
+        />
+      );
+    });
+  };
+
   return (
     <div
       ref={rootContainerRef}
       tabIndex={-1}
+      data-browser-pane="true"
+      onKeyDown={handleContainerKeyDown}
       className="relative flex h-full w-full flex-col overflow-hidden bg-slate-100/75 outline-none"
     >
       {/* Navigation & Address Bar */}
@@ -2098,60 +3116,169 @@ export function BrowserPaneTab({
               activeTab.incognito ? "text-slate-100 placeholder:text-slate-400" : "text-slate-800"
             }`}
           />
-          {!isBlankTab && (
-            <div className="flex shrink-0 items-center gap-0.5">
-              <button
-                type="button"
-                onClick={handleToggleCurrentBookmark}
-                title={
-                  currentBookmarked
-                    ? isEn
-                      ? "Remove bookmark"
-                      : "取消收藏当前页"
-                    : isEn
-                      ? "Bookmark this page"
-                      : "收藏当前页"
-                }
-                className={`rounded p-0.5 transition ${
-                  currentBookmarked
-                    ? "text-amber-500 hover:bg-amber-50"
-                    : activeTab.incognito
-                      ? "text-slate-400 hover:bg-slate-700 hover:text-amber-300"
-                      : "text-slate-400 hover:bg-slate-200/70 hover:text-amber-600"
-                }`}
-              >
-                <Star className={`h-3 w-3 ${currentBookmarked ? "fill-amber-400" : ""}`} />
-              </button>
-              <button
-                type="button"
-                onClick={handleCopyCleanUrl}
-                title={isEn ? "Copy clean URL (strip tracking params)" : "复制纯净链接（自动去除 utm_* 等追踪参数）"}
-                className={`rounded p-0.5 transition ${
-                  copiedCleanUrl
-                    ? "text-emerald-600"
-                    : activeTab.incognito
-                      ? "text-slate-400 hover:bg-slate-700 hover:text-slate-100"
-                      : "text-slate-400 hover:bg-slate-200/70 hover:text-slate-800"
-                }`}
-              >
-                {copiedCleanUrl ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-              </button>
-              {onCiteToPartner && (
+          <div className="flex shrink-0 items-center gap-0.5">
+            {/* Zoom icon + badge strictly to the left of Bookmark ★ */}
+            {!isBlankTab && (
+              <div className="relative" ref={zoomPopoverRef}>
                 <button
                   type="button"
-                  onClick={handleCiteCurrentPage}
-                  title={isEn ? "Cite page title & URL to chat" : "一键引用当前页标题与链接到对话输入框"}
-                  className={`rounded p-0.5 transition ${
-                    activeTab.incognito
-                      ? "text-slate-400 hover:bg-slate-700 hover:text-slate-100"
-                      : "text-slate-400 hover:bg-slate-200/70 hover:text-slate-800"
+                  onClick={() => {
+                    setZoomPopoverOpen((v) => !v);
+                    setSitePopoverOpen(false);
+                    setDownloadsOpen(false);
+                    setMoreMenuOpen(false);
+                    setExtensionsOpen(false);
+                  }}
+                  title={
+                    isEn
+                      ? `Page Zoom (${zoomPercent}%)`
+                      : `页面缩放（${zoomPercent}%，Ctrl/Cmd + +/-/0）`
+                  }
+                  aria-label={isEn ? "Page Zoom" : "页面缩放"}
+                  aria-expanded={zoomPopoverOpen}
+                  className={`inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] transition ${
+                    zoomPopoverOpen || zoomPercent !== 100
+                      ? activeTab.incognito
+                        ? "bg-slate-700 text-amber-300"
+                        : "bg-indigo-50 text-indigo-700"
+                      : activeTab.incognito
+                        ? "text-slate-400 hover:bg-slate-700 hover:text-slate-100"
+                        : "text-slate-400 hover:bg-slate-200/70 hover:text-slate-800"
                   }`}
                 >
-                  <Quote className="h-3 w-3" />
+                  <ZoomIn className="h-3 w-3" />
+                  {zoomPercent !== 100 && (
+                    <span className="font-mono text-[9.5px] font-semibold">
+                      {zoomPercent}%
+                    </span>
+                  )}
                 </button>
-              )}
-            </div>
-          )}
+
+                {zoomPopoverOpen && (
+                  <div
+                    role="dialog"
+                    aria-label={isEn ? "Zoom controls" : "缩放控制浮条"}
+                    className={`absolute right-0 top-[calc(100%+8px)] z-50 flex items-center gap-1 rounded-xl border px-2 py-1.5 shadow-xl ${
+                      activeTab.incognito
+                        ? "border-slate-600 bg-slate-800 text-slate-100"
+                        : "border-slate-200 bg-white text-slate-800"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      disabled={zoomLevel <= 0.5}
+                      onClick={() =>
+                        applyTabZoom(activeTab.id, activeTab.url, zoomLevel - 0.1, false)
+                      }
+                      title={isEn ? "Zoom out (-)" : "缩小 (-)"}
+                      aria-label={isEn ? "Zoom out" : "缩小"}
+                      className={`flex h-6 w-6 items-center justify-center rounded-md border transition disabled:opacity-35 ${
+                        activeTab.incognito
+                          ? "border-slate-600 bg-slate-700 hover:bg-slate-600"
+                          : "border-slate-200 bg-slate-50 hover:bg-slate-100"
+                      }`}
+                    >
+                      <Minus className="h-3 w-3" />
+                    </button>
+                    <span className="min-w-[42px] text-center font-mono text-[11px] font-semibold">
+                      {zoomPercent}%
+                    </span>
+                    <button
+                      type="button"
+                      disabled={zoomLevel >= 2.0}
+                      onClick={() =>
+                        applyTabZoom(activeTab.id, activeTab.url, zoomLevel + 0.1, false)
+                      }
+                      title={isEn ? "Zoom in (+)" : "放大 (+)"}
+                      aria-label={isEn ? "Zoom in" : "放大"}
+                      className={`flex h-6 w-6 items-center justify-center rounded-md border transition disabled:opacity-35 ${
+                        activeTab.incognito
+                          ? "border-slate-600 bg-slate-700 hover:bg-slate-600"
+                          : "border-slate-200 bg-slate-50 hover:bg-slate-100"
+                      }`}
+                    >
+                      <Plus className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        applyTabZoom(
+                          activeTab.id,
+                          activeTab.url,
+                          browserSettingsRef.current.defaultZoom,
+                          true,
+                        )
+                      }
+                      title={isEn ? "Reset zoom (0)" : "重置缩放 (0)"}
+                      className={`inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[10.5px] font-medium transition ${
+                        activeTab.incognito
+                          ? "border-slate-600 bg-slate-700 text-slate-200 hover:bg-slate-600"
+                          : "border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+                      }`}
+                    >
+                      <RotateCcw className="h-2.5 w-2.5" />
+                      <span>{isEn ? "Reset" : "重置"}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {!isBlankTab && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleToggleCurrentBookmark}
+                  title={
+                    currentBookmarked
+                      ? isEn
+                        ? "Remove bookmark"
+                        : "取消收藏当前页"
+                      : isEn
+                        ? "Bookmark this page"
+                        : "收藏当前页"
+                  }
+                  className={`rounded p-0.5 transition ${
+                    currentBookmarked
+                      ? "text-amber-500 hover:bg-amber-50"
+                      : activeTab.incognito
+                        ? "text-slate-400 hover:bg-slate-700 hover:text-amber-300"
+                        : "text-slate-400 hover:bg-slate-200/70 hover:text-amber-600"
+                  }`}
+                >
+                  <Star className={`h-3 w-3 ${currentBookmarked ? "fill-amber-400" : ""}`} />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopyCleanUrl}
+                  title={isEn ? "Copy clean URL (strip tracking params)" : "复制纯净链接（自动去除 utm_* 等追踪参数）"}
+                  className={`rounded p-0.5 transition ${
+                    copiedCleanUrl
+                      ? "text-emerald-600"
+                      : activeTab.incognito
+                        ? "text-slate-400 hover:bg-slate-700 hover:text-slate-100"
+                        : "text-slate-400 hover:bg-slate-200/70 hover:text-slate-800"
+                  }`}
+                >
+                  {copiedCleanUrl ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                </button>
+                {onCiteToPartner && (
+                  <button
+                    type="button"
+                    onClick={handleCiteCurrentPage}
+                    title={isEn ? "Cite page title & URL to chat" : "一键引用当前页标题与链接到对话输入框"}
+                    className={`rounded p-0.5 transition ${
+                      activeTab.incognito
+                        ? "text-slate-400 hover:bg-slate-700 hover:text-slate-100"
+                        : "text-slate-400 hover:bg-slate-200/70 hover:text-slate-800"
+                    }`}
+                  >
+                    <Quote className="h-3 w-3" />
+                  </button>
+                )}
+              </>
+            )}
+          </div>
           <BrowserOmniboxDropdown
             open={omniboxOpen}
             isEn={isEn}
@@ -2162,82 +3289,128 @@ export function BrowserPaneTab({
           />
         </form>
 
-        {!isNativeEngine && (
-          <button
-            type="button"
-            onClick={() => setUseProxy((v) => !v)}
-            title={
-              useProxy
+        {/* Immediately right of address input: 【人机共驾已就绪】 */}
+        {isNativeEngine && (
+          <div className="relative shrink-0" ref={aiReadyPopoverRef}>
+            <button
+              type="button"
+              onClick={() => {
+                setAiReadyInfoOpen((v) => !v);
+                setSitePopoverOpen(false);
+                setDownloadsOpen(false);
+                setMoreMenuOpen(false);
+                setExtensionsOpen(false);
+                setZoomPopoverOpen(false);
+              }}
+              title={
+                isEn
+                  ? "Agents can inspect & control this built-in browser via tedcub_builtin_browser"
+                  : "搭档可通过 tedcub_builtin_browser 与你人机共驾，点击查看控制说明"
+              }
+              className={`inline-flex h-[26px] items-center gap-1 rounded-full border px-2 text-[10.5px] font-medium transition ${
+                aiReadyInfoOpen
+                  ? "border-emerald-400 bg-emerald-100 text-emerald-800"
+                  : activeTab.incognito
+                    ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25"
+                    : "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+              }`}
+            >
+              <Sparkles className="h-2.5 w-2.5 shrink-0" />
+              <span className="hidden sm:inline">
+                {isEn ? "Agent Ready" : "人机共驾已就绪"}
+              </span>
+            </button>
+
+            {aiReadyInfoOpen && (
+              <div
+                role="dialog"
+                aria-label={isEn ? "AI Collaboration Info" : "人机共驾控制说明"}
+                className="absolute right-0 top-[calc(100%+6px)] z-50 w-[300px] rounded-xl border border-slate-200 bg-white p-3 text-[11px] text-slate-700 shadow-xl"
+              >
+                <div className="mb-1.5 flex items-center justify-between">
+                  <div className="flex items-center gap-1.5 font-semibold text-emerald-700">
+                    <Bot className="h-3.5 w-3.5" />
+                    <span>{isEn ? "Human-AI Co-Browsing Ready" : "人机共驾已就绪"}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setAiReadyInfoOpen(false)}
+                    className="rounded p-0.5 text-slate-400 hover:bg-slate-100"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <p className="leading-relaxed text-slate-600">
+                  {isEn
+                    ? "Your AI partner can read, click, type, capture screenshots, and navigate tabs via `tedcub_builtin_browser`. Sensitive actions require your approval, and you can pause or take over anytime."
+                    : "AI 搭档可通过内置浏览器工具实时读屏、点击、填表与截图；敏感交互会自动弹出审批横幅，你随时可暂停接管。"}
+                </p>
+                <div className="mt-2 flex items-center justify-between border-t border-slate-100 pt-2">
+                  <span className="text-[10px] text-slate-400">
+                    {browserControl.activeLocks.length > 0
+                      ? isEn
+                        ? `${browserControl.activeLocks.length} active AI lock(s)`
+                        : `${browserControl.activeLocks.length} 个标签正在由 AI 操作`
+                      : isEn
+                        ? "Idle · waiting for instructions"
+                        : "当前空闲 · 随时协同"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAiReadyInfoOpen(false);
+                      window.dispatchEvent(
+                        new CustomEvent("tedcub:open-settings", { detail: { tab: "browser" } }),
+                      );
+                    }}
+                    className="font-medium text-indigo-600 hover:underline"
+                  >
+                    {isEn ? "Guardrails" : "边界设置"}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* High-frequency right toolbar buttons: Split, Stash, History, Downloads, Extensions, ... More */}
+        <button
+          type="button"
+          onClick={() => {
+            if (splitState.layout === "none") handleSetSplitLayout("horizontal");
+            else if (splitState.layout === "horizontal") handleSetSplitLayout("vertical");
+            else handleSetSplitLayout("none");
+          }}
+          title={
+            splitState.layout === "none"
+              ? isEn
+                ? "Enable Split View (Side-by-Side)"
+                : "开启双窗格分屏（左右/上下/关闭循环切换）"
+              : splitState.layout === "horizontal"
                 ? isEn
-                  ? "Embed proxy ON (strips frame-blocking headers)"
-                  : "防白屏代理已开启（绕过禁止嵌入头）"
+                  ? "Switch to Top/Bottom Split"
+                  : "切换为上下分屏"
                 : isEn
-                  ? "Direct mode (switch back to Embed Proxy if blocked/blank)"
-                  : "直连模式（如遇禁止嵌入或白屏请切回防白屏代理）"
-            }
-            className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-[10.5px] font-medium transition ${
-              useProxy
-                ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                : "border-slate-200 bg-white text-slate-500 hover:bg-slate-50"
-            }`}
-          >
-            <span>{useProxy ? (isEn ? "Embed Proxy" : "防白屏代理") : isEn ? "Direct" : "直连"}</span>
-          </button>
-        )}
-
-        {isNativeEngine && !isBlankTab && (
-          <button
-            type="button"
-            onClick={() =>
-              void shellBridge.browserAction?.({ tabId: activeTab.id, action: "devtools" })
-            }
-            title={isEn ? "Open DevTools" : "打开开发者工具 (DevTools)"}
-            className={`rounded-md p-1 transition ${
-              activeTab.incognito
-                ? "text-slate-300 hover:bg-slate-700 hover:text-white"
-                : "text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-            }`}
-          >
-            <Code2 className="h-3.5 w-3.5" />
-          </button>
-        )}
-
-        {!isBlankTab && (
-          <a
-            href={activeTab.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-[10.5px] font-medium transition ${
-              activeTab.incognito
-                ? "border-slate-600 bg-slate-700/70 text-slate-100 hover:bg-slate-700"
-                : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-950"
-            }`}
-            title={isEn ? "Open in system external browser window" : "在外部系统浏览器中打开"}
-          >
-            <ExternalLink className="h-3 w-3" />
-            <span className="hidden md:inline">{isEn ? "New Window" : "新窗口"}</span>
-          </a>
-        )}
-
-        {state.tabs.length > 1 && (
-          <button
-            type="button"
-            onClick={handleSleepAllBackground}
-            title={
-              isEn
-                ? "Sleep all background tabs (free RAM)"
-                : "休眠全部后台标签页（释放内存，保留登录态）"
-            }
-            aria-label={isEn ? "Sleep all background tabs" : "休眠全部后台标签页"}
-            className={`rounded-md p-1 transition ${
-              activeTab.incognito
-                ? "text-slate-300 hover:bg-slate-700 hover:text-amber-300"
-                : "text-slate-500 hover:bg-indigo-50 hover:text-indigo-600"
-            }`}
-          >
-            <Moon className="h-3.5 w-3.5" />
-          </button>
-        )}
+                  ? "Close Split View"
+                  : "关闭分屏"
+          }
+          aria-label={isEn ? "Toggle Split View" : "切换分屏"}
+          className={`inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-md border transition ${
+            splitState.layout !== "none"
+              ? activeTab.incognito
+                ? "border-amber-400/70 bg-slate-700 text-amber-200"
+                : "border-indigo-300 bg-indigo-50 text-indigo-700"
+              : activeTab.incognito
+                ? "border-slate-600 bg-slate-700/70 text-slate-200 hover:bg-slate-700 hover:text-white"
+                : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+          }`}
+        >
+          {splitState.layout === "vertical" ? (
+            <Rows2 className="h-3.5 w-3.5" />
+          ) : (
+            <Columns2 className="h-3.5 w-3.5" />
+          )}
+        </button>
 
         <BrowserTabManagerPopover
           open={tabManagerOpen}
@@ -2253,13 +3426,16 @@ export function BrowserPaneTab({
                 setHistoryOpen(false);
                 setBookmarksOpen(false);
                 setDownloadsOpen(false);
+                setMoreMenuOpen(false);
+                setExtensionsOpen(false);
+                setZoomPopoverOpen(false);
               }
               return next;
             });
           }}
           onClose={() => setTabManagerOpen(false)}
           onStashScope={handleStashScope}
-          onRestoreUrl={(url, title) => handleOpenNewTab(url, { forceNew: false })}
+          onRestoreUrl={(url) => handleOpenNewTab(url, { forceNew: false })}
           onRestoreBatch={handleRestoreBatchTabs}
           onRemoveStashed={(id) => setStashState((prev) => removeStashedTab(prev, id))}
           onClearCategory={(cat) => setStashState((prev) => clearStashedCategory(prev, cat))}
@@ -2292,14 +3468,15 @@ export function BrowserPaneTab({
               if (next) {
                 setSitePopoverOpen(false);
                 setDownloadsOpen(false);
+                setMoreMenuOpen(false);
+                setExtensionsOpen(false);
+                setZoomPopoverOpen(false);
               }
               return next;
             });
           }}
           onClose={() => setHistoryOpen(false)}
-          onOpenUrl={(url) =>
-            handleOpenNewTab(url, { forceNew: false })
-          }
+          onOpenUrl={(url) => handleOpenNewTab(url, { forceNew: false })}
           onRemoveEntry={(url) =>
             setHistoryEntries((prev) => removeBrowserHistoryEntry(prev, url))
           }
@@ -2331,51 +3508,107 @@ export function BrowserPaneTab({
           }}
         />
 
-        <button
-          type="button"
-          onClick={() =>
+        <BrowserExtensionsPopover
+          open={extensionsOpen}
+          isEn={isEn}
+          isNativeEngine={isNativeEngine}
+          incognito={Boolean(activeTab.incognito)}
+          installedCount={installedExtensionCount}
+          popoverRef={extensionsPopoverRef}
+          onToggle={() => {
+            setExtensionsOpen((v) => {
+              const next = !v;
+              if (next) {
+                setSitePopoverOpen(false);
+                setHistoryOpen(false);
+                setBookmarksOpen(false);
+                setTabManagerOpen(false);
+                setDownloadsOpen(false);
+                setMoreMenuOpen(false);
+                setZoomPopoverOpen(false);
+              }
+              return next;
+            });
+          }}
+          onClose={() => setExtensionsOpen(false)}
+          onInstalledCountChange={setInstalledExtensionCount}
+        />
+
+        <BrowserMoreMenuPopover
+          open={moreMenuOpen}
+          isEn={isEn}
+          isNativeEngine={isNativeEngine}
+          incognito={Boolean(activeTab.incognito)}
+          url={activeTab.url}
+          title={activeTab.title || ""}
+          isBlankTab={isBlankTab}
+          splitLayout={splitState.layout}
+          tabCount={state.tabs.length}
+          bookmarkCount={bookmarks.length}
+          extensionCount={installedExtensionCount}
+          useProxy={useProxy}
+          busyAction={busyAction}
+          canCiteToPartner={Boolean(onCiteToPartner)}
+          popoverRef={moreMenuPopoverRef}
+          onToggle={() => {
+            setMoreMenuOpen((v) => {
+              const next = !v;
+              if (next) {
+                setSitePopoverOpen(false);
+                setHistoryOpen(false);
+                setBookmarksOpen(false);
+                setTabManagerOpen(false);
+                setDownloadsOpen(false);
+                setExtensionsOpen(false);
+                setZoomPopoverOpen(false);
+              }
+              return next;
+            });
+          }}
+          onClose={() => setMoreMenuOpen(false)}
+          onNavigate={navigateActiveTab}
+          onCitePage={() => void handleCitePageWithExcerpt()}
+          onScreenshotToPartner={() => void handleScreenshotToPartner()}
+          onSummarizePage={() => void handleSummarizePageWithExcerpt()}
+          onOpenReader={() => void handleOpenReader()}
+          onAnnotatePage={() => void handleAnnotatePage()}
+          onSendDebugPack={() => void handleSendDebugPack()}
+          onTriggerSitePrompt={(text) =>
+            dispatchToPartnerOrToast(
+              { text },
+              isEn ? "Action prompt added to chat input" : "已填入站点智能指令",
+            )
+          }
+          onSetSplitLayout={(layout) => handleSetSplitLayout(layout)}
+          onOpenExtensions={() => setExtensionsOpen(true)}
+          onSleepAllBackground={handleSleepAllBackground}
+          onOpenDevTools={() =>
+            void shellBridge.browserAction?.({ tabId: activeTab.id, action: "devtools" })
+          }
+          onToggleUseProxy={() => setUseProxy((v) => !v)}
+          onOpenBookmarks={() => setBookmarksOpen(true)}
+          onOpenSettings={() =>
             window.dispatchEvent(
               new CustomEvent("tedcub:open-settings", { detail: { tab: "browser" } }),
             )
           }
-          title={
-            isEn
-              ? "Built-in Browser Settings (Tab sleep, search engine, AI guardrails)"
-              : "内置浏览器设置（标签页休眠、搜索引擎、缩放与 AI 协作边界）"
-          }
-          aria-label={isEn ? "Built-in Browser Settings" : "内置浏览器设置"}
-          className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-1 text-[10.5px] font-medium transition ${
-            activeTab.incognito
-              ? "border-slate-600 bg-slate-700/70 text-slate-200 hover:bg-slate-700 hover:text-white"
-              : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-          }`}
-        >
-          <Settings className="h-3.5 w-3.5" />
-          <span className="hidden lg:inline">{isEn ? "Settings" : "设置"}</span>
-        </button>
+        />
       </div>
 
-      <BrowserPartnerBar
+      <BrowserBookmarksBar
         isEn={isEn}
         isNativeEngine={isNativeEngine}
         incognito={Boolean(activeTab.incognito)}
-        tabId={activeTab.id}
-        url={activeTab.url}
-        title={activeTab.title || ""}
+        bookmarks={bookmarks}
+        currentUrl={activeTab.url}
         isBlankTab={isBlankTab}
         currentDomain={currentDomain}
         currentDomainCookieCount={currentDomainCookieCount}
+        toast={actionToast}
+        onDismissToast={() => setActionToast(null)}
         onNavigate={navigateActiveTab}
-        onOpenCookiePanel={() => {
-          setSitePopoverOpen(true);
-          setCookieFeedback(null);
-          if (isNativeEngine) void loadCookieDomains(Boolean(activeTab.incognito));
-        }}
-        onCiteToPartner={onCiteToPartner}
-        onQuickSearchOpenChange={setQuickSearchOpen}
-        bookmarkCount={bookmarks.length}
-        currentBookmarked={currentBookmarked}
-        onOpenBookmarks={() => {
+        onOpenNewTab={(url) => handleOpenNewTab(url, { forceNew: true })}
+        onOpenBookmarksManager={() => {
           setBookmarksOpen((v) => {
             const next = !v;
             if (next) {
@@ -2383,13 +3616,38 @@ export function BrowserPaneTab({
               setHistoryOpen(false);
               setTabManagerOpen(false);
               setDownloadsOpen(false);
+              setMoreMenuOpen(false);
+              setExtensionsOpen(false);
             }
             return next;
           });
         }}
-        onOpenReader={() => void handleOpenReader()}
-        onAnnotatePage={() => void handleAnnotatePage()}
-        onSendDebugPack={() => void handleSendDebugPack()}
+        onOpenCookiePanel={() => {
+          setSitePopoverOpen(true);
+          setCookieFeedback(null);
+          if (isNativeEngine) void loadCookieDomains(Boolean(activeTab.incognito));
+        }}
+        onOverflowOpenChange={setBookmarksOverflowOpen}
+      />
+
+      <BrowserAnnotateModal
+        open={annotateOpen}
+        isEn={isEn}
+        loading={annotateLoading}
+        error={annotateError}
+        screenshotDataUrl={annotateScreenshot}
+        pageUrl={activeTab.url}
+        pageTitle={activeTab.title || ""}
+        domProbe={annotateDomProbe}
+        onClose={() => setAnnotateOpen(false)}
+        onSendAnnotated={(payload) => {
+          dispatchToPartnerOrToast(
+            payload,
+            isEn
+              ? "Annotated screenshot & DOM probes sent to chat input"
+              : "已将标注截图与 DOM 探针清单发送到对话输入框",
+          );
+        }}
       />
 
       <BrowserTabSearchModal
@@ -2452,6 +3710,9 @@ export function BrowserPaneTab({
           onOpenNewTab={handleOpenNewTab}
           onOpenContextMenu={setContextMenu}
           onChangeLayout={setLayoutMode}
+          onDropUrlOnTab={handleDropUrlOnTab}
+          onDropUrlInsertAt={handleDropUrlInsertAt}
+          onReorderTab={handleReorderTab}
         />
       )}
 
@@ -2505,116 +3766,165 @@ export function BrowserPaneTab({
             onOpenNewTab={handleOpenNewTab}
             onOpenContextMenu={setContextMenu}
             onChangeLayout={setLayoutMode}
+            onDropUrlOnTab={handleDropUrlOnTab}
+            onDropUrlInsertAt={handleDropUrlInsertAt}
+            onReorderTab={handleReorderTab}
           />
         )}
 
-        <div
-          className={`relative min-w-0 flex-1 overflow-hidden ${
-            isNativeEngine && !isBlankTab ? "p-0" : "p-1.5"
-          }`}
-          ref={viewportRef}
-        >
-          {activeTab.isLoading && !isBlankTab && (
+        {splitActive && secondaryTab ? (
+          <div
+            ref={splitContainerRef}
+            className={`flex min-h-0 min-w-0 flex-1 overflow-hidden ${
+              splitState.layout === "vertical" ? "flex-col" : "flex-row"
+            }`}
+          >
+            {/* Primary Pane */}
             <div
-              className={`pointer-events-none absolute z-10 h-0.5 overflow-hidden bg-emerald-100 ${
-                isNativeEngine ? "top-0 right-0 left-0" : "top-1.5 right-1.5 left-1.5 rounded-full"
+              style={{ flexGrow: splitState.ratio, flexShrink: 1, flexBasis: 0 }}
+              onMouseDown={() => handleFocusPane("primary")}
+              className={`flex min-h-0 min-w-0 flex-col overflow-hidden ${
+                splitState.focusedPane === "primary"
+                  ? "ring-1 ring-inset ring-indigo-400/60"
+                  : ""
               }`}
             >
-              <div className="h-full w-1/2 animate-pulse rounded-full bg-emerald-500/80" />
-            </div>
-          )}
-
-          {isBlankTab ? (
-            <BrowserNewTabView
-              isEn={isEn}
-              isNativeEngine={isNativeEngine}
-              incognito={Boolean(activeTab.incognito)}
-              query={newTabQuery}
-              recentlyClosed={state.recentlyClosed}
-              bookmarks={bookmarks}
-              history={historyEntries}
-              stashedCount={stashState.items.length}
-              onChangeQuery={setNewTabQuery}
-              onNavigate={navigateActiveTab}
-              onOpenBookmarks={() => setBookmarksOpen(true)}
-              onOpenTabManager={() => setTabManagerOpen(true)}
-            />
-          ) : isNativeEngine ? (
-            <div className="flex h-full w-full items-center justify-center bg-white">
-              {activeTab.error ? (
-                <div className="max-w-sm space-y-3 px-4 text-center">
-                  <div className="text-[13px] font-semibold text-rose-700">
-                    {isEn ? "Failed to load page" : "页面加载失败"}
-                  </div>
-                  <div className="rounded-md bg-rose-50 px-2.5 py-1.5 font-mono text-[11px] text-rose-600">
-                    {activeTab.error}
-                  </div>
-                  <div className="flex items-center justify-center gap-2">
-                    <button
-                      type="button"
-                      onClick={handleReloadOrStop}
-                      className="rounded-md bg-slate-900 px-3 py-1.5 text-[11.5px] font-medium text-white hover:bg-slate-800"
-                    >
-                      {isEn ? "Retry" : "重试"}
-                    </button>
-                    <a
-                      href={activeTab.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-[11.5px] font-medium text-slate-700 hover:bg-slate-50"
-                    >
-                      {isEn ? "Open Externally" : "外部打开"}
-                    </a>
-                  </div>
+              <div className="flex h-6 shrink-0 items-center justify-between gap-1.5 border-b border-slate-200/80 bg-slate-50 px-2 text-[10.5px] text-slate-600">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      splitState.focusedPane === "primary" ? "bg-indigo-500" : "bg-slate-300"
+                    }`}
+                  />
+                  <span className="shrink-0 font-medium text-slate-500">
+                    {isEn ? "Pane 1" : "主窗格"}
+                  </span>
+                  <span className="truncate font-medium text-slate-800">
+                    {primaryTab.title || primaryTab.url}
+                  </span>
                 </div>
-              ) : (
-                <div className="flex flex-col items-center gap-2">
-                  <span className="text-[11px] text-slate-400">{pausedReasonText}</span>
-                  {nativeShouldShow && (
-                    <button
-                      type="button"
-                      onClick={() => void wakeAndResyncNativeTab(activeTab.id, activeTab)}
-                      className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] text-slate-600 shadow-2xs transition hover:bg-slate-50 hover:text-slate-900"
-                    >
-                      {isEn ? "Wake / Reattach View" : "唤醒 / 重挂载视图"}
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          ) : (
-            state.tabs.map((tab) => {
-              const keepWarm = shouldKeepIframeTabWarm(tab, activeTab.id, state.tabs);
-              if (!keepWarm) return null;
-              const isTabLocal = isLocalOriginUrl(tab.url);
-              const isTabSelf = isTedcubSelfOriginUrl(tab.url);
-              const tabUseProxy = useProxy && !isTabLocal;
-              const nonce = reloadNonces[tab.id] || 0;
-              const src = tabUseProxy
-                ? `/api/browser/proxy?url=${encodeURIComponent(tab.url)}&_r=${nonce}`
-                : tab.url;
-              const sandbox =
-                tabUseProxy || isTabSelf
-                  ? "allow-scripts allow-forms allow-popups"
-                  : "allow-scripts allow-forms allow-popups allow-same-origin";
-              return (
-                <iframe
-                  key={`${tab.id}:${src}`}
-                  ref={(node) => {
-                    iframeRefs.current[tab.id] = node;
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleSetSplitLayout("none");
                   }}
-                  title={tab.title || "Tedcub Built-in Browser"}
-                  src={src}
-                  sandbox={sandbox}
-                  onLoad={() => setState((prev) => setBrowserTabLoading(prev, tab.id, false))}
-                  className={`h-full w-full rounded-lg border border-slate-200/80 bg-white shadow-xs ${
-                    tab.id === activeTab.id ? "block" : "hidden"
-                  }`}
-                />
-              );
-            })
-          )}
-        </div>
+                  title={isEn ? "Close split view" : "关闭分屏"}
+                  className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+              <div
+                className={`relative min-h-0 min-w-0 flex-1 overflow-hidden ${
+                  isNativeEngine && !isNewTabUrl(primaryTab.url) ? "p-0" : "p-1.5"
+                }`}
+                ref={viewportRef}
+              >
+                {primaryTab.isLoading && !isNewTabUrl(primaryTab.url) && (
+                  <div
+                    className={`pointer-events-none absolute z-10 h-0.5 overflow-hidden bg-emerald-100 ${
+                      isNativeEngine
+                        ? "top-0 right-0 left-0"
+                        : "top-1.5 right-1.5 left-1.5 rounded-full"
+                    }`}
+                  >
+                    <div className="h-full w-1/2 animate-pulse rounded-full bg-emerald-500/80" />
+                  </div>
+                )}
+                {renderViewportContent(primaryTab, false)}
+              </div>
+            </div>
+
+            {/* Draggable Split Divider */}
+            <div
+              role="separator"
+              aria-orientation={splitState.layout === "vertical" ? "horizontal" : "vertical"}
+              onPointerDown={handleSplitDividerPointerDown}
+              title={isEn ? "Drag to resize split panes" : "拖拽调节分屏比例"}
+              className={`shrink-0 bg-slate-200/90 transition hover:bg-indigo-400 ${
+                splitState.layout === "vertical"
+                  ? "h-1.5 w-full cursor-row-resize"
+                  : "h-full w-1.5 cursor-col-resize"
+              }`}
+            />
+
+            {/* Secondary Pane */}
+            <div
+              style={{ flexGrow: 1 - splitState.ratio, flexShrink: 1, flexBasis: 0 }}
+              onMouseDown={() => handleFocusPane("secondary")}
+              className={`flex min-h-0 min-w-0 flex-col overflow-hidden ${
+                splitState.focusedPane === "secondary"
+                  ? "ring-1 ring-inset ring-indigo-400/60"
+                  : ""
+              }`}
+            >
+              <div className="flex h-6 shrink-0 items-center justify-between gap-1.5 border-b border-slate-200/80 bg-slate-50 px-2 text-[10.5px] text-slate-600">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      splitState.focusedPane === "secondary" ? "bg-indigo-500" : "bg-slate-300"
+                    }`}
+                  />
+                  <span className="shrink-0 font-medium text-slate-500">
+                    {isEn ? "Pane 2" : "副窗格"}
+                  </span>
+                  <span className="truncate font-medium text-slate-800">
+                    {secondaryTab.title || secondaryTab.url}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleSetSplitLayout("none");
+                  }}
+                  title={isEn ? "Close split view" : "关闭分屏"}
+                  className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+              <div
+                className={`relative min-h-0 min-w-0 flex-1 overflow-hidden ${
+                  isNativeEngine && !isNewTabUrl(secondaryTab.url) ? "p-0" : "p-1.5"
+                }`}
+                ref={secondaryViewportRef}
+              >
+                {secondaryTab.isLoading && !isNewTabUrl(secondaryTab.url) && (
+                  <div
+                    className={`pointer-events-none absolute z-10 h-0.5 overflow-hidden bg-emerald-100 ${
+                      isNativeEngine
+                        ? "top-0 right-0 left-0"
+                        : "top-1.5 right-1.5 left-1.5 rounded-full"
+                    }`}
+                  >
+                    <div className="h-full w-1/2 animate-pulse rounded-full bg-emerald-500/80" />
+                  </div>
+                )}
+                {renderViewportContent(secondaryTab, true)}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div
+            className={`relative min-w-0 flex-1 overflow-hidden ${
+              isNativeEngine && !isBlankTab ? "p-0" : "p-1.5"
+            }`}
+            ref={viewportRef}
+          >
+            {activeTab.isLoading && !isBlankTab && (
+              <div
+                className={`pointer-events-none absolute z-10 h-0.5 overflow-hidden bg-emerald-100 ${
+                  isNativeEngine ? "top-0 right-0 left-0" : "top-1.5 right-1.5 left-1.5 rounded-full"
+                }`}
+              >
+                <div className="h-full w-1/2 animate-pulse rounded-full bg-emerald-500/80" />
+              </div>
+            )}
+            {renderViewportContent(activeTab, false)}
+          </div>
+        )}
       </div>
 
       {findOpen && isNativeEngine && !isBlankTab && (
@@ -2666,14 +3976,27 @@ export function BrowserPaneTab({
           tab={contextMenuTab}
           isActive={contextMenuTab.id === activeTab.id}
           isEn={isEn}
-          hasTabsToRight={
-            state.tabs.findIndex((t) => t.id === contextMenuTab.id) < state.tabs.length - 1
-          }
+          hasTabsToRight={(() => {
+            const idx = state.tabs.findIndex((t) => t.id === contextMenuTab.id);
+            return idx >= 0 && state.tabs.slice(idx + 1).some((t) => !t.pinned);
+          })()}
+          hasOtherUnpinnedTabs={state.tabs.some(
+            (t) => t.id !== contextMenuTab.id && !t.pinned,
+          )}
+          hasSleepableBackground={state.tabs.some(
+            (t) =>
+              t.id !== activeTab.id &&
+              !t.pinned &&
+              !isNewTabUrl(t.url) &&
+              (t.sleepLevel || "awake") === "awake",
+          )}
+          isSplitActive={splitActive}
           onCloseMenu={() => setContextMenu(null)}
           onNewTab={() => handleOpenNewTab()}
           onReloadTab={handleReloadTabById}
           onDuplicateTab={handleDuplicateTab}
           onToggleMute={handleToggleMuteTab}
+          onOpenInSplit={handleOpenInSplit}
           onCopyUrl={handleCopyUrl}
           onTogglePin={(id) => setState((prev) => togglePinBrowserTab(prev, id))}
           onSleepTab={(id, level) => void handleSleepTab(id, level)}

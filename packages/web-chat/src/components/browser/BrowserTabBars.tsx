@@ -25,6 +25,8 @@ import {
 
 export type BrowserTabLayoutMode = "vertical" | "horizontal";
 
+export const TAB_DRAG_MIME = "application/x-tedcub-tab-id";
+
 export interface BrowserTabBarContextMenuEvent {
   tabId: string;
   x: number;
@@ -141,11 +143,41 @@ export function BrowserHorizontalTabStrip({
   onChangeLayout,
   onDropUrlOnTab,
   onDropUrlInsertAt,
+  onReorderTab,
 }: SharedTabBarProps) {
   const [dropTarget, setDropTarget] = useState<TabDropTarget>(null);
+  const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
   const canDropUrl = Boolean(onDropUrlOnTab || onDropUrlInsertAt);
 
+  const isTabDrag = (e: React.DragEvent): boolean =>
+    Boolean(draggingTabId || Array.from(e.dataTransfer?.types || []).includes(TAB_DRAG_MIME));
+
+  const handleTabDragStart = (e: React.DragEvent<HTMLElement>, tab: BrowserTabRecord) => {
+    setDraggingTabId(tab.id);
+    e.dataTransfer.effectAllowed = "copyMove";
+    e.dataTransfer.setData(TAB_DRAG_MIME, tab.id);
+    if (!isNewTabUrl(tab.url)) {
+      e.dataTransfer.setData("text/uri-list", tab.url);
+      e.dataTransfer.setData("text/plain", tab.url);
+    }
+  };
+
+  const handleTabDragEnd = () => {
+    setDraggingTabId(null);
+    setDropTarget(null);
+  };
+
   const handleTabDragOver = (e: React.DragEvent<HTMLElement>, tab: BrowserTabRecord, idx: number) => {
+    const draggingTab = isTabDrag(e);
+    if (draggingTab && onReorderTab) {
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = e.currentTarget.getBoundingClientRect();
+      const ratio = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
+      e.dataTransfer.dropEffect = "move";
+      setDropTarget({ mode: "insert", insertIndex: ratio < 0.5 ? idx : idx + 1 });
+      return;
+    }
     if (!canDropUrl || !hasDraggableUrlHint(e.dataTransfer)) return;
     e.preventDefault();
     e.stopPropagation();
@@ -167,10 +199,30 @@ export function BrowserHorizontalTabStrip({
   };
 
   const handleTabDrop = (e: React.DragEvent<HTMLElement>, tab: BrowserTabRecord, idx: number) => {
+    const current = dropTarget;
+    const draggedId = e.dataTransfer.getData(TAB_DRAG_MIME) || draggingTabId;
+    setDropTarget(null);
+    setDraggingTabId(null);
+
+    if (draggedId && onReorderTab) {
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = e.currentTarget.getBoundingClientRect();
+      const ratio = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
+      const insertIndex =
+        current?.mode === "insert" ? current.insertIndex : ratio < 0.5 ? idx : idx + 1;
+      const fromIdx = tabs.findIndex((t) => t.id === draggedId);
+      if (fromIdx >= 0) {
+        const toIndex = fromIdx < insertIndex ? insertIndex - 1 : insertIndex;
+        if (toIndex !== fromIdx) {
+          onReorderTab(draggedId, toIndex);
+        }
+      }
+      return;
+    }
+
     if (!canDropUrl) return;
     const url = extractDroppedBrowserUrl(e.dataTransfer);
-    const current = dropTarget;
-    setDropTarget(null);
     if (!url) return;
     e.preventDefault();
     e.stopPropagation();
@@ -211,15 +263,31 @@ export function BrowserHorizontalTabStrip({
           }
         }}
         onDragOver={(e) => {
+          if (isTabDrag(e) && onReorderTab) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = "move";
+            setDropTarget({ mode: "insert", insertIndex: tabs.length });
+            return;
+          }
           if (!onDropUrlInsertAt || !hasDraggableUrlHint(e.dataTransfer)) return;
           e.preventDefault();
           e.dataTransfer.dropEffect = "copy";
           setDropTarget({ mode: "insert", insertIndex: tabs.length });
         }}
         onDrop={(e) => {
+          const draggedId = e.dataTransfer.getData(TAB_DRAG_MIME) || draggingTabId;
+          setDropTarget(null);
+          setDraggingTabId(null);
+          if (draggedId && onReorderTab) {
+            e.preventDefault();
+            const fromIdx = tabs.findIndex((t) => t.id === draggedId);
+            if (fromIdx >= 0 && fromIdx !== tabs.length - 1) {
+              onReorderTab(draggedId, tabs.length - 1);
+            }
+            return;
+          }
           if (!onDropUrlInsertAt) return;
           const url = extractDroppedBrowserUrl(e.dataTransfer);
-          setDropTarget(null);
           if (!url) return;
           e.preventDefault();
           onDropUrlInsertAt(tabs.length, url);
@@ -243,6 +311,7 @@ export function BrowserHorizontalTabStrip({
               key={tab.id}
               role="tab"
               aria-selected={isActive}
+              draggable
               title={
                 showReplace
                   ? isEn
@@ -251,6 +320,8 @@ export function BrowserHorizontalTabStrip({
                   : buildTabTooltip(tab, label, isEn)
               }
               onClick={() => onSelectTab(tab.id)}
+              onDragStart={(e) => handleTabDragStart(e, tab)}
+              onDragEnd={handleTabDragEnd}
               onDragOver={(e) => handleTabDragOver(e, tab, idx)}
               onDrop={(e) => handleTabDrop(e, tab, idx)}
               onMouseDown={(e) => {
@@ -267,7 +338,7 @@ export function BrowserHorizontalTabStrip({
               }}
               className={`group relative flex h-[28px] shrink-0 cursor-pointer items-center gap-1.5 rounded-t-lg border-x border-t px-2 text-[11px] transition select-none ${
                 isPinned ? "max-w-[110px]" : "min-w-[82px] max-w-[168px]"
-              } ${isSleeping ? "opacity-65 hover:opacity-95" : ""} ${
+              } ${draggingTabId === tab.id ? "opacity-50" : isSleeping ? "opacity-65 hover:opacity-95" : ""} ${
                 showReplace
                   ? "border-blue-500 bg-blue-50 font-medium text-blue-900 ring-2 ring-blue-400/70"
                   : isActive
@@ -380,20 +451,57 @@ export function BrowserVerticalTabSidebar({
   onChangeLayout,
   onDropUrlOnTab,
   onDropUrlInsertAt,
+  onReorderTab,
 }: VerticalTabSidebarProps) {
   const [dropTarget, setDropTarget] = useState<TabDropTarget>(null);
+  const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
   const canDropUrl = Boolean(onDropUrlOnTab || onDropUrlInsertAt);
+
+  const isTabDrag = (e: React.DragEvent): boolean =>
+    Boolean(draggingTabId || Array.from(e.dataTransfer?.types || []).includes(TAB_DRAG_MIME));
+
+  const handleVertTabDragStart = (e: React.DragEvent<HTMLElement>, tab: BrowserTabRecord) => {
+    setDraggingTabId(tab.id);
+    e.dataTransfer.effectAllowed = "copyMove";
+    e.dataTransfer.setData(TAB_DRAG_MIME, tab.id);
+    if (!isNewTabUrl(tab.url)) {
+      e.dataTransfer.setData("text/uri-list", tab.url);
+      e.dataTransfer.setData("text/plain", tab.url);
+    }
+  };
+
+  const handleVertTabDragEnd = () => {
+    setDraggingTabId(null);
+    setDropTarget(null);
+  };
 
   const handleVertTabDragOver = (
     e: React.DragEvent<HTMLElement>,
     tab: BrowserTabRecord,
     globalIdx: number,
+    horizontalGrid = false,
   ) => {
+    const draggingTab = isTabDrag(e);
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = horizontalGrid
+      ? rect.width > 0
+        ? (e.clientX - rect.left) / rect.width
+        : 0.5
+      : rect.height > 0
+        ? (e.clientY - rect.top) / rect.height
+        : 0.5;
+
+    if (draggingTab && onReorderTab) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.dataTransfer.dropEffect = "move";
+      setDropTarget({ mode: "insert", insertIndex: ratio < 0.5 ? globalIdx : globalIdx + 1 });
+      return;
+    }
+
     if (!canDropUrl || !hasDraggableUrlHint(e.dataTransfer)) return;
     e.preventDefault();
     e.stopPropagation();
-    const rect = e.currentTarget.getBoundingClientRect();
-    const ratio = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
     if (ratio < 0.25 && onDropUrlInsertAt) {
       e.dataTransfer.dropEffect = "copy";
       setDropTarget({ mode: "insert", insertIndex: globalIdx });
@@ -413,11 +521,39 @@ export function BrowserVerticalTabSidebar({
     e: React.DragEvent<HTMLElement>,
     tab: BrowserTabRecord,
     globalIdx: number,
+    horizontalGrid = false,
   ) => {
+    const current = dropTarget;
+    const draggedId = e.dataTransfer.getData(TAB_DRAG_MIME) || draggingTabId;
+    setDropTarget(null);
+    setDraggingTabId(null);
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = horizontalGrid
+      ? rect.width > 0
+        ? (e.clientX - rect.left) / rect.width
+        : 0.5
+      : rect.height > 0
+        ? (e.clientY - rect.top) / rect.height
+        : 0.5;
+
+    if (draggedId && onReorderTab) {
+      e.preventDefault();
+      e.stopPropagation();
+      const insertIndex =
+        current?.mode === "insert" ? current.insertIndex : ratio < 0.5 ? globalIdx : globalIdx + 1;
+      const fromIdx = tabs.findIndex((t) => t.id === draggedId);
+      if (fromIdx >= 0) {
+        const toIndex = fromIdx < insertIndex ? insertIndex - 1 : insertIndex;
+        if (toIndex !== fromIdx) {
+          onReorderTab(draggedId, toIndex);
+        }
+      }
+      return;
+    }
+
     if (!canDropUrl) return;
     const url = extractDroppedBrowserUrl(e.dataTransfer);
-    const current = dropTarget;
-    setDropTarget(null);
     if (!url) return;
     e.preventDefault();
     e.stopPropagation();
@@ -429,8 +565,6 @@ export function BrowserVerticalTabSidebar({
       onDropUrlOnTab(current.tabId, url);
       return;
     }
-    const rect = e.currentTarget.getBoundingClientRect();
-    const ratio = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
     if (ratio < 0.25 && onDropUrlInsertAt) {
       onDropUrlInsertAt(globalIdx, url);
     } else if (ratio > 0.75 && onDropUrlInsertAt) {
@@ -514,15 +648,31 @@ export function BrowserVerticalTabSidebar({
         aria-orientation="vertical"
         aria-label={isEn ? "Browser tabs" : "内置浏览器标签页"}
         onDragOver={(e) => {
+          if (isTabDrag(e) && onReorderTab) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = "move";
+            setDropTarget({ mode: "insert", insertIndex: tabs.length });
+            return;
+          }
           if (!onDropUrlInsertAt || !hasDraggableUrlHint(e.dataTransfer)) return;
           e.preventDefault();
           e.dataTransfer.dropEffect = "copy";
           setDropTarget({ mode: "insert", insertIndex: tabs.length });
         }}
         onDrop={(e) => {
+          const draggedId = e.dataTransfer.getData(TAB_DRAG_MIME) || draggingTabId;
+          setDropTarget(null);
+          setDraggingTabId(null);
+          if (draggedId && onReorderTab) {
+            e.preventDefault();
+            const fromIdx = tabs.findIndex((t) => t.id === draggedId);
+            if (fromIdx >= 0 && fromIdx !== tabs.length - 1) {
+              onReorderTab(draggedId, tabs.length - 1);
+            }
+            return;
+          }
           if (!onDropUrlInsertAt) return;
           const url = extractDroppedBrowserUrl(e.dataTransfer);
-          setDropTarget(null);
           if (!url) return;
           e.preventDefault();
           onDropUrlInsertAt(tabs.length, url);
@@ -535,12 +685,18 @@ export function BrowserVerticalTabSidebar({
               collapsed ? "flex flex-col items-center gap-1" : "grid grid-cols-2 gap-1"
             }`}
           >
-            {pinnedTabs.map((tab) => {
+            {pinnedTabs.map((tab, pIdx) => {
               const isActive = tab.id === activeTabId;
               const isIncog = Boolean(tab.incognito);
               const isSleeping = (tab.sleepLevel || "awake") !== "awake" && !isActive;
               const label = tab.title || extractBrowserHostLabel(tab.url, isEn);
               const globalIdx = tabs.findIndex((t) => t.id === tab.id);
+              const showInsertBefore =
+                dropTarget?.mode === "insert" && dropTarget.insertIndex === globalIdx;
+              const showInsertAfter =
+                dropTarget?.mode === "insert" &&
+                dropTarget.insertIndex === globalIdx + 1 &&
+                pIdx === pinnedTabs.length - 1;
               const showReplace = dropTarget?.mode === "replace" && dropTarget.tabId === tab.id;
               return (
                 <button
@@ -548,6 +704,7 @@ export function BrowserVerticalTabSidebar({
                   type="button"
                   role="tab"
                   aria-selected={isActive}
+                  draggable
                   title={
                     showReplace
                       ? isEn
@@ -556,16 +713,18 @@ export function BrowserVerticalTabSidebar({
                       : buildTabTooltip(tab, label, isEn)
                   }
                   onClick={() => onSelectTab(tab.id)}
-                  onDragOver={(e) => handleVertTabDragOver(e, tab, globalIdx)}
-                  onDrop={(e) => handleVertTabDrop(e, tab, globalIdx)}
+                  onDragStart={(e) => handleVertTabDragStart(e, tab)}
+                  onDragEnd={handleVertTabDragEnd}
+                  onDragOver={(e) => handleVertTabDragOver(e, tab, globalIdx, !collapsed)}
+                  onDrop={(e) => handleVertTabDrop(e, tab, globalIdx, !collapsed)}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
                     onOpenContextMenu({ tabId: tab.id, x: e.clientX, y: e.clientY });
                   }}
-                  className={`flex items-center justify-center gap-1 rounded-lg border px-1.5 text-[10.5px] transition ${
+                  className={`relative flex items-center justify-center gap-1 rounded-lg border px-1.5 text-[10.5px] transition ${
                     collapsed ? "h-7 w-7" : "h-8 min-w-0"
-                  } ${isSleeping ? "opacity-65 hover:opacity-95" : ""} ${
+                  } ${draggingTabId === tab.id ? "opacity-50" : isSleeping ? "opacity-65 hover:opacity-95" : ""} ${
                     showReplace
                       ? "border-blue-500 bg-blue-50 font-medium text-blue-900 ring-2 ring-blue-400/70"
                       : isActive
@@ -575,6 +734,26 @@ export function BrowserVerticalTabSidebar({
                         : "border-transparent bg-white/50 text-slate-600 hover:bg-white hover:text-slate-900"
                   }`}
                 >
+                  {showInsertBefore && (
+                    <span
+                      aria-hidden="true"
+                      className={
+                        collapsed
+                          ? "pointer-events-none absolute -top-[3px] right-0.5 left-0.5 z-10 h-[3px] rounded-full bg-blue-500"
+                          : "pointer-events-none absolute top-0.5 -left-[3px] bottom-0.5 z-10 w-[3px] rounded-full bg-blue-500"
+                      }
+                    />
+                  )}
+                  {showInsertAfter && (
+                    <span
+                      aria-hidden="true"
+                      className={
+                        collapsed
+                          ? "pointer-events-none absolute right-0.5 -bottom-[3px] left-0.5 z-10 h-[3px] rounded-full bg-blue-500"
+                          : "pointer-events-none absolute top-0.5 -right-[3px] bottom-0.5 z-10 w-[3px] rounded-full bg-blue-500"
+                      }
+                    />
+                  )}
                   <BrowserTabIcon tab={tab} isActive={isActive} />
                   {!collapsed && <span className="truncate">{label}</span>}
                 </button>
@@ -601,6 +780,7 @@ export function BrowserVerticalTabSidebar({
               key={tab.id}
               role="tab"
               aria-selected={isActive}
+              draggable
               title={
                 showReplace
                   ? isEn
@@ -609,6 +789,8 @@ export function BrowserVerticalTabSidebar({
                   : buildTabTooltip(tab, label, isEn)
               }
               onClick={() => onSelectTab(tab.id)}
+              onDragStart={(e) => handleVertTabDragStart(e, tab)}
+              onDragEnd={handleVertTabDragEnd}
               onDragOver={(e) => handleVertTabDragOver(e, tab, globalIdx)}
               onDrop={(e) => handleVertTabDrop(e, tab, globalIdx)}
               onMouseDown={(e) => {
@@ -625,7 +807,7 @@ export function BrowserVerticalTabSidebar({
               }}
               className={`group relative flex cursor-pointer items-center rounded-lg border transition ${
                 collapsed ? "mx-auto h-8 w-8 justify-center" : "gap-2 px-2 py-1.5"
-              } ${isSleeping ? "opacity-65 hover:opacity-95" : ""} ${
+              } ${draggingTabId === tab.id ? "opacity-50" : isSleeping ? "opacity-65 hover:opacity-95" : ""} ${
                 showReplace
                   ? "border-blue-500 bg-blue-50 text-blue-900 ring-2 ring-blue-400/70"
                   : isActive

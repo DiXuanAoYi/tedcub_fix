@@ -8,6 +8,16 @@ export const MAX_RECENTLY_CLOSED_TABS = 10;
 export const MAX_WARM_IFRAME_TABS = 4;
 
 export type BrowserTabSleepLevel = "awake" | "light" | "deep";
+export type BrowserSplitLayout = "none" | "horizontal" | "vertical";
+export type BrowserFocusedPane = "primary" | "secondary";
+
+export interface BrowserSplitViewState {
+  layout: BrowserSplitLayout;
+  ratio: number;
+  primaryTabId: string;
+  secondaryTabId: string | null;
+  focusedPane: BrowserFocusedPane;
+}
 
 export interface BrowserTabRecord {
   id: string;
@@ -521,15 +531,26 @@ export function setBrowserTabLoading(
   };
 }
 
+export type ExtendedNativeBrowserEventParam =
+  | NativeBrowserEventDetail
+  | { type: "new-tab"; tabId: string; url?: string; fromCtrlClick?: boolean }
+  | { type: "focus"; tabId: string }
+  | { type: "zoom-shortcut"; tabId: string; delta: "in" | "out" | "reset" };
+
 export function applyNativeBrowserEvent(
   state: BrowserTabsState,
-  ev: NativeBrowserEventDetail,
+  ev: ExtendedNativeBrowserEventParam,
   isEn = false,
+  options?: { ctrlClickOpenInBackground?: boolean },
 ): BrowserTabsState {
-  if (ev.type === "cite-selection") return state;
+  if (ev.type === "cite-selection" || ev.type === "focus" || ev.type === "zoom-shortcut" || ev.type === "download") {
+    return state;
+  }
 
   if (ev.type === "new-tab") {
     const sourceTab = state.tabs.find((t) => t.id === ev.tabId);
+    const fromCtrlClick = Boolean((ev as { fromCtrlClick?: boolean }).fromCtrlClick);
+    const background = fromCtrlClick ? (options?.ctrlClickOpenInBackground ?? true) : false;
     const { state: next } = openOrFocusBrowserTab(
       state,
       ev.url || BROWSER_NEW_TAB_URL,
@@ -537,6 +558,7 @@ export function applyNativeBrowserEvent(
         incognito: sourceTab?.incognito,
         forceNew: true,
         afterTabId: sourceTab?.id,
+        background,
       },
       isEn,
     );
@@ -588,9 +610,11 @@ export function shouldKeepIframeTabWarm(
   activeTabId: string,
   allTabs: BrowserTabRecord[],
   maxWarmTabs = MAX_WARM_IFRAME_TABS,
+  extraKeepTabId?: string | null,
 ): boolean {
   if (isNewTabUrl(tab.url)) return false;
   if (tab.id === activeTabId) return true;
+  if (extraKeepTabId && tab.id === extraKeepTabId) return true;
   if (tab.pinned) return true;
   const candidates = allTabs
     .filter((t) => !isNewTabUrl(t.url) && t.id !== activeTabId && !t.pinned)
@@ -790,6 +814,7 @@ export function serializeBrowserTabsState(state: BrowserTabsState): string {
       url: t.url,
       title: t.title,
       pinned: Boolean(t.pinned),
+      muted: Boolean(t.muted),
       sleepLevel: t.sleepLevel || "awake",
       sleptAt: t.sleptAt ?? null,
       scrollY: typeof t.scrollY === "number" ? t.scrollY : 0,
@@ -819,6 +844,7 @@ export function deserializeBrowserTabsState(
         url?: string;
         title?: string;
         pinned?: boolean;
+        muted?: boolean;
         sleepLevel?: BrowserTabSleepLevel;
         sleptAt?: number | null;
         scrollY?: number;
@@ -845,7 +871,7 @@ export function deserializeBrowserTabsState(
           histIdx: 0,
           incognito: false,
           pinned: Boolean(t.pinned),
-          muted: false,
+          muted: Boolean(t.muted),
           canGoBack: false,
           canGoForward: false,
           isLoading: !isBlank && restoredSleep === "awake",
@@ -1006,7 +1032,7 @@ export function getDomainZoom(domain: string | null | undefined, fallback: numbe
   const map = loadDomainZoomMap();
   const val = map[domain.toLowerCase()];
   if (typeof val === "number" && Number.isFinite(val)) {
-    return Math.max(0.5, Math.min(2.0, Math.round(val * 10) / 10));
+    return Math.max(0.5, Math.min(2.0, Math.round(val * 100) / 100));
   }
   return fallback;
 }
@@ -1016,7 +1042,7 @@ export function setDomainZoom(domain: string | null | undefined, zoom: number): 
   try {
     const map = loadDomainZoomMap();
     const key = domain.toLowerCase();
-    const clamped = Math.max(0.5, Math.min(2.0, Math.round(zoom * 10) / 10));
+    const clamped = Math.max(0.5, Math.min(2.0, Math.round(zoom * 100) / 100));
     map[key] = clamped;
     window.localStorage.setItem(BROWSER_DOMAIN_ZOOM_STORAGE_KEY, JSON.stringify(map));
   } catch {
@@ -1073,5 +1099,145 @@ export function setBrowserTabProfile(
   return {
     ...state,
     tabs: state.tabs.map((t) => (t.id === tabId ? { ...t, profile } : t)),
+  };
+}
+
+export function clampSplitRatio(ratio: number): number {
+  if (!Number.isFinite(ratio)) return 0.5;
+  return Math.max(0.25, Math.min(0.75, Math.round(ratio * 1000) / 1000));
+}
+
+export function resolveSplitSecondaryTabId(
+  tabs: BrowserTabRecord[],
+  primaryTabId: string,
+  candidateSecondaryId?: string | null,
+): string | null {
+  if (
+    candidateSecondaryId &&
+    candidateSecondaryId !== primaryTabId &&
+    tabs.some((t) => t.id === candidateSecondaryId)
+  ) {
+    return candidateSecondaryId;
+  }
+  const other = tabs.find((t) => t.id !== primaryTabId);
+  return other ? other.id : null;
+}
+
+export function enterSplitView(
+  state: BrowserTabsState,
+  prevSplit: BrowserSplitViewState,
+  layout: Exclude<BrowserSplitLayout, "none">,
+  targetSecondaryTabId?: string | null,
+  isEn = false,
+): { state: BrowserTabsState; split: BrowserSplitViewState; createdTabId: string | null } {
+  let nextState = state;
+  let createdTabId: string | null = null;
+  const primaryId = state.tabs.some((t) => t.id === prevSplit.primaryTabId)
+    ? prevSplit.primaryTabId
+    : state.activeTabId;
+
+  let secondaryId = resolveSplitSecondaryTabId(
+    nextState.tabs,
+    primaryId,
+    targetSecondaryTabId ?? prevSplit.secondaryTabId,
+  );
+
+  if (!secondaryId) {
+    const opened = openOrFocusBrowserTab(
+      nextState,
+      BROWSER_NEW_TAB_URL,
+      { forceNew: true, afterTabId: primaryId, background: true },
+      isEn,
+    );
+    nextState = opened.state;
+    secondaryId = opened.tabId;
+    createdTabId = opened.tabId;
+  }
+
+  const focusedPane: BrowserFocusedPane = targetSecondaryTabId ? "secondary" : prevSplit.focusedPane;
+  const nextActiveId = focusedPane === "secondary" ? secondaryId : primaryId;
+  nextState = selectBrowserTab(nextState, nextActiveId);
+
+  return {
+    state: nextState,
+    split: {
+      layout,
+      ratio: clampSplitRatio(prevSplit.ratio),
+      primaryTabId: primaryId,
+      secondaryTabId: secondaryId,
+      focusedPane,
+    },
+    createdTabId,
+  };
+}
+
+export function reconcileSplitAfterTabChange(
+  tabs: BrowserTabRecord[],
+  prevSplit: BrowserSplitViewState,
+  activeTabId: string,
+): BrowserSplitViewState {
+  if (prevSplit.layout === "none" || tabs.length < 2) {
+    return {
+      layout: "none",
+      ratio: clampSplitRatio(prevSplit.ratio),
+      primaryTabId: activeTabId,
+      secondaryTabId: null,
+      focusedPane: "primary",
+    };
+  }
+
+  const hasPrimary = tabs.some((t) => t.id === prevSplit.primaryTabId);
+  const hasSecondary = Boolean(
+    prevSplit.secondaryTabId && tabs.some((t) => t.id === prevSplit.secondaryTabId),
+  );
+
+  let nextPrimary = hasPrimary
+    ? prevSplit.primaryTabId
+    : tabs.find((t) => t.id !== prevSplit.secondaryTabId)?.id || activeTabId;
+  let nextSecondary = hasSecondary
+    ? prevSplit.secondaryTabId!
+    : resolveSplitSecondaryTabId(tabs, nextPrimary, null);
+
+  if (!nextSecondary || nextSecondary === nextPrimary) {
+    return {
+      layout: "none",
+      ratio: clampSplitRatio(prevSplit.ratio),
+      primaryTabId: activeTabId,
+      secondaryTabId: null,
+      focusedPane: "primary",
+    };
+  }
+
+  if (prevSplit.focusedPane === "secondary" && activeTabId !== nextSecondary) {
+    // Active tab switched externally (e.g. selecting a tab in the tab bar)
+    if (activeTabId === nextPrimary) {
+      return {
+        layout: prevSplit.layout,
+        ratio: clampSplitRatio(prevSplit.ratio),
+        primaryTabId: nextPrimary,
+        secondaryTabId: nextSecondary,
+        focusedPane: "primary",
+      };
+    }
+    nextSecondary = activeTabId;
+  } else if (prevSplit.focusedPane === "primary" && activeTabId !== nextPrimary) {
+    if (activeTabId === nextSecondary) {
+      return {
+        layout: prevSplit.layout,
+        ratio: clampSplitRatio(prevSplit.ratio),
+        primaryTabId: nextPrimary,
+        secondaryTabId: nextSecondary,
+        focusedPane: "secondary",
+      };
+    }
+    nextPrimary = activeTabId;
+  }
+
+  return {
+    layout: prevSplit.layout,
+    ratio: clampSplitRatio(prevSplit.ratio),
+    primaryTabId: nextPrimary,
+    secondaryTabId: nextSecondary,
+    focusedPane: prevSplit.focusedPane,
   };
 }

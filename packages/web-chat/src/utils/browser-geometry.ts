@@ -67,16 +67,51 @@ export function computeAnchoredBoundsPx(
   return { x: px, y: py, width: pw, height: ph };
 }
 
+export interface NativeBrowserSplitPaneSync {
+  paneId: "primary" | "secondary";
+  tabId: string;
+  bounds: { x: number; y: number; width: number; height: number };
+}
+
+export type SyncPayloadWithPanes = NativeBrowserSyncStatePayload & {
+  panes?: NativeBrowserSplitPaneSync[];
+};
+
+function panesEqual(
+  a?: NativeBrowserSplitPaneSync[],
+  b?: NativeBrowserSplitPaneSync[],
+): boolean {
+  const listA = a ?? [];
+  const listB = b ?? [];
+  if (listA.length !== listB.length) return false;
+  for (let i = 0; i < listA.length; i += 1) {
+    const pa = listA[i];
+    const pb = listB[i];
+    if (
+      pa.paneId !== pb.paneId ||
+      pa.tabId !== pb.tabId ||
+      pa.bounds.x !== pb.bounds.x ||
+      pa.bounds.y !== pb.bounds.y ||
+      pa.bounds.width !== pb.bounds.width ||
+      pa.bounds.height !== pb.bounds.height
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** Exact integer deduplication so identical sync frames never cross the native bridge. */
 export function shouldSendBrowserSync(
-  prev: NativeBrowserSyncStatePayload | null,
-  next: NativeBrowserSyncStatePayload,
+  prev: SyncPayloadWithPanes | null,
+  next: SyncPayloadWithPanes,
 ): boolean {
   if (!prev) return true;
   if (prev.visible !== next.visible) return true;
   if (prev.activeTabId !== next.activeTabId) return true;
   if (prev.anchorMode !== next.anchorMode) return true;
   if (!next.visible) return false;
+  if (!panesEqual(prev.panes, next.panes)) return true;
   return (
     prev.bounds.x !== next.bounds.x ||
     prev.bounds.y !== next.bounds.y ||
