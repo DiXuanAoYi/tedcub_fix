@@ -157,6 +157,24 @@ export function removeBrowserBookmark(
   return list.filter((b) => b.id !== id);
 }
 
+export function normalizeBookmarkFolderPath(raw: string): string {
+  const parts = String(raw || "")
+    .split(/[\\/]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return parts.length > 0 ? parts.join("/") : DEFAULT_BOOKMARK_FOLDER;
+}
+
+export function expandFolderAncestors(folderPath: string): string[] {
+  const norm = normalizeBookmarkFolderPath(folderPath);
+  const parts = norm.split("/");
+  const out: string[] = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    out.push(parts.slice(0, i + 1).join("/"));
+  }
+  return out;
+}
+
 export function listBookmarkFolders(
   list: BrowserBookmarkRecord[],
   extraFolders: string[] = [],
@@ -164,11 +182,17 @@ export function listBookmarkFolders(
   const set = new Set<string>([DEFAULT_BOOKMARK_FOLDER]);
   for (const f of extraFolders) {
     const clean = (f || "").trim();
-    if (clean) set.add(clean);
+    if (!clean) continue;
+    for (const anc of expandFolderAncestors(clean)) {
+      set.add(anc);
+    }
   }
   for (const b of list) {
     const f = (b.folder || "").trim();
-    if (f) set.add(f);
+    if (!f) continue;
+    for (const anc of expandFolderAncestors(f)) {
+      set.add(anc);
+    }
   }
   return Array.from(set);
 }
@@ -187,7 +211,9 @@ export function loadBookmarkFolders(): string[] {
       if (typeof item === "string" && item.trim()) {
         const clean = item.trim();
         if (needsCleanup && clean === LEGACY_BOOKMARKS_BAR_FOLDER) continue;
-        set.add(clean);
+        for (const anc of expandFolderAncestors(clean)) {
+          set.add(anc);
+        }
       }
     }
     const result = Array.from(set);
@@ -207,7 +233,10 @@ export function saveBookmarkFolders(folders: string[]): void {
     const set = new Set<string>([DEFAULT_BOOKMARK_FOLDER]);
     for (const f of folders) {
       const clean = (f || "").trim();
-      if (clean) set.add(clean);
+      if (!clean) continue;
+      for (const anc of expandFolderAncestors(clean)) {
+        set.add(anc);
+      }
     }
     window.localStorage.setItem(
       BROWSER_BOOKMARK_FOLDERS_STORAGE_KEY,
@@ -221,12 +250,23 @@ export function saveBookmarkFolders(folders: string[]): void {
 export function createBookmarkFolder(
   folders: string[],
   rawName: string,
+  parentFolder?: string,
 ): { folders: string[]; created: string; ok: boolean } {
-  const name = (rawName || "").trim().slice(0, 48);
-  if (!name) return { folders, created: "", ok: false };
-  const exists = folders.find((f) => f.toLowerCase() === name.toLowerCase());
+  const leaf = String(rawName || "")
+    .replace(/[\\/]+/g, " ")
+    .trim()
+    .slice(0, 48);
+  if (!leaf) return { folders, created: "", ok: false };
+  const parent = (parentFolder || "").trim();
+  const combined = parent ? `${normalizeBookmarkFolderPath(parent)}/${leaf}` : leaf;
+  const target = combined.slice(0, 120);
+  const exists = folders.find((f) => f.toLowerCase() === target.toLowerCase());
   if (exists) return { folders, created: exists, ok: true };
-  return { folders: [...folders, name], created: name, ok: true };
+  const set = new Set(folders);
+  for (const anc of expandFolderAncestors(target)) {
+    set.add(anc);
+  }
+  return { folders: Array.from(set), created: target, ok: true };
 }
 
 export function deleteBookmarkFolder(
@@ -238,14 +278,112 @@ export function deleteBookmarkFolder(
   if (!target || target === DEFAULT_BOOKMARK_FOLDER) {
     return { list, folders };
   }
+  const normalizedTarget = normalizeBookmarkFolderPath(target);
+  const lastSlash = normalizedTarget.lastIndexOf("/");
+  const fallbackFolder = lastSlash > 0 ? normalizedTarget.slice(0, lastSlash) : DEFAULT_BOOKMARK_FOLDER;
+  const isTargetOrDescendant = (rawFolder: string): boolean => {
+    const norm = normalizeBookmarkFolderPath(rawFolder);
+    return norm === normalizedTarget || norm.startsWith(`${normalizedTarget}/`);
+  };
   return {
     list: list.map((b) =>
-      (b.folder || DEFAULT_BOOKMARK_FOLDER) === target
-        ? { ...b, folder: DEFAULT_BOOKMARK_FOLDER }
+      isTargetOrDescendant(b.folder || DEFAULT_BOOKMARK_FOLDER)
+        ? { ...b, folder: fallbackFolder }
         : b,
     ),
-    folders: folders.filter((f) => f !== target),
+    folders: folders.filter((f) => !isTargetOrDescendant(f)),
   };
+}
+
+export interface BookmarkFolderTreeNode {
+  path: string;
+  name: string;
+  parentPath: string;
+  depth: number;
+  directItems: BrowserBookmarkRecord[];
+  totalCount: number;
+  children: BookmarkFolderTreeNode[];
+}
+
+export function buildBookmarkFolderTree(
+  folders: string[],
+  bookmarks: BrowserBookmarkRecord[],
+  query = "",
+): BookmarkFolderTreeNode[] {
+  const allFolders = listBookmarkFolders(bookmarks, folders);
+  const directMap = new Map<string, BrowserBookmarkRecord[]>();
+  for (const f of allFolders) {
+    directMap.set(f, []);
+  }
+  for (const b of bookmarks) {
+    const folderPath = normalizeBookmarkFolderPath(b.folder || DEFAULT_BOOKMARK_FOLDER);
+    if (!directMap.has(folderPath)) directMap.set(folderPath, []);
+    directMap.get(folderPath)!.push(b);
+  }
+
+  const nodeMap = new Map<string, BookmarkFolderTreeNode>();
+  const ensureNode = (folderPath: string): BookmarkFolderTreeNode => {
+    const existing = nodeMap.get(folderPath);
+    if (existing) return existing;
+    const parts = folderPath.split("/");
+    const depth = parts.length - 1;
+    const name = parts[parts.length - 1] || folderPath;
+    const parentPath = parts.slice(0, -1).join("/");
+    const node: BookmarkFolderTreeNode = {
+      path: folderPath,
+      name,
+      parentPath,
+      depth,
+      directItems: directMap.get(folderPath) ?? [],
+      totalCount: 0,
+      children: [],
+    };
+    nodeMap.set(folderPath, node);
+    if (parentPath) {
+      const parent = ensureNode(parentPath);
+      parent.children.push(node);
+    }
+    return node;
+  };
+
+  for (const f of allFolders) {
+    ensureNode(f);
+  }
+
+  const q = query.trim().toLowerCase();
+  const matchesItem = (b: BrowserBookmarkRecord): boolean => {
+    if (!q) return true;
+    return (
+      b.url.toLowerCase().includes(q) ||
+      (b.title || "").toLowerCase().includes(q) ||
+      (b.note || "").toLowerCase().includes(q) ||
+      b.tags.some((t) => t.toLowerCase().includes(q))
+    );
+  };
+
+  const pruneAndCount = (node: BookmarkFolderTreeNode): BookmarkFolderTreeNode | null => {
+    const folderMatches = !q || node.path.toLowerCase().includes(q);
+    const filteredDirect = folderMatches ? node.directItems : node.directItems.filter(matchesItem);
+    const filteredChildren = node.children
+      .map(pruneAndCount)
+      .filter((c): c is BookmarkFolderTreeNode => c !== null);
+
+    if (q && !folderMatches && filteredDirect.length === 0 && filteredChildren.length === 0) {
+      return null;
+    }
+    const childTotal = filteredChildren.reduce((acc, c) => acc + c.totalCount, 0);
+    return {
+      ...node,
+      directItems: filteredDirect,
+      children: filteredChildren,
+      totalCount: filteredDirect.length + childTotal,
+    };
+  };
+
+  const roots = Array.from(nodeMap.values()).filter((n) => n.depth === 0);
+  return roots
+    .map(pruneAndCount)
+    .filter((n): n is BookmarkFolderTreeNode => n !== null);
 }
 
 export function findBookmarkByUrl(

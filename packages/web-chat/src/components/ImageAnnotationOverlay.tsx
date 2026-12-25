@@ -1,15 +1,19 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Check, Crosshair, Trash2, X } from "lucide-react";
+import { Check, Crosshair, RotateCw, Trash2, X } from "lucide-react";
 import {
   RENDER_3D_TAG_PRESETS,
   UI_TAG_PRESETS,
   clamp01,
+  computeRotatedBoxAngleDeg,
   getMeasurementStats,
   makeAnnotationId,
+  moveNormalizedBox,
   normalizeBox,
+  resizeRotatedBox,
   rgbToHex,
   rgbToOklchString,
   roundNorm,
+  type BoxResizeHandle,
   type ImageAnnotationItem,
   type ImageAnnotationTool,
   type NormalizedPoint,
@@ -85,6 +89,37 @@ export function ImageAnnotationOverlay({
 
   const dragStartRef = useRef<NormalizedPoint | null>(null);
   const isDrawingRef = useRef(false);
+
+  type BoxTransformDrag =
+    | {
+        kind: "move";
+        id: string;
+        startNorm: NormalizedPoint;
+        originBox: { x: number; y: number; w: number; h: number };
+        preview: ImageAnnotationItem;
+        dirty: boolean;
+      }
+    | {
+        kind: "resize";
+        id: string;
+        handle: BoxResizeHandle;
+        originItem: ImageAnnotationItem;
+        preview: ImageAnnotationItem;
+        dirty: boolean;
+      }
+    | {
+        kind: "rotate";
+        id: string;
+        centerPx: NormalizedPoint;
+        startPointerAngle: number;
+        startRotationDeg: number;
+        originItem: ImageAnnotationItem;
+        preview: ImageAnnotationItem;
+        dirty: boolean;
+      };
+
+  const transformRef = useRef<BoxTransformDrag | null>(null);
+  const [transformPreview, setTransformPreview] = useState<ImageAnnotationItem | null>(null);
 
   // Sync editing popover when a user selects an annotation from the sidebar
   const openEditor = useCallback((item: ImageAnnotationItem) => {
@@ -163,10 +198,16 @@ export function ImageAnnotationOverlay({
   }, []);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!interactive || tool === "pan" || tool === "select") return;
+    if (!interactive || tool === "pan") return;
     if (e.button !== 0) return;
     // Ignore clicks coming from popovers or existing pin buttons
     if ((e.target as HTMLElement).closest("[data-ann-ui='true']")) return;
+
+    if (tool === "select") {
+      onSelectChange(null);
+      setEditingId(null);
+      return;
+    }
 
     e.stopPropagation();
     e.preventDefault();
@@ -228,8 +269,130 @@ export function ImageAnnotationOverlay({
     setDraft(base);
   };
 
+  const startBoxTransform = (
+    e: React.PointerEvent<HTMLElement>,
+    item: ImageAnnotationItem,
+    mode: "move" | "rotate" | { resize: BoxResizeHandle },
+  ) => {
+    if (!interactive || tool === "pan" || tool === "eyedropper" || tool === "crop") return;
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    onSelectChange(item.id);
+    setEditingId(null);
+
+    const layer = layerRef.current;
+    if (!layer) return;
+    const rect = layer.getBoundingClientRect();
+    const wNorm = item.w ?? 0;
+    const hNorm = item.h ?? 0;
+
+    layer.setPointerCapture?.(e.pointerId);
+
+    if (mode === "move") {
+      const startNorm = toNormalized(e.clientX, e.clientY);
+      transformRef.current = {
+        kind: "move",
+        id: item.id,
+        startNorm,
+        originBox: { x: item.x, y: item.y, w: wNorm, h: hNorm },
+        preview: { ...item },
+        dirty: false,
+      };
+      setTransformPreview({ ...item });
+    } else if (mode === "rotate") {
+      const centerPx = {
+        x: (item.x + wNorm / 2) * rect.width,
+        y: (item.y + hNorm / 2) * rect.height,
+      };
+      const pointerPx = {
+        x: e.clientX - rect.left,
+        y: e.clientY - rect.top,
+      };
+      const startPointerAngle = computeRotatedBoxAngleDeg(centerPx, pointerPx, 0);
+      transformRef.current = {
+        kind: "rotate",
+        id: item.id,
+        centerPx,
+        startPointerAngle,
+        startRotationDeg: item.rotationDeg ?? 0,
+        originItem: { ...item },
+        preview: { ...item },
+        dirty: false,
+      };
+      setTransformPreview({ ...item });
+    } else {
+      transformRef.current = {
+        kind: "resize",
+        id: item.id,
+        handle: mode.resize,
+        originItem: { ...item },
+        preview: { ...item },
+        dirty: false,
+      };
+      setTransformPreview({ ...item });
+    }
+  };
+
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!interactive) return;
+
+    const tr = transformRef.current;
+    if (tr) {
+      const layer = layerRef.current;
+      if (!layer) return;
+      const rect = layer.getBoundingClientRect();
+      let nextPreview = tr.preview;
+      if (tr.kind === "move") {
+        const cur = toNormalized(e.clientX, e.clientY);
+        const dx = cur.x - tr.startNorm.x;
+        const dy = cur.y - tr.startNorm.y;
+        const moved = moveNormalizedBox(tr.originBox, dx, dy);
+        nextPreview = { ...tr.preview, x: moved.x, y: moved.y, updatedAt: Date.now() };
+      } else if (tr.kind === "resize") {
+        const pointerPx = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+        const resized = resizeRotatedBox({
+          box: {
+            x: tr.originItem.x,
+            y: tr.originItem.y,
+            w: tr.originItem.w ?? 0.05,
+            h: tr.originItem.h ?? 0.05,
+            rotationDeg: tr.originItem.rotationDeg,
+          },
+          handle: tr.handle,
+          pointerPx,
+          containerW: rect.width,
+          containerH: rect.height,
+        });
+        nextPreview = {
+          ...tr.originItem,
+          x: resized.x,
+          y: resized.y,
+          w: resized.w,
+          h: resized.h,
+          updatedAt: Date.now(),
+        };
+      } else if (tr.kind === "rotate") {
+        const pointerPx = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+        const snap = e.shiftKey ? 15 : 0;
+        const curAngle = computeRotatedBoxAngleDeg(tr.centerPx, pointerPx, snap);
+        const rawRot = snap
+          ? curAngle
+          : tr.startRotationDeg + (curAngle - tr.startPointerAngle);
+        let wrapped = ((rawRot % 360) + 360) % 360;
+        if (wrapped > 180) wrapped -= 360;
+        nextPreview = {
+          ...tr.originItem,
+          rotationDeg: Math.round(wrapped * 10) / 10,
+          updatedAt: Date.now(),
+        };
+      }
+      tr.preview = nextPreview;
+      tr.dirty = true;
+      setTransformPreview(nextPreview);
+      return;
+    }
+
     const pt = toNormalized(e.clientX, e.clientY);
 
     if (tool === "eyedropper") {
@@ -268,6 +431,18 @@ export function ImageAnnotationOverlay({
   };
 
   const finishDrawing = useCallback(() => {
+    if (transformRef.current) {
+      const tr = transformRef.current;
+      transformRef.current = null;
+      setTransformPreview(null);
+      if (tr.dirty) {
+        onCommitAnnotations(
+          annotations.map((a) => (a.id === tr.id ? tr.preview : a)),
+        );
+      }
+      return;
+    }
+
     if (!isDrawingRef.current) return;
     isDrawingRef.current = false;
     dragStartRef.current = null;
@@ -295,10 +470,11 @@ export function ImageAnnotationOverlay({
     if (tooSmall) return;
 
     onCommitAnnotations([...annotations, finished]);
+    onSelectChange(finished.id);
     if (finished.type !== "blur" && finished.type !== "freehand" && finished.type !== "measure") {
       openEditor(finished);
     }
-  }, [tool, cropBox, onCropComplete, draft, onCommitAnnotations, annotations, openEditor]);
+  }, [tool, cropBox, onCropComplete, draft, onCommitAnnotations, annotations, openEditor, onSelectChange]);
 
   const handleSaveEdit = () => {
     if (!editingId) return;
@@ -338,14 +514,32 @@ export function ImageAnnotationOverlay({
     }
   };
 
-  const renderList = draft ? [...annotations, draft] : annotations;
+  const baseRenderList = draft ? [...annotations, draft] : annotations;
+  const renderList = transformPreview
+    ? baseRenderList.map((a) => (a.id === transformPreview.id ? transformPreview : a))
+    : baseRenderList;
   const editingItem = editingId ? annotations.find((a) => a.id === editingId) ?? null : null;
 
   const cursorClass = !interactive || tool === "pan"
     ? "pointer-events-none"
-    : tool === "eyedropper"
-      ? "cursor-crosshair"
+    : tool === "select"
+      ? "cursor-default"
       : "cursor-crosshair";
+
+  const BOX_HANDLES: Array<{
+    id: BoxResizeHandle;
+    posCls: string;
+    cursorCls: string;
+  }> = [
+    { id: "nw", posCls: "-left-1.5 -top-1.5", cursorCls: "cursor-nwse-resize" },
+    { id: "n", posCls: "left-1/2 -top-1.5 -translate-x-1/2", cursorCls: "cursor-ns-resize" },
+    { id: "ne", posCls: "-right-1.5 -top-1.5", cursorCls: "cursor-nesw-resize" },
+    { id: "e", posCls: "-right-1.5 top-1/2 -translate-y-1/2", cursorCls: "cursor-ew-resize" },
+    { id: "se", posCls: "-bottom-1.5 -right-1.5", cursorCls: "cursor-nwse-resize" },
+    { id: "s", posCls: "-bottom-1.5 left-1/2 -translate-x-1/2", cursorCls: "cursor-ns-resize" },
+    { id: "sw", posCls: "-bottom-1.5 -left-1.5", cursorCls: "cursor-nesw-resize" },
+    { id: "w", posCls: "-left-1.5 top-1/2 -translate-y-1/2", cursorCls: "cursor-ew-resize" },
+  ];
 
   return (
     <div
@@ -362,23 +556,141 @@ export function ImageAnnotationOverlay({
       }}
       className={`absolute inset-0 z-10 select-none ${cursorClass}`}
     >
-      {/* Mosaic blur live preview blocks (rendered behind vector badges) */}
-      {renderList
-        .filter((a) => a.type === "blur" && (a.w ?? 0) > 0 && (a.h ?? 0) > 0)
-        .map((a) => (
+      {/* Interactive rotated boxes (rect, ellipse, blur) rendered in true pixel space (zero aspect shear) */}
+      {renderList.map((a, idx) => {
+        if ((a.type !== "rect" && a.type !== "ellipse" && a.type !== "blur") || (a.w ?? 0) <= 0 || (a.h ?? 0) <= 0) {
+          return null;
+        }
+        const num = idx + 1;
+        const isDraft = draft?.id === a.id;
+        const isSelected = selectedId === a.id;
+        const isFocus = hoveredId === a.id || isSelected;
+        const opacity = a.status === "resolved" ? 0.5 : 1;
+        const rotDeg = a.rotationDeg ?? 0;
+        const canManipulateDirectly =
+          !isDraft &&
+          interactive &&
+          tool !== "pan" &&
+          tool !== "eyedropper" &&
+          tool !== "crop" &&
+          (tool === "select" || isSelected);
+        const bg =
+          a.status === "resolved"
+            ? "#10b981"
+            : a.status === "pending_review"
+              ? "#f59e0b"
+              : a.color;
+
+        return (
           <div
-            key={a.id}
+            key={`box-${a.id}`}
+            data-ann-ui={canManipulateDirectly ? "true" : undefined}
+            onMouseEnter={() => onHoverChange(a.id)}
+            onMouseLeave={() => onHoverChange(null)}
+            onPointerDown={(e) => {
+              if (!canManipulateDirectly) return;
+              startBoxTransform(e, a, "move");
+            }}
+            onDoubleClick={(e) => {
+              if (isDraft || !interactive) return;
+              e.stopPropagation();
+              openEditor(a);
+            }}
             style={{
               left: `${a.x * 100}%`,
               top: `${a.y * 100}%`,
               width: `${(a.w ?? 0) * 100}%`,
               height: `${(a.h ?? 0) * 100}%`,
-              backdropFilter: "blur(10px) saturate(0.6)",
-              WebkitBackdropFilter: "blur(10px) saturate(0.6)",
+              transform: rotDeg ? `rotate(${rotDeg}deg)` : undefined,
+              transformOrigin: "center center",
+              opacity,
+              ...(a.type === "blur"
+                ? {
+                    backdropFilter: "blur(10px) saturate(0.6)",
+                    WebkitBackdropFilter: "blur(10px) saturate(0.6)",
+                  }
+                : {
+                    borderWidth: `${Math.max(1.5, a.strokeWidth)}px`,
+                    borderColor: a.color,
+                    borderStyle: "solid",
+                    backgroundColor: isFocus ? `${a.color}1e` : "transparent",
+                  }),
             }}
-            className="pointer-events-none absolute rounded-xs border border-dashed border-slate-500/70 bg-slate-900/25"
-          />
-        ))}
+            className={`absolute ${
+              a.type === "ellipse"
+                ? "rounded-full"
+                : a.type === "blur"
+                  ? "rounded-xs border border-dashed border-slate-500/70 bg-slate-900/25"
+                  : ""
+            } ${
+              canManipulateDirectly ? "pointer-events-auto cursor-move" : "pointer-events-none"
+            }`}
+          >
+            {/* Numbered badge on top-left corner (counter-rotated so digit stays upright) */}
+            {!(a.type === "blur" && isDraft) && (
+              <button
+                type="button"
+                data-ann-ui="true"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openEditor(a);
+                }}
+                style={{
+                  backgroundColor: bg,
+                  transform: rotDeg
+                    ? `translate(-50%, -50%) rotate(${-rotDeg}deg)`
+                    : "translate(-50%, -50%)",
+                }}
+                title={`#${num}${a.tag ? ` [${a.tag}]` : ""}${a.comment ? ` ${a.comment}` : ""}`}
+                className={`pointer-events-auto absolute left-0 top-0 z-20 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border-2 border-white text-[10px] font-bold text-white shadow-md transition ${
+                  isFocus ? "scale-125 ring-2 ring-blue-400/60" : "hover:scale-110"
+                }`}
+              >
+                {num}
+              </button>
+            )}
+
+            {/* Selection transform gizmo: dashed outline + 8 stretch handles + top rotation lollipop */}
+            {!isDraft && isSelected && interactive && tool !== "pan" && tool !== "eyedropper" && tool !== "crop" && (
+              <div className="pointer-events-none absolute -inset-[3px] border border-dashed border-blue-400/90">
+                {/* Top rotation lollipop stem + handle */}
+                <div className="pointer-events-none absolute -top-7 left-1/2 flex -translate-x-1/2 flex-col items-center">
+                  {rotDeg !== 0 && (
+                    <span className="mb-1 whitespace-nowrap rounded bg-slate-900/90 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-white shadow-sm ring-1 ring-white/25">
+                      {Math.round(rotDeg)}°
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    data-ann-ui="true"
+                    title={isEn ? "Drag to rotate (Hold Shift: snap 15°)" : "拖拽旋转（按住 Shift 按 15° 吸附）"}
+                    onPointerDown={(e) => startBoxTransform(e, a, "rotate")}
+                    className="pointer-events-auto flex h-4.5 w-4.5 cursor-grab items-center justify-center rounded-full border border-blue-500 bg-white text-blue-600 shadow-md transition hover:scale-110 hover:bg-blue-50 active:cursor-grabbing"
+                  >
+                    <RotateCw className="h-2.5 w-2.5" />
+                  </button>
+                  <div className="h-2.5 w-px bg-blue-400/90" />
+                </div>
+
+                {/* 8 corner & edge resize handles */}
+                {BOX_HANDLES.map((h) => (
+                  <button
+                    key={h.id}
+                    type="button"
+                    data-ann-ui="true"
+                    aria-label={`resize-${h.id}`}
+                    onPointerDown={(e) => startBoxTransform(e, a, { resize: h.id })}
+                    className={`pointer-events-auto absolute h-2.5 w-2.5 rounded-[2px] border border-blue-600 bg-white shadow-xs transition hover:scale-125 ${h.posCls} ${h.cursorCls}`}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })}
 
       {/* Crop marquee */}
       {cropBox && (
@@ -393,7 +705,7 @@ export function ImageAnnotationOverlay({
         />
       )}
 
-      {/* Vector SVG shapes */}
+      {/* Vector SVG shapes for arrows, measurements, and freehand paths */}
       <svg
         viewBox="0 0 100 100"
         preserveAspectRatio="none"
@@ -423,38 +735,6 @@ export function ImageAnnotationOverlay({
           const opacity = a.status === "resolved" ? 0.5 : 1;
           const sw = Math.max(0.35, a.strokeWidth * 0.18) * (isFocus ? 1.35 : 1);
 
-          if (a.type === "rect" && (a.w ?? 0) > 0 && (a.h ?? 0) > 0) {
-            return (
-              <rect
-                key={a.id}
-                x={a.x * 100}
-                y={a.y * 100}
-                width={(a.w ?? 0) * 100}
-                height={(a.h ?? 0) * 100}
-                fill={isFocus ? `${a.color}22` : "transparent"}
-                stroke={a.color}
-                strokeWidth={sw}
-                vectorEffect="non-scaling-stroke"
-                opacity={opacity}
-              />
-            );
-          }
-          if (a.type === "ellipse" && (a.w ?? 0) > 0 && (a.h ?? 0) > 0) {
-            return (
-              <ellipse
-                key={a.id}
-                cx={(a.x + (a.w ?? 0) / 2) * 100}
-                cy={(a.y + (a.h ?? 0) / 2) * 100}
-                rx={((a.w ?? 0) / 2) * 100}
-                ry={((a.h ?? 0) / 2) * 100}
-                fill={isFocus ? `${a.color}22` : "transparent"}
-                stroke={a.color}
-                strokeWidth={sw}
-                vectorEffect="non-scaling-stroke"
-                opacity={opacity}
-              />
-            );
-          }
           if (a.type === "arrow") {
             return (
               <line
@@ -511,9 +791,11 @@ export function ImageAnnotationOverlay({
 
       {/* Interactive numbered pins, text callouts & measurement labels */}
       {renderList.map((a, idx) => {
+        if (a.type === "rect" || a.type === "ellipse" || a.type === "blur") {
+          return null;
+        }
         const num = idx + 1;
         const isFocus = hoveredId === a.id || selectedId === a.id;
-        const isDraft = draft?.id === a.id;
         const bg =
           a.status === "resolved"
             ? "#10b981"
@@ -568,8 +850,6 @@ export function ImageAnnotationOverlay({
             </button>
           );
         }
-
-        if (a.type === "blur" && isDraft) return null;
 
         const bx = a.type === "freehand" && a.points?.length ? a.points[0].x : a.x;
         const by = a.type === "freehand" && a.points?.length ? a.points[0].y : a.y;

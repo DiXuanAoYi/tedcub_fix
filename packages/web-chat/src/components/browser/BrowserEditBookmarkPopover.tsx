@@ -12,7 +12,11 @@ import {
 } from "lucide-react";
 import {
   DEFAULT_BOOKMARK_FOLDER,
+  buildBookmarkFolderTree,
+  expandFolderAncestors,
+  normalizeBookmarkFolderPath,
   normalizeBookmarkUrl,
+  type BookmarkFolderTreeNode,
   type BrowserBookmarkRecord,
 } from "../../utils/browser-bookmarks";
 
@@ -25,7 +29,7 @@ export interface BrowserEditBookmarkPopoverProps {
   draftTitle: string;
   bookmarks: BrowserBookmarkRecord[];
   folders: string[];
-  onCreateFolder: (name: string) => string | null;
+  onCreateFolder: (name: string, parentFolder?: string) => string | null;
   onSave: (payload: { id?: string; title: string; url: string; folder: string }) => void;
   onRemove: (id: string) => void;
   onOpenBookmarkUrl?: (url: string, background?: boolean) => void;
@@ -55,6 +59,7 @@ export function BrowserEditBookmarkPopover({
   const [selectedFolder, setSelectedFolder] = useState(DEFAULT_BOOKMARK_FOLDER);
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [creatingFolder, setCreatingFolder] = useState(false);
+  const [creatingInParent, setCreatingInParent] = useState<string | null>(null);
   const [newFolderName, setNewFolderName] = useState("");
   const activeBookmarkRowRef = useRef<HTMLButtonElement | null>(null);
 
@@ -67,21 +72,26 @@ export function BrowserEditBookmarkPopover({
   }, [bookmark, bookmarks, normalizedDraftUrl]);
 
   useEffect(() => {
-    onHoldOpenChange?.(open && creatingFolder);
-  }, [open, creatingFolder, onHoldOpenChange]);
+    onHoldOpenChange?.(open && (creatingFolder || creatingInParent !== null));
+  }, [open, creatingFolder, creatingInParent, onHoldOpenChange]);
 
   useEffect(() => {
     if (!open) return;
-    const targetFolder = (bookmark?.folder || "").trim() || DEFAULT_BOOKMARK_FOLDER;
+    const targetFolder = normalizeBookmarkFolderPath(
+      bookmark?.folder || DEFAULT_BOOKMARK_FOLDER,
+    );
     setName(bookmark?.title || draftTitle || draftUrl);
     setUrl(bookmark?.url || draftUrl);
     setSelectedFolder(targetFolder);
     setSearch("");
     setCreatingFolder(false);
+    setCreatingInParent(null);
     setNewFolderName("");
-    setExpandedFolders({
-      [targetFolder]: true,
-    });
+    const expanded: Record<string, boolean> = {};
+    for (const anc of expandFolderAncestors(targetFolder)) {
+      expanded[anc] = true;
+    }
+    setExpandedFolders(expanded);
   }, [open, bookmark, draftTitle, draftUrl]);
 
   useEffect(() => {
@@ -95,41 +105,192 @@ export function BrowserEditBookmarkPopover({
     return () => window.cancelAnimationFrame(raf);
   }, [open, matchedBookmark?.id, matchedBookmark?.folder]);
 
-  const byFolder = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    const map = new Map<string, BrowserBookmarkRecord[]>();
-    for (const f of folders) {
-      map.set(f, []);
-    }
-    for (const b of bookmarks) {
-      const f = (b.folder || "").trim() || DEFAULT_BOOKMARK_FOLDER;
-      if (!map.has(f)) map.set(f, []);
-      if (
-        !q ||
-        f.toLowerCase().includes(q) ||
-        (b.title || "").toLowerCase().includes(q) ||
-        b.url.toLowerCase().includes(q)
-      ) {
-        map.get(f)!.push(b);
-      }
-    }
-    const entries = Array.from(map.entries());
-    if (!q) return entries;
-    return entries.filter(
-      ([folderName, items]) => folderName.toLowerCase().includes(q) || items.length > 0,
-    );
-  }, [folders, bookmarks, search]);
+  const folderTree = useMemo(
+    () => buildBookmarkFolderTree(folders, bookmarks, search),
+    [folders, bookmarks, search],
+  );
 
   if (!open) return null;
 
-  const confirmNewFolder = () => {
-    const created = onCreateFolder(newFolderName);
+  const confirmNewFolder = (parentFolder?: string) => {
+    const created = onCreateFolder(newFolderName, parentFolder);
     if (created) {
       setSelectedFolder(created);
-      setExpandedFolders((prev) => ({ ...prev, [created]: true }));
+      setExpandedFolders((prev) => {
+        const next = { ...prev };
+        for (const anc of expandFolderAncestors(created)) {
+          next[anc] = true;
+        }
+        return next;
+      });
     }
     setCreatingFolder(false);
+    setCreatingInParent(null);
     setNewFolderName("");
+  };
+
+  const renderFolderNode = (node: BookmarkFolderTreeNode): React.ReactNode => {
+    const isSelected = selectedFolder === node.path;
+    const isExpanded = Boolean(search.trim()) || Boolean(expandedFolders[node.path]);
+    const isCreatingChildHere = creatingInParent === node.path;
+
+    return (
+      <div key={node.path}>
+        <div
+          className={`group flex items-center gap-1 rounded-md px-1.5 py-1 transition ${
+            isSelected
+              ? incognito
+                ? "bg-amber-500/20 text-amber-200"
+                : "bg-amber-100/80 text-amber-900"
+              : incognito
+                ? "text-slate-200 hover:bg-slate-800"
+                : "text-slate-700 hover:bg-slate-100"
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() =>
+              setExpandedFolders((prev) => ({
+                ...prev,
+                [node.path]: !isExpanded,
+              }))
+            }
+            aria-label={isExpanded ? "折叠" : "展开"}
+            className="rounded p-0.5 text-slate-400 hover:text-slate-700"
+          >
+            {isExpanded ? (
+              <ChevronDown className="h-3 w-3" />
+            ) : (
+              <ChevronRight className="h-3 w-3" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setSelectedFolder(node.path)}
+            className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+          >
+            {isSelected || isExpanded ? (
+              <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+            ) : (
+              <Folder className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+            )}
+            <span className="truncate font-medium">{node.name}</span>
+            <span className="ml-auto shrink-0 font-mono text-[9.5px] text-slate-400">
+              {node.totalCount}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setCreatingFolder(false);
+              setCreatingInParent(node.path);
+              setNewFolderName("");
+              setExpandedFolders((prev) => ({ ...prev, [node.path]: true }));
+            }}
+            title={isEn ? `New subfolder in "${node.name}"` : `在「${node.name}」内新建子分组`}
+            className="rounded p-0.5 text-amber-600 opacity-75 transition hover:bg-amber-100 group-hover:opacity-100"
+          >
+            <FolderPlus className="h-3 w-3" />
+          </button>
+        </div>
+
+        {(isExpanded || isCreatingChildHere) && (
+          <div
+            className={`ml-4 mt-0.5 space-y-0.5 border-l pl-2 ${
+              incognito ? "border-slate-700" : "border-slate-200"
+            }`}
+          >
+            {isCreatingChildHere && (
+              <div
+                className={`flex items-center gap-1 rounded border px-1.5 py-1 ${
+                  incognito
+                    ? "border-amber-400/50 bg-slate-900"
+                    : "border-amber-300 bg-amber-50/70"
+                }`}
+              >
+                <FolderPlus className="h-3 w-3 shrink-0 text-amber-500" />
+                <input
+                  type="text"
+                  autoFocus
+                  value={newFolderName}
+                  onChange={(e) => setNewFolderName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      confirmNewFolder(node.path);
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      setCreatingInParent(null);
+                      setNewFolderName("");
+                    }
+                  }}
+                  placeholder={isEn ? "Subfolder name…" : "输入子分组名称…"}
+                  className={`min-w-0 flex-1 bg-transparent text-[10.5px] outline-none placeholder:text-slate-400 ${
+                    incognito ? "text-slate-100" : "text-slate-800"
+                  }`}
+                />
+                <button
+                  type="button"
+                  onClick={() => confirmNewFolder(node.path)}
+                  className="shrink-0 rounded bg-amber-500 px-1.5 py-0.5 text-[9.5px] font-medium text-white hover:bg-amber-600"
+                >
+                  {isEn ? "Add" : "创建"}
+                </button>
+              </div>
+            )}
+
+            {node.children.map((child) => renderFolderNode(child))}
+
+            {node.directItems.map((item) => {
+              const isActiveMatch = Boolean(
+                (matchedBookmark && item.id === matchedBookmark.id) ||
+                  (normalizedDraftUrl &&
+                    normalizeBookmarkUrl(item.url) === normalizedDraftUrl),
+              );
+              return (
+                <button
+                  key={item.id}
+                  ref={isActiveMatch ? activeBookmarkRowRef : undefined}
+                  type="button"
+                  onClick={(e) =>
+                    onOpenBookmarkUrl?.(item.url, Boolean(e.ctrlKey || e.metaKey))
+                  }
+                  title={`${item.title || item.url}\n${item.url}`}
+                  className={`flex w-full items-center gap-1.5 rounded-md border px-1.5 py-1 text-left text-[10.5px] transition ${
+                    isActiveMatch
+                      ? incognito
+                        ? "border-amber-400/60 bg-amber-500/20 font-semibold text-amber-200 ring-1 ring-amber-400/40"
+                        : "border-amber-300 bg-amber-100 font-semibold text-amber-900 ring-1 ring-amber-300/60"
+                      : incognito
+                        ? "border-transparent text-slate-300 hover:bg-slate-800 hover:text-slate-100"
+                        : "border-transparent text-slate-600 hover:bg-white hover:text-slate-900"
+                  }`}
+                >
+                  {isActiveMatch ? (
+                    <Star className="h-2.5 w-2.5 shrink-0 fill-amber-400 text-amber-500" />
+                  ) : (
+                    <Globe className="h-2.5 w-2.5 shrink-0 text-slate-400" />
+                  )}
+                  <span className="min-w-0 flex-1 truncate">{item.title || item.url}</span>
+                  {isActiveMatch && (
+                    <span
+                      className={`shrink-0 rounded px-1 py-0.2 text-[9px] font-medium ${
+                        incognito
+                          ? "bg-amber-400/20 text-amber-200"
+                          : "bg-amber-500/15 text-amber-800"
+                      }`}
+                    >
+                      {isEn ? "Saved" : "当前"}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
   };
 
   return (
@@ -239,121 +400,12 @@ export function BrowserEditBookmarkPopover({
                   : "border-slate-200 bg-slate-50/70"
               }`}
             >
-              {byFolder.length === 0 ? (
+              {folderTree.length === 0 ? (
                 <div className="py-4 text-center text-[10.5px] text-slate-400">
                   {isEn ? "No matching folder or bookmark" : "未找到匹配的文件夹或网址"}
                 </div>
               ) : (
-                <div className="space-y-0.5">
-                  {byFolder.map(([folderName, items]) => {
-                    const isSelected = selectedFolder === folderName;
-                    const isExpanded = Boolean(search.trim()) || Boolean(expandedFolders[folderName]);
-                    return (
-                      <div key={folderName}>
-                        <div
-                          className={`flex items-center gap-1 rounded-md px-1.5 py-1 transition ${
-                            isSelected
-                              ? incognito
-                                ? "bg-amber-500/20 text-amber-200"
-                                : "bg-amber-100/80 text-amber-900"
-                              : incognito
-                                ? "hover:bg-slate-800 text-slate-200"
-                                : "hover:bg-slate-100 text-slate-700"
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setExpandedFolders((prev) => ({
-                                ...prev,
-                                [folderName]: !prev[folderName],
-                              }))
-                            }
-                            aria-label={isExpanded ? "折叠" : "展开"}
-                            className="rounded p-0.5 text-slate-400 hover:text-slate-700"
-                          >
-                            {isExpanded ? (
-                              <ChevronDown className="h-3 w-3" />
-                            ) : (
-                              <ChevronRight className="h-3 w-3" />
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setSelectedFolder(folderName)}
-                            className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                          >
-                            {isSelected || isExpanded ? (
-                              <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-                            ) : (
-                              <Folder className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-                            )}
-                            <span className="truncate font-medium">{folderName}</span>
-                            <span className="ml-auto shrink-0 font-mono text-[9.5px] text-slate-400">
-                              {items.length}
-                            </span>
-                          </button>
-                        </div>
-
-                        {isExpanded && items.length > 0 && (
-                          <div
-                            className={`ml-5 mt-0.5 space-y-0.5 border-l pl-2 ${
-                              incognito ? "border-slate-700" : "border-slate-200"
-                            }`}
-                          >
-                            {items.map((item) => {
-                              const isActiveMatch = Boolean(
-                                (matchedBookmark && item.id === matchedBookmark.id) ||
-                                  (normalizedDraftUrl &&
-                                    normalizeBookmarkUrl(item.url) === normalizedDraftUrl),
-                              );
-                              return (
-                                <button
-                                  key={item.id}
-                                  ref={isActiveMatch ? activeBookmarkRowRef : undefined}
-                                  type="button"
-                                  onClick={(e) =>
-                                    onOpenBookmarkUrl?.(item.url, Boolean(e.ctrlKey || e.metaKey))
-                                  }
-                                  title={`${item.title || item.url}\n${item.url}`}
-                                  className={`flex w-full items-center gap-1.5 rounded-md border px-1.5 py-1 text-left text-[10.5px] transition ${
-                                    isActiveMatch
-                                      ? incognito
-                                        ? "border-amber-400/60 bg-amber-500/20 font-semibold text-amber-200 ring-1 ring-amber-400/40"
-                                        : "border-amber-300 bg-amber-100 font-semibold text-amber-900 ring-1 ring-amber-300/60"
-                                      : incognito
-                                        ? "border-transparent text-slate-300 hover:bg-slate-800 hover:text-slate-100"
-                                        : "border-transparent text-slate-600 hover:bg-white hover:text-slate-900"
-                                  }`}
-                                >
-                                  {isActiveMatch ? (
-                                    <Star className="h-2.5 w-2.5 shrink-0 fill-amber-400 text-amber-500" />
-                                  ) : (
-                                    <Globe className="h-2.5 w-2.5 shrink-0 text-slate-400" />
-                                  )}
-                                  <span className="min-w-0 flex-1 truncate">
-                                    {item.title || item.url}
-                                  </span>
-                                  {isActiveMatch && (
-                                    <span
-                                      className={`shrink-0 rounded px-1 py-0.2 text-[9px] font-medium ${
-                                        incognito
-                                          ? "bg-amber-400/20 text-amber-200"
-                                          : "bg-amber-500/15 text-amber-800"
-                                      }`}
-                                    >
-                                      {isEn ? "Saved" : "当前"}
-                                    </span>
-                                  )}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
+                <div className="space-y-0.5">{folderTree.map((node) => renderFolderNode(node))}</div>
               )}
             </div>
           </div>
@@ -389,7 +441,7 @@ export function BrowserEditBookmarkPopover({
               />
               <button
                 type="button"
-                onClick={confirmNewFolder}
+                onClick={() => confirmNewFolder()}
                 className="shrink-0 rounded bg-amber-500 px-2 py-0.5 text-[10px] font-medium text-white hover:bg-amber-600"
               >
                 {isEn ? "Add" : "创建"}
@@ -401,7 +453,11 @@ export function BrowserEditBookmarkPopover({
           <div className="flex items-center justify-between gap-1.5 border-t border-slate-100 pt-2.5">
             <button
               type="button"
-              onClick={() => setCreatingFolder(true)}
+              onClick={() => {
+                setCreatingInParent(null);
+                setNewFolderName("");
+                setCreatingFolder(true);
+              }}
               className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
                 incognito
                   ? "border-slate-600 bg-slate-700 text-slate-200 hover:bg-slate-600"

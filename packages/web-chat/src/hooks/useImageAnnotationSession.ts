@@ -568,8 +568,15 @@ export function useImageAnnotationSession(opts: {
         return true;
       }
 
+      if ((e.key === "Delete" || e.key === "Backspace") && selectedId) {
+        e.preventDefault();
+        deleteItem(selectedId);
+        return true;
+      }
+
       const keyMap: Record<string, ImageAnnotationTool> = {
         h: "pan",
+        v: "select",
         p: "pin",
         r: "rect",
         o: "ellipse",
@@ -590,7 +597,7 @@ export function useImageAnnotationSession(opts: {
       }
       return false;
     },
-    [history.future.length, history.past.length, redo, tool, undo],
+    [deleteItem, history.future.length, history.past.length, redo, selectedId, tool, undo],
   );
 
   const annotations = history.present;

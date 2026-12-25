@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  computeRotatedBoxAngleDeg,
   deserializeAnnotationsFromServer,
   formatImageAnnotationPayload,
   getMeasurementStats,
+  moveNormalizedBox,
   normalizeBox,
   pushAnnotationHistory,
   redoAnnotationHistory,
+  resizeRotatedBox,
   rgbToHex,
   rgbToOklchString,
   serializeAnnotationsToServer,
@@ -109,4 +112,35 @@ test("payload formatter includes pixel coordinates, tags, semantic target, and s
   assert.equal(roundtrip.length, 3);
   assert.equal(roundtrip[0].semanticTarget, "HeroButton (Primary)");
   assert.equal(roundtrip[1].w, 0.3);
+});
+
+test("box move, rotated resize, and angle snap helpers keep geometry consistent", () => {
+  const moved = moveNormalizedBox({ x: 0.7, y: 0.8, w: 0.25, h: 0.25 }, 0.2, 0.1);
+  assert.deepEqual(moved, { x: 0.75, y: 0.75 });
+
+  // Resize right edge at 0° keeps left edge (x=0.2) pinned
+  const r0 = resizeRotatedBox({
+    box: { x: 0.2, y: 0.2, w: 0.2, h: 0.2, rotationDeg: 0 },
+    handle: "e",
+    pointerPx: { x: 600, y: 300 },
+    containerW: 1000,
+    containerH: 1000,
+  });
+  assert.equal(r0.x, 0.2);
+  assert.equal(r0.w, 0.4);
+  assert.equal(r0.h, 0.2);
+
+  // Resize at 90° clockwise swaps local width along screen +Y
+  const r90 = resizeRotatedBox({
+    box: { x: 0.4, y: 0.4, w: 0.2, h: 0.2, rotationDeg: 90 },
+    handle: "e",
+    pointerPx: { x: 500, y: 800 },
+    containerW: 1000,
+    containerH: 1000,
+  });
+  assert.equal(r90.w, 0.4);
+  assert.equal(r90.h, 0.2);
+
+  assert.equal(computeRotatedBoxAngleDeg({ x: 100, y: 100 }, { x: 200, y: 100 }, 0), 90);
+  assert.equal(computeRotatedBoxAngleDeg({ x: 100, y: 100 }, { x: 150, y: 40 }, 15), 45);
 });

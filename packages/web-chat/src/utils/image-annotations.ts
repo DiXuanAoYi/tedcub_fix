@@ -37,6 +37,8 @@ export interface ImageAnnotationItem {
   /** Width/height for rect/ellipse/blur */
   w?: number;
   h?: number;
+  /** Optional clockwise rotation around box center in degrees (for rect/ellipse/blur) */
+  rotationDeg?: number;
   /** End point for arrow/measure */
   x2?: number;
   y2?: number;
@@ -146,6 +148,138 @@ export function normalizeBox(
     y: roundNorm(Math.min(ny1, ny2)),
     w: roundNorm(Math.abs(nx2 - nx1)),
     h: roundNorm(Math.abs(ny2 - ny1)),
+  };
+}
+
+export type BoxResizeHandle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
+
+export function normalizeBoxAngleDeg(deg: number): number {
+  if (!Number.isFinite(deg)) return 0;
+  let wrapped = ((deg % 360) + 360) % 360;
+  if (wrapped > 180) wrapped -= 360;
+  return Math.round(wrapped * 10) / 10;
+}
+
+export function moveNormalizedBox(
+  box: { x: number; y: number; w: number; h: number },
+  dxNorm: number,
+  dyNorm: number,
+): { x: number; y: number } {
+  const w = clamp01(box.w);
+  const h = clamp01(box.h);
+  const maxX = Math.max(0, 1 - w);
+  const maxY = Math.max(0, 1 - h);
+  return {
+    x: Number(Math.max(0, Math.min(maxX, box.x + dxNorm)).toFixed(4)),
+    y: Number(Math.max(0, Math.min(maxY, box.y + dyNorm)).toFixed(4)),
+  };
+}
+
+export function computeRotatedBoxAngleDeg(
+  centerPx: NormalizedPoint,
+  pointerPx: NormalizedPoint,
+  snapStepDeg = 0,
+): number {
+  const raw = (Math.atan2(pointerPx.y - centerPx.y, pointerPx.x - centerPx.x) * 180) / Math.PI + 90;
+  const snapped = snapStepDeg > 0 ? Math.round(raw / snapStepDeg) * snapStepDeg : raw;
+  return normalizeBoxAngleDeg(snapped);
+}
+
+/**
+ * Resize an oriented box in true pixel coordinates so rotated boxes stretch cleanly
+ * along their local rotated axes while keeping the opposite edge/corner anchor pinned.
+ */
+export function resizeRotatedBox(opts: {
+  box: { x: number; y: number; w: number; h: number; rotationDeg?: number };
+  handle: BoxResizeHandle;
+  pointerPx: NormalizedPoint;
+  containerW: number;
+  containerH: number;
+  minSizePx?: number;
+}): { x: number; y: number; w: number; h: number } {
+  const { box, handle, pointerPx, containerW, containerH, minSizePx = 12 } = opts;
+  const W = Math.max(1, containerW);
+  const H = Math.max(1, containerH);
+  const minW = Math.min(W, minSizePx);
+  const minH = Math.min(H, minSizePx);
+
+  const pw0 = Math.max(minW, (box.w || 0) * W);
+  const ph0 = Math.max(minH, (box.h || 0) * H);
+  const cx0 = (box.x + (box.w || 0) / 2) * W;
+  const cy0 = (box.y + (box.h || 0) / 2) * H;
+
+  const rad = ((box.rotationDeg ?? 0) * Math.PI) / 180;
+  const ux = Math.cos(rad);
+  const uy = Math.sin(rad);
+  const vx = -Math.sin(rad);
+  const vy = Math.cos(rad);
+
+  const moveW = handle.includes("w");
+  const moveE = handle.includes("e");
+  const moveN = handle.includes("n");
+  const moveS = handle.includes("s");
+
+  const anchorU = moveE ? -pw0 / 2 : moveW ? pw0 / 2 : 0;
+  const anchorV = moveS ? -ph0 / 2 : moveN ? ph0 / 2 : 0;
+  const anchorX = cx0 + anchorU * ux + anchorV * vx;
+  const anchorY = cy0 + anchorU * uy + anchorV * vy;
+
+  const px = Math.max(0, Math.min(W, pointerPx.x));
+  const py = Math.max(0, Math.min(H, pointerPx.y));
+  const du = (px - anchorX) * ux + (py - anchorY) * uy;
+  const dv = (px - anchorX) * vx + (py - anchorY) * vy;
+
+  let newPw = pw0;
+  let offsetU = 0;
+  if (moveE) {
+    newPw = Math.max(minW, du);
+    offsetU = newPw / 2;
+  } else if (moveW) {
+    newPw = Math.max(minW, -du);
+    offsetU = -newPw / 2;
+  }
+
+  let newPh = ph0;
+  let offsetV = 0;
+  if (moveS) {
+    newPh = Math.max(minH, dv);
+    offsetV = newPh / 2;
+  } else if (moveN) {
+    newPh = Math.max(minH, -dv);
+    offsetV = -newPh / 2;
+  }
+
+  const cx1 = anchorX + offsetU * ux + offsetV * vx;
+  const cy1 = anchorY + offsetU * uy + offsetV * vy;
+  const nextW = Number(Math.max(minW / W, Math.min(1, newPw / W)).toFixed(4));
+  const nextH = Number(Math.max(minH / H, Math.min(1, newPh / H)).toFixed(4));
+
+  return {
+    x: Number(((cx1 - newPw / 2) / W).toFixed(4)),
+    y: Number(((cy1 - newPh / 2) / H).toFixed(4)),
+    w: nextW,
+    h: nextH,
+  };
+}
+
+export function getRotatedBoxCornerPx(
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  rotationDeg = 0,
+): { bx: number; by: number } {
+  if (!rotationDeg) return { bx: x, by: y };
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  const rad = (rotationDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const dx = -w / 2;
+  const dy = -h / 2;
+  return {
+    bx: cx + dx * cos - dy * sin,
+    by: cy + dx * sin + dy * cos,
   };
 }
 
@@ -275,7 +409,8 @@ export function formatImageAnnotationPayload(opts: {
         const py = Math.round(ann.y * height);
         const pw = Math.round((ann.w ?? 0) * width);
         const ph = Math.round((ann.h ?? 0) * height);
-        coordPart = `(${Math.round(ann.x * 100)}%, ${Math.round(ann.y * 100)}%, ${Math.round((ann.w ?? 0) * 100)}%×${Math.round((ann.h ?? 0) * 100)}% | ${px},${py} ${pw}×${ph}px)`;
+        const rotPart = ann.rotationDeg ? ` rot=${Math.round(ann.rotationDeg)}°` : "";
+        coordPart = `(${Math.round(ann.x * 100)}%, ${Math.round(ann.y * 100)}%, ${Math.round((ann.w ?? 0) * 100)}%×${Math.round((ann.h ?? 0) * 100)}% | ${px},${py} ${pw}×${ph}px${rotPart})`;
       } else if (ann.type === "measure") {
         const m = getMeasurementStats(ann, width, height);
         coordPart = `Δx=${m.dxPx}px Δy=${m.dyPx}px d=${m.distPx}px (${m.pctW}%×${m.pctH}%)`;
@@ -321,6 +456,7 @@ export function serializeAnnotationsToServer(
       y: ann.y,
       w: ann.w,
       h: ann.h,
+      rotationDeg: ann.rotationDeg,
       x2: ann.x2,
       y2: ann.y2,
       points: ann.points,
@@ -362,6 +498,8 @@ export function deserializeAnnotationsFromServer(
         y: clamp01(p.y),
         w: typeof p.w === "number" ? clamp01(p.w) : undefined,
         h: typeof p.h === "number" ? clamp01(p.h) : undefined,
+        rotationDeg:
+          typeof p.rotationDeg === "number" ? normalizeBoxAngleDeg(p.rotationDeg) : undefined,
         x2: typeof p.x2 === "number" ? clamp01(p.x2) : undefined,
         y2: typeof p.y2 === "number" ? clamp01(p.y2) : undefined,
         points: Array.isArray(p.points)
@@ -498,7 +636,30 @@ export async function renderAnnotatedImageBlob(opts: {
   // Pass 1: apply mosaic redaction blocks directly on base image
   for (const ann of annotations) {
     if (ann.type === "blur" && ann.w && ann.h) {
-      drawMosaicRegion(bctx, baseCanvas, ann.x * cw, ann.y * ch, ann.w * cw, ann.h * ch);
+      const bx = ann.x * cw;
+      const by = ann.y * ch;
+      const bw = ann.w * cw;
+      const bh = ann.h * ch;
+      if (ann.rotationDeg) {
+        const cx = bx + bw / 2;
+        const cy = by + bh / 2;
+        const rad = (ann.rotationDeg * Math.PI) / 180;
+        const minX = Math.max(0, Math.floor(cx - Math.hypot(bw, bh) / 2));
+        const minY = Math.max(0, Math.floor(cy - Math.hypot(bw, bh) / 2));
+        const maxX = Math.min(cw, Math.ceil(cx + Math.hypot(bw, bh) / 2));
+        const maxY = Math.min(ch, Math.ceil(cy + Math.hypot(bw, bh) / 2));
+        bctx.save();
+        bctx.beginPath();
+        bctx.translate(cx, cy);
+        bctx.rotate(rad);
+        bctx.rect(-bw / 2, -bh / 2, bw, bh);
+        bctx.clip();
+        bctx.setTransform(1, 0, 0, 1, 0, 0);
+        drawMosaicRegion(bctx, baseCanvas, minX, minY, maxX - minX, maxY - minY);
+        bctx.restore();
+      } else {
+        drawMosaicRegion(bctx, baseCanvas, bx, by, bw, bh);
+      }
     }
   }
 
@@ -541,17 +702,37 @@ export async function renderAnnotatedImageBlob(opts: {
       const y = ann.y * ch;
       const w = ann.w * cw;
       const h = ann.h * ch;
-      bctx.strokeRect(x, y, w, h);
-      drawBadge(x, y);
+      if (ann.rotationDeg) {
+        const cx = x + w / 2;
+        const cy = y + h / 2;
+        bctx.save();
+        bctx.translate(cx, cy);
+        bctx.rotate((ann.rotationDeg * Math.PI) / 180);
+        bctx.strokeRect(-w / 2, -h / 2, w, h);
+        bctx.restore();
+      } else {
+        bctx.strokeRect(x, y, w, h);
+      }
+      const badgePos = getRotatedBoxCornerPx(x, y, w, h, ann.rotationDeg);
+      drawBadge(badgePos.bx, badgePos.by);
     } else if (ann.type === "ellipse" && ann.w && ann.h) {
       const x = ann.x * cw;
       const y = ann.y * ch;
       const w = ann.w * cw;
       const h = ann.h * ch;
       bctx.beginPath();
-      bctx.ellipse(x + w / 2, y + h / 2, Math.abs(w / 2), Math.abs(h / 2), 0, 0, Math.PI * 2);
+      bctx.ellipse(
+        x + w / 2,
+        y + h / 2,
+        Math.abs(w / 2),
+        Math.abs(h / 2),
+        ((ann.rotationDeg ?? 0) * Math.PI) / 180,
+        0,
+        Math.PI * 2,
+      );
       bctx.stroke();
-      drawBadge(x, y);
+      const badgePos = getRotatedBoxCornerPx(x, y, w, h, ann.rotationDeg);
+      drawBadge(badgePos.bx, badgePos.by);
     } else if (ann.type === "arrow") {
       const x1 = ann.x * cw;
       const y1 = ann.y * ch;

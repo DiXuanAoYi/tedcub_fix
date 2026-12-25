@@ -342,6 +342,8 @@ export function BrowserPaneTab({
   const [bookmarkFolders, setBookmarkFolders] = useState<string[]>(() =>
     loadBookmarkFolders(),
   );
+  const bookmarkFoldersRef = useRef<string[]>(bookmarkFolders);
+  bookmarkFoldersRef.current = bookmarkFolders;
   const [tabSnapshots, setTabSnapshots] = useState<Record<string, string>>({});
   const [tabManagerOpen, setTabManagerOpen] = useState(false);
   const [stashState, setStashState] = useState<BrowserTabStashState>(() => loadTabStashState());
@@ -1895,15 +1897,18 @@ export function BrowserPaneTab({
     [bookmarks, activeTab.url],
   );
 
-  const handleCreateBookmarkFolder = useCallback((rawName: string): string | null => {
-    let created: string | null = null;
-    setBookmarkFolders((prev) => {
-      const res = createBookmarkFolder(prev, rawName);
-      if (res.ok && res.created) created = res.created;
-      return res.folders;
-    });
-    return created;
-  }, []);
+  const handleCreateBookmarkFolder = useCallback(
+    (rawName: string, parentFolder?: string): string | null => {
+      const res = createBookmarkFolder(bookmarkFoldersRef.current, rawName, parentFolder);
+      if (res.ok && res.created) {
+        bookmarkFoldersRef.current = res.folders;
+        setBookmarkFolders(res.folders);
+        return res.created;
+      }
+      return null;
+    },
+    [],
+  );
 
   const handleDeleteBookmarkFolder = useCallback((folderName: string) => {
     setBookmarks((prevBm) => {
@@ -4017,7 +4022,17 @@ export function BrowserPaneTab({
         onCreateFolder={handleCreateBookmarkFolder}
         onDeleteFolder={handleDeleteBookmarkFolder}
         onClose={() => setBookmarksOpen(false)}
-        onOpenUrl={(url) => handleOpenNewTab(url, { forceNew: false })}
+        onOpenUrl={(url, background) => {
+          if (background) {
+            handleOpenNewTab(url, {
+              forceNew: true,
+              background: true,
+              afterTabId: activeTab.id,
+            });
+          } else {
+            navigateActiveTab(url);
+          }
+        }}
         onToggleCurrent={handleToggleCurrentBookmark}
         onUpdateMeta={(id, patch) =>
           setBookmarks((prev) => updateBrowserBookmarkMeta(prev, id, patch))

@@ -1,10 +1,15 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bookmark,
   Check,
+  ChevronDown,
+  ChevronRight,
   Copy,
   Download,
+  Folder,
+  FolderOpen,
   FolderPlus,
+  Globe,
   Pencil,
   Quote,
   Search,
@@ -17,10 +22,14 @@ import {
   DEFAULT_BOOKMARK_FOLDER,
   bookmarksToHtml,
   bookmarksToMarkdown,
-  filterBrowserBookmarks,
+  buildBookmarkFolderTree,
+  expandFolderAncestors,
   importBrowserBookmarks,
   listBookmarkFolders,
+  normalizeBookmarkFolderPath,
+  normalizeBookmarkUrl,
   parseBookmarksHtml,
+  type BookmarkFolderTreeNode,
   type BrowserBookmarkRecord,
 } from "../../utils/browser-bookmarks";
 import { useHoverIntentPopover } from "./useHoverIntentPopover";
@@ -33,10 +42,10 @@ interface BrowserBookmarksPopoverProps {
   currentTitle: string;
   bookmarks: BrowserBookmarkRecord[];
   folders?: string[];
-  onCreateFolder?: (name: string) => string | null;
+  onCreateFolder?: (name: string, parentFolder?: string) => string | null;
   onDeleteFolder?: (name: string) => void;
   onClose: () => void;
-  onOpenUrl: (url: string) => void;
+  onOpenUrl: (url: string, background?: boolean) => void;
   onToggleCurrent: () => void;
   onUpdateMeta: (
     id: string,
@@ -62,6 +71,7 @@ function downloadTextFile(name: string, content: string, mime: string) {
 export function BrowserBookmarksPopover({
   open,
   isEn,
+  incognito,
   currentUrl,
   bookmarks,
   folders: extraFolders = [],
@@ -76,287 +86,293 @@ export function BrowserBookmarksPopover({
   onCiteUrl,
 }: BrowserBookmarksPopoverProps) {
   const [query, setQuery] = useState("");
-  const [selectedFolder, setSelectedFolder] = useState("");
+  const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
   const [editFolder, setEditFolder] = useState("");
   const [editTags, setEditTags] = useState("");
   const [editNote, setEditNote] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [addingFolder, setAddingFolder] = useState(false);
+  const [addingRootFolder, setAddingRootFolder] = useState(false);
+  const [creatingInParent, setCreatingInParent] = useState<string | null>(null);
   const [newFolderInput, setNewFolderInput] = useState("");
+  const activeRowRef = useRef<HTMLDivElement | null>(null);
 
   const hoverIntent = useHoverIntentPopover(
     open,
     onClose,
     190,
-    addingFolder || editingId !== null,
+    addingRootFolder || creatingInParent !== null || editingId !== null,
   );
+
   const folders = useMemo(
     () => listBookmarkFolders(bookmarks, extraFolders),
     [bookmarks, extraFolders],
   );
-  const filtered = useMemo(
-    () => filterBrowserBookmarks(bookmarks, { query, folder: selectedFolder }),
-    [bookmarks, query, selectedFolder],
+  const tree = useMemo(
+    () => buildBookmarkFolderTree(folders, bookmarks, query),
+    [folders, bookmarks, query],
   );
-  const currentBookmarked = useMemo(
-    () => Boolean(currentUrl && bookmarks.some((b) => b.url === currentUrl)),
-    [bookmarks, currentUrl],
+  const normalizedCurrentUrl = useMemo(() => normalizeBookmarkUrl(currentUrl), [currentUrl]);
+  const matchedCurrentBookmark = useMemo(
+    () =>
+      normalizedCurrentUrl
+        ? bookmarks.find((b) => normalizeBookmarkUrl(b.url) === normalizedCurrentUrl) ?? null
+        : null,
+    [bookmarks, normalizedCurrentUrl],
   );
+  const currentBookmarked = Boolean(matchedCurrentBookmark);
+
+  useEffect(() => {
+    if (!open) return;
+    setAddingRootFolder(false);
+    setCreatingInParent(null);
+    setNewFolderInput("");
+    const initExpanded: Record<string, boolean> = {
+      [DEFAULT_BOOKMARK_FOLDER]: true,
+    };
+    if (matchedCurrentBookmark?.folder) {
+      for (const anc of expandFolderAncestors(matchedCurrentBookmark.folder)) {
+        initExpanded[anc] = true;
+      }
+    }
+    setExpandedFolders((prev) => ({ ...initExpanded, ...prev }));
+  }, [open, matchedCurrentBookmark?.folder]);
+
+  useEffect(() => {
+    if (!open || !matchedCurrentBookmark) return;
+    const raf = window.requestAnimationFrame(() => {
+      activeRowRef.current?.scrollIntoView({
+        block: "center",
+        behavior: "auto",
+      });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [open, matchedCurrentBookmark?.id]);
 
   if (!open) return null;
 
   const startEdit = (b: BrowserBookmarkRecord) => {
     setEditingId(b.id);
     setEditTitle(b.title);
-    setEditFolder(b.folder || DEFAULT_BOOKMARK_FOLDER);
+    setEditFolder(normalizeBookmarkFolderPath(b.folder || DEFAULT_BOOKMARK_FOLDER));
     setEditTags(b.tags.join(", "));
     setEditNote(b.note || "");
   };
 
-  return (
-    <div
-      onMouseEnter={hoverIntent.onMouseEnter}
-      onMouseLeave={hoverIntent.onMouseLeave}
-      className="fixed right-4 top-20 z-[95] pt-2"
-    >
-      <div className="flex max-h-[68vh] w-[400px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-800 shadow-xl">
-      {/* Header */}
-      <div className="flex items-center justify-between border-b border-slate-100 px-3 py-2">
-        <div className="flex items-center gap-1.5 text-[12px] font-semibold">
-          <Bookmark className="h-3.5 w-3.5 text-amber-500" />
-          <span>{isEn ? "Bookmarks Manager" : "收藏管理"}</span>
-          <span className="rounded-full bg-slate-100 px-1.5 text-[10px] font-medium text-slate-500">
-            {bookmarks.length}
-          </span>
-        </div>
-        <div className="flex items-center gap-1">
-          {/^https?:\/\//i.test(currentUrl) && (
-            <button
-              type="button"
-              onClick={onToggleCurrent}
-              title={
-                currentBookmarked
-                  ? isEn
-                    ? "Remove current page from bookmarks"
-                    : "取消收藏当前页"
-                  : isEn
-                    ? "Bookmark current page"
-                    : "收藏当前页"
-              }
-              className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium transition ${
-                currentBookmarked
-                  ? "border-amber-300 bg-amber-50 text-amber-700"
-                  : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-              }`}
-            >
-              <Star className={`h-3 w-3 ${currentBookmarked ? "fill-amber-400 text-amber-500" : ""}`} />
-              <span>{currentBookmarked ? (isEn ? "Saved" : "已收藏") : isEn ? "Save" : "收藏当前"}</span>
-            </button>
-          )}
-          {onImportBookmarks && (
-            <label
-              title={isEn ? "Import Chrome/Edge HTML bookmarks" : "导入 Chrome/Edge HTML 书签文件"}
-              className="cursor-pointer rounded-md p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-            >
-              <Upload className="h-3.5 w-3.5" />
-              <input
-                type="file"
-                accept=".html,.htm"
-                className="hidden"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (!file) return;
-                  void file.text().then((text) => {
-                    const parsed = parseBookmarksHtml(text);
-                    if (parsed.length > 0) {
-                      const res = importBrowserBookmarks(bookmarks, parsed);
-                      onImportBookmarks(res.list);
-                    }
-                  });
-                  e.target.value = "";
-                }}
-              />
-            </label>
-          )}
-          <button
-            type="button"
-            onClick={() =>
-              downloadTextFile(
-                `tedcub-bookmarks-${new Date().toISOString().slice(0, 10)}.md`,
-                bookmarksToMarkdown(filtered),
-                "text/markdown;charset=utf-8",
-              )
-            }
-            title={isEn ? "Export Markdown" : "导出 Markdown"}
-            className="rounded-md p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-          >
-            <Download className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              downloadTextFile(
-                `tedcub-bookmarks-${new Date().toISOString().slice(0, 10)}.html`,
-                bookmarksToHtml(filtered),
-                "text/html;charset=utf-8",
-              )
-            }
-            title={isEn ? "Export HTML Bookmarks" : "导出 HTML 书签文件"}
-            className="rounded-md px-1.5 py-0.5 text-[10px] font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-          >
-            HTML
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      </div>
+  const confirmCreateFolder = (parentFolder?: string) => {
+    if (!onCreateFolder) return;
+    const created = onCreateFolder(newFolderInput, parentFolder);
+    if (created) {
+      setExpandedFolders((prev) => {
+        const next = { ...prev };
+        for (const anc of expandFolderAncestors(created)) {
+          next[anc] = true;
+        }
+        return next;
+      });
+    }
+    setNewFolderInput("");
+    setAddingRootFolder(false);
+    setCreatingInParent(null);
+  };
 
-      {/* Search & Folder pills */}
-      <div className="space-y-1.5 border-b border-slate-100 px-2.5 py-2">
-        <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 focus-within:border-amber-400 focus-within:bg-white">
-          <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={isEn ? "Search title, URL, tag, note…" : "搜索标题、网址、标签或备注…"}
-            autoFocus
-            className="min-w-0 flex-1 bg-transparent text-[11px] text-slate-800 outline-none placeholder:text-slate-400"
-          />
-          {query && (
-            <button type="button" onClick={() => setQuery("")} className="text-slate-400 hover:text-slate-700">
-              <X className="h-3 w-3" />
-            </button>
-          )}
-        </div>
-        <div className="flex flex-wrap items-center gap-1">
+  const expandAllFolders = () => {
+    const next: Record<string, boolean> = {};
+    for (const f of folders) next[f] = true;
+    setExpandedFolders(next);
+  };
+
+  const renderFolderNode = (node: BookmarkFolderTreeNode): React.ReactNode => {
+    const isExpanded = Boolean(query.trim()) || Boolean(expandedFolders[node.path]);
+    const isCreatingChildHere = creatingInParent === node.path;
+    const removable = Boolean(onDeleteFolder && node.path !== DEFAULT_BOOKMARK_FOLDER);
+
+    return (
+      <div key={node.path} className="select-none">
+        <div
+          className={`group flex items-center gap-1 rounded-md px-1.5 py-1 transition ${
+            incognito
+              ? "text-slate-200 hover:bg-slate-800"
+              : "text-slate-700 hover:bg-slate-100"
+          }`}
+        >
           <button
             type="button"
-            onClick={() => setSelectedFolder("")}
-            className={`rounded-full px-2 py-0.5 text-[10px] font-medium transition ${
-              !selectedFolder ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-            }`}
+            onClick={() =>
+              setExpandedFolders((prev) => ({
+                ...prev,
+                [node.path]: !isExpanded,
+              }))
+            }
+            aria-label={isExpanded ? (isEn ? "Collapse" : "折叠") : isEn ? "Expand" : "展开"}
+            className="rounded p-0.5 text-slate-400 hover:text-slate-700"
           >
-            {isEn ? "All" : "全部"}
+            {isExpanded ? (
+              <ChevronDown className="h-3 w-3" />
+            ) : (
+              <ChevronRight className="h-3 w-3" />
+            )}
           </button>
-          {folders.map((f) => {
-            const removable = onDeleteFolder && f !== DEFAULT_BOOKMARK_FOLDER;
-            return (
-              <span
-                key={f}
-                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium transition ${
-                  selectedFolder === f
-                    ? "bg-amber-500 text-white"
-                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+
+          <button
+            type="button"
+            onClick={() =>
+              setExpandedFolders((prev) => ({
+                ...prev,
+                [node.path]: !isExpanded,
+              }))
+            }
+            className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+          >
+            {isExpanded ? (
+              <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+            ) : (
+              <Folder className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+            )}
+            <span className="truncate text-[11.5px] font-medium">{node.name}</span>
+            <span className="shrink-0 font-mono text-[9.5px] text-slate-400">
+              {node.totalCount}
+            </span>
+          </button>
+
+          <div className="flex shrink-0 items-center gap-0.5 opacity-80 transition group-hover:opacity-100">
+            {onCreateFolder && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setAddingRootFolder(false);
+                  setCreatingInParent(node.path);
+                  setNewFolderInput("");
+                  setExpandedFolders((prev) => ({ ...prev, [node.path]: true }));
+                }}
+                title={isEn ? `New subfolder in "${node.name}"` : `在「${node.name}」内新建子分组`}
+                className={`rounded p-1 transition ${
+                  incognito
+                    ? "text-amber-300 hover:bg-slate-700"
+                    : "text-amber-600 hover:bg-amber-100"
                 }`}
               >
+                <FolderPlus className="h-3 w-3" />
+              </button>
+            )}
+            {removable && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDeleteFolder?.(node.path);
+                }}
+                title={isEn ? "Delete folder" : "删除此分组（子项将上移）"}
+                className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+              >
+                <Trash2 className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {(isExpanded || isCreatingChildHere) && (
+          <div
+            className={`ml-4 mt-0.5 space-y-1 border-l pl-2 ${
+              incognito ? "border-slate-700" : "border-slate-200"
+            }`}
+          >
+            {isCreatingChildHere && onCreateFolder && (
+              <div
+                className={`flex items-center gap-1.5 rounded-md border px-2 py-1 ${
+                  incognito
+                    ? "border-amber-400/50 bg-slate-900"
+                    : "border-amber-300 bg-amber-50/70"
+                }`}
+              >
+                <FolderPlus className="h-3 w-3 shrink-0 text-amber-500" />
+                <input
+                  type="text"
+                  autoFocus
+                  value={newFolderInput}
+                  onChange={(e) => setNewFolderInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      confirmCreateFolder(node.path);
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      setCreatingInParent(null);
+                      setNewFolderInput("");
+                    }
+                  }}
+                  placeholder={
+                    isEn ? `Subfolder in ${node.name}…` : `在「${node.name}」内新建子分组…`
+                  }
+                  className={`min-w-0 flex-1 bg-transparent text-[11px] outline-none placeholder:text-slate-400 ${
+                    incognito ? "text-slate-100" : "text-slate-800"
+                  }`}
+                />
                 <button
                   type="button"
-                  onClick={() => setSelectedFolder(f === selectedFolder ? "" : f)}
+                  onClick={() => confirmCreateFolder(node.path)}
+                  className="shrink-0 rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-medium text-white hover:bg-amber-600"
                 >
-                  {f}
+                  {isEn ? "Add" : "创建"}
                 </button>
-                {removable && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (selectedFolder === f) setSelectedFolder("");
-                      onDeleteFolder(f);
-                    }}
-                    title={isEn ? "Delete folder" : "删除此文件夹"}
-                    className="opacity-70 hover:opacity-100"
-                  >
-                    <X className="h-2.5 w-2.5" />
-                  </button>
-                )}
-              </span>
-            );
-          })}
-          {onCreateFolder && (
-            <button
-              type="button"
-              onClick={() => setAddingFolder((v) => !v)}
-              className="inline-flex items-center gap-0.5 rounded-full border border-dashed border-amber-300 bg-amber-50/70 px-2 py-0.5 text-[10px] font-medium text-amber-700 hover:bg-amber-100"
-            >
-              <FolderPlus className="h-2.5 w-2.5" />
-              <span>{isEn ? "New Folder" : "新建文件夹"}</span>
-            </button>
-          )}
-        </div>
-        {addingFolder && onCreateFolder && (
-          <div className="flex items-center gap-1.5 pt-0.5">
-            <input
-              type="text"
-              autoFocus
-              value={newFolderInput}
-              onChange={(e) => setNewFolderInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  const created = onCreateFolder(newFolderInput);
-                  if (created) setSelectedFolder(created);
-                  setNewFolderInput("");
-                  setAddingFolder(false);
-                } else if (e.key === "Escape") {
-                  setAddingFolder(false);
-                }
-              }}
-              placeholder={isEn ? "Folder name…" : "输入新文件夹名称…"}
-              className="min-w-0 flex-1 rounded border border-amber-300 bg-white px-2 py-0.5 text-[11px] text-slate-800 outline-none"
-            />
-            <button
-              type="button"
-              onClick={() => {
-                const created = onCreateFolder(newFolderInput);
-                if (created) setSelectedFolder(created);
-                setNewFolderInput("");
-                setAddingFolder(false);
-              }}
-              className="rounded bg-amber-500 px-2 py-0.5 text-[10px] font-medium text-white hover:bg-amber-600"
-            >
-              {isEn ? "Add" : "创建"}
-            </button>
-          </div>
-        )}
-      </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreatingInParent(null);
+                    setNewFolderInput("");
+                  }}
+                  className="rounded p-0.5 text-slate-400 hover:text-slate-700"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            )}
 
-      {/* List */}
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        {filtered.length === 0 ? (
-          <div className="px-4 py-8 text-center text-[11.5px] text-slate-400">
-            {bookmarks.length === 0
-              ? isEn
-                ? "No bookmarks yet. Click the ★ in the address bar."
-                : "暂无收藏。点击地址栏里的五角星即可快速收藏。"
-              : isEn
-                ? "No matching bookmarks"
-                : "没有匹配的收藏记录"}
-          </div>
-        ) : (
-          <div className="divide-y divide-slate-100">
-            {filtered.map((b) => {
+            {node.children.map((child) => renderFolderNode(child))}
+
+            {node.directItems.map((b) => {
               const isEditing = editingId === b.id;
+              const isActiveMatch = Boolean(
+                (matchedCurrentBookmark && b.id === matchedCurrentBookmark.id) ||
+                  (normalizedCurrentUrl && normalizeBookmarkUrl(b.url) === normalizedCurrentUrl),
+              );
               return (
-                <div key={b.id} className="browser-popover-item group px-3 py-2 transition hover:bg-slate-50/90">
+                <div
+                  key={b.id}
+                  ref={isActiveMatch ? activeRowRef : undefined}
+                  className={`browser-popover-item group rounded-md border px-2 py-1.5 transition ${
+                    isActiveMatch
+                      ? incognito
+                        ? "border-amber-400/60 bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/40"
+                        : "border-amber-300 bg-amber-100 text-amber-900 ring-1 ring-amber-300/60"
+                      : incognito
+                        ? "border-transparent hover:bg-slate-800/90"
+                        : "border-transparent hover:bg-white"
+                  }`}
+                >
                   {isEditing ? (
                     <div className="space-y-1.5 text-[11px]">
                       <input
                         value={editTitle}
                         onChange={(e) => setEditTitle(e.target.value)}
                         placeholder={isEn ? "Title" : "标题"}
-                        className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-slate-800 outline-none focus:border-amber-400"
+                        className={`w-full rounded border px-2 py-1 outline-none focus:border-amber-400 ${
+                          incognito
+                            ? "border-slate-600 bg-slate-900 text-slate-100"
+                            : "border-slate-200 bg-white text-slate-800"
+                        }`}
                       />
                       <div className="grid grid-cols-2 gap-1.5">
                         <select
                           value={editFolder}
                           onChange={(e) => setEditFolder(e.target.value)}
-                          className="rounded border border-slate-200 bg-white px-2 py-1 text-slate-800 outline-none focus:border-amber-400"
+                          className={`rounded border px-2 py-1 outline-none focus:border-amber-400 ${
+                            incognito
+                              ? "border-slate-600 bg-slate-900 text-slate-100"
+                              : "border-slate-200 bg-white text-slate-800"
+                          }`}
                         >
                           {folders.map((f) => (
                             <option key={f} value={f}>
@@ -368,20 +384,32 @@ export function BrowserBookmarksPopover({
                           value={editTags}
                           onChange={(e) => setEditTags(e.target.value)}
                           placeholder={isEn ? "Tags (comma)" : "标签（逗号分隔）"}
-                          className="rounded border border-slate-200 bg-white px-2 py-1 text-slate-800 outline-none focus:border-amber-400"
+                          className={`rounded border px-2 py-1 outline-none focus:border-amber-400 ${
+                            incognito
+                              ? "border-slate-600 bg-slate-900 text-slate-100"
+                              : "border-slate-200 bg-white text-slate-800"
+                          }`}
                         />
                       </div>
                       <input
                         value={editNote}
                         onChange={(e) => setEditNote(e.target.value)}
                         placeholder={isEn ? "Note…" : "备注…"}
-                        className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-slate-800 outline-none focus:border-amber-400"
+                        className={`w-full rounded border px-2 py-1 outline-none focus:border-amber-400 ${
+                          incognito
+                            ? "border-slate-600 bg-slate-900 text-slate-100"
+                            : "border-slate-200 bg-white text-slate-800"
+                        }`}
                       />
                       <div className="flex justify-end gap-1.5">
                         <button
                           type="button"
                           onClick={() => setEditingId(null)}
-                          className="rounded border border-slate-200 px-2 py-0.5 text-slate-600 hover:bg-slate-100"
+                          className={`rounded border px-2 py-0.5 ${
+                            incognito
+                              ? "border-slate-600 text-slate-200 hover:bg-slate-700"
+                              : "border-slate-200 text-slate-600 hover:bg-slate-100"
+                          }`}
                         >
                           {isEn ? "Cancel" : "取消"}
                         </button>
@@ -406,35 +434,74 @@ export function BrowserBookmarksPopover({
                     <div className="flex items-start gap-2">
                       <button
                         type="button"
-                        onClick={() => {
-                          onOpenUrl(b.url);
-                          onClose();
+                        onClick={(e) => {
+                          onOpenUrl(b.url, Boolean(e.ctrlKey || e.metaKey));
+                          if (!(e.ctrlKey || e.metaKey)) onClose();
                         }}
-                        className="min-w-0 flex-1 text-left"
+                        onMouseDown={(e) => {
+                          if (e.button === 1) {
+                            e.preventDefault();
+                            onOpenUrl(b.url, true);
+                          }
+                        }}
+                        title={`${b.title || b.url}\n${b.url}`}
+                        className="flex min-w-0 flex-1 items-start gap-1.5 text-left"
                       >
-                        <div className="truncate text-[11.5px] font-medium text-slate-800">
-                          {b.title || b.url}
-                        </div>
-                        <div className="mt-0.5 truncate font-mono text-[10px] text-slate-400">
-                          {b.url}
-                        </div>
-                        <div className="mt-1 flex flex-wrap items-center gap-1">
-                          <span className="rounded bg-slate-100 px-1.5 py-0.2 text-[9.5px] text-slate-500">
-                            {b.folder || DEFAULT_BOOKMARK_FOLDER}
-                          </span>
-                          {b.tags.map((t) => (
-                            <span
-                              key={t}
-                              className="rounded bg-amber-50 px-1.5 py-0.2 text-[9.5px] text-amber-700"
-                            >
-                              #{t}
-                            </span>
-                          ))}
-                        </div>
-                        {b.note && (
-                          <div className="mt-1 line-clamp-2 text-[10.5px] text-slate-500">{b.note}</div>
+                        {isActiveMatch ? (
+                          <Star className="mt-0.5 h-3 w-3 shrink-0 fill-amber-400 text-amber-500" />
+                        ) : (
+                          <Globe className="mt-0.5 h-3 w-3 shrink-0 text-slate-400" />
                         )}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`truncate text-[11px] font-medium ${
+                                isActiveMatch
+                                  ? incognito
+                                    ? "text-amber-200"
+                                    : "text-amber-900"
+                                  : incognito
+                                    ? "text-slate-100"
+                                    : "text-slate-800"
+                              }`}
+                            >
+                              {b.title || b.url}
+                            </span>
+                            {isActiveMatch && (
+                              <span
+                                className={`shrink-0 rounded px-1 py-0.2 text-[9px] font-medium ${
+                                  incognito
+                                    ? "bg-amber-400/20 text-amber-200"
+                                    : "bg-amber-500/15 text-amber-800"
+                                }`}
+                              >
+                                {isEn ? "Current" : "当前"}
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 truncate font-mono text-[9.5px] text-slate-400">
+                            {b.url}
+                          </div>
+                          {b.tags.length > 0 && (
+                            <div className="mt-1 flex flex-wrap items-center gap-1">
+                              {b.tags.map((t) => (
+                                <span
+                                  key={t}
+                                  className="rounded bg-amber-50 px-1.5 py-0.2 text-[9px] text-amber-700"
+                                >
+                                  #{t}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {b.note && (
+                            <div className="mt-0.5 line-clamp-2 text-[10px] text-slate-500">
+                              {b.note}
+                            </div>
+                          )}
+                        </div>
                       </button>
+
                       <div className="flex shrink-0 items-center gap-0.5">
                         <button
                           type="button"
@@ -449,7 +516,10 @@ export function BrowserBookmarksPopover({
                           onClick={() => {
                             void navigator.clipboard?.writeText(b.url).then(() => {
                               setCopiedId(b.id);
-                              window.setTimeout(() => setCopiedId((cur) => (cur === b.id ? null : cur)), 1200);
+                              window.setTimeout(
+                                () => setCopiedId((cur) => (cur === b.id ? null : cur)),
+                                1200,
+                              );
                             });
                           }}
                           title={isEn ? "Copy URL" : "复制链接"}
@@ -485,9 +555,276 @@ export function BrowserBookmarksPopover({
                 </div>
               );
             })}
+
+            {!isCreatingChildHere &&
+              node.children.length === 0 &&
+              node.directItems.length === 0 && (
+                <div className="px-2 py-1 text-[10px] text-slate-400">
+                  {isEn ? "Empty folder" : "该分组暂无收藏"}
+                </div>
+              )}
           </div>
         )}
       </div>
+    );
+  };
+
+  return (
+    <div
+      onMouseEnter={hoverIntent.onMouseEnter}
+      onMouseLeave={hoverIntent.onMouseLeave}
+      className="fixed right-4 top-20 z-[95] pt-2"
+    >
+      <div
+        role="dialog"
+        aria-label={isEn ? "Bookmarks Manager" : "收藏管理"}
+        onMouseDown={(e) => e.stopPropagation()}
+        className={`flex max-h-[72vh] w-[420px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border p-3 shadow-2xl ${
+          incognito
+            ? "border-slate-600 bg-slate-800 text-slate-100"
+            : "border-slate-200 bg-white text-slate-800"
+        }`}
+      >
+        {/* Header */}
+        <div
+          className={`mb-2.5 flex items-center justify-between border-b pb-2 ${
+            incognito ? "border-slate-700" : "border-slate-100"
+          }`}
+        >
+          <div className="flex items-center gap-1.5 text-[12px] font-semibold">
+            <Bookmark className="h-3.5 w-3.5 text-amber-500" />
+            <span>{isEn ? "Bookmarks Manager" : "收藏管理"}</span>
+            <span
+              className={`rounded-full px-1.5 text-[10px] font-medium ${
+                incognito ? "bg-slate-700 text-slate-300" : "bg-slate-100 text-slate-500"
+              }`}
+            >
+              {bookmarks.length}
+            </span>
+          </div>
+          <div className="flex items-center gap-1">
+            {/^https?:\/\//i.test(currentUrl) && (
+              <button
+                type="button"
+                onClick={onToggleCurrent}
+                title={
+                  currentBookmarked
+                    ? isEn
+                      ? "Remove current page from bookmarks"
+                      : "取消收藏当前页"
+                    : isEn
+                      ? "Bookmark current page"
+                      : "收藏当前页"
+                }
+                className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium transition ${
+                  currentBookmarked
+                    ? "border-amber-300 bg-amber-50 text-amber-700"
+                    : incognito
+                      ? "border-slate-600 bg-slate-700 text-slate-200 hover:bg-slate-600"
+                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                <Star
+                  className={`h-3 w-3 ${currentBookmarked ? "fill-amber-400 text-amber-500" : ""}`}
+                />
+                <span>
+                  {currentBookmarked ? (isEn ? "Saved" : "已收藏") : isEn ? "Save" : "收藏当前"}
+                </span>
+              </button>
+            )}
+            {onImportBookmarks && (
+              <label
+                title={isEn ? "Import Chrome/Edge HTML bookmarks" : "导入 Chrome/Edge HTML 书签文件"}
+                className="cursor-pointer rounded-md p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                <input
+                  type="file"
+                  accept=".html,.htm"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    void file.text().then((text) => {
+                      const parsed = parseBookmarksHtml(text);
+                      if (parsed.length > 0) {
+                        const res = importBrowserBookmarks(bookmarks, parsed);
+                        onImportBookmarks(res.list);
+                      }
+                    });
+                    e.target.value = "";
+                  }}
+                />
+              </label>
+            )}
+            <button
+              type="button"
+              onClick={() =>
+                downloadTextFile(
+                  `tedcub-bookmarks-${new Date().toISOString().slice(0, 10)}.md`,
+                  bookmarksToMarkdown(bookmarks),
+                  "text/markdown;charset=utf-8",
+                )
+              }
+              title={isEn ? "Export Markdown" : "导出 Markdown"}
+              className="rounded-md p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+            >
+              <Download className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                downloadTextFile(
+                  `tedcub-bookmarks-${new Date().toISOString().slice(0, 10)}.html`,
+                  bookmarksToHtml(bookmarks),
+                  "text/html;charset=utf-8",
+                )
+              }
+              title={isEn ? "Export HTML Bookmarks" : "导出 HTML 书签文件"}
+              className="rounded-md px-1.5 py-0.5 text-[10px] font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+            >
+              HTML
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={isEn ? "Close" : "关闭"}
+              className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Search row (matching Edit Bookmark style) */}
+        <div className="mb-2 flex items-center gap-2 text-[11px]">
+          <div
+            className={`flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border px-2 py-1 ${
+              incognito
+                ? "border-slate-600 bg-slate-900 focus-within:border-amber-400"
+                : "border-slate-200 bg-slate-50 focus-within:border-amber-400 focus-within:bg-white"
+            }`}
+          >
+            <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={isEn ? "Search folders, titles, URLs…" : "搜索分组、标题、网址、标签或备注…"}
+              className="min-w-0 flex-1 bg-transparent text-[11px] outline-none placeholder:text-slate-400"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery("")}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={expandAllFolders}
+            className={`shrink-0 whitespace-nowrap rounded-lg border px-2 py-1 text-[10.5px] font-medium transition ${
+              incognito
+                ? "border-slate-600 bg-slate-700 text-slate-200 hover:bg-slate-600"
+                : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+            }`}
+          >
+            {isEn ? "Expand All" : "展开全部"}
+          </button>
+        </div>
+
+        {/* Folder & Bookmarks Box (matching Edit Bookmark "Files" bordered box) */}
+        <div
+          className={`min-h-[180px] flex-1 overflow-y-auto rounded-lg border p-1.5 ${
+            incognito
+              ? "border-slate-600 bg-slate-900/70"
+              : "border-slate-200 bg-slate-50/70"
+          }`}
+        >
+          {tree.length === 0 ? (
+            <div className="px-4 py-8 text-center text-[11px] text-slate-400">
+              {isEn ? "No matching folder or bookmark" : "未找到匹配的分组或网址"}
+            </div>
+          ) : (
+            <div className="space-y-0.5">{tree.map((node) => renderFolderNode(node))}</div>
+          )}
+        </div>
+
+        {/* Inline New Root Folder bar when triggered */}
+        {addingRootFolder && onCreateFolder && (
+          <div
+            className={`mt-2 flex items-center gap-1.5 rounded-lg border px-2 py-1.5 ${
+              incognito
+                ? "border-amber-400/50 bg-slate-900/90"
+                : "border-amber-300 bg-amber-50/70"
+            }`}
+          >
+            <FolderPlus className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+            <input
+              type="text"
+              autoFocus
+              value={newFolderInput}
+              onChange={(e) => setNewFolderInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  confirmCreateFolder();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  setAddingRootFolder(false);
+                  setNewFolderInput("");
+                }
+              }}
+              placeholder={isEn ? "New root folder name…" : "输入新分组名称，回车确认…"}
+              className={`min-w-0 flex-1 bg-transparent text-[11px] outline-none placeholder:text-slate-400 ${
+                incognito ? "text-slate-100" : "text-slate-800"
+              }`}
+            />
+            <button
+              type="button"
+              onClick={() => confirmCreateFolder()}
+              className="shrink-0 rounded bg-amber-500 px-2 py-0.5 text-[10px] font-medium text-white hover:bg-amber-600"
+            >
+              {isEn ? "Add" : "创建"}
+            </button>
+          </div>
+        )}
+
+        {/* Bottom Action Row */}
+        <div
+          className={`mt-2.5 flex items-center justify-between gap-2 border-t pt-2.5 ${
+            incognito ? "border-slate-700" : "border-slate-100"
+          }`}
+        >
+          {onCreateFolder ? (
+            <button
+              type="button"
+              onClick={() => {
+                setCreatingInParent(null);
+                setNewFolderInput("");
+                setAddingRootFolder((v) => !v);
+              }}
+              className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                incognito
+                  ? "border-slate-600 bg-slate-700 text-slate-200 hover:bg-slate-600"
+                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              <FolderPlus className="h-3.5 w-3.5 text-amber-500" />
+              <span>{isEn ? "New Folder" : "新建分组"}</span>
+            </button>
+          ) : (
+            <span />
+          )}
+          <div className="text-[10px] text-slate-400">
+            {isEn
+              ? "Tip: Click + on a folder to add subfolder"
+              : "提示：点击分组右侧 + 可新建子分组"}
+          </div>
+        </div>
       </div>
     </div>
   );

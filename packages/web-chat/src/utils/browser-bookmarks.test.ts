@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   DEFAULT_BOOKMARK_FOLDER,
+  buildBookmarkFolderTree,
   createBookmarkFolder,
   deleteBookmarkFolder,
   listBookmarkFolders,
@@ -18,6 +19,12 @@ test("createBookmarkFolder & deleteBookmarkFolder preserve default folder only a
   assert.equal(created.created, "AI 工具");
   assert.deepEqual(created.folders, [DEFAULT_BOOKMARK_FOLDER, "AI 工具"]);
 
+  // Nested sub-folder inside "AI 工具"
+  const sub = createBookmarkFolder(created.folders, "提示词", "AI 工具");
+  assert.equal(sub.ok, true);
+  assert.equal(sub.created, "AI 工具/提示词");
+  assert.ok(sub.folders.includes("AI 工具/提示词"));
+
   // Duplicate case-insensitive folder reuses existing
   const dup = createBookmarkFolder(created.folders, "  ai 工具 ");
   assert.equal(dup.ok, true);
@@ -26,18 +33,35 @@ test("createBookmarkFolder & deleteBookmarkFolder preserve default folder only a
   const up = upsertBrowserBookmark([], {
     url: "https://example.com/?utm_source=x",
     title: "Example",
-    folder: "AI 工具",
+    folder: "AI 工具/提示词",
   });
   assert.equal(up.created, true);
-  assert.equal(up.record?.folder, "AI 工具");
+  assert.equal(up.record?.folder, "AI 工具/提示词");
   assert.equal(up.record?.url, "https://example.com/");
 
-  const deleted = deleteBookmarkFolder(up.list, created.folders, "AI 工具");
-  assert.deepEqual(deleted.folders, [DEFAULT_BOOKMARK_FOLDER]);
-  assert.equal(deleted.list[0].folder, DEFAULT_BOOKMARK_FOLDER);
+  const tree = buildBookmarkFolderTree(sub.folders, up.list);
+  const aiNode = tree.find((n) => n.path === "AI 工具");
+  assert.ok(aiNode);
+  assert.equal(aiNode.totalCount, 1);
+  assert.equal(aiNode.children[0].name, "提示词");
+  assert.equal(aiNode.children[0].directItems.length, 1);
+
+  // Deleting sub-folder moves its bookmarks up to parent "AI 工具"
+  const deletedSub = deleteBookmarkFolder(up.list, sub.folders, "AI 工具/提示词");
+  assert.equal(deletedSub.list[0].folder, "AI 工具");
+  assert.ok(!deletedSub.folders.includes("AI 工具/提示词"));
+
+  // Deleting root folder moves its bookmarks to DEFAULT_BOOKMARK_FOLDER
+  const deletedRoot = deleteBookmarkFolder(deletedSub.list, deletedSub.folders, "AI 工具");
+  assert.deepEqual(deletedRoot.folders, [DEFAULT_BOOKMARK_FOLDER]);
+  assert.equal(deletedRoot.list[0].folder, DEFAULT_BOOKMARK_FOLDER);
 
   // Only DEFAULT_BOOKMARK_FOLDER is protected from deletion
-  const protectedDel = deleteBookmarkFolder(deleted.list, deleted.folders, DEFAULT_BOOKMARK_FOLDER);
+  const protectedDel = deleteBookmarkFolder(
+    deletedRoot.list,
+    deletedRoot.folders,
+    DEFAULT_BOOKMARK_FOLDER,
+  );
   assert.equal(protectedDel.folders.length, 1);
 
   // Legacy "收藏栏" folder can be deleted cleanly if present
