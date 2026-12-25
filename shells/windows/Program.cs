@@ -224,6 +224,7 @@ namespace TedcubWindowsShell
 
         private readonly WebView2 _webView = new WebView2();
         private readonly NativeBrowserHostPanel _browserHostPanel = new NativeBrowserHostPanel();
+        private readonly NativeBrowserHostPanel _browserSecondaryHostPanel = new NativeBrowserHostPanel();
 
         private sealed class BrowserTabHost
         {
@@ -231,8 +232,11 @@ namespace TedcubWindowsShell
             public bool Incognito;
             public CoreWebView2Controller Controller;
             public CoreWebView2 Core;
+            public NativeBrowserHostPanel HostPanel;
             public bool IsLoading;
             public bool LastVisible;
+            public bool IsMuted;
+            public double ZoomFactor = 1.0;
             public Rectangle LastBoundsPx = Rectangle.Empty;
             public string LastUrl = "";
             public string LastTitle = "";
@@ -240,6 +244,17 @@ namespace TedcubWindowsShell
             public double SavedScrollY = 0;
             public readonly object LogLock = new object();
             public readonly List<Dictionary<string, object>> NetworkLogs = new List<Dictionary<string, object>>();
+        }
+
+        private sealed class BrowserPaneSyncSlot
+        {
+            public string PaneId = "primary";
+            public string TabId = "";
+            public double CssX;
+            public double CssY;
+            public double CssW;
+            public double CssH;
+            public Rectangle BoundsPx = Rectangle.Empty;
         }
 
         private sealed class BrowserSleepingTab
@@ -258,11 +273,14 @@ namespace TedcubWindowsShell
             public string Url = "";
             public string FileName = "";
             public string SavePath = "";
+            public string PendingPath = "";
             public string MimeType = "";
             public string State = "in_progress";
             public long BytesReceived = 0;
             public long TotalBytes = -1;
             public bool CanResume = false;
+            public bool IsDangerous = false;
+            public string DangerReason = "";
             public string Error = "";
             public long StartedAt = 0;
             public long CompletedAt = 0;
@@ -271,6 +289,27 @@ namespace TedcubWindowsShell
             public CancellationTokenSource DirectCts;
             public int LastEmitTick = 0;
         }
+
+        private static readonly HashSet<string> DangerousDownloadExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ".exe", ".msi", ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse",
+            ".wsf", ".wsh", ".scr", ".com", ".pif", ".cpl", ".hta", ".jar", ".reg",
+            ".dmg", ".pkg", ".app", ".deb", ".rpm", ".appimage", ".run", ".bin", ".sh", ".apk"
+        };
+
+        private sealed class BrowserExtensionMeta
+        {
+            public string Id = "";
+            public string InstallPath = "";
+            public string Source = "";
+            public string StoreId = "";
+            public string Version = "";
+            public string Description = "";
+            public string HomepageUrl = "";
+        }
+
+        private readonly Dictionary<string, BrowserExtensionMeta> _browserExtensionMeta = new Dictionary<string, BrowserExtensionMeta>(StringComparer.OrdinalIgnoreCase);
+        private CoreWebView2Controller _extensionProfileHolderController;
 
         private const int MaxBrowserNetworkLogs = 120;
         private const int MaxBrowserDownloads = 200;
@@ -304,6 +343,16 @@ window.addEventListener('error', function(e){
 window.addEventListener('unhandledrejection', function(e){
   push('error', ['UnhandledPromiseRejection', e.reason && e.reason.message ? e.reason.message : String(e.reason || '')]);
 });
+window.__tedcubLastCtrlClick = null;
+['pointerdown','mousedown','click'].forEach(function(evName){
+  document.addEventListener(evName, function(e){
+    try {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      var a = e.target && typeof e.target.closest === 'function' ? e.target.closest('a[href]') : null;
+      window.__tedcubLastCtrlClick = { ts: Date.now(), href: a && a.href ? String(a.href) : '' };
+    } catch(_) {}
+  }, true);
+});
 Object.defineProperty(window, '__tedcubGetLogs', {
   value: function(clear){ var out = buf.slice(); if (clear) buf.length = 0; return out; },
   configurable: true, enumerable: false, writable: false
@@ -322,6 +371,8 @@ Object.defineProperty(window, '__tedcubGetLogs', {
         private bool _browserVisible;
         private Rectangle _lastBrowserBoundsPx = Rectangle.Empty;
         private Rectangle _lastHostBoundsPx = Rectangle.Empty;
+        private Rectangle _lastSecondaryHostBoundsPx = Rectangle.Empty;
+        private readonly List<BrowserPaneSyncSlot> _browserPaneSlots = new List<BrowserPaneSyncSlot>();
         private Point _lastWindowScreenOrigin = new Point(int.MinValue, int.MinValue);
         private IntPtr _cachedMonitorHandle = IntPtr.Zero;
         private double _cachedDpiScale = 0;
@@ -383,6 +434,11 @@ Object.defineProperty(window, '__tedcubGetLogs', {
             _browserHostPanel.BackColor = _lastSystemAppearance == "dark" ? Color.FromArgb(20, 22, 27) : Color.White;
             Controls.Add(_browserHostPanel);
             _browserHostPanel.BringToFront();
+
+            _browserSecondaryHostPanel.Visible = false;
+            _browserSecondaryHostPanel.BackColor = _lastSystemAppearance == "dark" ? Color.FromArgb(20, 22, 27) : Color.White;
+            Controls.Add(_browserSecondaryHostPanel);
+            _browserSecondaryHostPanel.BringToFront();
 
             Move += delegate
             {
@@ -1073,7 +1129,38 @@ Object.defineProperty(window, '__tedcubGetLogs', {
             // The bridge script lives in shells/shared/native-bridge.js and is embedded here by
             // scripts/generate-native-bridge.mjs (GeneratedNativeBridge.cs). Only the appearance
             // placeholder is substituted at runtime.
-            return GeneratedNativeBridge.BuildNativeBridgeInjectionScript(_lastSystemAppearance);
+            string baseScript = GeneratedNativeBridge.BuildNativeBridgeInjectionScript(_lastSystemAppearance);
+            string extFallback = @"(function(){
+if (!window.TedcubNativeShell || !window.chrome || !window.chrome.webview) return;
+var s = window.TedcubNativeShell;
+if (s.browserSetTabMuted && s.browserSetTabZoom && s.browserListExtensions && s.browserInstallExtension && s.browserSetExtensionEnabled && s.browserRemoveExtension) return;
+var extPending = new Map();
+var extSeq = 1000000000;
+var origResolve = window.__tedcubBridgeResolve;
+window.__tedcubBridgeResolve = function(id, ok, payload) {
+  if (id >= 1000000000 && extPending.has(id)) {
+    var entry = extPending.get(id);
+    extPending.delete(id);
+    if (ok) entry.resolve(payload); else entry.reject(new Error(String(payload || 'Native shell call failed')));
+    return;
+  }
+  if (typeof origResolve === 'function') origResolve(id, ok, payload);
+};
+var extInvoke = function(method, args) {
+  return new Promise(function(resolve, reject) {
+    var id = extSeq++;
+    extPending.set(id, { resolve: resolve, reject: reject });
+    window.chrome.webview.postMessage({ id: id, method: method, args: args || {} });
+  });
+};
+if (!s.browserSetTabMuted) s.browserSetTabMuted = function(p){ return extInvoke('browserSetTabMuted', p || {}); };
+if (!s.browserSetTabZoom) s.browserSetTabZoom = function(p){ return extInvoke('browserSetTabZoom', p || {}); };
+if (!s.browserListExtensions) s.browserListExtensions = function(){ return extInvoke('browserListExtensions'); };
+if (!s.browserInstallExtension) s.browserInstallExtension = function(p){ return extInvoke('browserInstallExtension', p || {}); };
+if (!s.browserSetExtensionEnabled) s.browserSetExtensionEnabled = function(p){ return extInvoke('browserSetExtensionEnabled', p || {}); };
+if (!s.browserRemoveExtension) s.browserRemoveExtension = function(p){ return extInvoke('browserRemoveExtension', p || {}); };
+})();";
+            return baseScript + "\n" + extFallback;
         }
 
         private void OnNewWindowRequested(object sender, CoreWebView2NewWindowRequestedEventArgs e)
@@ -1622,7 +1709,10 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                         Dictionary<string, object> bounds = args.ContainsKey("bounds") && args["bounds"] is Dictionary<string, object>
                             ? (Dictionary<string, object>)args["bounds"]
                             : null;
-                        bool ok = SyncBrowserState(visible, activeTabId, bounds, anchorMode, clientW, clientH);
+                        System.Collections.IEnumerable rawPanes = args.ContainsKey("panes") && args["panes"] is System.Collections.IEnumerable && !(args["panes"] is string)
+                            ? (System.Collections.IEnumerable)args["panes"]
+                            : null;
+                        bool ok = SyncBrowserState(visible, activeTabId, bounds, anchorMode, clientW, clientH, rawPanes);
                         ResolveBridge(id, true, ok);
                         return;
                     }
@@ -1790,6 +1880,48 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                         HandleBrowserWakeTabAsync(id, tabId, url, scrollY, incognito);
                         return;
                     }
+                    case "browserSetTabMuted":
+                    {
+                        string tabId = GetStringArg(args, "tabId");
+                        bool muted = GetBoolArg(args, "muted", false);
+                        bool ok = SetBrowserTabMuted(tabId, muted);
+                        ResolveBridge(id, true, ok);
+                        return;
+                    }
+                    case "browserSetTabZoom":
+                    {
+                        string tabId = GetStringArg(args, "tabId");
+                        double zoomFactor = GetDoubleArg(args, "zoomFactor", 1.0);
+                        bool ok = SetBrowserTabZoom(tabId, zoomFactor);
+                        ResolveBridge(id, true, ok);
+                        return;
+                    }
+                    case "browserListExtensions":
+                    {
+                        HandleBrowserListExtensionsAsync(id);
+                        return;
+                    }
+                    case "browserInstallExtension":
+                    {
+                        string unpackedPath = GetStringArg(args, "unpackedPath");
+                        string source = GetStringArg(args, "source");
+                        string storeId = GetStringArg(args, "storeId");
+                        HandleBrowserInstallExtensionAsync(id, unpackedPath, source, storeId);
+                        return;
+                    }
+                    case "browserSetExtensionEnabled":
+                    {
+                        string extId = GetStringArg(args, "id");
+                        bool enabled = GetBoolArg(args, "enabled", true);
+                        HandleBrowserSetExtensionEnabledAsync(id, extId, enabled);
+                        return;
+                    }
+                    case "browserRemoveExtension":
+                    {
+                        string extId = GetStringArg(args, "id");
+                        HandleBrowserRemoveExtensionAsync(id, extId);
+                        return;
+                    }
                     default:
                     {
                         ResolveBridge(id, false, "Unsupported bridge method: " + method);
@@ -1872,7 +2004,22 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                     "BrowserWebView2"
                 );
                 Directory.CreateDirectory(browserDataDir);
-                _browserEnv = await CoreWebView2Environment.CreateAsync(null, browserDataDir);
+                bool needFallbackEnv = false;
+                try
+                {
+                    CoreWebView2EnvironmentOptions options = new CoreWebView2EnvironmentOptions();
+                    options.AreBrowserExtensionsEnabled = true;
+                    _browserEnv = await CoreWebView2Environment.CreateAsync(null, browserDataDir, options);
+                }
+                catch (Exception optEx)
+                {
+                    LogShell("CreateAsync with AreBrowserExtensionsEnabled failed, falling back: " + optEx.Message);
+                    needFallbackEnv = true;
+                }
+                if (needFallbackEnv)
+                {
+                    _browserEnv = await CoreWebView2Environment.CreateAsync(null, browserDataDir);
+                }
                 LogShell("Embedded browser WebView2 env created at " + browserDataDir);
                 return _browserEnv;
             }
@@ -1970,6 +2117,45 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                 tabHost.Incognito = incognito;
                 tabHost.Controller = controller;
                 tabHost.Core = core;
+                tabHost.HostPanel = _browserHostPanel;
+
+                controller.GotFocus += delegate
+                {
+                    Dictionary<string, object> focusDetail = new Dictionary<string, object>();
+                    focusDetail["type"] = "focus";
+                    focusDetail["tabId"] = tabHost.TabId;
+                    EmitBrowserEvent(focusDetail);
+                };
+
+                controller.AcceleratorKeyPressed += delegate(object s, CoreWebView2AcceleratorKeyPressedEventArgs ev)
+                {
+                    try
+                    {
+                        if (ev.KeyEventKind != CoreWebView2KeyEventKind.KeyDown &&
+                            ev.KeyEventKind != CoreWebView2KeyEventKind.SystemKeyDown)
+                        {
+                            return;
+                        }
+                        bool ctrl = (Control.ModifierKeys & Keys.Control) != 0;
+                        bool alt = (Control.ModifierKeys & Keys.Alt) != 0;
+                        if (!ctrl || alt) return;
+                        uint vk = ev.VirtualKey;
+                        string delta = null;
+                        if (vk == 0xBB || vk == 0x6B) delta = "in";
+                        else if (vk == 0xBD || vk == 0x6D) delta = "out";
+                        else if (vk == 0x30 || vk == 0x60) delta = "reset";
+                        if (delta != null)
+                        {
+                            ev.Handled = true;
+                            Dictionary<string, object> zoomDetail = new Dictionary<string, object>();
+                            zoomDetail["type"] = "zoom-shortcut";
+                            zoomDetail["tabId"] = tabHost.TabId;
+                            zoomDetail["delta"] = delta;
+                            EmitBrowserEvent(zoomDetail);
+                        }
+                    }
+                    catch { }
+                };
 
                 core.NavigationStarting += delegate(object s, CoreWebView2NavigationStartingEventArgs ev)
                 {
@@ -2057,11 +2243,22 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                     if (IsAllowedBrowserUrl(target))
                     {
                         ev.Handled = true;
-                        Dictionary<string, object> nt = new Dictionary<string, object>();
-                        nt["type"] = "new-tab";
-                        nt["tabId"] = tabHost.TabId;
-                        nt["url"] = target;
-                        EmitBrowserEvent(nt);
+                        bool ctrlDown = (Control.ModifierKeys & Keys.Control) != 0;
+                        if (ctrlDown)
+                        {
+                            Dictionary<string, object> nt = new Dictionary<string, object>();
+                            nt["type"] = "new-tab";
+                            nt["tabId"] = tabHost.TabId;
+                            nt["url"] = target;
+                            nt["fromCtrlClick"] = true;
+                            EmitBrowserEvent(nt);
+                        }
+                        else
+                        {
+                            CoreWebView2Deferral deferral = null;
+                            try { deferral = ev.GetDeferral(); } catch { }
+                            HandleBrowserNewWindowWithCtrlCheckAsync(tabHost, target, deferral);
+                        }
                     }
                     else
                     {
@@ -2296,13 +2493,19 @@ Object.defineProperty(window, '__tedcubGetLogs', {
             RecomputeBrowserBoundsPx(scale);
         }
 
-        private void RecomputeBrowserBoundsPx(double scale)
+        private NativeBrowserHostPanel GetHostPanelForPane(string paneId)
         {
-            if (!_hasLastBrowserCssBounds) return;
-            int px = (int)Math.Round(_lastBrowserCssX * scale);
-            int py = (int)Math.Round(_lastBrowserCssY * scale);
-            int pw = Math.Max(0, (int)Math.Round(_lastBrowserCssW * scale));
-            int ph = Math.Max(0, (int)Math.Round(_lastBrowserCssH * scale));
+            return string.Equals(paneId, "secondary", StringComparison.OrdinalIgnoreCase)
+                ? _browserSecondaryHostPanel
+                : _browserHostPanel;
+        }
+
+        private Rectangle ComputeScaledBrowserRectPx(double cssX, double cssY, double cssW, double cssH, double scale)
+        {
+            int px = (int)Math.Round(cssX * scale);
+            int py = (int)Math.Round(cssY * scale);
+            int pw = Math.Max(0, (int)Math.Round(cssW * scale));
+            int ph = Math.Max(0, (int)Math.Round(cssH * scale));
 
             if (px < 0) { pw += px; px = 0; }
             if (py < 0) { ph += py; py = 0; }
@@ -2310,10 +2513,23 @@ Object.defineProperty(window, '__tedcubGetLogs', {
             int maxH = Math.Max(0, ClientSize.Height - py);
             if (pw > maxW) pw = maxW;
             if (ph > maxH) ph = maxH;
+            return new Rectangle(px, py, pw, ph);
+        }
 
-            _lastBrowserBoundsPx = new Rectangle(px, py, pw, ph);
+        private void RecomputeBrowserBoundsPx(double scale)
+        {
+            if (_browserPaneSlots.Count > 0)
+            {
+                for (int i = 0; i < _browserPaneSlots.Count; i++)
+                {
+                    BrowserPaneSyncSlot slot = _browserPaneSlots[i];
+                    slot.BoundsPx = ComputeScaledBrowserRectPx(slot.CssX, slot.CssY, slot.CssW, slot.CssH, scale);
+                }
+            }
+            if (!_hasLastBrowserCssBounds) return;
+            _lastBrowserBoundsPx = ComputeScaledBrowserRectPx(_lastBrowserCssX, _lastBrowserCssY, _lastBrowserCssW, _lastBrowserCssH, scale);
 
-            if (Math.Abs(_lastLoggedBrowserDpiScale - scale) > 0.001 && pw > 8 && ph > 8)
+            if (Math.Abs(_lastLoggedBrowserDpiScale - scale) > 0.001 && _lastBrowserBoundsPx.Width > 8 && _lastBrowserBoundsPx.Height > 8)
             {
                 _lastLoggedBrowserDpiScale = scale;
                 LogShell(
@@ -2327,10 +2543,35 @@ Object.defineProperty(window, '__tedcubGetLogs', {
             }
         }
 
-        private bool SyncBrowserState(bool visible, string activeTabId, Dictionary<string, object> bounds, string anchorMode, int clientW, int clientH)
+        private bool SyncBrowserState(bool visible, string activeTabId, Dictionary<string, object> bounds, string anchorMode, int clientW, int clientH, System.Collections.IEnumerable rawPanes)
         {
             _browserVisible = visible;
             _activeBrowserTabId = string.IsNullOrWhiteSpace(activeTabId) ? null : activeTabId;
+
+            _browserPaneSlots.Clear();
+            if (rawPanes != null)
+            {
+                foreach (object item in rawPanes)
+                {
+                    if (_browserPaneSlots.Count >= 2) break;
+                    Dictionary<string, object> paneMap = item as Dictionary<string, object>;
+                    if (paneMap == null) continue;
+                    string paneId = GetStringArg(paneMap, "paneId");
+                    string tabId = GetStringArg(paneMap, "tabId");
+                    Dictionary<string, object> paneBounds = paneMap.ContainsKey("bounds") && paneMap["bounds"] is Dictionary<string, object>
+                        ? (Dictionary<string, object>)paneMap["bounds"]
+                        : null;
+                    if (string.IsNullOrWhiteSpace(tabId) || paneBounds == null) continue;
+                    BrowserPaneSyncSlot slot = new BrowserPaneSyncSlot();
+                    slot.PaneId = string.Equals(paneId, "secondary", StringComparison.OrdinalIgnoreCase) ? "secondary" : "primary";
+                    slot.TabId = tabId;
+                    slot.CssX = GetDoubleArg(paneBounds, "x", 0);
+                    slot.CssY = GetDoubleArg(paneBounds, "y", 0);
+                    slot.CssW = GetDoubleArg(paneBounds, "width", 0);
+                    slot.CssH = GetDoubleArg(paneBounds, "height", 0);
+                    _browserPaneSlots.Add(slot);
+                }
+            }
 
             if (bounds != null)
             {
@@ -2352,16 +2593,151 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                 _anchorCssH = h;
                 _anchorClientW = ClientSize.Width > 0 ? ClientSize.Width : clientW;
                 _anchorClientH = ClientSize.Height > 0 ? ClientSize.Height : clientH;
-
-                RecomputeBrowserBoundsPx(GetCompositeScale());
             }
 
+            RecomputeBrowserBoundsPx(GetCompositeScale());
             ApplyBrowserVisibilityAndBounds();
             return true;
         }
 
+        private void PositionHostPanel(NativeBrowserHostPanel panel, Rectangle boundsPx, ref Rectangle lastBoundsPx)
+        {
+            bool wasHostHidden = !panel.Visible;
+            if (wasHostHidden || lastBoundsPx != boundsPx)
+            {
+                lastBoundsPx = boundsPx;
+                if (panel.IsHandleCreated)
+                {
+                    uint swpFlags = NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOCOPYBITS | NativeMethods.SWP_DEFERERASE;
+                    if (!wasHostHidden)
+                    {
+                        swpFlags |= NativeMethods.SWP_NOZORDER;
+                    }
+                    NativeMethods.SetWindowPos(
+                        panel.Handle,
+                        IntPtr.Zero,
+                        boundsPx.X,
+                        boundsPx.Y,
+                        boundsPx.Width,
+                        boundsPx.Height,
+                        swpFlags
+                    );
+                }
+                else
+                {
+                    panel.SetBounds(boundsPx.X, boundsPx.Y, boundsPx.Width, boundsPx.Height);
+                }
+            }
+            if (wasHostHidden)
+            {
+                panel.Visible = true;
+                panel.BringToFront();
+            }
+        }
+
         private void ApplyBrowserVisibilityAndBounds()
         {
+            if (_browserPaneSlots.Count > 0)
+            {
+                bool canShowWindow = _browserVisible && Visible && WindowState != FormWindowState.Minimized;
+                HashSet<string> shownTabs = new HashSet<string>(StringComparer.Ordinal);
+                bool primaryUsed = false;
+                bool secondaryUsed = false;
+
+                if (canShowWindow)
+                {
+                    for (int i = 0; i < _browserPaneSlots.Count; i++)
+                    {
+                        BrowserPaneSyncSlot slot = _browserPaneSlots[i];
+                        BrowserTabHost slotHost;
+                        if (slot.BoundsPx.Width > 8 && slot.BoundsPx.Height > 8 &&
+                            _browserTabs.TryGetValue(slot.TabId, out slotHost))
+                        {
+                            shownTabs.Add(slot.TabId);
+                        }
+                    }
+                }
+
+                foreach (BrowserTabHost th in _browserTabs.Values)
+                {
+                    if (!shownTabs.Contains(th.TabId) && th.LastVisible)
+                    {
+                        try { th.Controller.IsVisible = false; } catch { }
+                        th.LastVisible = false;
+                    }
+                }
+
+                if (canShowWindow)
+                {
+                    for (int i = 0; i < _browserPaneSlots.Count; i++)
+                    {
+                        BrowserPaneSyncSlot slot = _browserPaneSlots[i];
+                        BrowserTabHost slotHost;
+                        if (slot.BoundsPx.Width <= 8 || slot.BoundsPx.Height <= 8 ||
+                            !_browserTabs.TryGetValue(slot.TabId, out slotHost))
+                        {
+                            continue;
+                        }
+                        NativeBrowserHostPanel panel = GetHostPanelForPane(slot.PaneId);
+                        if (!panel.IsHandleCreated)
+                        {
+                            panel.CreateControl();
+                        }
+                        bool wasPanelHidden = !panel.Visible;
+                        if (panel == _browserSecondaryHostPanel)
+                        {
+                            secondaryUsed = true;
+                            PositionHostPanel(panel, slot.BoundsPx, ref _lastSecondaryHostBoundsPx);
+                        }
+                        else
+                        {
+                            primaryUsed = true;
+                            PositionHostPanel(panel, slot.BoundsPx, ref _lastHostBoundsPx);
+                        }
+                        Rectangle childBounds = new Rectangle(0, 0, slot.BoundsPx.Width, slot.BoundsPx.Height);
+                        try
+                        {
+                            if (slotHost.HostPanel != panel)
+                            {
+                                slotHost.Controller.ParentWindow = panel.Handle;
+                                slotHost.HostPanel = panel;
+                                slotHost.LastBoundsPx = Rectangle.Empty;
+                            }
+                            WakeBrowserHostIfSuspended(slotHost);
+                            if (slotHost.LastBoundsPx != childBounds)
+                            {
+                                slotHost.LastBoundsPx = childBounds;
+                                slotHost.Controller.Bounds = childBounds;
+                            }
+                            if (wasPanelHidden || !slotHost.LastVisible)
+                            {
+                                slotHost.LastVisible = true;
+                                slotHost.Controller.IsVisible = true;
+                                _lastWindowScreenOrigin = Location;
+                                slotHost.Controller.NotifyParentWindowPositionChanged();
+                            }
+                        }
+                        catch { }
+                    }
+                }
+
+                if (!primaryUsed && _browserHostPanel.Visible)
+                {
+                    _browserHostPanel.Visible = false;
+                }
+                if (!secondaryUsed && _browserSecondaryHostPanel.Visible)
+                {
+                    _browserSecondaryHostPanel.Visible = false;
+                }
+                _lastShownBrowserTabId = shownTabs.Count > 0 ? _activeBrowserTabId : null;
+                return;
+            }
+
+            if (_browserSecondaryHostPanel.Visible)
+            {
+                _browserSecondaryHostPanel.Visible = false;
+            }
+
             BrowserTabHost activeHost = null;
             bool hasActive = !string.IsNullOrEmpty(_activeBrowserTabId) &&
                              _browserTabs.TryGetValue(_activeBrowserTabId, out activeHost);
@@ -2374,16 +2750,15 @@ Object.defineProperty(window, '__tedcubGetLogs', {
 
             if (!shouldShow)
             {
-                if (!string.IsNullOrEmpty(_lastShownBrowserTabId))
+                foreach (BrowserTabHost th in _browserTabs.Values)
                 {
-                    BrowserTabHost prevHost;
-                    if (_browserTabs.TryGetValue(_lastShownBrowserTabId, out prevHost) && prevHost.LastVisible)
+                    if (th.LastVisible)
                     {
-                        try { prevHost.Controller.IsVisible = false; } catch { }
-                        prevHost.LastVisible = false;
+                        try { th.Controller.IsVisible = false; } catch { }
+                        th.LastVisible = false;
                     }
-                    _lastShownBrowserTabId = null;
                 }
+                _lastShownBrowserTabId = null;
                 if (_browserHostPanel.Visible)
                 {
                     _browserHostPanel.Visible = false;
@@ -2391,66 +2766,37 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                 return;
             }
 
-            // O(1) tab switch: hide only the previously shown tab, never iterate all open tabs.
-            if (!string.IsNullOrEmpty(_lastShownBrowserTabId) &&
-                !string.Equals(_lastShownBrowserTabId, _activeBrowserTabId, StringComparison.Ordinal))
+            // Hide any other previously shown tabs (including leftovers from split mode).
+            foreach (BrowserTabHost th in _browserTabs.Values)
             {
-                BrowserTabHost prevHost;
-                if (_browserTabs.TryGetValue(_lastShownBrowserTabId, out prevHost) && prevHost.LastVisible)
+                if (!string.Equals(th.TabId, _activeBrowserTabId, StringComparison.Ordinal) && th.LastVisible)
                 {
-                    try { prevHost.Controller.IsVisible = false; } catch { }
-                    prevHost.LastVisible = false;
+                    try { th.Controller.IsVisible = false; } catch { }
+                    th.LastVisible = false;
                 }
             }
 
-            // Single atomic host HWND reposition without triggering WinForms Resize/PaintBackground bounce.
-            // Drop SWP_NOZORDER when transitioning from hidden so the child WebView2 host always rises above _webView.
             bool wasHostHidden = !_browserHostPanel.Visible;
-            if (wasHostHidden || _lastHostBoundsPx != _lastBrowserBoundsPx)
+            if (!_browserHostPanel.IsHandleCreated)
             {
-                _lastHostBoundsPx = _lastBrowserBoundsPx;
-                if (_browserHostPanel.IsHandleCreated)
-                {
-                    uint swpFlags = NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOCOPYBITS | NativeMethods.SWP_DEFERERASE;
-                    if (!wasHostHidden)
-                    {
-                        swpFlags |= NativeMethods.SWP_NOZORDER;
-                    }
-                    NativeMethods.SetWindowPos(
-                        _browserHostPanel.Handle,
-                        IntPtr.Zero,
-                        _lastBrowserBoundsPx.X,
-                        _lastBrowserBoundsPx.Y,
-                        _lastBrowserBoundsPx.Width,
-                        _lastBrowserBoundsPx.Height,
-                        swpFlags
-                    );
-                }
-                else
-                {
-                    _browserHostPanel.SetBounds(
-                        _lastBrowserBoundsPx.X,
-                        _lastBrowserBoundsPx.Y,
-                        _lastBrowserBoundsPx.Width,
-                        _lastBrowserBoundsPx.Height
-                    );
-                }
+                _browserHostPanel.CreateControl();
             }
+            PositionHostPanel(_browserHostPanel, _lastBrowserBoundsPx, ref _lastHostBoundsPx);
 
-            if (wasHostHidden)
-            {
-                _browserHostPanel.Visible = true;
-                _browserHostPanel.BringToFront();
-            }
-
-            Rectangle childBounds = new Rectangle(0, 0, _lastBrowserBoundsPx.Width, _lastBrowserBoundsPx.Height);
+            Rectangle singleChildBounds = new Rectangle(0, 0, _lastBrowserBoundsPx.Width, _lastBrowserBoundsPx.Height);
             try
             {
-                WakeBrowserHostIfSuspended(activeHost);
-                if (activeHost.LastBoundsPx != childBounds)
+                if (activeHost.HostPanel != _browserHostPanel)
                 {
-                    activeHost.LastBoundsPx = childBounds;
-                    activeHost.Controller.Bounds = childBounds;
+                    activeHost.Controller.ParentWindow = _browserHostPanel.Handle;
+                    activeHost.HostPanel = _browserHostPanel;
+                    activeHost.LastBoundsPx = Rectangle.Empty;
+                }
+                WakeBrowserHostIfSuspended(activeHost);
+                if (activeHost.LastBoundsPx != singleChildBounds)
+                {
+                    activeHost.LastBoundsPx = singleChildBounds;
+                    activeHost.Controller.Bounds = singleChildBounds;
                 }
                 if (wasHostHidden || !activeHost.LastVisible)
                 {
@@ -2466,11 +2812,12 @@ Object.defineProperty(window, '__tedcubGetLogs', {
 
         private void NotifyActiveBrowserControllerMoved()
         {
-            if (string.IsNullOrEmpty(_lastShownBrowserTabId)) return;
-            BrowserTabHost active;
-            if (_browserTabs.TryGetValue(_lastShownBrowserTabId, out active) && active.LastVisible)
+            foreach (BrowserTabHost th in _browserTabs.Values)
             {
-                try { active.Controller.NotifyParentWindowPositionChanged(); } catch { }
+                if (th.LastVisible)
+                {
+                    try { th.Controller.NotifyParentWindowPositionChanged(); } catch { }
+                }
             }
         }
 
@@ -2762,6 +3109,8 @@ Object.defineProperty(window, '__tedcubGetLogs', {
             _activeBrowserTabId = null;
             _lastShownBrowserTabId = null;
             _lastHostBoundsPx = Rectangle.Empty;
+            _lastSecondaryHostBoundsPx = Rectangle.Empty;
+            _browserPaneSlots.Clear();
             _hasLastBrowserCssBounds = false;
             _anchorMode = "none";
             _anchorClientW = 0;
@@ -2775,12 +3124,19 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                 try { th.Controller.IsVisible = false; } catch { }
                 try { th.Controller.Close(); } catch { }
             }
+            if (_extensionProfileHolderController != null)
+            {
+                try { _extensionProfileHolderController.IsVisible = false; } catch { }
+                try { _extensionProfileHolderController.Close(); } catch { }
+                _extensionProfileHolderController = null;
+            }
             if (wipeIncognito && _incognitoBrowserProfile != null)
             {
                 try { _incognitoBrowserProfile.CookieManager.DeleteAllCookies(); } catch { }
                 _incognitoBrowserProfile = null;
             }
             try { _browserHostPanel.Visible = false; } catch { }
+            try { _browserSecondaryHostPanel.Visible = false; } catch { }
         }
 
         private async void HandleBrowserListCookieDomainsAsync(int id, bool incognito)
@@ -3126,6 +3482,8 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                 try { row["canGoBack"] = h.Core.CanGoBack; } catch { row["canGoBack"] = false; }
                 try { row["canGoForward"] = h.Core.CanGoForward; } catch { row["canGoForward"] = false; }
                 row["isLoading"] = h.IsLoading;
+                row["muted"] = h.IsMuted;
+                row["zoomFactor"] = h.ZoomFactor;
                 row["sleepLevel"] = string.IsNullOrEmpty(h.SleepLevel) ? "awake" : h.SleepLevel;
                 row["scrollY"] = h.SavedScrollY;
                 list.Add(row);
@@ -3359,6 +3717,20 @@ Object.defineProperty(window, '__tedcubGetLogs', {
             return (long)Math.Floor((DateTime.UtcNow - UnixEpochUtc).TotalMilliseconds);
         }
 
+        private static bool IsDangerousDownloadExtension(string fileNameOrPath)
+        {
+            if (string.IsNullOrWhiteSpace(fileNameOrPath)) return false;
+            try
+            {
+                string ext = Path.GetExtension(fileNameOrPath.Trim());
+                return !string.IsNullOrEmpty(ext) && DangerousDownloadExtensions.Contains(ext);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         private Dictionary<string, object> SerializeBrowserDownload(BrowserDownloadEntry entry)
         {
             Dictionary<string, object> map = new Dictionary<string, object>();
@@ -3372,6 +3744,8 @@ Object.defineProperty(window, '__tedcubGetLogs', {
             map["bytesReceived"] = entry.BytesReceived;
             map["totalBytes"] = entry.TotalBytes;
             map["canResume"] = entry.CanResume;
+            if (entry.IsDangerous) map["isDangerous"] = true;
+            if (!string.IsNullOrEmpty(entry.DangerReason)) map["dangerReason"] = entry.DangerReason;
             if (!string.IsNullOrEmpty(entry.Error)) map["error"] = entry.Error;
             map["startedAt"] = entry.StartedAt;
             if (entry.CompletedAt > 0) map["completedAt"] = entry.CompletedAt;
@@ -3436,6 +3810,43 @@ Object.defineProperty(window, '__tedcubGetLogs', {
             string targetPath = BuildUniqueDownloadPath(defaultDir, suggested);
             if (_browserDownloadAskWhereToSave)
             {
+                CoreWebView2Deferral deferral = null;
+                try { deferral = ev.GetDeferral(); } catch { }
+                if (deferral != null)
+                {
+                    BeginInvoke((Action)delegate
+                    {
+                        try
+                        {
+                            using (SaveFileDialog dlg = new SaveFileDialog())
+                            {
+                                dlg.Title = "保存下载文件";
+                                dlg.InitialDirectory = defaultDir;
+                                dlg.FileName = SanitizeDownloadFileName(suggested);
+                                dlg.RestoreDirectory = true;
+                                DialogResult dr = dlg.ShowDialog(this);
+                                if (dr != DialogResult.OK || string.IsNullOrWhiteSpace(dlg.FileName))
+                                {
+                                    ev.Cancel = true;
+                                    ev.Handled = true;
+                                    return;
+                                }
+                                targetPath = dlg.FileName;
+                            }
+                            FinalizeAttachWebViewDownload(tabHost, ev, op, targetPath);
+                        }
+                        catch (Exception ex)
+                        {
+                            LogShell("AskWhereToSave download dialog failed: " + ex.Message);
+                            try { ev.Cancel = true; ev.Handled = true; } catch { }
+                        }
+                        finally
+                        {
+                            try { deferral.Complete(); } catch { }
+                        }
+                    });
+                    return;
+                }
                 using (SaveFileDialog dlg = new SaveFileDialog())
                 {
                     dlg.Title = "保存下载文件";
@@ -3453,7 +3864,16 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                 }
             }
 
-            ev.ResultFilePath = targetPath;
+            FinalizeAttachWebViewDownload(tabHost, ev, op, targetPath);
+        }
+
+        private void FinalizeAttachWebViewDownload(BrowserTabHost tabHost, CoreWebView2DownloadStartingEventArgs ev, CoreWebView2DownloadOperation op, string targetPath)
+        {
+            string fileName = Path.GetFileName(targetPath);
+            bool isRiskExt = IsDangerousDownloadExtension(fileName);
+            string pendingPath = isRiskExt ? (targetPath + ".tedcub-pending") : "";
+
+            ev.ResultFilePath = isRiskExt ? pendingPath : targetPath;
             ev.Handled = true;
 
             BrowserDownloadEntry entry = new BrowserDownloadEntry();
@@ -3461,7 +3881,10 @@ Object.defineProperty(window, '__tedcubGetLogs', {
             entry.TabId = tabHost != null ? (tabHost.TabId ?? "") : "";
             entry.Url = op.Uri ?? "";
             entry.SavePath = targetPath;
-            entry.FileName = Path.GetFileName(targetPath);
+            entry.PendingPath = pendingPath;
+            entry.FileName = fileName;
+            entry.IsDangerous = isRiskExt;
+            entry.DangerReason = isRiskExt ? "risk_extension" : "";
             try { entry.MimeType = op.MimeType ?? ""; } catch { }
             try { entry.TotalBytes = op.TotalBytesToReceive.HasValue ? (long)op.TotalBytesToReceive.Value : -1; } catch { entry.TotalBytes = -1; }
             try { entry.BytesReceived = op.BytesReceived; } catch { entry.BytesReceived = 0; }
@@ -3500,13 +3923,23 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                     }
                     else if (op.State == CoreWebView2DownloadState.Completed)
                     {
-                        entry.State = "completed";
-                        entry.Error = "";
-                        entry.CanResume = false;
-                        entry.CompletedAt = NowUnixMs();
                         if (entry.TotalBytes > 0 && entry.BytesReceived < entry.TotalBytes)
                         {
                             entry.BytesReceived = entry.TotalBytes;
+                        }
+                        if (entry.IsDangerous || (!string.IsNullOrEmpty(entry.PendingPath) && File.Exists(entry.PendingPath)))
+                        {
+                            entry.State = "pending_confirm";
+                            entry.Error = "";
+                            entry.CanResume = false;
+                            if (string.IsNullOrEmpty(entry.DangerReason)) entry.DangerReason = "risk_extension";
+                        }
+                        else
+                        {
+                            entry.State = "completed";
+                            entry.Error = "";
+                            entry.CanResume = false;
+                            entry.CompletedAt = NowUnixMs();
                         }
                     }
                     else
@@ -3523,12 +3956,63 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                             entry.Error = "";
                             entry.CanResume = false;
                             entry.CompletedAt = NowUnixMs();
+                            if (!string.IsNullOrEmpty(entry.PendingPath) && File.Exists(entry.PendingPath))
+                            {
+                                try { File.Delete(entry.PendingPath); } catch { }
+                            }
                         }
                         else
                         {
-                            entry.State = "interrupted";
-                            entry.Error = reason.ToString();
-                            entry.CompletedAt = NowUnixMs();
+                            bool isSecurityInterrupt =
+                                reason == CoreWebView2DownloadInterruptReason.FileMalicious ||
+                                reason == CoreWebView2DownloadInterruptReason.FileSecurityCheckFailed ||
+                                reason == CoreWebView2DownloadInterruptReason.FileBlockedByPolicy ||
+                                reason.ToString().IndexOf("Unsafe", StringComparison.OrdinalIgnoreCase) >= 0;
+                            long pendingBytes = 0;
+                            if (!string.IsNullOrEmpty(entry.PendingPath) && File.Exists(entry.PendingPath))
+                            {
+                                try { pendingBytes = new FileInfo(entry.PendingPath).Length; } catch { }
+                            }
+                            long saveBytes = 0;
+                            if (!string.IsNullOrEmpty(entry.SavePath) && File.Exists(entry.SavePath))
+                            {
+                                try { saveBytes = new FileInfo(entry.SavePath).Length; } catch { }
+                            }
+                            bool hasCompleteBytes = (pendingBytes > 0 && (entry.TotalBytes <= 0 || pendingBytes >= entry.TotalBytes)) ||
+                                                    (saveBytes > 0 && (entry.TotalBytes <= 0 || saveBytes >= entry.TotalBytes));
+                            if ((isSecurityInterrupt || entry.IsDangerous) && (hasCompleteBytes || pendingBytes > 0 || saveBytes > 0))
+                            {
+                                if (pendingBytes <= 0 && saveBytes > 0)
+                                {
+                                    string quarantinePath = entry.SavePath + ".tedcub-pending";
+                                    try
+                                    {
+                                        if (File.Exists(quarantinePath)) File.Delete(quarantinePath);
+                                        File.Move(entry.SavePath, quarantinePath);
+                                        entry.PendingPath = quarantinePath;
+                                    }
+                                    catch { }
+                                }
+                                entry.IsDangerous = true;
+                                if (string.IsNullOrEmpty(entry.DangerReason))
+                                {
+                                    entry.DangerReason = isSecurityInterrupt ? reason.ToString() : "risk_extension";
+                                }
+                                entry.State = "pending_confirm";
+                                entry.Error = "";
+                                entry.CanResume = false;
+                            }
+                            else
+                            {
+                                if (isSecurityInterrupt)
+                                {
+                                    entry.IsDangerous = true;
+                                    entry.DangerReason = reason.ToString();
+                                }
+                                entry.State = "interrupted";
+                                entry.Error = reason.ToString();
+                                entry.CompletedAt = NowUnixMs();
+                            }
                         }
                     }
                 }
@@ -3550,7 +4034,7 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                 {
                     BrowserDownloadEntry e;
                     if (_browserDownloads.TryGetValue(k, out e) &&
-                        e.State != "in_progress" && e.State != "paused")
+                        e.State != "in_progress" && e.State != "paused" && e.State != "pending_confirm")
                     {
                         toRemove.Add(k);
                     }
@@ -3627,6 +4111,11 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                             entry.State = "cancelled";
                             entry.CanResume = false;
                             entry.CompletedAt = NowUnixMs();
+                            if (!string.IsNullOrEmpty(entry.PendingPath) && File.Exists(entry.PendingPath))
+                            {
+                                try { File.Delete(entry.PendingPath); } catch { }
+                                entry.PendingPath = "";
+                            }
                             EmitBrowserDownloadEvent(entry, true);
                             return true;
                         }
@@ -3636,6 +4125,50 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                             return true;
                         }
                         return false;
+                    case "keep":
+                    {
+                        string src = !string.IsNullOrEmpty(entry.PendingPath) && File.Exists(entry.PendingPath)
+                            ? entry.PendingPath
+                            : (File.Exists(entry.SavePath) ? entry.SavePath : "");
+                        if (string.IsNullOrEmpty(src)) return false;
+                        if (!string.Equals(src, entry.SavePath, StringComparison.OrdinalIgnoreCase))
+                        {
+                            string finalPath = entry.SavePath;
+                            if (File.Exists(finalPath))
+                            {
+                                string dir = Path.GetDirectoryName(finalPath) ?? ResolveDefaultBrowserDownloadDir();
+                                finalPath = BuildUniqueDownloadPath(dir, Path.GetFileName(finalPath));
+                            }
+                            File.Move(src, finalPath);
+                            entry.SavePath = finalPath;
+                            entry.FileName = Path.GetFileName(finalPath);
+                        }
+                        entry.PendingPath = "";
+                        entry.State = "completed";
+                        entry.Error = "";
+                        entry.CanResume = false;
+                        entry.CompletedAt = NowUnixMs();
+                        EmitBrowserDownloadEvent(entry, true);
+                        return true;
+                    }
+                    case "discard":
+                    {
+                        if (!string.IsNullOrEmpty(entry.PendingPath) && File.Exists(entry.PendingPath))
+                        {
+                            try { File.Delete(entry.PendingPath); } catch { }
+                        }
+                        if (entry.State == "pending_confirm" && !string.IsNullOrEmpty(entry.SavePath) && File.Exists(entry.SavePath))
+                        {
+                            try { File.Delete(entry.SavePath); } catch { }
+                        }
+                        entry.PendingPath = "";
+                        entry.State = "cancelled";
+                        entry.Error = "";
+                        entry.CanResume = false;
+                        entry.CompletedAt = NowUnixMs();
+                        EmitBrowserDownloadEvent(entry, true);
+                        return true;
+                    }
                     case "open":
                         if (!string.IsNullOrWhiteSpace(entry.SavePath) && File.Exists(entry.SavePath))
                         {
@@ -3660,6 +4193,10 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                         if (entry.DirectCts != null)
                         {
                             try { entry.DirectCts.Cancel(); } catch { }
+                        }
+                        if (!string.IsNullOrEmpty(entry.PendingPath) && File.Exists(entry.PendingPath))
+                        {
+                            try { File.Delete(entry.PendingPath); } catch { }
                         }
                         _browserDownloadOrder.Remove(dlId);
                         _browserDownloads.Remove(dlId);
@@ -3795,12 +4332,28 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                         }
                     }
                 }
-                if (File.Exists(targetPath)) File.Delete(targetPath);
-                File.Move(tempPath, targetPath);
-                entry.State = "completed";
-                entry.Error = "";
-                entry.CompletedAt = NowUnixMs();
-                EmitBrowserDownloadEvent(entry, true);
+                bool isRiskExt = IsDangerousDownloadExtension(Path.GetFileName(targetPath));
+                if (isRiskExt)
+                {
+                    string pendingPath = targetPath + ".tedcub-pending";
+                    if (File.Exists(pendingPath)) File.Delete(pendingPath);
+                    File.Move(tempPath, pendingPath);
+                    entry.PendingPath = pendingPath;
+                    entry.IsDangerous = true;
+                    entry.DangerReason = "risk_extension";
+                    entry.State = "pending_confirm";
+                    entry.Error = "";
+                    EmitBrowserDownloadEvent(entry, true);
+                }
+                else
+                {
+                    if (File.Exists(targetPath)) File.Delete(targetPath);
+                    File.Move(tempPath, targetPath);
+                    entry.State = "completed";
+                    entry.Error = "";
+                    entry.CompletedAt = NowUnixMs();
+                    EmitBrowserDownloadEvent(entry, true);
+                }
             }
             catch (OperationCanceledException)
             {
@@ -3825,6 +4378,301 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                     entry.DirectCts.Dispose();
                     entry.DirectCts = null;
                 }
+            }
+        }
+
+        private async void HandleBrowserNewWindowWithCtrlCheckAsync(BrowserTabHost tabHost, string target, CoreWebView2Deferral deferral)
+        {
+            bool fromCtrl = false;
+            try
+            {
+                if (tabHost != null && tabHost.Core != null)
+                {
+                    string probeJs = "(function(){ var c = window.__tedcubLastCtrlClick; if (!c || (Date.now() - c.ts) > 1500) return false; window.__tedcubLastCtrlClick = null; return true; })()";
+                    Task<string> scriptTask = tabHost.Core.ExecuteScriptAsync(probeJs);
+                    Task completed = await Task.WhenAny(scriptTask, Task.Delay(80));
+                    if (completed == scriptTask && !scriptTask.IsFaulted && !scriptTask.IsCanceled &&
+                        string.Equals(scriptTask.Result, "true", StringComparison.OrdinalIgnoreCase))
+                    {
+                        fromCtrl = true;
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                if (deferral != null)
+                {
+                    try { deferral.Complete(); } catch { }
+                }
+            }
+            if (tabHost == null || _isClosing) return;
+            Dictionary<string, object> nt = new Dictionary<string, object>();
+            nt["type"] = "new-tab";
+            nt["tabId"] = tabHost.TabId;
+            nt["url"] = target;
+            nt["fromCtrlClick"] = fromCtrl;
+            EmitBrowserEvent(nt);
+        }
+
+        private bool SetBrowserTabMuted(string tabId, bool muted)
+        {
+            BrowserTabHost host;
+            if (string.IsNullOrWhiteSpace(tabId) || !_browserTabs.TryGetValue(tabId, out host)) return false;
+            try
+            {
+                host.IsMuted = muted;
+                host.Core.IsMuted = muted;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                LogShell("SetBrowserTabMuted failed: " + ex.Message);
+                return false;
+            }
+        }
+
+        private bool SetBrowserTabZoom(string tabId, double zoomFactor)
+        {
+            BrowserTabHost host;
+            if (string.IsNullOrWhiteSpace(tabId) || !_browserTabs.TryGetValue(tabId, out host)) return false;
+            try
+            {
+                double clamped = Math.Max(0.5, Math.Min(2.0, zoomFactor));
+                host.ZoomFactor = clamped;
+                host.Controller.ZoomFactor = clamped;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                LogShell("SetBrowserTabZoom failed: " + ex.Message);
+                return false;
+            }
+        }
+
+        private async Task<CoreWebView2Profile> EnsurePersistentBrowserProfileAsync()
+        {
+            if (_persistentBrowserProfile != null) return _persistentBrowserProfile;
+            foreach (BrowserTabHost th in _browserTabs.Values)
+            {
+                if (!th.Incognito && th.Core != null)
+                {
+                    try
+                    {
+                        _persistentBrowserProfile = th.Core.Profile;
+                        if (_persistentBrowserProfile != null) return _persistentBrowserProfile;
+                    }
+                    catch { }
+                }
+            }
+            CoreWebView2Environment env = await EnsureBrowserEnvironmentAsync();
+            if (!_browserHostPanel.IsHandleCreated)
+            {
+                _browserHostPanel.CreateControl();
+            }
+            CoreWebView2Controller controller = null;
+            bool needFallbackCtrl = false;
+            try
+            {
+                CoreWebView2ControllerOptions opts = env.CreateCoreWebView2ControllerOptions();
+                opts.IsInPrivateModeEnabled = false;
+                opts.ProfileName = "tedcub-browser";
+                controller = await env.CreateCoreWebView2ControllerAsync(_browserHostPanel.Handle, opts);
+            }
+            catch
+            {
+                needFallbackCtrl = true;
+            }
+            if (needFallbackCtrl)
+            {
+                controller = await env.CreateCoreWebView2ControllerAsync(_browserHostPanel.Handle);
+            }
+            controller.IsVisible = false;
+            controller.Bounds = new Rectangle(0, 0, 0, 0);
+            _extensionProfileHolderController = controller;
+            _persistentBrowserProfile = controller.CoreWebView2.Profile;
+            return _persistentBrowserProfile;
+        }
+
+        private Dictionary<string, object> BuildExtensionInfoDict(CoreWebView2BrowserExtension ext, BrowserExtensionMeta meta)
+        {
+            Dictionary<string, object> item = new Dictionary<string, object>();
+            item["id"] = ext.Id ?? "";
+            item["name"] = ext.Name ?? "";
+            item["enabled"] = ext.IsEnabled;
+            if (meta != null)
+            {
+                if (!string.IsNullOrEmpty(meta.Version)) item["version"] = meta.Version;
+                if (!string.IsNullOrEmpty(meta.InstallPath)) item["installPath"] = meta.InstallPath;
+                if (!string.IsNullOrEmpty(meta.Source)) item["source"] = meta.Source;
+                if (!string.IsNullOrEmpty(meta.Description)) item["description"] = meta.Description;
+                if (!string.IsNullOrEmpty(meta.HomepageUrl)) item["homepageUrl"] = meta.HomepageUrl;
+            }
+            return item;
+        }
+
+        private BrowserExtensionMeta ReadManifestMeta(string unpackedPath, string extId, string source, string storeId)
+        {
+            BrowserExtensionMeta meta = new BrowserExtensionMeta();
+            meta.Id = extId ?? "";
+            meta.InstallPath = unpackedPath ?? "";
+            meta.Source = source ?? "";
+            meta.StoreId = storeId ?? "";
+            try
+            {
+                string manifestPath = Path.Combine(unpackedPath, "manifest.json");
+                if (File.Exists(manifestPath))
+                {
+                    string raw = File.ReadAllText(manifestPath, Encoding.UTF8);
+                    Dictionary<string, object> parsed = _json.Deserialize<Dictionary<string, object>>(raw);
+                    if (parsed != null)
+                    {
+                        meta.Version = GetStringArg(parsed, "version");
+                        meta.Description = GetStringArg(parsed, "description");
+                        meta.HomepageUrl = GetStringArg(parsed, "homepage_url");
+                    }
+                }
+            }
+            catch { }
+            return meta;
+        }
+
+        private async void HandleBrowserListExtensionsAsync(int id)
+        {
+            try
+            {
+                CoreWebView2Profile profile = await EnsurePersistentBrowserProfileAsync();
+                if (profile == null)
+                {
+                    ResolveBridge(id, true, new List<object>());
+                    return;
+                }
+                IReadOnlyList<CoreWebView2BrowserExtension> exts = await profile.GetBrowserExtensionsAsync();
+                List<Dictionary<string, object>> result = new List<Dictionary<string, object>>();
+                foreach (CoreWebView2BrowserExtension ext in exts)
+                {
+                    BrowserExtensionMeta meta = null;
+                    if (!string.IsNullOrEmpty(ext.Id))
+                    {
+                        _browserExtensionMeta.TryGetValue(ext.Id, out meta);
+                    }
+                    result.Add(BuildExtensionInfoDict(ext, meta));
+                }
+                ResolveBridge(id, true, result);
+            }
+            catch (Exception ex)
+            {
+                LogShell("HandleBrowserListExtensionsAsync failed: " + ex.Message);
+                ResolveBridge(id, true, new List<object>());
+            }
+        }
+
+        private async void HandleBrowserInstallExtensionAsync(int id, string unpackedPath, string source, string storeId)
+        {
+            Dictionary<string, object> resp = new Dictionary<string, object>();
+            try
+            {
+                string cleanPath = (unpackedPath ?? "").Trim();
+                if (string.IsNullOrEmpty(cleanPath) || !Directory.Exists(cleanPath))
+                {
+                    resp["ok"] = false;
+                    resp["error"] = "扩展目录不存在: " + cleanPath;
+                    ResolveBridge(id, true, resp);
+                    return;
+                }
+                CoreWebView2Profile profile = await EnsurePersistentBrowserProfileAsync();
+                if (profile == null)
+                {
+                    resp["ok"] = false;
+                    resp["error"] = "WebView2 浏览器配置文件未就绪";
+                    ResolveBridge(id, true, resp);
+                    return;
+                }
+                CoreWebView2BrowserExtension ext = await profile.AddBrowserExtensionAsync(cleanPath);
+                BrowserExtensionMeta meta = ReadManifestMeta(cleanPath, ext.Id, source, storeId);
+                if (!string.IsNullOrEmpty(ext.Id))
+                {
+                    _browserExtensionMeta[ext.Id] = meta;
+                }
+                resp["ok"] = true;
+                resp["extension"] = BuildExtensionInfoDict(ext, meta);
+                ResolveBridge(id, true, resp);
+            }
+            catch (Exception ex)
+            {
+                LogShell("HandleBrowserInstallExtensionAsync failed: " + ex.Message);
+                resp["ok"] = false;
+                resp["error"] = ex.Message;
+                ResolveBridge(id, true, resp);
+            }
+        }
+
+        private async void HandleBrowserSetExtensionEnabledAsync(int id, string extId, bool enabled)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(extId))
+                {
+                    ResolveBridge(id, true, false);
+                    return;
+                }
+                CoreWebView2Profile profile = await EnsurePersistentBrowserProfileAsync();
+                if (profile == null)
+                {
+                    ResolveBridge(id, true, false);
+                    return;
+                }
+                IReadOnlyList<CoreWebView2BrowserExtension> exts = await profile.GetBrowserExtensionsAsync();
+                foreach (CoreWebView2BrowserExtension ext in exts)
+                {
+                    if (string.Equals(ext.Id, extId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        await ext.EnableAsync(enabled);
+                        ResolveBridge(id, true, true);
+                        return;
+                    }
+                }
+                ResolveBridge(id, true, false);
+            }
+            catch (Exception ex)
+            {
+                LogShell("HandleBrowserSetExtensionEnabledAsync failed: " + ex.Message);
+                ResolveBridge(id, true, false);
+            }
+        }
+
+        private async void HandleBrowserRemoveExtensionAsync(int id, string extId)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(extId))
+                {
+                    ResolveBridge(id, true, false);
+                    return;
+                }
+                CoreWebView2Profile profile = await EnsurePersistentBrowserProfileAsync();
+                if (profile == null)
+                {
+                    ResolveBridge(id, true, false);
+                    return;
+                }
+                IReadOnlyList<CoreWebView2BrowserExtension> exts = await profile.GetBrowserExtensionsAsync();
+                foreach (CoreWebView2BrowserExtension ext in exts)
+                {
+                    if (string.Equals(ext.Id, extId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        await ext.RemoveAsync();
+                        _browserExtensionMeta.Remove(extId);
+                        ResolveBridge(id, true, true);
+                        return;
+                    }
+                }
+                ResolveBridge(id, true, false);
+            }
+            catch (Exception ex)
+            {
+                LogShell("HandleBrowserRemoveExtensionAsync failed: " + ex.Message);
+                ResolveBridge(id, true, false);
             }
         }
 

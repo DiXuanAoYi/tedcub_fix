@@ -70,6 +70,12 @@ const NATIVE_BROWSER_METHODS = [
   "browserControlDownload: (payload) => invoke('browserControlDownload', payload || {}),",
   "browserConfigureDownloads: (payload) => invoke('browserConfigureDownloads', payload || {}),",
   "browserStartDownload: (payload) => invoke('browserStartDownload', payload || {}),",
+  "browserSetTabMuted: (payload) => invoke('browserSetTabMuted', payload || {}),",
+  "browserSetTabZoom: (payload) => invoke('browserSetTabZoom', payload || {}),",
+  "browserListExtensions: () => invoke('browserListExtensions'),",
+  "browserInstallExtension: (payload) => invoke('browserInstallExtension', payload || {}),",
+  "browserSetExtensionEnabled: (payload) => invoke('browserSetExtensionEnabled', payload || {}),",
+  "browserRemoveExtension: (payload) => invoke('browserRemoveExtension', payload || {}),",
 ];
 
 // macOS-only updater / reload / notification helpers (after the appearance methods).

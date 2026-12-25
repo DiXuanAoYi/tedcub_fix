@@ -116,6 +116,12 @@ export interface NativeBrowserActionPayload {
 
 export type NativeBrowserAnchorMode = "docked-right" | "expanded" | "none";
 
+export interface NativeBrowserPaneSyncSlot {
+  paneId: "primary" | "secondary";
+  tabId: string;
+  bounds: NativeBrowserBounds;
+}
+
 export interface NativeBrowserSyncStatePayload {
   visible: boolean;
   activeTabId: string | null;
@@ -123,6 +129,7 @@ export interface NativeBrowserSyncStatePayload {
   anchorMode?: NativeBrowserAnchorMode;
   clientWidth?: number;
   clientHeight?: number;
+  panes?: NativeBrowserPaneSyncSlot[];
 }
 
 export interface NativeBrowserCookieDomainItem {
@@ -183,6 +190,7 @@ export interface NativeBrowserWakeTabResult {
 export type NativeBrowserDownloadState =
   | "in_progress"
   | "paused"
+  | "pending_confirm"
   | "completed"
   | "interrupted"
   | "cancelled";
@@ -191,6 +199,8 @@ export type NativeBrowserDownloadAction =
   | "pause"
   | "resume"
   | "cancel"
+  | "keep"
+  | "discard"
   | "open"
   | "reveal"
   | "remove"
@@ -211,6 +221,19 @@ export interface NativeBrowserDownloadRecord {
   startedAt: number;
   completedAt?: number;
   incognito?: boolean;
+  isDangerous?: boolean;
+  dangerReason?: string;
+}
+
+export interface NativeBrowserExtensionInfo {
+  id: string;
+  name: string;
+  version?: string;
+  enabled: boolean;
+  installPath?: string;
+  source?: string;
+  description?: string;
+  homepageUrl?: string;
 }
 
 export interface NativeBrowserConfigureDownloadsPayload {
@@ -226,7 +249,7 @@ export interface NativeBrowserStartDownloadPayload {
 }
 
 export interface NativeBrowserEventDetail {
-  type: "state" | "new-tab" | "error" | "cite-selection" | "download";
+  type: "state" | "new-tab" | "error" | "cite-selection" | "download" | "focus" | "zoom-shortcut";
   tabId: string;
   url?: string;
   title?: string;
@@ -235,6 +258,8 @@ export interface NativeBrowserEventDetail {
   isLoading?: boolean;
   error?: string;
   selectionText?: string;
+  fromCtrlClick?: boolean;
+  delta?: "in" | "out" | "reset";
   download?: NativeBrowserDownloadRecord;
 }
 
@@ -305,6 +330,16 @@ export interface DesktopShellBridge {
   browserStartDownload?(
     payload: NativeBrowserStartDownloadPayload,
   ): Promise<{ ok: boolean; id?: string; error?: string }>;
+  browserSetTabMuted?(payload: { tabId: string; muted: boolean }): Promise<boolean>;
+  browserSetTabZoom?(payload: { tabId: string; zoomFactor: number }): Promise<boolean>;
+  browserListExtensions?(): Promise<NativeBrowserExtensionInfo[]>;
+  browserInstallExtension?(payload: {
+    unpackedPath: string;
+    source?: string;
+    storeId?: string;
+  }): Promise<{ ok: boolean; extension?: NativeBrowserExtensionInfo; error?: string }>;
+  browserSetExtensionEnabled?(payload: { id: string; enabled: boolean }): Promise<boolean>;
+  browserRemoveExtension?(payload: { id: string }): Promise<boolean>;
 }
 
 declare global {
@@ -837,6 +872,68 @@ export const shellBridge: DesktopShellBridge = {
       return res && typeof res === "object" ? res : { ok: Boolean(res) };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  },
+
+  async browserSetTabMuted(payload: { tabId: string; muted: boolean }): Promise<boolean> {
+    if (!window.TedcubNativeShell?.browserSetTabMuted) return false;
+    try {
+      return Boolean(await window.TedcubNativeShell.browserSetTabMuted(payload));
+    } catch {
+      return false;
+    }
+  },
+
+  async browserSetTabZoom(payload: { tabId: string; zoomFactor: number }): Promise<boolean> {
+    if (!window.TedcubNativeShell?.browserSetTabZoom) return false;
+    try {
+      return Boolean(await window.TedcubNativeShell.browserSetTabZoom(payload));
+    } catch {
+      return false;
+    }
+  },
+
+  async browserListExtensions(): Promise<NativeBrowserExtensionInfo[]> {
+    if (!window.TedcubNativeShell?.browserListExtensions) return [];
+    try {
+      const res = await window.TedcubNativeShell.browserListExtensions();
+      return Array.isArray(res) ? res : [];
+    } catch {
+      return [];
+    }
+  },
+
+  async browserInstallExtension(payload: {
+    unpackedPath: string;
+    source?: string;
+    storeId?: string;
+  }): Promise<{ ok: boolean; extension?: NativeBrowserExtensionInfo; error?: string }> {
+    if (!window.TedcubNativeShell?.browserInstallExtension) {
+      return { ok: false, error: "Native browser extension API is unavailable in this shell build." };
+    }
+    try {
+      const res = await window.TedcubNativeShell.browserInstallExtension(payload);
+      return res && typeof res === "object" ? res : { ok: Boolean(res) };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  },
+
+  async browserSetExtensionEnabled(payload: { id: string; enabled: boolean }): Promise<boolean> {
+    if (!window.TedcubNativeShell?.browserSetExtensionEnabled) return false;
+    try {
+      return Boolean(await window.TedcubNativeShell.browserSetExtensionEnabled(payload));
+    } catch {
+      return false;
+    }
+  },
+
+  async browserRemoveExtension(payload: { id: string }): Promise<boolean> {
+    if (!window.TedcubNativeShell?.browserRemoveExtension) return false;
+    try {
+      return Boolean(await window.TedcubNativeShell.browserRemoveExtension(payload));
+    } catch {
+      return false;
     }
   },
 };

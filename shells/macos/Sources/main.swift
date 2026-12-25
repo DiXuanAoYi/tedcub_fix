@@ -191,6 +191,41 @@ final class TedcubWebView: WKWebView {
     }
 }
 
+final class BrowserTabWebView: WKWebView {
+    var onFocus: (() -> Void)?
+    var onZoomShortcut: ((String) -> Void)?
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok {
+            onFocus?()
+        }
+        return ok
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let baseMods = event.modifierFlags
+            .intersection(.deviceIndependentFlagsMask)
+            .subtracting([.numericPad, .function, .capsLock])
+        if baseMods == [.command] || baseMods == [.command, .shift] {
+            let chars = event.charactersIgnoringModifiers ?? ""
+            if chars == "=" || chars == "+" {
+                onZoomShortcut?("in")
+                return true
+            }
+            if chars == "-" {
+                onZoomShortcut?("out")
+                return true
+            }
+            if chars == "0" {
+                onZoomShortcut?("reset")
+                return true
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
 final class BrowserTabDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     weak var owner: TedcubAppDelegate?
     let tabId: String
@@ -205,11 +240,13 @@ final class BrowserTabDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        owner?.reapplyBrowserTabMuteIfNeeded(tabId: tabId, webView: webView)
         owner?.emitNativeBrowserState(tabId: tabId, webView: webView, isLoading: true)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         owner?.restorePendingBrowserScrollY(tabId: tabId, webView: webView)
+        owner?.reapplyBrowserTabMuteIfNeeded(tabId: tabId, webView: webView)
         owner?.emitNativeBrowserState(tabId: tabId, webView: webView, isLoading: false)
     }
 
@@ -225,6 +262,25 @@ final class BrowserTabDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         owner?.emitNativeBrowserState(tabId: tabId, webView: webView, isLoading: false)
         if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled { return }
         owner?.emitNativeBrowserError(tabId: tabId, url: webView.url?.absoluteString ?? "", message: error.localizedDescription)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        if let targetURL = navigationAction.request.url,
+           let scheme = targetURL.scheme?.lowercased(),
+           (scheme == "http" || scheme == "https") {
+            let hasCmd = navigationAction.modifierFlags.contains(.command)
+            let isLinkOrNewTarget = navigationAction.navigationType == .linkActivated || navigationAction.targetFrame == nil
+            if hasCmd && isLinkOrNewTarget {
+                decisionHandler(.cancel)
+                owner?.emitNativeBrowserNewTab(tabId: tabId, url: targetURL.absoluteString, fromCtrlClick: true)
+                return
+            }
+        }
+        decisionHandler(.allow)
     }
 
     func webView(
@@ -299,7 +355,8 @@ final class BrowserTabDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         if let targetURL = navigationAction.request.url,
            let scheme = targetURL.scheme?.lowercased(),
            (scheme == "http" || scheme == "https") {
-            owner?.emitNativeBrowserNewTab(tabId: tabId, url: targetURL.absoluteString)
+            let hasCmd = navigationAction.modifierFlags.contains(.command)
+            owner?.emitNativeBrowserNewTab(tabId: tabId, url: targetURL.absoluteString, fromCtrlClick: hasCmd)
         }
         return nil
     }
@@ -361,11 +418,26 @@ final class BrowserDirectDownloadDelegate: NSObject, URLSessionDownloadDelegate 
 }
 
 final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate, NSSoundDelegate {
-    private struct BrowserTabEntry {
+    private final class BrowserTabEntry {
         let tabId: String
         let incognito: Bool
-        let webView: WKWebView
+        let webView: BrowserTabWebView
         let delegate: BrowserTabDelegate
+        var isMuted: Bool = false
+        var zoomFactor: Double = 1.0
+
+        init(tabId: String, incognito: Bool, webView: BrowserTabWebView, delegate: BrowserTabDelegate) {
+            self.tabId = tabId
+            self.incognito = incognito
+            self.webView = webView
+            self.delegate = delegate
+        }
+    }
+
+    private struct BrowserPaneSyncSlot {
+        let paneId: String
+        let tabId: String
+        let boundsCss: NSRect
     }
 
     private struct BrowserSleepingTab {
@@ -382,11 +454,14 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         let url: String
         var fileName: String
         var savePath: String
+        var pendingPath: String
         var mimeType: String
         var state: String
         var bytesReceived: Int64
         var totalBytes: Int64
         var canResume: Bool
+        var isDangerous: Bool
+        var dangerReason: String
         var error: String
         let startedAt: Int64
         var completedAt: Int64?
@@ -403,11 +478,14 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             self.url = url
             self.fileName = fileName
             self.savePath = savePath
+            self.pendingPath = ""
             self.mimeType = mimeType
             self.state = "in_progress"
             self.bytesReceived = 0
             self.totalBytes = -1
             self.canResume = false
+            self.isDangerous = false
+            self.dangerReason = ""
             self.error = ""
             self.startedAt = Int64(Date().timeIntervalSince1970 * 1000.0)
             self.completedAt = nil
@@ -419,6 +497,12 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             self.lastEmitAt = 0
         }
     }
+
+    private static let dangerousDownloadExtensions: Set<String> = [
+        "exe", "msi", "bat", "cmd", "ps1", "vbs", "vbe", "js", "jse",
+        "wsf", "wsh", "scr", "com", "pif", "cpl", "hta", "jar", "reg",
+        "dmg", "pkg", "app", "deb", "rpm", "appimage", "run", "bin", "sh", "apk",
+    ]
 
     private let maxBrowserDownloads = 200
     private var browserDownloads: [String: BrowserDownloadEntry] = [:]
@@ -441,6 +525,9 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     private var activeBrowserTabId: String? = nil
     private var browserVisible = false
     private var lastBrowserBoundsCss: NSRect = .zero
+    private var browserPaneSlots: [BrowserPaneSyncSlot] = []
+    private var browserEventMonitor: Any? = nil
+    private var firstResponderObservation: NSKeyValueObservation? = nil
     private lazy var persistentBrowserDataStore: WKWebsiteDataStore = {
         if #available(macOS 14.0, *),
            let id = UUID(uuidString: "9C1E8B10-6F3A-4E2F-A7D5-000000000001") {
@@ -1057,7 +1144,39 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         // The bridge script lives in shells/shared/native-bridge.js and is embedded here by
         // scripts/generate-native-bridge.mjs (GeneratedNativeBridge.swift). Only the appearance
         // placeholder is substituted at runtime.
-        let bridgeScript = nativeBridgeScript(initialSystemAppearance)
+        let baseBridgeScript = nativeBridgeScript(initialSystemAppearance)
+        let extFallbackScript = """
+        (() => {
+          if (!window.TedcubNativeShell || !window.webkit || !window.webkit.messageHandlers || !window.webkit.messageHandlers.tedcubBridge) return;
+          const s = window.TedcubNativeShell;
+          if (s.browserSetTabMuted && s.browserSetTabZoom && s.browserListExtensions && s.browserInstallExtension && s.browserSetExtensionEnabled && s.browserRemoveExtension) return;
+          const extPending = new Map();
+          let extSeq = 1000000000;
+          const origResolve = window.__tedcubBridgeResolve;
+          window.__tedcubBridgeResolve = (id, ok, payload) => {
+            if (id >= 1000000000 && extPending.has(id)) {
+              const entry = extPending.get(id);
+              extPending.delete(id);
+              if (ok) entry.resolve(payload);
+              else entry.reject(new Error(String(payload || 'Native shell call failed')));
+              return;
+            }
+            if (typeof origResolve === 'function') origResolve(id, ok, payload);
+          };
+          const extInvoke = (method, args = {}) => new Promise((resolve, reject) => {
+            const id = extSeq++;
+            extPending.set(id, { resolve, reject });
+            window.webkit.messageHandlers.tedcubBridge.postMessage({ id, method, args });
+          });
+          if (!s.browserSetTabMuted) s.browserSetTabMuted = (payload) => extInvoke('browserSetTabMuted', payload || {});
+          if (!s.browserSetTabZoom) s.browserSetTabZoom = (payload) => extInvoke('browserSetTabZoom', payload || {});
+          if (!s.browserListExtensions) s.browserListExtensions = () => extInvoke('browserListExtensions');
+          if (!s.browserInstallExtension) s.browserInstallExtension = (payload) => extInvoke('browserInstallExtension', payload || {});
+          if (!s.browserSetExtensionEnabled) s.browserSetExtensionEnabled = (payload) => extInvoke('browserSetExtensionEnabled', payload || {});
+          if (!s.browserRemoveExtension) s.browserRemoveExtension = (payload) => extInvoke('browserRemoveExtension', payload || {});
+        })();
+        """
+        let bridgeScript = baseBridgeScript + "\n" + extFallbackScript
         contentController.addUserScript(
             WKUserScript(source: bridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: true)
         )
@@ -1122,6 +1241,7 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             window.contentView = visualEffect
         }
         repositionTrafficLights()
+        installBrowserFocusMonitors()
         window.makeKeyAndOrderFront(nil)
         DispatchQueue.main.async { [weak self] in
             self?.repositionTrafficLights()
@@ -2227,6 +2347,7 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             let visible = args["visible"] as? Bool ?? false
             let activeTabId = (args["activeTabId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let boundsDict = args["bounds"] as? [String: Any]
+            let rawPanes = args["panes"] as? [[String: Any]]
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
                 self.browserVisible = visible
@@ -2238,6 +2359,26 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
                     let h = (b["height"] as? NSNumber)?.doubleValue ?? 0
                     self.lastBrowserBoundsCss = NSRect(x: x, y: y, width: max(0, w), height: max(0, h))
                 }
+                var parsedPanes: [BrowserPaneSyncSlot] = []
+                if let panes = rawPanes, !panes.isEmpty {
+                    for p in panes.prefix(2) {
+                        guard let tabId = (p["tabId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                              !tabId.isEmpty,
+                              let pb = p["bounds"] as? [String: Any] else { continue }
+                        let paneIdRaw = (p["paneId"] as? String ?? "primary").lowercased()
+                        let paneId = paneIdRaw == "secondary" ? "secondary" : "primary"
+                        let px = (pb["x"] as? NSNumber)?.doubleValue ?? 0
+                        let py = (pb["y"] as? NSNumber)?.doubleValue ?? 0
+                        let pw = (pb["width"] as? NSNumber)?.doubleValue ?? 0
+                        let ph = (pb["height"] as? NSNumber)?.doubleValue ?? 0
+                        parsedPanes.append(BrowserPaneSyncSlot(
+                            paneId: paneId,
+                            tabId: tabId,
+                            boundsCss: NSRect(x: px, y: py, width: max(0, pw), height: max(0, ph))
+                        ))
+                    }
+                }
+                self.browserPaneSlots = parsedPanes
                 self.applyBrowserLayout()
                 self.resolveBridge(id: id, ok: true, payload: true)
             }
@@ -2452,10 +2593,45 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
                         "canGoBack": entry.webView.canGoBack,
                         "canGoForward": entry.webView.canGoForward,
                         "isLoading": entry.webView.isLoading,
+                        "muted": entry.isMuted,
+                        "zoomFactor": entry.zoomFactor,
                     ]
                 }
                 self.resolveBridge(id: id, ok: true, payload: rows)
             }
+
+        case "browserSetTabMuted":
+            let tabId = (args["tabId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let muted = args["muted"] as? Bool ?? false
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                let ok = self.setBrowserTabMuted(tabId: tabId, muted: muted)
+                self.resolveBridge(id: id, ok: true, payload: ok)
+            }
+
+        case "browserSetTabZoom":
+            let tabId = (args["tabId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let zoomFactor = (args["zoomFactor"] as? NSNumber)?.doubleValue ?? 1.0
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                let ok = self.setBrowserTabZoom(tabId: tabId, zoomFactor: zoomFactor)
+                self.resolveBridge(id: id, ok: true, payload: ok)
+            }
+
+        case "browserListExtensions":
+            resolveBridge(id: id, ok: true, payload: [])
+
+        case "browserInstallExtension":
+            resolveBridge(id: id, ok: true, payload: [
+                "ok": false,
+                "error": "macOS WKWebView 暂不支持 Chrome CRX 扩展",
+            ])
+
+        case "browserSetExtensionEnabled":
+            resolveBridge(id: id, ok: true, payload: false)
+
+        case "browserRemoveExtension":
+            resolveBridge(id: id, ok: true, payload: false)
 
         case "browserListDownloads":
             DispatchQueue.main.async { [weak self] in
@@ -2590,8 +2766,14 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         })();
         """
         config.userContentController.addUserScript(WKUserScript(source: consoleHook, injectionTime: .atDocumentStart, forMainFrameOnly: true))
-        let bv = WKWebView(frame: .zero, configuration: config)
+        let bv = BrowserTabWebView(frame: .zero, configuration: config)
         let delegate = BrowserTabDelegate(owner: self, tabId: tabId)
+        bv.onFocus = { [weak self] in
+            self?.emitNativeBrowserFocus(tabId: tabId)
+        }
+        bv.onZoomShortcut = { [weak self] delta in
+            self?.emitNativeBrowserZoomShortcut(tabId: tabId, delta: delta)
+        }
         bv.navigationDelegate = delegate
         bv.uiDelegate = delegate
         bv.isHidden = true
@@ -2643,13 +2825,41 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
 
     private func applyBrowserLayout() {
         guard let contentView = window?.contentView else { return }
+        let contentH = contentView.bounds.height
+
+        if !browserPaneSlots.isEmpty {
+            var visibleFramesByTabId: [String: NSRect] = [:]
+            if browserVisible {
+                for slot in browserPaneSlots.prefix(2) {
+                    guard slot.boundsCss.width > 8,
+                          slot.boundsCss.height > 8,
+                          browserTabs[slot.tabId] != nil else { continue }
+                    let frame = NSRect(
+                        x: slot.boundsCss.origin.x,
+                        y: contentH - slot.boundsCss.origin.y - slot.boundsCss.height,
+                        width: slot.boundsCss.width,
+                        height: slot.boundsCss.height
+                    )
+                    visibleFramesByTabId[slot.tabId] = frame
+                }
+            }
+            for (tid, entry) in browserTabs {
+                if let frame = visibleFramesByTabId[tid] {
+                    entry.webView.frame = frame
+                    entry.webView.isHidden = false
+                } else {
+                    entry.webView.isHidden = true
+                }
+            }
+            return
+        }
+
         let show = browserVisible
             && activeBrowserTabId != nil
             && browserTabs[activeBrowserTabId!] != nil
             && lastBrowserBoundsCss.width > 8
             && lastBrowserBoundsCss.height > 8
 
-        let contentH = contentView.bounds.height
         let frame = NSRect(
             x: lastBrowserBoundsCss.origin.x,
             y: contentH - lastBrowserBoundsCss.origin.y - lastBrowserBoundsCss.height,
@@ -2770,6 +2980,7 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     private func disposeAllBrowserTabs(wipeIncognito: Bool) {
         browserVisible = false
         activeBrowserTabId = nil
+        browserPaneSlots.removeAll()
         for entry in browserTabs.values {
             entry.webView.stopLoading()
             entry.webView.removeFromSuperview()
@@ -3032,12 +3243,131 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         ])
     }
 
-    func emitNativeBrowserNewTab(tabId: String, url: String) {
+    func emitNativeBrowserNewTab(tabId: String, url: String, fromCtrlClick: Bool = false) {
         emitNativeBrowserEvent([
             "type": "new-tab",
             "tabId": tabId,
             "url": url,
+            "fromCtrlClick": fromCtrlClick,
         ])
+    }
+
+    func emitNativeBrowserFocus(tabId: String) {
+        emitNativeBrowserEvent([
+            "type": "focus",
+            "tabId": tabId,
+        ])
+    }
+
+    func emitNativeBrowserZoomShortcut(tabId: String, delta: String) {
+        emitNativeBrowserEvent([
+            "type": "zoom-shortcut",
+            "tabId": tabId,
+            "delta": delta,
+        ])
+    }
+
+    private func installBrowserFocusMonitors() {
+        if browserEventMonitor == nil {
+            browserEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+                guard let self = self,
+                      let win = self.window,
+                      event.window === win,
+                      self.browserVisible else {
+                    return event
+                }
+                let loc = event.locationInWindow
+                for entry in self.browserTabs.values where !entry.webView.isHidden {
+                    let pt = entry.webView.convert(loc, from: nil)
+                    if entry.webView.bounds.contains(pt) {
+                        self.emitNativeBrowserFocus(tabId: entry.tabId)
+                        break
+                    }
+                }
+                return event
+            }
+        }
+        if firstResponderObservation == nil, let win = window {
+            firstResponderObservation = win.observe(\.firstResponder, options: [.new]) { [weak self] _, change in
+                guard let self = self,
+                      self.browserVisible,
+                      let view = change.newValue as? NSView else { return }
+                for entry in self.browserTabs.values where !entry.webView.isHidden {
+                    if view === entry.webView || view.isDescendant(of: entry.webView) {
+                        self.emitNativeBrowserFocus(tabId: entry.tabId)
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    private func buildMuteMediaScript(muted: Bool) -> String {
+        let m = muted ? "true" : "false"
+        return """
+        (function(muted){
+          window.__tedcubMuted = Boolean(muted);
+          function applyMute(root){
+            try {
+              var els = (root || document).querySelectorAll('audio, video');
+              for (var i = 0; i < els.length; i++) {
+                if (window.__tedcubMuted) {
+                  if (typeof els[i].dataset.tedcubOrigMuted === 'undefined') {
+                    els[i].dataset.tedcubOrigMuted = els[i].muted ? '1' : '0';
+                  }
+                  els[i].muted = true;
+                } else {
+                  if (els[i].dataset.tedcubOrigMuted === '0') els[i].muted = false;
+                  delete els[i].dataset.tedcubOrigMuted;
+                }
+              }
+            } catch(_) {}
+          }
+          applyMute(document);
+          if (!window.__tedcubMuteObserver && typeof MutationObserver !== 'undefined') {
+            window.__tedcubMuteObserver = new MutationObserver(function(mutations){
+              if (!window.__tedcubMuted) return;
+              for (var i = 0; i < mutations.length; i++) {
+                var nodes = mutations[i].addedNodes;
+                for (var j = 0; j < nodes.length; j++) {
+                  var n = nodes[j];
+                  if (!n || n.nodeType !== 1) continue;
+                  if (n.tagName === 'AUDIO' || n.tagName === 'VIDEO') {
+                    if (typeof n.dataset.tedcubOrigMuted === 'undefined') n.dataset.tedcubOrigMuted = n.muted ? '1' : '0';
+                    n.muted = true;
+                  } else if (n.querySelectorAll) {
+                    applyMute(n);
+                  }
+                }
+              }
+            });
+            var target = document.documentElement || document;
+            if (target) window.__tedcubMuteObserver.observe(target, { childList: true, subtree: true });
+          }
+        })(\(m));
+        """
+    }
+
+    func reapplyBrowserTabMuteIfNeeded(tabId: String, webView bv: WKWebView) {
+        guard let entry = browserTabs[tabId], entry.isMuted else { return }
+        bv.evaluateJavaScript(buildMuteMediaScript(muted: true), completionHandler: nil)
+    }
+
+    private func setBrowserTabMuted(tabId: String, muted: Bool) -> Bool {
+        guard let entry = browserTabs[tabId] else { return false }
+        entry.isMuted = muted
+        entry.webView.evaluateJavaScript(buildMuteMediaScript(muted: muted), completionHandler: nil)
+        return true
+    }
+
+    private func setBrowserTabZoom(tabId: String, zoomFactor: Double) -> Bool {
+        guard let entry = browserTabs[tabId] else { return false }
+        let clamped = max(0.5, min(2.0, zoomFactor))
+        entry.zoomFactor = clamped
+        if #available(macOS 11.0, *) {
+            entry.webView.pageZoom = CGFloat(clamped)
+        }
+        return true
     }
 
     func emitNativeBrowserError(tabId: String, url: String, message: String) {
@@ -3094,6 +3424,11 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         return dirURL.appendingPathComponent("\(stem)-\(UUID().uuidString.prefix(6))\(ext.isEmpty ? "" : ".\(ext)")")
     }
 
+    private func isDangerousDownloadFileName(_ name: String) -> Bool {
+        let ext = (name as NSString).pathExtension.lowercased()
+        return !ext.isEmpty && Self.dangerousDownloadExtensions.contains(ext)
+    }
+
     private func serializeBrowserDownload(_ entry: BrowserDownloadEntry) -> [String: Any] {
         var row: [String: Any] = [
             "id": entry.id,
@@ -3110,6 +3445,12 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             "startedAt": entry.startedAt,
             "incognito": entry.incognito,
         ]
+        if entry.isDangerous {
+            row["isDangerous"] = true
+        }
+        if !entry.dangerReason.isEmpty {
+            row["dangerReason"] = entry.dangerReason
+        }
         if let completedAt = entry.completedAt {
             row["completedAt"] = completedAt
         }
@@ -3202,6 +3543,9 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
                 targetURL = panel.url!
             }
 
+            let isRisk = self.isDangerousDownloadFileName(targetURL.lastPathComponent)
+            let pendingURL = isRisk ? URL(fileURLWithPath: targetURL.path + ".tedcub-pending") : nil
+
             let key = ObjectIdentifier(download)
             let existingId = self.browserDownloadByObjectId[key] ?? ""
             let incognito = self.browserTabs[tabId]?.incognito ?? false
@@ -3209,7 +3553,10 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             if !existingId.isEmpty, let existing = self.browserDownloads[existingId] {
                 entry = existing
                 entry.savePath = targetURL.path
+                entry.pendingPath = pendingURL?.path ?? ""
                 entry.fileName = targetURL.lastPathComponent
+                entry.isDangerous = isRisk
+                entry.dangerReason = isRisk ? "risk_extension" : ""
                 entry.state = "in_progress"
                 entry.isPausing = false
                 entry.wkDownload = download
@@ -3224,6 +3571,9 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
                     mimeType: response.mimeType ?? "",
                     incognito: incognito
                 )
+                entry.pendingPath = pendingURL?.path ?? ""
+                entry.isDangerous = isRisk
+                entry.dangerReason = isRisk ? "risk_extension" : ""
                 entry.totalBytes = response.expectedContentLength > 0 ? response.expectedContentLength : -1
                 entry.wkDownload = download
                 self.browserDownloadByObjectId[key] = dlId
@@ -3231,7 +3581,7 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             }
             self.emitBrowserDownloadEvent(entry, force: true)
             self.ensureBrowserDownloadPollTimer()
-            completionHandler(targetURL)
+            completionHandler(pendingURL ?? targetURL)
         }
     }
 
@@ -3241,15 +3591,21 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             let key = ObjectIdentifier(download)
             guard let dlId = self.browserDownloadByObjectId.removeValue(forKey: key),
                   let entry = self.browserDownloads[dlId] else { return }
-            if let attrs = try? FileManager.default.attributesOfItem(atPath: entry.savePath),
+            let activePath = !entry.pendingPath.isEmpty ? entry.pendingPath : entry.savePath
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: activePath),
                let size = (attrs[.size] as? NSNumber)?.int64Value {
                 entry.bytesReceived = size
                 if entry.totalBytes <= 0 { entry.totalBytes = size }
             }
-            entry.state = "completed"
+            if entry.isDangerous || (!entry.pendingPath.isEmpty && FileManager.default.fileExists(atPath: entry.pendingPath)) {
+                entry.state = "pending_confirm"
+                if entry.dangerReason.isEmpty { entry.dangerReason = "risk_extension" }
+            } else {
+                entry.state = "completed"
+                entry.completedAt = Int64(Date().timeIntervalSince1970 * 1000.0)
+            }
             entry.canResume = false
             entry.error = ""
-            entry.completedAt = Int64(Date().timeIntervalSince1970 * 1000.0)
             entry.wkDownload = nil
             entry.resumeData = nil
             self.emitBrowserDownloadEvent(entry, force: true)
@@ -3318,6 +3674,12 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             mimeType: "",
             incognito: incognito
         )
+        let isRisk = isDangerousDownloadFileName(targetURL.lastPathComponent)
+        if isRisk {
+            entry.isDangerous = true
+            entry.dangerReason = "risk_extension"
+            entry.pendingPath = targetURL.path + ".tedcub-pending"
+        }
         let task = browserDirectDownloadSession.downloadTask(with: url)
         entry.directTask = task
         browserDownloadByObjectId[ObjectIdentifier(task)] = dlId
@@ -3347,7 +3709,13 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             return
         }
         let fm = FileManager.default
-        let destURL = URL(fileURLWithPath: entry.savePath)
+        let isRisk = entry.isDangerous || isDangerousDownloadFileName(entry.fileName)
+        if isRisk && entry.pendingPath.isEmpty {
+            entry.isDangerous = true
+            if entry.dangerReason.isEmpty { entry.dangerReason = "risk_extension" }
+            entry.pendingPath = entry.savePath + ".tedcub-pending"
+        }
+        let destURL = URL(fileURLWithPath: (isRisk && !entry.pendingPath.isEmpty) ? entry.pendingPath : entry.savePath)
         do {
             try fm.createDirectory(at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             if fm.fileExists(atPath: destURL.path) {
@@ -3362,10 +3730,16 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             if entry.mimeType.isEmpty, let mime = response?.mimeType {
                 entry.mimeType = mime
             }
-            entry.state = "completed"
-            entry.canResume = false
-            entry.error = ""
-            entry.completedAt = Int64(Date().timeIntervalSince1970 * 1000.0)
+            if isRisk {
+                entry.state = "pending_confirm"
+                entry.canResume = false
+                entry.error = ""
+            } else {
+                entry.state = "completed"
+                entry.canResume = false
+                entry.error = ""
+                entry.completedAt = Int64(Date().timeIntervalSince1970 * 1000.0)
+            }
         } catch {
             try? fm.removeItem(at: tempFile)
             entry.state = "interrupted"
@@ -3406,7 +3780,7 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         if lower == "clear" {
             let removeIds = browserDownloadOrder.filter { key in
                 guard let e = browserDownloads[key] else { return true }
-                return e.state != "in_progress" && e.state != "paused"
+                return e.state != "in_progress" && e.state != "paused" && e.state != "pending_confirm"
             }
             for key in removeIds {
                 browserDownloadOrder.removeAll(where: { $0 == key })
@@ -3499,10 +3873,65 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
                     task.cancel()
                     entry.directTask = nil
                 }
+                if !entry.pendingPath.isEmpty {
+                    try? FileManager.default.removeItem(atPath: entry.pendingPath)
+                    entry.pendingPath = ""
+                }
                 emitBrowserDownloadEvent(entry, force: true)
                 return true
             }
             return false
+
+        case "keep":
+            let fm = FileManager.default
+            let srcPath: String
+            if !entry.pendingPath.isEmpty && fm.fileExists(atPath: entry.pendingPath) {
+                srcPath = entry.pendingPath
+            } else if fm.fileExists(atPath: entry.savePath) {
+                srcPath = entry.savePath
+            } else {
+                return false
+            }
+            if srcPath != entry.savePath {
+                var finalURL = URL(fileURLWithPath: entry.savePath)
+                if fm.fileExists(atPath: finalURL.path) {
+                    finalURL = buildUniqueDownloadURL(
+                        dirPath: finalURL.deletingLastPathComponent().path,
+                        suggested: finalURL.lastPathComponent
+                    )
+                }
+                do {
+                    try fm.createDirectory(at: finalURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try fm.moveItem(at: URL(fileURLWithPath: srcPath), to: finalURL)
+                    entry.savePath = finalURL.path
+                    entry.fileName = finalURL.lastPathComponent
+                } catch {
+                    return false
+                }
+            }
+            entry.pendingPath = ""
+            entry.state = "completed"
+            entry.error = ""
+            entry.canResume = false
+            entry.completedAt = Int64(Date().timeIntervalSince1970 * 1000.0)
+            emitBrowserDownloadEvent(entry, force: true)
+            return true
+
+        case "discard":
+            let fm = FileManager.default
+            if !entry.pendingPath.isEmpty && fm.fileExists(atPath: entry.pendingPath) {
+                try? fm.removeItem(atPath: entry.pendingPath)
+            }
+            if entry.state == "pending_confirm" && !entry.savePath.isEmpty && fm.fileExists(atPath: entry.savePath) {
+                try? fm.removeItem(atPath: entry.savePath)
+            }
+            entry.pendingPath = ""
+            entry.state = "cancelled"
+            entry.error = ""
+            entry.canResume = false
+            entry.completedAt = Int64(Date().timeIntervalSince1970 * 1000.0)
+            emitBrowserDownloadEvent(entry, force: true)
+            return true
 
         case "open":
             guard !entry.savePath.isEmpty, FileManager.default.fileExists(atPath: entry.savePath) else { return false }
@@ -3517,6 +3946,9 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
                 entry.state = "cancelled"
                 entry.wkDownload?.cancel { _ in }
                 entry.directTask?.cancel()
+            }
+            if !entry.pendingPath.isEmpty {
+                try? FileManager.default.removeItem(atPath: entry.pendingPath)
             }
             browserDownloadOrder.removeAll(where: { $0 == dlId })
             browserDownloads.removeValue(forKey: dlId)
