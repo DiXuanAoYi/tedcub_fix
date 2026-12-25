@@ -9,6 +9,7 @@ export type UiPluginId =
   | "squad-board"
   | "scheduler"
   | "pi-capabilities"
+  | "sop-consolidation"
   | "persona-mention"
   | "goal-command";
 
@@ -65,6 +66,19 @@ export const BUILTIN_UI_PLUGINS: UiPluginDescriptor[] = [
     defaultEnabled: true,
   },
   {
+    id: "sop-consolidation",
+    name: "SOP Nervous System Graph & Consolidation",
+    nameZh: "SOP 拓扑图谱与零 Token 周期自整理",
+    version: "1.0.0",
+    layer: "ui-layer",
+    category: "inspector",
+    description:
+      "Adds a lazy-loaded SOP Graph view in the System Dashboard to inspect Master-to-Shared reachability, orphans, mounts, and schedule zero-token periodic maintenance.",
+    descriptionZh:
+      "在系统仪表盘中提供惰性加载的「SOP 拓扑」，直观查看主干/共享连接、孤岛与挂载健康度，并支持定期零 Token 预检与一键 AI 整理。",
+    defaultEnabled: true,
+  },
+  {
     id: "persona-mention",
     name: "@ Partner Summary Mention",
     nameZh: "@ 搭档摘要接入",
@@ -102,6 +116,7 @@ export function loadUiPluginStates(): UiPluginStateMap {
     "squad-board": true,
     scheduler: true,
     "pi-capabilities": true,
+    "sop-consolidation": true,
     "persona-mention": true,
     "goal-command": true,
   };
@@ -126,6 +141,10 @@ export function loadUiPluginStates(): UiPluginStateMap {
         typeof parsed["pi-capabilities"] === "boolean"
           ? parsed["pi-capabilities"]
           : defaults["pi-capabilities"],
+      "sop-consolidation":
+        typeof parsed["sop-consolidation"] === "boolean"
+          ? parsed["sop-consolidation"]
+          : defaults["sop-consolidation"],
       "persona-mention":
         typeof parsed["persona-mention"] === "boolean"
           ? parsed["persona-mention"]

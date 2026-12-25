@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Cpu,
   FolderSync,
+  GitBranch,
   Layers,
   RefreshCw,
   Search,
@@ -37,6 +38,7 @@ import {
 } from "../utils/settings-backup";
 import { useProgressiveList } from "../utils/progressive-list";
 import { ProgressiveListFooter } from "./ProgressiveListFooter";
+import { SopTopologyTab } from "./SopTopologyTab";
 
 interface BrowserAuditEntry {
   id: string;
@@ -52,7 +54,7 @@ interface BrowserAuditEntry {
   summary: string;
 }
 
-export type DashboardSubTab = "overview" | "memory" | "kernel";
+export type DashboardSubTab = "overview" | "memory" | "kernel" | "topology";
 
 const OVERLAPPING_EXTERNAL_MCPS = new Set([
   "sop-md",
@@ -75,6 +77,7 @@ export function SystemDashboardPanel({
   onForceRollover,
   onClearTraces,
   onSynced,
+  onStartAiGuide,
 }: {
   open: boolean;
   activeSubTab: DashboardSubTab;
@@ -89,6 +92,7 @@ export function SystemDashboardPanel({
   onForceRollover: () => Promise<void>;
   onClearTraces: () => Promise<void>;
   onSynced: (msg: string, ok: boolean) => void;
+  onStartAiGuide?: (prompt: string, title?: string, targetPersonaId?: string | null) => void;
 }) {
   const { language } = useAppPreferences();
   const isZh = language !== "en";
@@ -99,6 +103,7 @@ export function SystemDashboardPanel({
   const [clearingTraces, setClearingTraces] = useState(false);
 
   const [sopFilter, setSopFilter] = useState("");
+  const [trailSignFilter, setTrailSignFilter] = useState<TrailSign | "all">("all");
   const [showAllSopNodes, setShowAllSopNodes] = useState(false);
   const [inlineNotice, setInlineNotice] = useState<string | null>(null);
 
@@ -264,6 +269,19 @@ export function SystemDashboardPanel({
     }
   };
 
+  const filteredTrails = useMemo(() => {
+    if (trailSignFilter === "all") return trails;
+    return trails.filter((t) => t.sign === trailSignFilter);
+  }, [trails, trailSignFilter]);
+
+  const sopTopologyEnabled = pluginStates["sop-consolidation"] !== false;
+
+  useEffect(() => {
+    if (!sopTopologyEnabled && activeSubTab === "topology") {
+      onSubTabChange("overview");
+    }
+  }, [sopTopologyEnabled, activeSubTab, onSubTabChange]);
+
   const subTabs: Array<{
     id: DashboardSubTab;
     label: string;
@@ -281,6 +299,15 @@ export function SystemDashboardPanel({
         : `Memory & Rules (${(hub?.nodes.length ?? 0) + trails.length})`,
       icon: Brain,
     },
+    ...(sopTopologyEnabled
+      ? [
+          {
+            id: "topology" as const,
+            label: isZh ? "SOP 拓扑" : "SOP Topology",
+            icon: GitBranch,
+          },
+        ]
+      : []),
     {
       id: "kernel",
       label: isZh ? "内核骨架" : "Kernel",
@@ -950,18 +977,51 @@ export function SystemDashboardPanel({
 
             {/* Read-only Guardrail Trails */}
             <section className="space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="font-semibold text-slate-900">
                   {isZh ? `避坑与痕量记忆 (${trails.length})` : `Guardrail Trails (${trails.length})`}
                 </h3>
+                {trails.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1">
+                    {(
+                      [
+                        { id: "all", label: isZh ? "全部" : "All" },
+                        { id: "x", label: "x" },
+                        { id: "~", label: "~" },
+                        { id: "!", label: "!" },
+                        { id: "-", label: "-" },
+                        { id: "+", label: "+" },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setTrailSignFilter(opt.id)}
+                        className={`rounded-md px-2 py-0.5 font-mono text-[10.5px] font-medium transition ${
+                          trailSignFilter === opt.id
+                            ? "bg-slate-900 text-white"
+                            : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
-              {trails.length === 0 ? (
+              {filteredTrails.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-slate-200 px-3 py-4 text-center text-slate-400">
-                  {isZh ? "暂无避坑痕量记录" : "No guardrail trails recorded"}
+                  {trails.length === 0
+                    ? isZh
+                      ? "暂无避坑痕量记录"
+                      : "No guardrail trails recorded"
+                    : isZh
+                      ? "当前筛选条件下无痕量记录"
+                      : "No matching trails"}
                 </div>
               ) : (
                 <div className="space-y-1.5">
-                  {trails.map((t, i) => (
+                  {filteredTrails.map((t, i) => (
                     <div
                       key={`${t.target}-${i}`}
                       className="rounded-xl border border-slate-200/80 bg-white px-3 py-2"
@@ -1057,6 +1117,16 @@ export function SystemDashboardPanel({
               )}
             </section>
           </>
+        )}
+
+        {/* Sub-Tab 4: SOP Topology Graph & Slow-Consolidation Maintenance */}
+        {activeSubTab === "topology" && sopTopologyEnabled && (
+          <SopTopologyTab
+            active={open && activeSubTab === "topology"}
+            isZh={isZh}
+            onStartAiGuide={onStartAiGuide}
+            onNotify={onSynced}
+          />
         )}
 
         {/* Sub-Tab 3: Read-Only Kernel Skeleton & External Overlap */}

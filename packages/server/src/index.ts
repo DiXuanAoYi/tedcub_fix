@@ -43,6 +43,7 @@ import {
 import { createWorkspaceHost } from "./workspace-host.js";
 import { SchedulerRunner } from "./scheduler-runner.js";
 import { SleepGuard } from "./sleep-guard.js";
+import { createSopMaintenanceManager } from "./sop-maintenance.js";
 import { SquadPipelineRunner } from "./squad-runner.js";
 import {
   isAllowedLocalOrLanOrigin,
@@ -468,6 +469,38 @@ const schedulerRunner = new SchedulerRunner({
   resourceGate,
   onRoomMessagesChanged: emitRoomMessagesUpdated,
 });
+const sopMaintenance = createSopMaintenanceManager(
+  kernel,
+  defaultDataDir,
+  async ({ personaId, prompt }) => {
+    const rooms = kernel.listRooms();
+    const targetRoom = rooms.find(
+      (r) =>
+        r.kind !== "group" &&
+        !r.parentGroupId &&
+        !r.archived &&
+        !r.deletedAt &&
+        r.primaryPersonaId === personaId,
+    );
+    if (!targetRoom) return null;
+    if (activeTurnHub.getRunningRun(targetRoom.id)) return null;
+    const persona = kernel.getPersona(personaId);
+    kernel.createScheduledTask({
+      roomId: targetRoom.id,
+      personaId,
+      personaName: persona?.name,
+      personaAvatar: persona?.avatar,
+      mode: "execute",
+      kind: "once",
+      purpose: "user_task",
+      title: "SOP 慢黏菌周期整理",
+      prompt,
+      runAt: new Date(Date.now() + 1000).toISOString(),
+    });
+    schedulerRunner.nudge();
+    return targetRoom.id;
+  },
+);
 function emitListenerSet<T>(listeners: Set<(payload: T) => void>, payload: T): void {
   for (const fn of Array.from(listeners)) {
     try {
@@ -1129,6 +1162,49 @@ app.post("/api/sop/activate", async (c) => {
 app.get("/api/sop/check-update", async (c) => {
   const result = await kernel.checkUpstreamCoreUpdate();
   return c.json(result, result.ok ? 200 : 502);
+});
+
+app.get("/api/sop/topology", (c) => {
+  const report = sopMaintenance.inspectOnly();
+  return c.json({
+    report,
+    maintenanceConfig: sopMaintenance.getConfig(),
+  });
+});
+
+app.get("/api/sop/maintenance-config", (c) => {
+  return c.json({
+    config: sopMaintenance.getConfig(),
+  });
+});
+
+app.put("/api/sop/maintenance-config", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as {
+    enabled?: boolean;
+    interval?: "weekly" | "biweekly" | "monthly" | "manual";
+    deliveryMode?: "notify_only" | "dispatch_partner";
+    targetPersonaId?: string | null;
+  };
+  const config = sopMaintenance.updateConfig({
+    enabled: body.enabled,
+    interval: body.interval,
+    deliveryMode: body.deliveryMode,
+    targetPersonaId: body.targetPersonaId,
+  });
+  return c.json({ config });
+});
+
+app.post("/api/sop/maintenance-check", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as {
+    allowDispatch?: boolean;
+    locale?: string;
+  };
+  const locale = normalizeAppLocale(body.locale) === "en" ? "en" : "zh-CN";
+  const outcome = await sopMaintenance.runPreFlightCheck({
+    allowDispatch: body.allowDispatch === true,
+    locale,
+  });
+  return c.json(outcome);
 });
 
 function parseSemverParts(raw: string): number[] {
@@ -2452,6 +2528,7 @@ const httpServer = serve({ fetch: app.fetch, port, hostname: bindHost }, (info) 
     authToken: mcpAuthToken,
   });
   schedulerRunner.start();
+  sopMaintenance.start();
   lanListenerManager.sync(lanAccess.getConfig().enabled);
   sleepGuard.sync();
   const hub = kernel.getHubSnapshot();
@@ -2489,6 +2566,7 @@ function handleGracefulShutdown(signal: string, exitCode = 0): void {
   shutdownStarted = true;
   stopPeriodicWhitelistReaper();
   schedulerRunner.stop();
+  sopMaintenance.stop();
   lanListenerManager.dispose();
   sleepGuard.dispose();
   iosSimulatorPlugin.disposeSync();

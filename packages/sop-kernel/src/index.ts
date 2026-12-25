@@ -4,6 +4,7 @@ export * from "./avatars.js";
 export * from "./persona-init.js";
 export * from "./storage.js";
 export * from "./hub.js";
+export * from "./topology-audit.js";
 export * from "./upstream-core.js";
 export * from "./diagnostics.js";
 export * from "./hot-context.js";

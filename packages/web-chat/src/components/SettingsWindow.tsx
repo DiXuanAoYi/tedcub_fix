@@ -199,7 +199,7 @@ export function SettingsWindow({
   onTogglePlugin: (id: UiPluginId) => void;
   onIosSimulatorStatusChange?: (status: IosSimulatorPluginStatus) => void;
   onOpenIosSimulatorTab?: () => void;
-  onStartAiGuide?: (prompt: string, title?: string) => void;
+  onStartAiGuide?: (prompt: string, title?: string, targetPersonaId?: string | null) => void;
   onSaveLlmAndContext: (payload: LlmSettingsSavePayload) => Promise<ContextSaveResult | void>;
   /**
    * Health-only refresh (no rooms/traces). When given a mutation response patch, applies it
@@ -535,6 +535,7 @@ export function SettingsWindow({
                   onForceRollover={onForceRollover}
                   onClearTraces={onClearTraces}
                   onSynced={onSynced}
+                  onStartAiGuide={onStartAiGuide}
                 />
               )}
 

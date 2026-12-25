@@ -50,7 +50,7 @@ export type PersistedStage =
     };
 
 export interface SettingsSubTabState {
-  dashboard: "overview" | "memory" | "kernel";
+  dashboard: "overview" | "memory" | "kernel" | "topology";
   sop: "hub" | "sop";
   plugins: "ui" | "pi";
   archive: "trash" | "dataset";
@@ -101,7 +101,11 @@ function sanitizeSettingsTab(value: unknown): SettingsTabId {
 function sanitizeSubTabs(raw: unknown): SettingsSubTabState {
   const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const dashboard =
-    obj.dashboard === "memory" || obj.dashboard === "kernel" ? obj.dashboard : "overview";
+    obj.dashboard === "memory" ||
+    obj.dashboard === "kernel" ||
+    obj.dashboard === "topology"
+      ? obj.dashboard
+      : "overview";
   return {
     dashboard,
     sop: obj.sop === "sop" ? "sop" : "hub",

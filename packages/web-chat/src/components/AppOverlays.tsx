@@ -68,6 +68,7 @@ export interface AppOverlaysProps {
   setDraftNotices: React.Dispatch<React.SetStateAction<string[]>>;
   setDraftTextForKey: (draftKey: string, val: string) => void;
   setPendingAiGuidePrompt: React.Dispatch<React.SetStateAction<string | null>>;
+  setPendingRoomAutoSend?: React.Dispatch<React.SetStateAction<{ roomId: string; prompt: string } | null>>;
   setHub: React.Dispatch<React.SetStateAction<SopHubSnapshot | null>>;
   applyHealthMutation: (patch: Partial<HealthInfo>) => void;
   refreshSopStatus: () => Promise<void>;
@@ -132,6 +133,7 @@ export function AppOverlays({
   setDraftNotices,
   setDraftTextForKey,
   setPendingAiGuidePrompt,
+  setPendingRoomAutoSend,
   setHub,
   applyHealthMutation,
   refreshSopStatus,
@@ -213,12 +215,28 @@ export function AppOverlays({
         onTogglePlugin={handleToggleUiPlugin}
         onIosSimulatorStatusChange={handleIosSimulatorStatusChange}
         onOpenIosSimulatorTab={handleOpenIosSimulator}
-        onStartAiGuide={(prompt) => {
+        onStartAiGuide={(prompt, _title, targetPersonaId) => {
           setShowSettingsWindow(false);
           if (sending || reviewRunning) {
             detachForegroundTurnToBackground();
           }
           setActiveRail("chats");
+          if (targetPersonaId && setPendingRoomAutoSend) {
+            const targetRoom = rooms.find(
+              (r) =>
+                r.kind !== "group" &&
+                !r.parentGroupId &&
+                !r.archived &&
+                !r.deletedAt &&
+                r.primaryPersonaId === targetPersonaId,
+            );
+            if (targetRoom) {
+              setDraftMode(false);
+              setActiveRoomId(targetRoom.id);
+              setPendingRoomAutoSend({ roomId: targetRoom.id, prompt });
+              return;
+            }
+          }
           setDraftMode(true);
           setActiveRoomId("");
           setDraftNotices([]);

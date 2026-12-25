@@ -4500,6 +4500,7 @@ export default function App() {
         setDraftNotices={setDraftNotices}
         setDraftTextForKey={setDraftTextForKey}
         setPendingAiGuidePrompt={setPendingAiGuidePrompt}
+        setPendingRoomAutoSend={setPendingRoomAutoSend}
         setHub={setHub}
         applyHealthMutation={applyHealthMutation}
         refreshSopStatus={refreshSopStatus}
