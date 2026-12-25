@@ -6,6 +6,8 @@ import {
   createBookmarkFolder,
   deleteBookmarkFolder,
   listBookmarkFolders,
+  moveBookmarkFolder,
+  moveBookmarkItem,
   reorderBrowserBookmarks,
   upsertBrowserBookmark,
 } from "./browser-bookmarks";
@@ -90,4 +92,43 @@ test("upsertBrowserBookmark updates existing item cleanly and reorderBrowserBook
   assert.equal(edited.record?.title, "A Docs");
   assert.equal(edited.record?.folder, "工作文档");
   assert.ok(listBookmarkFolders(edited.list).includes("工作文档"));
+});
+
+test("moveBookmarkItem and moveBookmarkFolder reorder and reparent folders/bookmarks safely", () => {
+  const b1 = upsertBrowserBookmark([], { url: "https://one.com", title: "One", folder: "A" });
+  const b2 = upsertBrowserBookmark(b1.list, { url: "https://two.com", title: "Two", folder: "B" });
+  const b3 = upsertBrowserBookmark(b2.list, { url: "https://three.com", title: "Three", folder: "B" });
+  const folders = listBookmarkFolders(b3.list, [DEFAULT_BOOKMARK_FOLDER, "A", "B", "A/Sub"]);
+
+  // Move bookmark from A directly after a bookmark in B
+  const bmMoved = moveBookmarkItem(b3.list, b1.record!.id, {
+    targetId: b2.record!.id,
+    position: "after",
+  });
+  const movedRec = bmMoved.find((b) => b.id === b1.record!.id)!;
+  assert.equal(movedRec.folder, "B");
+  assert.equal(
+    bmMoved.map((b) => b.id).indexOf(b1.record!.id),
+    bmMoved.map((b) => b.id).indexOf(b2.record!.id) + 1,
+  );
+
+  // Move folder A (including A/Sub) inside folder B
+  const fInside = moveBookmarkFolder(bmMoved, folders, "A", "B", "inside");
+  assert.equal(fInside.movedPath, "B/A");
+  assert.ok(fInside.folders.includes("B/A"));
+  assert.ok(fInside.folders.includes("B/A/Sub"));
+
+  // Prevent cycle: B cannot be moved inside its own child B/A
+  const cycleBlocked = moveBookmarkFolder(fInside.list, fInside.folders, "B", "B/A", "inside");
+  assert.equal(cycleBlocked.movedPath, null);
+
+  // Reorder folder B before DEFAULT_BOOKMARK_FOLDER
+  const reorderedRoot = moveBookmarkFolder(
+    fInside.list,
+    fInside.folders,
+    "B",
+    DEFAULT_BOOKMARK_FOLDER,
+    "before",
+  );
+  assert.equal(reorderedRoot.folders[0], "B");
 });

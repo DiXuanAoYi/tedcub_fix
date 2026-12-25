@@ -179,7 +179,7 @@ export function listBookmarkFolders(
   list: BrowserBookmarkRecord[],
   extraFolders: string[] = [],
 ): string[] {
-  const set = new Set<string>([DEFAULT_BOOKMARK_FOLDER]);
+  const set = new Set<string>();
   for (const f of extraFolders) {
     const clean = (f || "").trim();
     if (!clean) continue;
@@ -193,6 +193,9 @@ export function listBookmarkFolders(
     for (const anc of expandFolderAncestors(f)) {
       set.add(anc);
     }
+  }
+  if (!set.has(DEFAULT_BOOKMARK_FOLDER)) {
+    return [DEFAULT_BOOKMARK_FOLDER, ...Array.from(set)];
   }
   return Array.from(set);
 }
@@ -230,7 +233,7 @@ export function loadBookmarkFolders(): string[] {
 export function saveBookmarkFolders(folders: string[]): void {
   if (typeof window === "undefined") return;
   try {
-    const set = new Set<string>([DEFAULT_BOOKMARK_FOLDER]);
+    const set = new Set<string>();
     for (const f of folders) {
       const clean = (f || "").trim();
       if (!clean) continue;
@@ -238,9 +241,12 @@ export function saveBookmarkFolders(folders: string[]): void {
         set.add(anc);
       }
     }
+    const listOut = set.has(DEFAULT_BOOKMARK_FOLDER)
+      ? Array.from(set)
+      : [DEFAULT_BOOKMARK_FOLDER, ...Array.from(set)];
     window.localStorage.setItem(
       BROWSER_BOOKMARK_FOLDERS_STORAGE_KEY,
-      JSON.stringify(Array.from(set)),
+      JSON.stringify(listOut),
     );
   } catch {
     // ignore storage quota errors
@@ -292,6 +298,140 @@ export function deleteBookmarkFolder(
         : b,
     ),
     folders: folders.filter((f) => !isTargetOrDescendant(f)),
+  };
+}
+
+/** Move a bookmark to another folder and/or reorder it before/after a target bookmark. */
+export function moveBookmarkItem(
+  list: BrowserBookmarkRecord[],
+  dragId: string,
+  target: { targetId?: string; position?: "before" | "after"; folderPath?: string },
+  now = Date.now(),
+): BrowserBookmarkRecord[] {
+  const fromIdx = list.findIndex((b) => b.id === dragId);
+  if (fromIdx < 0) return list;
+  const dragged = list[fromIdx];
+
+  if (target.targetId) {
+    if (target.targetId === dragId) return list;
+    const targetItem = list.find((b) => b.id === target.targetId);
+    if (!targetItem) return list;
+    const nextFolder = normalizeBookmarkFolderPath(targetItem.folder || DEFAULT_BOOKMARK_FOLDER);
+    const updatedDragged: BrowserBookmarkRecord =
+      dragged.folder === nextFolder ? dragged : { ...dragged, folder: nextFolder, updatedAt: now };
+    const without = [...list.slice(0, fromIdx), ...list.slice(fromIdx + 1)];
+    const targetIdx = without.findIndex((b) => b.id === target.targetId);
+    if (targetIdx < 0) return list;
+    const insertIdx = target.position === "after" ? targetIdx + 1 : targetIdx;
+    const next = [...without];
+    next.splice(insertIdx, 0, updatedDragged);
+    return next;
+  }
+
+  if (target.folderPath !== undefined) {
+    const nextFolder = normalizeBookmarkFolderPath(target.folderPath);
+    if (normalizeBookmarkFolderPath(dragged.folder || DEFAULT_BOOKMARK_FOLDER) === nextFolder) {
+      return list;
+    }
+    return list.map((b) =>
+      b.id === dragId ? { ...b, folder: nextFolder, updatedAt: now } : b,
+    );
+  }
+
+  return list;
+}
+
+/**
+ * Move/reorder a folder (and all its descendant subfolders/bookmarks) relative to another folder:
+ * - placement "before" | "after": move to the same parent level right before/after targetPath
+ * - placement "inside": nest inside targetPath as a child subfolder
+ */
+export function moveBookmarkFolder(
+  list: BrowserBookmarkRecord[],
+  folders: string[],
+  dragPath: string,
+  targetPath: string,
+  placement: "before" | "after" | "inside",
+): { list: BrowserBookmarkRecord[]; folders: string[]; movedPath: string | null } {
+  const normDrag = normalizeBookmarkFolderPath(dragPath);
+  const normTarget = normalizeBookmarkFolderPath(targetPath);
+  if (!normDrag || !normTarget || normDrag === normTarget) {
+    return { list, folders, movedPath: null };
+  }
+  // Never move a folder inside itself or its own descendant
+  if (normTarget.startsWith(`${normDrag}/`)) {
+    return { list, folders, movedPath: null };
+  }
+  // Default root folder cannot be nested inside another folder
+  if (
+    normDrag === DEFAULT_BOOKMARK_FOLDER &&
+    (placement === "inside" || normTarget.includes("/"))
+  ) {
+    return { list, folders, movedPath: null };
+  }
+
+  const allFolders = listBookmarkFolders(list, folders);
+  const dragParts = normDrag.split("/");
+  const leaf = dragParts[dragParts.length - 1];
+
+  const targetParts = normTarget.split("/");
+  const newParent =
+    placement === "inside" ? normTarget : targetParts.slice(0, -1).join("/");
+  const newDragPath = newParent ? `${newParent}/${leaf}` : leaf;
+
+  const isDragOrDesc = (p: string): boolean => {
+    const n = normalizeBookmarkFolderPath(p);
+    return n === normDrag || n.startsWith(`${normDrag}/`);
+  };
+  const rewritePath = (p: string): string => {
+    const n = normalizeBookmarkFolderPath(p);
+    if (n === normDrag) return newDragPath;
+    if (n.startsWith(`${normDrag}/`)) {
+      return `${newDragPath}${n.slice(normDrag.length)}`;
+    }
+    return n;
+  };
+
+  const movedBlockRaw = allFolders.filter(isDragOrDesc).map(rewritePath);
+  const movedSet = new Set(movedBlockRaw);
+  const remaining = allFolders.filter((f) => !isDragOrDesc(f) && !movedSet.has(f));
+
+  const nextFolders: string[] = [];
+  let inserted = false;
+  for (let i = 0; i < remaining.length; i += 1) {
+    const f = remaining[i];
+    if (!inserted && placement === "before" && f === normTarget) {
+      nextFolders.push(...movedBlockRaw);
+      inserted = true;
+    }
+    nextFolders.push(f);
+    if (!inserted && (placement === "after" || placement === "inside")) {
+      const next = remaining[i + 1];
+      const nextIsTargetDesc =
+        typeof next === "string" && next.startsWith(`${normTarget}/`);
+      if ((f === normTarget || f.startsWith(`${normTarget}/`)) && !nextIsTargetDesc) {
+        nextFolders.push(...movedBlockRaw);
+        inserted = true;
+      }
+    }
+  }
+  if (!inserted) {
+    nextFolders.push(...movedBlockRaw);
+  }
+
+  const nextList =
+    newDragPath === normDrag
+      ? list
+      : list.map((b) =>
+          isDragOrDesc(b.folder || DEFAULT_BOOKMARK_FOLDER)
+            ? { ...b, folder: rewritePath(b.folder || DEFAULT_BOOKMARK_FOLDER) }
+            : b,
+        );
+
+  return {
+    list: nextList,
+    folders: listBookmarkFolders(nextList, nextFolders),
+    movedPath: newDragPath,
   };
 }
 

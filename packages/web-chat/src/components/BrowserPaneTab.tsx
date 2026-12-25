@@ -103,6 +103,8 @@ import {
   isUrlBookmarked,
   loadBookmarkFolders,
   loadBrowserBookmarks,
+  moveBookmarkFolder,
+  moveBookmarkItem,
   removeBrowserBookmark,
   reorderBrowserBookmarks,
   saveBookmarkFolders,
@@ -339,6 +341,8 @@ export function BrowserPaneTab({
   const [bookmarks, setBookmarks] = useState<BrowserBookmarkRecord[]>(() =>
     loadBrowserBookmarks(),
   );
+  const bookmarksRef = useRef<BrowserBookmarkRecord[]>(bookmarks);
+  bookmarksRef.current = bookmarks;
   const [bookmarkFolders, setBookmarkFolders] = useState<string[]>(() =>
     loadBookmarkFolders(),
   );
@@ -1911,16 +1915,45 @@ export function BrowserPaneTab({
   );
 
   const handleDeleteBookmarkFolder = useCallback((folderName: string) => {
-    setBookmarks((prevBm) => {
-      let nextBm = prevBm;
-      setBookmarkFolders((prevFolders) => {
-        const res = deleteBookmarkFolder(prevBm, prevFolders, folderName);
-        nextBm = res.list;
-        return res.folders;
-      });
-      return nextBm;
-    });
+    const res = deleteBookmarkFolder(bookmarksRef.current, bookmarkFoldersRef.current, folderName);
+    bookmarksRef.current = res.list;
+    bookmarkFoldersRef.current = res.folders;
+    setBookmarks(res.list);
+    setBookmarkFolders(res.folders);
   }, []);
+
+  const handleMoveBookmark = useCallback(
+    (
+      dragId: string,
+      target: { targetId?: string; position?: "before" | "after"; folderPath?: string },
+    ) => {
+      const next = moveBookmarkItem(bookmarksRef.current, dragId, target);
+      if (next !== bookmarksRef.current) {
+        bookmarksRef.current = next;
+        setBookmarks(next);
+      }
+    },
+    [],
+  );
+
+  const handleMoveBookmarkFolder = useCallback(
+    (dragPath: string, targetPath: string, placement: "before" | "after" | "inside") => {
+      const res = moveBookmarkFolder(
+        bookmarksRef.current,
+        bookmarkFoldersRef.current,
+        dragPath,
+        targetPath,
+        placement,
+      );
+      if (res.movedPath) {
+        bookmarksRef.current = res.list;
+        bookmarkFoldersRef.current = res.folders;
+        setBookmarks(res.list);
+        setBookmarkFolders(res.folders);
+      }
+    },
+    [],
+  );
 
   const handleStarButtonClick = useCallback(() => {
     if (isNewTabUrl(activeTab.url)) return;
@@ -4021,6 +4054,8 @@ export function BrowserPaneTab({
         folders={bookmarkFolders}
         onCreateFolder={handleCreateBookmarkFolder}
         onDeleteFolder={handleDeleteBookmarkFolder}
+        onMoveBookmark={handleMoveBookmark}
+        onMoveFolder={handleMoveBookmarkFolder}
         onClose={() => setBookmarksOpen(false)}
         onOpenUrl={(url, background) => {
           if (background) {

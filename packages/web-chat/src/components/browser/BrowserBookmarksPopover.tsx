@@ -10,6 +10,7 @@ import {
   FolderOpen,
   FolderPlus,
   Globe,
+  GripVertical,
   Pencil,
   Quote,
   Search,
@@ -44,6 +45,15 @@ interface BrowserBookmarksPopoverProps {
   folders?: string[];
   onCreateFolder?: (name: string, parentFolder?: string) => string | null;
   onDeleteFolder?: (name: string) => void;
+  onMoveBookmark?: (
+    dragId: string,
+    target: { targetId?: string; position?: "before" | "after"; folderPath?: string },
+  ) => void;
+  onMoveFolder?: (
+    dragPath: string,
+    targetPath: string,
+    placement: "before" | "after" | "inside",
+  ) => void;
   onClose: () => void;
   onOpenUrl: (url: string, background?: boolean) => void;
   onToggleCurrent: () => void;
@@ -77,6 +87,8 @@ export function BrowserBookmarksPopover({
   folders: extraFolders = [],
   onCreateFolder,
   onDeleteFolder,
+  onMoveBookmark,
+  onMoveFolder,
   onClose,
   onOpenUrl,
   onToggleCurrent,
@@ -96,13 +108,22 @@ export function BrowserBookmarksPopover({
   const [addingRootFolder, setAddingRootFolder] = useState(false);
   const [creatingInParent, setCreatingInParent] = useState<string | null>(null);
   const [newFolderInput, setNewFolderInput] = useState("");
+  const [isDragging, setIsDragging] = useState(false);
+  const [dropTarget, setDropTarget] = useState<
+    | { kind: "folder"; path: string; placement: "before" | "after" | "inside" }
+    | { kind: "bookmark"; id: string; position: "before" | "after" }
+    | null
+  >(null);
+  const dragPayloadRef = useRef<
+    { kind: "folder"; path: string } | { kind: "bookmark"; id: string } | null
+  >(null);
   const activeRowRef = useRef<HTMLDivElement | null>(null);
 
   const hoverIntent = useHoverIntentPopover(
     open,
     onClose,
     190,
-    addingRootFolder || creatingInParent !== null || editingId !== null,
+    addingRootFolder || creatingInParent !== null || editingId !== null || isDragging,
   );
 
   const folders = useMemo(
@@ -177,6 +198,12 @@ export function BrowserBookmarksPopover({
     setCreatingInParent(null);
   };
 
+  const clearDragState = () => {
+    dragPayloadRef.current = null;
+    setDropTarget(null);
+    setIsDragging(false);
+  };
+
   const expandAllFolders = () => {
     const next: Record<string, boolean> = {};
     for (const f of folders) next[f] = true;
@@ -187,16 +214,109 @@ export function BrowserBookmarksPopover({
     const isExpanded = Boolean(query.trim()) || Boolean(expandedFolders[node.path]);
     const isCreatingChildHere = creatingInParent === node.path;
     const removable = Boolean(onDeleteFolder && node.path !== DEFAULT_BOOKMARK_FOLDER);
+    const folderDrop =
+      dropTarget?.kind === "folder" && dropTarget.path === node.path ? dropTarget.placement : null;
 
     return (
       <div key={node.path} className="select-none">
         <div
-          className={`group flex items-center gap-1 rounded-md px-1.5 py-1 transition ${
-            incognito
-              ? "text-slate-200 hover:bg-slate-800"
-              : "text-slate-700 hover:bg-slate-100"
+          draggable={Boolean(onMoveFolder)}
+          onDragStart={(e) => {
+            if (!onMoveFolder) return;
+            e.stopPropagation();
+            dragPayloadRef.current = { kind: "folder", path: node.path };
+            setIsDragging(true);
+            e.dataTransfer.setData("application/x-tedcub-folder-path", node.path);
+            e.dataTransfer.setData("text/plain", node.name);
+            e.dataTransfer.effectAllowed = "move";
+          }}
+          onDragEnd={clearDragState}
+          onDragOver={(e) => {
+            const drag = dragPayloadRef.current;
+            if (!drag) return;
+            if (drag.kind === "bookmark" && onMoveBookmark) {
+              e.preventDefault();
+              e.stopPropagation();
+              e.dataTransfer.dropEffect = "move";
+              if (dropTarget?.kind !== "folder" || dropTarget.path !== node.path || dropTarget.placement !== "inside") {
+                setDropTarget({ kind: "folder", path: node.path, placement: "inside" });
+              }
+              return;
+            }
+            if (drag.kind === "folder" && onMoveFolder) {
+              if (drag.path === node.path || node.path.startsWith(`${drag.path}/`)) return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              const relY = (e.clientY - rect.top) / Math.max(1, rect.height);
+              let placement: "before" | "after" | "inside";
+              if (drag.path === DEFAULT_BOOKMARK_FOLDER) {
+                if (node.path.includes("/")) return;
+                placement = relY < 0.5 ? "before" : "after";
+              } else {
+                placement = relY < 0.28 ? "before" : relY > 0.72 ? "after" : "inside";
+              }
+              e.preventDefault();
+              e.stopPropagation();
+              e.dataTransfer.dropEffect = "move";
+              if (
+                dropTarget?.kind !== "folder" ||
+                dropTarget.path !== node.path ||
+                dropTarget.placement !== placement
+              ) {
+                setDropTarget({ kind: "folder", path: node.path, placement });
+              }
+            }
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setDropTarget((cur) =>
+                cur?.kind === "folder" && cur.path === node.path ? null : cur,
+              );
+            }
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const drag = dragPayloadRef.current;
+            const bmId =
+              e.dataTransfer.getData("application/x-tedcub-bm-id") ||
+              (drag?.kind === "bookmark" ? drag.id : "");
+            const folderPath =
+              e.dataTransfer.getData("application/x-tedcub-folder-path") ||
+              (drag?.kind === "folder" ? drag.path : "");
+            const placement =
+              dropTarget?.kind === "folder" && dropTarget.path === node.path
+                ? dropTarget.placement
+                : "inside";
+            clearDragState();
+            if (bmId && onMoveBookmark) {
+              onMoveBookmark(bmId, { folderPath: node.path });
+              setExpandedFolders((prev) => ({ ...prev, [node.path]: true }));
+            } else if (folderPath && onMoveFolder) {
+              onMoveFolder(folderPath, node.path, placement);
+              setExpandedFolders((prev) => {
+                const next = { ...prev };
+                for (const anc of expandFolderAncestors(node.path)) next[anc] = true;
+                return next;
+              });
+            }
+          }}
+          className={`group flex items-center gap-1 rounded-md border-2 border-transparent px-1 py-1 transition ${
+            folderDrop === "before"
+              ? "border-t-amber-500"
+              : folderDrop === "after"
+                ? "border-b-amber-500"
+                : folderDrop === "inside"
+                  ? incognito
+                    ? "border-amber-400/70 bg-amber-500/20 text-amber-200"
+                    : "border-amber-400 bg-amber-100 text-amber-900"
+                  : incognito
+                    ? "text-slate-200 hover:bg-slate-800"
+                    : "text-slate-700 hover:bg-slate-100"
           }`}
         >
+          {onMoveFolder && (
+            <GripVertical className="h-3 w-3 shrink-0 cursor-grab text-slate-400/70 opacity-60 transition group-hover:opacity-100" />
+          )}
           <button
             type="button"
             onClick={() =>
@@ -338,11 +458,74 @@ export function BrowserBookmarksPopover({
                 (matchedCurrentBookmark && b.id === matchedCurrentBookmark.id) ||
                   (normalizedCurrentUrl && normalizeBookmarkUrl(b.url) === normalizedCurrentUrl),
               );
+              const bmDrop =
+                dropTarget?.kind === "bookmark" && dropTarget.id === b.id
+                  ? dropTarget.position
+                  : null;
               return (
                 <div
                   key={b.id}
                   ref={isActiveMatch ? activeRowRef : undefined}
+                  draggable={!isEditing && Boolean(onMoveBookmark)}
+                  onDragStart={(e) => {
+                    if (isEditing || !onMoveBookmark) return;
+                    e.stopPropagation();
+                    dragPayloadRef.current = { kind: "bookmark", id: b.id };
+                    setIsDragging(true);
+                    e.dataTransfer.setData("application/x-tedcub-bm-id", b.id);
+                    e.dataTransfer.setData("text/uri-list", b.url);
+                    e.dataTransfer.setData("text/plain", b.title || b.url);
+                    e.dataTransfer.effectAllowed = "copyMove";
+                  }}
+                  onDragEnd={clearDragState}
+                  onDragOver={(e) => {
+                    const drag = dragPayloadRef.current;
+                    if (!drag || drag.kind !== "bookmark" || drag.id === b.id || !onMoveBookmark) {
+                      return;
+                    }
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const position: "before" | "after" =
+                      e.clientY - rect.top < rect.height / 2 ? "before" : "after";
+                    e.preventDefault();
+                    e.stopPropagation();
+                    e.dataTransfer.dropEffect = "move";
+                    if (
+                      dropTarget?.kind !== "bookmark" ||
+                      dropTarget.id !== b.id ||
+                      dropTarget.position !== position
+                    ) {
+                      setDropTarget({ kind: "bookmark", id: b.id, position });
+                    }
+                  }}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                      setDropTarget((cur) =>
+                        cur?.kind === "bookmark" && cur.id === b.id ? null : cur,
+                      );
+                    }
+                  }}
+                  onDrop={(e) => {
+                    const drag = dragPayloadRef.current;
+                    const bmId =
+                      e.dataTransfer.getData("application/x-tedcub-bm-id") ||
+                      (drag?.kind === "bookmark" ? drag.id : "");
+                    if (!bmId || !onMoveBookmark) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const position =
+                      dropTarget?.kind === "bookmark" && dropTarget.id === b.id
+                        ? dropTarget.position
+                        : "before";
+                    clearDragState();
+                    onMoveBookmark(bmId, { targetId: b.id, position });
+                  }}
                   className={`browser-popover-item group rounded-md border px-2 py-1.5 transition ${
+                    bmDrop === "before"
+                      ? "border-t-2 border-t-amber-500"
+                      : bmDrop === "after"
+                        ? "border-b-2 border-b-amber-500"
+                        : ""
+                  } ${
                     isActiveMatch
                       ? incognito
                         ? "border-amber-400/60 bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/40"
@@ -821,8 +1004,8 @@ export function BrowserBookmarksPopover({
           )}
           <div className="text-[10px] text-slate-400">
             {isEn
-              ? "Tip: Click + on a folder to add subfolder"
-              : "提示：点击分组右侧 + 可新建子分组"}
+              ? "Drag folders or URLs to reorder/nest · + adds subfolder"
+              : "支持拖拽文件夹/网址调换与归类 · 点击 + 新建子分组"}
           </div>
         </div>
       </div>
