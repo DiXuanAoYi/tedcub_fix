@@ -999,10 +999,14 @@ html[data-theme="dark"] .bg-amber-50\/70,
 html[data-theme="dark"] .bg-amber-50\/60,
 html[data-theme="dark"] .bg-amber-50\/50,
 html[data-theme="dark"] .bg-amber-100,
+html[data-theme="dark"] .bg-amber-100\/80,
 html[data-theme="dark"] .hover\:bg-amber-50:hover,
 html[data-theme="dark"] .hover\:bg-amber-50\/80:hover,
 html[data-theme="dark"] .hover\:bg-amber-50\/50:hover {
   background-color: rgba(245, 158, 11, 0.15);
+}
+html[data-theme="dark"] .hover\:bg-white:hover {
+  background-color: rgba(36, 42, 58, 0.92);
 }
 html[data-theme="dark"] .hover\:bg-amber-100:hover,
 html[data-theme="dark"] .hover\:bg-amber-100\/80:hover {
@@ -1024,6 +1028,7 @@ html[data-theme="dark"] .border-amber-200\/85,
 html[data-theme="dark"] .border-amber-200\/80,
 html[data-theme="dark"] .border-amber-200\/70,
 html[data-theme="dark"] .border-amber-300,
+html[data-theme="dark"] .border-amber-300\/80,
 html[data-theme="dark"] .hover\:border-amber-300:hover {
   border-color: rgba(245, 158, 11, 0.3);
 }

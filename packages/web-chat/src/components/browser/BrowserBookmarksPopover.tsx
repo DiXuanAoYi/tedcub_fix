@@ -14,7 +14,6 @@ import {
   X,
 } from "lucide-react";
 import {
-  BOOKMARKS_BAR_FOLDER,
   DEFAULT_BOOKMARK_FOLDER,
   bookmarksToHtml,
   bookmarksToMarkdown,
@@ -87,7 +86,12 @@ export function BrowserBookmarksPopover({
   const [addingFolder, setAddingFolder] = useState(false);
   const [newFolderInput, setNewFolderInput] = useState("");
 
-  const hoverIntent = useHoverIntentPopover(open, onClose);
+  const hoverIntent = useHoverIntentPopover(
+    open,
+    onClose,
+    190,
+    addingFolder || editingId !== null,
+  );
   const folders = useMemo(
     () => listBookmarkFolders(bookmarks, extraFolders),
     [bookmarks, extraFolders],
@@ -243,8 +247,7 @@ export function BrowserBookmarksPopover({
             {isEn ? "All" : "全部"}
           </button>
           {folders.map((f) => {
-            const removable =
-              onDeleteFolder && f !== DEFAULT_BOOKMARK_FOLDER && f !== BOOKMARKS_BAR_FOLDER;
+            const removable = onDeleteFolder && f !== DEFAULT_BOOKMARK_FOLDER;
             return (
               <span
                 key={f}

@@ -188,7 +188,24 @@ type ExtendedBrowserEventDetail =
   | NativeBrowserEventDetail
   | { type: "focus"; tabId: string }
   | { type: "zoom-shortcut"; tabId: string; delta: "in" | "out" | "reset" }
+  | { type: "reopen-closed-tab"; tabId: string }
   | { type: "new-tab"; tabId: string; url?: string; fromCtrlClick?: boolean };
+
+function withBridgeTimeout<T>(promise: Promise<T> | undefined, ms: number): Promise<T | null> {
+  if (!promise) return Promise.resolve(null);
+  return new Promise<T | null>((resolve) => {
+    const timer = window.setTimeout(() => resolve(null), ms);
+    promise
+      .then((res) => {
+        window.clearTimeout(timer);
+        resolve(res);
+      })
+      .catch(() => {
+        window.clearTimeout(timer);
+        resolve(null);
+      });
+  });
+}
 
 function getExtendedNativeBridge(): ExtendedNativeBrowserBridge {
   const sb = shellBridge as unknown as ExtendedNativeBrowserBridge;
@@ -306,6 +323,7 @@ export function BrowserPaneTab({
   const [annotateError, setAnnotateError] = useState<string | null>(null);
   const [annotateScreenshot, setAnnotateScreenshot] = useState<string | null>(null);
   const [annotateDomProbe, setAnnotateDomProbe] = useState<BrowserDomProbeResult | null>(null);
+  const [editBookmarkHoldOpen, setEditBookmarkHoldOpen] = useState(false);
   const [busyAction, setBusyAction] = useState<"cite" | "shot" | "sum" | "annotate" | "debug" | null>(null);
   const [actionToast, setActionToast] = useState<{ text: string; tone: "ok" | "error" | "info" } | null>(null);
   const [findOpen, setFindOpen] = useState(false);
@@ -400,10 +418,14 @@ export function BrowserPaneTab({
   const resyncRafRef = useRef<number>(0);
 
   const zoomHover = useHoverIntentPopover(zoomPopoverOpen, () => setZoomPopoverOpen(false));
-  const editBookmarkHover = useHoverIntentPopover(editBookmarkOpen, () =>
-    setEditBookmarkOpen(false),
+  const editBookmarkHover = useHoverIntentPopover(
+    editBookmarkOpen,
+    () => setEditBookmarkOpen(false),
+    190,
+    editBookmarkHoldOpen,
   );
   const aiReadyHover = useHoverIntentPopover(aiReadyInfoOpen, () => setAiReadyInfoOpen(false));
+  const handleReopenLastClosedRef = useRef<() => void>(() => {});
 
   const lastSnapshotCaptureAtRef = useRef<Record<string, number>>({});
   const captureTabSnapshot = useCallback(
@@ -975,6 +997,10 @@ export function BrowserPaneTab({
         }
         return;
       }
+      if (detail.type === "reopen-closed-tab") {
+        handleReopenLastClosedRef.current();
+        return;
+      }
       if (detail.type === "zoom-shortcut") {
         const targetId = detail.tabId || activeTabIdRef.current;
         const targetTab = stateRef.current.tabs.find((t) => t.id === targetId);
@@ -1450,18 +1476,35 @@ export function BrowserPaneTab({
 
   const handleReopenLastClosed = useCallback(() => {
     const { state: next, reopenedTabId } = reopenLastClosedBrowserTab(stateRef.current, isEn);
-    if (!reopenedTabId) return;
+    if (!reopenedTabId) {
+      showActionToast(
+        isEn ? "No recently closed web page to restore" : "暂无可恢复的上个被关闭网页",
+        "info",
+        1800,
+      );
+      return;
+    }
     setState(next);
     const target = next.tabs.find((t) => t.id === reopenedTabId);
     if (isNativeEngine && target && !isNewTabUrl(target.url)) {
-      ensuredNativeTabsRef.current.add(reopenedTabId);
-      void shellBridge.browserEnsureTab?.({
-        tabId: reopenedTabId,
-        url: target.url,
-        incognito: Boolean(target.incognito),
+      void ensureNativeTab(target)?.finally(() => {
+        if (activeTabIdRef.current === reopenedTabId) {
+          scheduleForcedNativeResync();
+        }
       });
+      scheduleForcedNativeResync();
     }
-  }, [isEn, isNativeEngine]);
+    if (target) {
+      showActionToast(
+        isEn
+          ? `Restored tab: ${target.title || target.url}`
+          : `已恢复关闭的网页：${target.title || target.url}`,
+        "ok",
+        2200,
+      );
+    }
+  }, [ensureNativeTab, isEn, isNativeEngine, scheduleForcedNativeResync, showActionToast]);
+  handleReopenLastClosedRef.current = handleReopenLastClosed;
 
   // Persist browsing history and record visits for non-incognito pages.
   useEffect(() => {
@@ -2088,9 +2131,14 @@ export function BrowserPaneTab({
       showActionToast(isEn ? "Requires native desktop engine" : "截图功能需桌面原生内核", "error");
       return;
     }
+    setMoreMenuOpen(false);
     setBusyAction("shot");
     try {
-      const shot = await shellBridge.browserCaptureScreenshot({ tabId: activeTab.id });
+      await new Promise((r) => window.setTimeout(r, 120));
+      const shot = await withBridgeTimeout(
+        shellBridge.browserCaptureScreenshot({ tabId: activeTab.id }),
+        6500,
+      );
       if (!shot?.dataUrl) {
         showActionToast(isEn ? "Screenshot capture failed" : "截图失败，请稍后重试", "error");
         return;
@@ -2138,37 +2186,57 @@ export function BrowserPaneTab({
       );
       return;
     }
+    // Close floating menus FIRST and capture BEFORE opening the fullscreen annotation modal:
+    // hiding native WebView2 (IsVisible=false) pauses Chromium compositor and stalls CapturePreviewAsync.
+    setMoreMenuOpen(false);
+    setEditBookmarkOpen(false);
+    setBookmarksOverflowOpen(false);
     setBusyAction("annotate");
-    setAnnotateOpen(true);
-    setAnnotateLoading(true);
     setAnnotateError(null);
     setAnnotateScreenshot(null);
     setAnnotateDomProbe(null);
+    showActionToast(
+      isEn
+        ? "Capturing page screenshot & DOM elements…"
+        : "正在截取网页画面并探测交互元素…",
+      "info",
+      4000,
+    );
     try {
-      const [shotRes, probeRes] = await Promise.allSettled([
-        shellBridge.browserCaptureScreenshot?.({ tabId: activeTab.id }),
-        shellBridge.browserExecScript?.({
-          tabId: activeTab.id,
-          script: `(function(){var els=Array.from(document.querySelectorAll('h1,h2,h3,button,a,input,select,textarea,[role="button"],[role="link"],img')).map(function(el){var r=el.getBoundingClientRect();if(r.width<2||r.height<2||r.bottom<0||r.top>innerHeight)return null;var id=el.id?'#'+el.id:'';var cls=typeof el.className==='string'&&el.className.trim()?'.'+el.className.trim().split(/\\s+/).slice(0,2).join('.'):'';return {tag:el.tagName.toLowerCase(),text:(el.innerText||el.getAttribute('aria-label')||el.getAttribute('placeholder')||el.getAttribute('alt')||'').trim().slice(0,48),selector:(el.tagName.toLowerCase()+id+cls).slice(0,64),x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height)};}).filter(Boolean).slice(0,40);return JSON.stringify({title:document.title,url:location.href,vw:innerWidth,vh:innerHeight,elements:els});})()`,
-        }),
+      await new Promise((r) => window.setTimeout(r, 120));
+      if (!ensuredNativeTabsRef.current.has(activeTab.id)) {
+        await withBridgeTimeout(ensureNativeTab(activeTab), 3000);
+      }
+      const [shotVal, probeVal] = await Promise.all([
+        withBridgeTimeout(
+          shellBridge.browserCaptureScreenshot?.({ tabId: activeTab.id }),
+          6500,
+        ),
+        withBridgeTimeout(
+          shellBridge.browserExecScript?.({
+            tabId: activeTab.id,
+            script: `(function(){var els=Array.from(document.querySelectorAll('h1,h2,h3,button,a,input,select,textarea,[role="button"],[role="link"],img')).map(function(el){var r=el.getBoundingClientRect();if(r.width<2||r.height<2||r.bottom<0||r.top>innerHeight)return null;var id=el.id?'#'+el.id:'';var cls=typeof el.className==='string'&&el.className.trim()?'.'+el.className.trim().split(/\\s+/).slice(0,2).join('.'):'';return {tag:el.tagName.toLowerCase(),text:(el.innerText||el.getAttribute('aria-label')||el.getAttribute('placeholder')||el.getAttribute('alt')||'').trim().slice(0,48),selector:(el.tagName.toLowerCase()+id+cls).slice(0,64),x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height)};}).filter(Boolean).slice(0,40);return JSON.stringify({title:document.title,url:location.href,vw:innerWidth,vh:innerHeight,elements:els});})()`,
+          }),
+          2500,
+        ),
       ]);
 
-      const shotVal = shotRes.status === "fulfilled" ? shotRes.value : null;
-      if (!shotVal?.dataUrl) {
+      const resolvedDataUrl = shotVal?.dataUrl || tabSnapshots[activeTab.id] || null;
+      if (!resolvedDataUrl) {
         setAnnotateError(
           isEn
-            ? "Failed to capture webpage screenshot."
-            : "截取网页画面失败，请确认页面已加载完成。",
+            ? "Failed to capture webpage screenshot. Please make sure the page has finished loading."
+            : "截取网页画面超时或失败，请确认网页已加载完成后重试。",
         );
-        return;
+      } else {
+        setAnnotateScreenshot(resolvedDataUrl);
       }
-      setAnnotateScreenshot(shotVal.dataUrl);
 
-      if (probeRes.status === "fulfilled" && probeRes.value) {
+      if (probeVal) {
         const rawProbe =
-          typeof probeRes.value === "string"
-            ? probeRes.value
-            : (probeRes.value as { result?: unknown }).result;
+          typeof probeVal === "string"
+            ? probeVal
+            : (probeVal as { result?: unknown }).result;
         if (typeof rawProbe === "string" && rawProbe.trim()) {
           try {
             const parsed = JSON.parse(rawProbe) as BrowserDomProbeResult;
@@ -2180,13 +2248,18 @@ export function BrowserPaneTab({
           }
         }
       }
+      setActionToast(null);
+      setAnnotateLoading(false);
+      setAnnotateOpen(true);
     } catch (err) {
       setAnnotateError(err instanceof Error ? err.message : String(err));
+      setAnnotateLoading(false);
+      setAnnotateOpen(true);
     } finally {
       setAnnotateLoading(false);
       setBusyAction(null);
     }
-  }, [isNativeEngine, isEn, activeTab.id, activeTab.url, showActionToast]);
+  }, [isNativeEngine, isEn, activeTab, ensureNativeTab, tabSnapshots, showActionToast]);
 
   const handleSendDebugPack = useCallback(async () => {
     if (isNewTabUrl(activeTab.url)) {
@@ -2905,18 +2978,37 @@ export function BrowserPaneTab({
     const onKeyDown = (e: KeyboardEvent) => {
       const root = rootContainerRef.current;
       if (!root) return;
-      const targetEl = e.target as Node | null;
+      const targetEl = e.target as HTMLElement | null;
       const insideBrowser = Boolean(targetEl && root.contains(targetEl));
+      const mod = e.metaKey || e.ctrlKey;
+      const key = e.key.toLowerCase();
+
+      // Ctrl/Cmd + Shift + T works whenever the browser pane is visible (unless user is typing in an external editable field).
+      if (mod && e.shiftKey && !e.altKey && key === "t") {
+        const isEditableOutside =
+          !insideBrowser &&
+          Boolean(
+            targetEl &&
+              (targetEl.tagName === "INPUT" ||
+                targetEl.tagName === "TEXTAREA" ||
+                targetEl.tagName === "SELECT" ||
+                targetEl.isContentEditable),
+          );
+        if (!isEditableOutside) {
+          e.preventDefault();
+          handleReopenLastClosed();
+          return;
+        }
+      }
+
       if (!insideBrowser) return;
 
-      const mod = e.metaKey || e.ctrlKey;
       if (!mod) {
         if (e.key === "Escape" && findOpen) {
           setFindOpen(false);
         }
         return;
       }
-      const key = e.key.toLowerCase();
       if (key === "a" && e.shiftKey) {
         e.preventDefault();
         setTabSearchOpen((v) => !v);
@@ -3450,14 +3542,19 @@ export function BrowserPaneTab({
                         2000,
                       );
                     }}
-                    onOpenBookmarkUrl={(u) => {
+                    onOpenBookmarkUrl={(u, background) => {
                       setEditBookmarkOpen(false);
-                      handleOpenNewTab(u, {
-                        forceNew: true,
-                        background: true,
-                        afterTabId: activeTab.id,
-                      });
+                      if (background) {
+                        handleOpenNewTab(u, {
+                          forceNew: true,
+                          background: true,
+                          afterTabId: activeTab.id,
+                        });
+                      } else {
+                        navigateActiveTab(u);
+                      }
                     }}
+                    onHoldOpenChange={setEditBookmarkHoldOpen}
                     onClose={() => setEditBookmarkOpen(false)}
                   />
                 </div>

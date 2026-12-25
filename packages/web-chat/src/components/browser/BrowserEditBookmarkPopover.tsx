@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import {
   DEFAULT_BOOKMARK_FOLDER,
+  normalizeBookmarkUrl,
   type BrowserBookmarkRecord,
 } from "../../utils/browser-bookmarks";
 
@@ -27,7 +28,8 @@ export interface BrowserEditBookmarkPopoverProps {
   onCreateFolder: (name: string) => string | null;
   onSave: (payload: { id?: string; title: string; url: string; folder: string }) => void;
   onRemove: (id: string) => void;
-  onOpenBookmarkUrl?: (url: string) => void;
+  onOpenBookmarkUrl?: (url: string, background?: boolean) => void;
+  onHoldOpenChange?: (hold: boolean) => void;
   onClose: () => void;
 }
 
@@ -44,6 +46,7 @@ export function BrowserEditBookmarkPopover({
   onSave,
   onRemove,
   onOpenBookmarkUrl,
+  onHoldOpenChange,
   onClose,
 }: BrowserEditBookmarkPopoverProps) {
   const [name, setName] = useState("");
@@ -53,19 +56,44 @@ export function BrowserEditBookmarkPopover({
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
+  const activeBookmarkRowRef = useRef<HTMLButtonElement | null>(null);
+
+  const normalizedDraftUrl = useMemo(() => normalizeBookmarkUrl(url || draftUrl), [url, draftUrl]);
+
+  const matchedBookmark = useMemo(() => {
+    if (bookmark) return bookmark;
+    if (!normalizedDraftUrl) return null;
+    return bookmarks.find((b) => normalizeBookmarkUrl(b.url) === normalizedDraftUrl) ?? null;
+  }, [bookmark, bookmarks, normalizedDraftUrl]);
+
+  useEffect(() => {
+    onHoldOpenChange?.(open && creatingFolder);
+  }, [open, creatingFolder, onHoldOpenChange]);
 
   useEffect(() => {
     if (!open) return;
+    const targetFolder = (bookmark?.folder || "").trim() || DEFAULT_BOOKMARK_FOLDER;
     setName(bookmark?.title || draftTitle || draftUrl);
     setUrl(bookmark?.url || draftUrl);
-    setSelectedFolder(bookmark?.folder || DEFAULT_BOOKMARK_FOLDER);
+    setSelectedFolder(targetFolder);
     setSearch("");
     setCreatingFolder(false);
     setNewFolderName("");
     setExpandedFolders({
-      [bookmark?.folder || DEFAULT_BOOKMARK_FOLDER]: true,
+      [targetFolder]: true,
     });
   }, [open, bookmark, draftTitle, draftUrl]);
+
+  useEffect(() => {
+    if (!open || !matchedBookmark) return;
+    const raf = window.requestAnimationFrame(() => {
+      activeBookmarkRowRef.current?.scrollIntoView({
+        block: "center",
+        behavior: "auto",
+      });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [open, matchedBookmark?.id, matchedBookmark?.folder]);
 
   const byFolder = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -268,23 +296,58 @@ export function BrowserEditBookmarkPopover({
                         </div>
 
                         {isExpanded && items.length > 0 && (
-                          <div className="ml-5 mt-0.5 space-y-0.5 border-l border-slate-200 pl-2">
-                            {items.map((item) => (
-                              <button
-                                key={item.id}
-                                type="button"
-                                onClick={() => onOpenBookmarkUrl?.(item.url)}
-                                title={`${item.title || item.url}\n${item.url}`}
-                                className={`flex w-full items-center gap-1.5 rounded px-1.5 py-0.5 text-left text-[10.5px] transition ${
-                                  incognito
-                                    ? "text-slate-300 hover:bg-slate-800"
-                                    : "text-slate-600 hover:bg-white hover:text-slate-900"
-                                }`}
-                              >
-                                <Globe className="h-2.5 w-2.5 shrink-0 text-slate-400" />
-                                <span className="truncate">{item.title || item.url}</span>
-                              </button>
-                            ))}
+                          <div
+                            className={`ml-5 mt-0.5 space-y-0.5 border-l pl-2 ${
+                              incognito ? "border-slate-700" : "border-slate-200"
+                            }`}
+                          >
+                            {items.map((item) => {
+                              const isActiveMatch = Boolean(
+                                (matchedBookmark && item.id === matchedBookmark.id) ||
+                                  (normalizedDraftUrl &&
+                                    normalizeBookmarkUrl(item.url) === normalizedDraftUrl),
+                              );
+                              return (
+                                <button
+                                  key={item.id}
+                                  ref={isActiveMatch ? activeBookmarkRowRef : undefined}
+                                  type="button"
+                                  onClick={(e) =>
+                                    onOpenBookmarkUrl?.(item.url, Boolean(e.ctrlKey || e.metaKey))
+                                  }
+                                  title={`${item.title || item.url}\n${item.url}`}
+                                  className={`flex w-full items-center gap-1.5 rounded-md border px-1.5 py-1 text-left text-[10.5px] transition ${
+                                    isActiveMatch
+                                      ? incognito
+                                        ? "border-amber-400/60 bg-amber-500/20 font-semibold text-amber-200 ring-1 ring-amber-400/40"
+                                        : "border-amber-300 bg-amber-100 font-semibold text-amber-900 ring-1 ring-amber-300/60"
+                                      : incognito
+                                        ? "border-transparent text-slate-300 hover:bg-slate-800 hover:text-slate-100"
+                                        : "border-transparent text-slate-600 hover:bg-white hover:text-slate-900"
+                                  }`}
+                                >
+                                  {isActiveMatch ? (
+                                    <Star className="h-2.5 w-2.5 shrink-0 fill-amber-400 text-amber-500" />
+                                  ) : (
+                                    <Globe className="h-2.5 w-2.5 shrink-0 text-slate-400" />
+                                  )}
+                                  <span className="min-w-0 flex-1 truncate">
+                                    {item.title || item.url}
+                                  </span>
+                                  {isActiveMatch && (
+                                    <span
+                                      className={`shrink-0 rounded px-1 py-0.2 text-[9px] font-medium ${
+                                        incognito
+                                          ? "bg-amber-400/20 text-amber-200"
+                                          : "bg-amber-500/15 text-amber-800"
+                                      }`}
+                                    >
+                                      {isEn ? "Saved" : "当前"}
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })}
                           </div>
                         )}
                       </div>
@@ -297,8 +360,14 @@ export function BrowserEditBookmarkPopover({
 
           {/* Inline New Folder input when triggered */}
           {creatingFolder && (
-            <div className="flex items-center gap-1.5 rounded-lg border border-amber-300/80 bg-amber-50/70 px-2 py-1.5">
-              <FolderPlus className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+            <div
+              className={`flex items-center gap-1.5 rounded-lg border px-2 py-1.5 ${
+                incognito
+                  ? "border-amber-400/50 bg-slate-900/90"
+                  : "border-amber-300 bg-amber-50/70"
+              }`}
+            >
+              <FolderPlus className="h-3.5 w-3.5 shrink-0 text-amber-500" />
               <input
                 type="text"
                 autoFocus
@@ -314,7 +383,9 @@ export function BrowserEditBookmarkPopover({
                   }
                 }}
                 placeholder={isEn ? "New folder name…" : "输入新文件夹名称，回车确认…"}
-                className="min-w-0 flex-1 bg-transparent text-[11px] text-slate-800 outline-none placeholder:text-slate-400"
+                className={`min-w-0 flex-1 bg-transparent text-[11px] outline-none placeholder:text-slate-400 ${
+                  incognito ? "text-slate-100" : "text-slate-800"
+                }`}
               />
               <button
                 type="button"

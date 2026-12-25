@@ -2,9 +2,10 @@ import { stripTrackingParams } from "./browser-tabs";
 
 export const BROWSER_BOOKMARKS_STORAGE_KEY = "tedcub.builtinBrowser.bookmarks.v1";
 export const BROWSER_BOOKMARK_FOLDERS_STORAGE_KEY = "tedcub.builtinBrowser.bookmarkFolders.v1";
+const LEGACY_BOOKMARKS_BAR_MIGRATION_KEY = "tedcub.builtinBrowser.removeBookmarksBarFolder.v1";
+const LEGACY_BOOKMARKS_BAR_FOLDER = "收藏栏";
 export const MAX_BROWSER_BOOKMARKS = 1000;
 export const DEFAULT_BOOKMARK_FOLDER = "默认收藏";
-export const BOOKMARKS_BAR_FOLDER = "收藏栏";
 
 export interface BrowserBookmarkRecord {
   id: string;
@@ -52,12 +53,21 @@ export function loadBrowserBookmarks(): BrowserBookmarkRecord[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed
+    const migrated =
+      typeof window !== "undefined" &&
+      !window.localStorage.getItem(LEGACY_BOOKMARKS_BAR_MIGRATION_KEY);
+    const cleaned = parsed
       .filter(
         (item): item is BrowserBookmarkRecord =>
           Boolean(item) && typeof item.url === "string" && item.url.trim().length > 0,
       )
-      .slice(0, MAX_BROWSER_BOOKMARKS);
+      .slice(0, MAX_BROWSER_BOOKMARKS)
+      .map((item) =>
+        migrated && (item.folder || "").trim() === LEGACY_BOOKMARKS_BAR_FOLDER
+          ? { ...item, folder: DEFAULT_BOOKMARK_FOLDER }
+          : item,
+      );
+    return cleaned;
   } catch {
     return [];
   }
@@ -151,7 +161,7 @@ export function listBookmarkFolders(
   list: BrowserBookmarkRecord[],
   extraFolders: string[] = [],
 ): string[] {
-  const set = new Set<string>([DEFAULT_BOOKMARK_FOLDER, BOOKMARKS_BAR_FOLDER]);
+  const set = new Set<string>([DEFAULT_BOOKMARK_FOLDER]);
   for (const f of extraFolders) {
     const clean = (f || "").trim();
     if (clean) set.add(clean);
@@ -164,20 +174,28 @@ export function listBookmarkFolders(
 }
 
 export function loadBookmarkFolders(): string[] {
-  const base = [DEFAULT_BOOKMARK_FOLDER, BOOKMARKS_BAR_FOLDER];
+  const base = [DEFAULT_BOOKMARK_FOLDER];
   if (typeof window === "undefined") return base;
   try {
     const raw = window.localStorage.getItem(BROWSER_BOOKMARK_FOLDERS_STORAGE_KEY);
     if (!raw) return base;
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return base;
+    const needsCleanup = !window.localStorage.getItem(LEGACY_BOOKMARKS_BAR_MIGRATION_KEY);
     const set = new Set<string>(base);
     for (const item of parsed) {
       if (typeof item === "string" && item.trim()) {
-        set.add(item.trim());
+        const clean = item.trim();
+        if (needsCleanup && clean === LEGACY_BOOKMARKS_BAR_FOLDER) continue;
+        set.add(clean);
       }
     }
-    return Array.from(set);
+    const result = Array.from(set);
+    if (needsCleanup) {
+      window.localStorage.setItem(LEGACY_BOOKMARKS_BAR_MIGRATION_KEY, "1");
+      window.localStorage.setItem(BROWSER_BOOKMARK_FOLDERS_STORAGE_KEY, JSON.stringify(result));
+    }
+    return result;
   } catch {
     return base;
   }
@@ -186,7 +204,7 @@ export function loadBookmarkFolders(): string[] {
 export function saveBookmarkFolders(folders: string[]): void {
   if (typeof window === "undefined") return;
   try {
-    const set = new Set<string>([DEFAULT_BOOKMARK_FOLDER, BOOKMARKS_BAR_FOLDER]);
+    const set = new Set<string>([DEFAULT_BOOKMARK_FOLDER]);
     for (const f of folders) {
       const clean = (f || "").trim();
       if (clean) set.add(clean);
@@ -217,7 +235,7 @@ export function deleteBookmarkFolder(
   folderName: string,
 ): { list: BrowserBookmarkRecord[]; folders: string[] } {
   const target = (folderName || "").trim();
-  if (!target || target === DEFAULT_BOOKMARK_FOLDER || target === BOOKMARKS_BAR_FOLDER) {
+  if (!target || target === DEFAULT_BOOKMARK_FOLDER) {
     return { list, folders };
   }
   return {

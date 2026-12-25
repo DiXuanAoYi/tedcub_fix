@@ -2139,9 +2139,19 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                             return;
                         }
                         bool ctrl = (Control.ModifierKeys & Keys.Control) != 0;
+                        bool shift = (Control.ModifierKeys & Keys.Shift) != 0;
                         bool alt = (Control.ModifierKeys & Keys.Alt) != 0;
                         if (!ctrl || alt) return;
                         uint vk = ev.VirtualKey;
+                        if (shift && vk == 0x54)
+                        {
+                            ev.Handled = true;
+                            Dictionary<string, object> reopenDetail = new Dictionary<string, object>();
+                            reopenDetail["type"] = "reopen-closed-tab";
+                            reopenDetail["tabId"] = tabHost.TabId;
+                            EmitBrowserEvent(reopenDetail);
+                            return;
+                        }
                         string delta = null;
                         if (vk == 0xBB || vk == 0x6B) delta = "in";
                         else if (vk == 0xBD || vk == 0x6D) delta = "out";

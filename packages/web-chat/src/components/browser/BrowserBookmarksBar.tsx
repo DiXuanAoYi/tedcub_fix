@@ -295,8 +295,14 @@ export function BrowserBookmarksBar({
                 draggable={!isOverflow}
                 tabIndex={isOverflow ? -1 : 0}
                 aria-hidden={isOverflow}
-                title={`${b.title || b.url}\n${b.url}\n${isEn ? "Click: open in background tab · Drag to tab bar or reorder" : "点击在下一位置后台打开 · 可拖动至标签栏或调换顺序"}`}
-                onClick={() => onOpenNewTab(b.url)}
+                title={`${b.title || b.url}\n${b.url}\n${isEn ? "Click: open in current tab · Ctrl+Click: open in background tab · Drag to tab bar or reorder" : "点击在当前页打开 · Ctrl+点击在下一位置后台打开 · 可拖动至标签栏或调换顺序"}`}
+                onClick={(e) => {
+                  if (e.ctrlKey || e.metaKey) {
+                    onOpenNewTab(b.url);
+                  } else {
+                    onNavigate(b.url);
+                  }
+                }}
                 onMouseDown={(e) => {
                   if (e.button === 1) {
                     e.preventDefault();
@@ -523,10 +529,14 @@ export function BrowserBookmarksBar({
                         key={b.id}
                         type="button"
                         draggable
-                        title={`${b.title || b.url}\n${b.url}`}
-                        onClick={() => {
+                        title={`${b.title || b.url}\n${b.url}\n${isEn ? "Click: open in current tab · Ctrl+Click: open in background tab" : "点击在当前页打开 · Ctrl+点击在下一位置后台打开"}`}
+                        onClick={(e) => {
                           setOverflowOpen(false);
-                          onOpenNewTab(b.url);
+                          if (e.ctrlKey || e.metaKey) {
+                            onOpenNewTab(b.url);
+                          } else {
+                            onNavigate(b.url);
+                          }
                         }}
                         onMouseDown={(e) => {
                           if (e.button === 1) {
