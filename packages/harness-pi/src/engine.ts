@@ -195,6 +195,14 @@ import {
 import { canUseProviderInRoom, launchGenericExternalCliInRoom } from "./provider-access.js";
 
 /** External CLI engines that speak the shared Agent Client Protocol stdio bridge. */
+import {
+  CliAccountError,
+  HOST_DEFAULT_ACCOUNT_ID,
+  cliAccountManager,
+} from "./cli-account-manager.js";
+import type { AgyCliRunResult } from "./gemini-cli.js";
+import { isExternalCliMode as isExternalCliModeForAccounts } from "@chat-sop/provider-plugins";
+
 function isAcpCliMode(mode: string | undefined | null): mode is "gemini-cli" | "deepseek-harness" {
   return mode === "gemini-cli" || mode === "deepseek-harness";
 }
@@ -4341,6 +4349,7 @@ export class ChatSopEngine {
     let turnTimedOut = false;
     let turnTimeoutReason: "idle" | "tool_idle" | "max_wall_clock" | "loop_detected" | "context_rollover" | undefined;
     let turnPermissionDenied = false;
+    let turnCliAccountBlocked = false;
     let turnResourceDeferred = false;
     let turnResourceDeferredKind: "heavy" | "scan" | undefined;
     let turnAbortedMidTask = false;
@@ -4563,9 +4572,41 @@ export class ChatSopEngine {
       // External CLIs own their own tool schemas & project rule files; we only inject our prompt blocks.
       promptBlocksChars = { ...basePromptBlocks };
       const activeSeg = this.kernel.getActiveSegmentMeta(roomId);
+      // Multi-account: resolve target account (room binding → active) and isolate sessions per account.
+      const roomAccountPref = this.kernel.getRoom(roomId)?.preferredLlm;
+      const boundAccountId =
+        isExternalCliModeForAccounts(cliProviderMode) && roomAccountPref?.mode === cliProviderMode
+          ? roomAccountPref.accountId
+          : undefined;
+      let turnCliAccountId = HOST_DEFAULT_ACCOUNT_ID;
+      if (isExternalCliModeForAccounts(cliProviderMode)) {
+        if (boundAccountId) {
+          // Never silently fall back when an explicit room binding is missing or disabled.
+          turnCliAccountId = boundAccountId;
+          const boundAcct = cliAccountManager
+            .getSettings(cliProviderMode)
+            .accounts.find((a) => a.id === boundAccountId);
+          if (!boundAcct || !boundAcct.enabled) {
+            onEvent?.({
+              type: "status",
+              text: !boundAcct
+                ? isZhUi
+                  ? `房间绑定的外接 CLI 账号（${boundAccountId}）不存在，已阻止静默回退`
+                  : `Room-bound CLI account (${boundAccountId}) not found; silent fallback blocked`
+                : isZhUi
+                  ? `房间绑定的外接 CLI 账号「${boundAcct.label}」已停用，已阻止静默回退`
+                  : `Room-bound CLI account "${boundAcct.label}" is disabled; silent fallback blocked`,
+            });
+          }
+        } else {
+          turnCliAccountId = cliAccountManager.resolveAccountId(cliProviderMode);
+        }
+      }
+      let cliSessionAccountOwner = activeSeg.cliSessionAccountId || HOST_DEFAULT_ACCOUNT_ID;
       const sessionMatchesProvider = Boolean(
         activeSeg.cliSessionId &&
-          (!activeSeg.cliSessionProvider || activeSeg.cliSessionProvider === cliProviderMode),
+          (!activeSeg.cliSessionProvider || activeSeg.cliSessionProvider === cliProviderMode) &&
+          cliSessionAccountOwner === turnCliAccountId,
       );
       const existingCliSessionId = sessionMatchesProvider ? activeSeg.cliSessionId : undefined;
       const personaVersion = context.persona.updatedAt || context.persona.createdAt || "";
@@ -4995,10 +5036,125 @@ export class ChatSopEngine {
           ? resolvedCliSoftLimit
           : ctxCfgForCli.rolloverSoftTokenLimit,
       );
+      let accountFailoverUsed = false;
+      let turnAnyToolRan = false;
+      const accountFailure = (message: string): AgyCliRunResult => ({
+        ok: false,
+        text: "",
+        sessionId: "",
+        resumed: false,
+        ttftMs: null,
+        durationMs: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        steps: [],
+        error: message,
+      });
       const runSelectedCli = async (
         promptStr: string,
         sessionIdOverride?: string,
         midTurnRolloverOverride?: number,
+      ): Promise<AgyCliRunResult> => {
+        if (!isExternalCliModeForAccounts(cliProviderMode)) {
+          return runSelectedCliOnce(promptStr, sessionIdOverride, midTurnRolloverOverride, undefined);
+        }
+        const provider = cliProviderMode;
+        const attempt = async (
+          acctId: string,
+          sid: string | undefined,
+          effectivePrompt: string,
+        ): Promise<AgyCliRunResult> => {
+          // Never send account A's session id to account B.
+          const safeSid = sid && cliSessionAccountOwner === acctId ? sid : undefined;
+          let lease;
+          try {
+            turnCliAccountBlocked = false;
+            lease = await cliAccountManager.acquire(provider, acctId, turnSignal);
+          } catch (err) {
+            if (err instanceof CliAccountError) {
+              turnCliAccountBlocked = true;
+              return accountFailure(err.message);
+            }
+            throw err;
+          }
+          try {
+            const res = await runSelectedCliOnce(
+              effectivePrompt,
+              safeSid,
+              midTurnRolloverOverride,
+              lease.context,
+            );
+            if ((res.steps || []).some((s) => s.kind === "tool")) {
+              turnAnyToolRan = true;
+            }
+            if (res.sessionId) {
+              cliSessionAccountOwner = acctId;
+            }
+            const isLocalInterruption =
+              Boolean(res.sopGuardBlocked) ||
+              Boolean(res.policyGuardBlocked) ||
+              Boolean(res.resourceDeferred) ||
+              (Boolean(res.timedOut) && res.timeoutReason === "context_rollover");
+            if (res.ok) {
+              cliAccountManager.reportOutcome(provider, acctId, true);
+            } else if (!res.aborted && !turnSignal.aborted && !isLocalInterruption) {
+              cliAccountManager.reportOutcome(provider, acctId, false, res.error);
+            }
+            return res;
+          } catch (err) {
+            if (!turnSignal.aborted) {
+              cliAccountManager.reportOutcome(
+                provider,
+                acctId,
+                false,
+                err instanceof Error ? err.message : String(err),
+              );
+            }
+            throw err;
+          } finally {
+            lease.release();
+          }
+        };
+        let res = await attempt(turnCliAccountId, sessionIdOverride, promptStr);
+        if (!res.ok && !res.aborted && !turnSignal.aborted && !accountFailoverUsed) {
+          const cls = cliAccountManager.classifyOnly(res.error);
+          if (
+            !turnAnyToolRan &&
+            (cls.kind === "rate_limited" || cls.kind === "auth_expired" || cls.kind === "blocked")
+          ) {
+            const next = cliAccountManager.pickFailoverAccount(provider, turnCliAccountId);
+            if (next) {
+              accountFailoverUsed = true;
+              cliAccountManager.markAutoSwitched(provider);
+              this.kernel.clearSegmentCliSessionId(roomId, context.segmentId);
+              const nextLabel =
+                cliAccountManager.getSettings(provider).accounts.find((a) => a.id === next)?.label || next;
+              onEvent?.({
+                type: "status",
+                text: isZhUi
+                  ? `主账号受限，已安全切换至备用账号「${nextLabel}」并新开干净会话`
+                  : `Primary account limited; safely switched to backup "${nextLabel}" with a fresh session`,
+              });
+              turnCliAccountId = next;
+              const failoverPrompt =
+                sessionIdOverride || promptStr === cliPrompt
+                  ? buildFreshCliPrompt()
+                  : promptStr.startsWith(context.systemPrompt)
+                    ? promptStr
+                    : `${buildFreshCliPrompt()}\n\n${promptStr}`;
+              res = await attempt(next, undefined, failoverPrompt);
+            }
+          }
+        }
+        return res;
+      };
+      const runSelectedCliOnce = async (
+        promptStr: string,
+        sessionIdOverride: string | undefined,
+        midTurnRolloverOverride: number | undefined,
+        cliAccount: import("./cli-account-manager.js").CliAccountLaunchContext | undefined,
       ) => {
         const effectiveMidTurnLimit =
           midTurnRolloverOverride !== undefined ? midTurnRolloverOverride : midTurnRolloverTokens;
@@ -5018,6 +5174,7 @@ export class ChatSopEngine {
               locale: turnLocale,
               signal: turnSignal,
               midTurnRolloverTokens: effectiveMidTurnLimit,
+              ...(cliAccount ? { cliAccount } : {}),
               ...cliCallbacks,
             };
             return cliProviderMode === "gemini-cli"
@@ -5039,6 +5196,7 @@ export class ChatSopEngine {
                 locale: turnLocale,
                 signal: turnSignal,
                 midTurnRolloverTokens: effectiveMidTurnLimit,
+                ...(cliAccount ? { cliAccount } : {}),
                 ...cliCallbacks,
               }),
           );
@@ -5620,6 +5778,7 @@ export class ChatSopEngine {
             cliRes.sessionId,
             personaVersion || new Date().toISOString(),
             cliProviderMode,
+            cliSessionAccountOwner,
           );
         }
         assistantText = cliRes.text;
@@ -6952,6 +7111,10 @@ export class ChatSopEngine {
           latencyMs: attemptLatencyMs,
           ttftMs,
         });
+        break;
+      }
+
+      if (turnCliAccountBlocked) {
         break;
       }
 

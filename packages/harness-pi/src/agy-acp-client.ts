@@ -21,6 +21,13 @@ import {
 } from "./process-guard.js";
 import { racePromiseWithAbort } from "./reasoning-stream-filter.js";
 import {
+  HOST_DEFAULT_ACCOUNT_ID,
+  buildCliAccountSpawnEnv,
+  cliAccountManager,
+  type AccountResetOptions,
+  type CliAccountLaunchContext,
+} from "./cli-account-manager.js";
+import {
   formatInteractivePromptFallbackText,
   interactivePromptSignature,
   isInteractivePromptToolName,
@@ -513,12 +520,15 @@ export function extractToolOutputPreview(update: Record<string, any>): string | 
   return undefined;
 }
 
+const ACCOUNT_SCOPE_MARK = "::acct:";
+
 class WarmAgyAcpDaemon {
   readonly bin: string;
   readonly scopeKey: string;
   readonly roomId: string;
   readonly flavor: AcpCliFlavor;
   readonly spawnCwd: string;
+  readonly account?: CliAccountLaunchContext;
   private child: ChildProcessWithoutNullStreams | null = null;
   private initPromise: Promise<void> | null = null;
   private reqId = 1;
@@ -545,7 +555,9 @@ class WarmAgyAcpDaemon {
     roomId: string,
     flavor: AcpCliFlavor = "agy",
     spawnCwd?: string,
+    account?: CliAccountLaunchContext,
   ) {
+    this.account = account;
     this.bin = bin;
     this.scopeKey = scopeKey;
     this.roomId = roomId;
@@ -618,7 +630,8 @@ class WarmAgyAcpDaemon {
     const isDsh = this.flavor === "deepseek-harness";
     const acpArgs = isDsh ? ["--profile", "acp"] : ["acp"];
     if (!isDsh && isRealAgyBinary(this.bin)) {
-      const isolatedGeminiDir = prepareIsolatedAgyGeminiDir();
+      // Isolated accounts get their own credential-free-by-default gemini-dir; never symlink host auth.
+      const isolatedGeminiDir = this.account?.geminiDir || prepareIsolatedAgyGeminiDir();
       if (isolatedGeminiDir) {
         acpArgs.push("--gemini-dir", isolatedGeminiDir);
       }
@@ -632,7 +645,7 @@ class WarmAgyAcpDaemon {
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
       env: {
-        ...process.env,
+        ...buildCliAccountSpawnEnv(process.env, this.account),
         NO_COLOR: "1",
         // DSH's shipped sandbox allows in-workspace writes silently. Start in read-only
         // mode so side-effecting calls escalate through ACP's one-shot permission prompt
@@ -950,12 +963,32 @@ function evictExcessIdleDaemons(maxKeep = MAX_IDLE_DAEMONS, excludeScopeKey?: st
   }
 }
 
+/** Pure computation of the warm-daemon scope key, isolated per account. */
+export function computeAgyDaemonScopeKey(
+  baseScopeKey: string,
+  flavor: AcpCliFlavor = "agy",
+  spawnCwd?: string,
+  account?: CliAccountLaunchContext,
+): string {
+  // DSH pins its sandbox workspace root to process.cwd() at boot, so a warm daemon
+  // is only reusable for the same physical working directory. agy keeps its legacy key.
+  const cwdScoped =
+    flavor === "deepseek-harness"
+      ? `${baseScopeKey}::cwd=${path.resolve(spawnCwd || os.homedir()).toLowerCase()}`
+      : baseScopeKey;
+  // Never share a warm daemon across accounts (prevents cross-account session correlation).
+  return account && account.accountId !== HOST_DEFAULT_ACCOUNT_ID
+    ? `${cwdScoped}${ACCOUNT_SCOPE_MARK}${account.accountId}`
+    : cwdScoped;
+}
+
 function getDaemon(
   bin: string,
   roomId?: string,
   daemonScopeKey?: string,
   flavor: AcpCliFlavor = "agy",
   spawnCwd?: string,
+  account?: CliAccountLaunchContext,
 ): WarmAgyAcpDaemon {
   const effectiveRoomId = roomId || "__shared__";
   const baseScopeKey = daemonScopeKey
@@ -963,15 +996,10 @@ function getDaemon(
     : roomId
       ? `${bin}::${roomId}`
       : `${bin}::__shared__`;
-  // DSH pins its sandbox workspace root to process.cwd() at boot, so a warm daemon
-  // is only reusable for the same physical working directory. agy keeps its legacy key.
-  const scopeKey =
-    flavor === "deepseek-harness"
-      ? `${baseScopeKey}::cwd=${path.resolve(spawnCwd || os.homedir()).toLowerCase()}`
-      : baseScopeKey;
+  const scopeKey = computeAgyDaemonScopeKey(baseScopeKey, flavor, spawnCwd, account);
   let daemon = daemonByKey.get(scopeKey);
   if (!daemon) {
-    daemon = new WarmAgyAcpDaemon(bin, scopeKey, effectiveRoomId, flavor, spawnCwd);
+    daemon = new WarmAgyAcpDaemon(bin, scopeKey, effectiveRoomId, flavor, spawnCwd, account);
     daemonByKey.set(scopeKey, daemon);
   }
   return daemon;
@@ -988,6 +1016,27 @@ export function disposeAgyAcpDaemonForRoom(roomId: string, force = true): number
       d.dispose(force);
       count += 1;
     }
+  }
+  return count;
+}
+
+/** Disposes warm daemons bound to the given CLI account (any room/cwd). */
+export function disposeAgyAcpDaemonsForAccount(
+  accountId: string,
+  force = true,
+  opts?: AccountResetOptions,
+): number {
+  if (!accountId) return 0;
+  let count = 0;
+  const isHost = accountId === HOST_DEFAULT_ACCOUNT_ID;
+  for (const d of Array.from(daemonByKey.values())) {
+    const matches = isHost
+      ? !d.scopeKey.includes(ACCOUNT_SCOPE_MARK)
+      : d.scopeKey.endsWith(`${ACCOUNT_SCOPE_MARK}${accountId}`);
+    if (!matches) continue;
+    if (opts?.idleOnly && !d.isIdle()) continue;
+    d.dispose(force);
+    count += 1;
   }
   return count;
 }
@@ -1052,7 +1101,7 @@ export async function runAgyAcpTurn(
     };
   }
 
-  const daemon = getDaemon(bin, opts.roomId, opts.daemonScopeKey, flavor, path.resolve(cwd));
+  const daemon = getDaemon(bin, opts.roomId, opts.daemonScopeKey, flavor, path.resolve(cwd), opts.cliAccount);
   daemon.beginTurn();
 
   const stepsMap = new Map<string, ExecutionStep>();
@@ -2509,3 +2558,8 @@ export async function runAgyAcpTurn(
     }
   }
 }
+
+// Destroy warm daemons bound to an account when it is disabled/removed/reset/switched away.
+cliAccountManager.setAccountResetHook((_provider, accountId, opts) => {
+  disposeAgyAcpDaemonsForAccount(accountId, true, opts);
+});

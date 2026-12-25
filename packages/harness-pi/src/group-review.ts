@@ -21,6 +21,7 @@ import {
   runDeepSeekHarnessTurn,
 } from "./deepseek-harness.js";
 import { runExternalCliTurn } from "./external-cli.js";
+import { CliAccountError, runWithCliAccountLease } from "./cli-account-manager.js";
 import { canUseProviderInRoom, launchGenericExternalCliInRoom } from "./provider-access.js";
 import { createNativeSopTools } from "./tools.js";
 import { resolvePiToolCapabilityAndPaths, toPiHistory } from "./engine-helpers.js";
@@ -301,69 +302,78 @@ export async function runGroupReviewTask(
               },
             };
 
-            let cliRes =
-              reviewCliMode === "gemini-cli"
-                ? await runAgyCliTurn(reviewOpts)
-                : reviewCliMode === "deepseek-harness"
-                  ? await runDeepSeekHarnessTurn(reviewOpts)
-                  : await launchGenericExternalCliInRoom(
-                    deps.kernel,
-                    deps.authManager.getPolicy(),
-                    groupId,
-                    reviewCliMode,
-                    () => runExternalCliTurn(reviewCliMode, reviewOpts),
-                  );
-            if (
-              !cliRes.ok &&
-              cliRes.sopGuardBlocked &&
-              cliRes.sessionId &&
-              !cliRes.aborted &&
-              !cliRes.timedOut &&
-              !turnSignal.aborted
-            ) {
-              const blockedReason = cliRes.sopGuardReason || cliRes.error || "命中 SOP [x] 硬抑制红线";
-              const continueOpts: AgyCliRunOptions = {
-                ...reviewOpts,
-                existingSessionId: cliRes.sessionId,
-                prompt:
-                  turnLocale !== "en"
-                    ? `[系统护栏自动续跑] 上一步单个工具调用因命中 SOP trails [x] 红线已被安全拦截（未执行）。原因：${blockedReason}。请跳过该受限单项，继续完成剩余评审与答复。`
-                    : `[System Guardrail Auto-Continue] Previous tool call blocked by SOP [x] guardrail: ${blockedReason}. Skip that restricted item and finish the review.`,
-              };
-              const nextRes =
-                reviewCliMode === "gemini-cli"
-                  ? await runAgyCliTurn(continueOpts)
+            const groupRoomPref = deps.kernel.getRoom(groupId)?.preferredLlm;
+            const boundAccountId =
+              groupRoomPref?.mode === reviewCliMode ? groupRoomPref.accountId : undefined;
+            const runReviewCliOnce = (opts: AgyCliRunOptions) =>
+              runWithCliAccountLease(reviewCliMode, boundAccountId, turnSignal, (cliAccount) => {
+                const withAccount: AgyCliRunOptions = { ...opts, cliAccount };
+                return reviewCliMode === "gemini-cli"
+                  ? runAgyCliTurn(withAccount)
                   : reviewCliMode === "deepseek-harness"
-                    ? await runDeepSeekHarnessTurn(continueOpts)
-                    : await launchGenericExternalCliInRoom(
-                      deps.kernel,
-                      deps.authManager.getPolicy(),
-                      groupId,
-                      reviewCliMode,
-                      () => runExternalCliTurn(reviewCliMode, continueOpts),
-                    );
-              cliRes = {
-                ...nextRes,
-                inputTokens: cliRes.inputTokens + nextRes.inputTokens,
-                outputTokens: cliRes.outputTokens + nextRes.outputTokens,
-                cacheReadTokens: cliRes.cacheReadTokens + nextRes.cacheReadTokens,
-                cacheWriteTokens: cliRes.cacheWriteTokens + nextRes.cacheWriteTokens,
-                durationMs: cliRes.durationMs + nextRes.durationMs,
-                steps: [...cliRes.steps, ...nextRes.steps],
-              };
-            }
+                    ? runDeepSeekHarnessTurn(withAccount)
+                    : launchGenericExternalCliInRoom(
+                        deps.kernel,
+                        deps.authManager.getPolicy(),
+                        groupId,
+                        reviewCliMode,
+                        () => runExternalCliTurn(reviewCliMode, withAccount),
+                      );
+              });
 
-            if (cliRes.aborted || turnSignal.aborted) {
-              memberAborted = true;
-              text = (cliRes.text || streamedText).trim();
-            } else if (cliRes.ok) {
-              text = cliRes.text.trim();
-            } else {
-              errMsg =
-                sanitizeErrorMessage(cliRes.error || `${reviewCliMode} 会审调用失败`, [
-                  reviewLlmConfig.apiKey,
-                ]) || `${reviewCliMode} 会审调用失败`;
-              text = `⚠️ 评审生成失败：${errMsg}`;
+            try {
+              let cliRes = await runReviewCliOnce(reviewOpts);
+              if (
+                !cliRes.ok &&
+                cliRes.sopGuardBlocked &&
+                cliRes.sessionId &&
+                !cliRes.aborted &&
+                !cliRes.timedOut &&
+                !turnSignal.aborted
+              ) {
+                const blockedReason = cliRes.sopGuardReason || cliRes.error || "命中 SOP [x] 硬抑制红线";
+                const continueOpts: AgyCliRunOptions = {
+                  ...reviewOpts,
+                  existingSessionId: cliRes.sessionId,
+                  prompt:
+                    turnLocale !== "en"
+                      ? `[系统护栏自动续跑] 上一步单个工具调用因命中 SOP trails [x] 红线已被安全拦截（未执行）。原因：${blockedReason}。请跳过该受限单项，继续完成剩余评审与答复。`
+                      : `[System Guardrail Auto-Continue] Previous tool call blocked by SOP [x] guardrail: ${blockedReason}. Skip that restricted item and finish the review.`,
+                };
+                const nextRes = await runReviewCliOnce(continueOpts);
+                cliRes = {
+                  ...nextRes,
+                  inputTokens: cliRes.inputTokens + nextRes.inputTokens,
+                  outputTokens: cliRes.outputTokens + nextRes.outputTokens,
+                  cacheReadTokens: cliRes.cacheReadTokens + nextRes.cacheReadTokens,
+                  cacheWriteTokens: cliRes.cacheWriteTokens + nextRes.cacheWriteTokens,
+                  durationMs: cliRes.durationMs + nextRes.durationMs,
+                  steps: [...cliRes.steps, ...nextRes.steps],
+                };
+              }
+
+              if (cliRes.aborted || turnSignal.aborted) {
+                memberAborted = true;
+                text = (cliRes.text || streamedText).trim();
+              } else if (cliRes.ok) {
+                text = cliRes.text.trim();
+              } else {
+                errMsg =
+                  sanitizeErrorMessage(cliRes.error || `${reviewCliMode} 会审调用失败`, [
+                    reviewLlmConfig.apiKey,
+                  ]) || `${reviewCliMode} 会审调用失败`;
+                text = `⚠️ 评审生成失败：${errMsg}`;
+              }
+            } catch (err) {
+              if (err instanceof CliAccountError && err.code === "aborted") {
+                memberAborted = true;
+                text = streamedText.trim();
+              } else if (err instanceof CliAccountError) {
+                errMsg = err.message;
+                text = `⚠️ 评审生成失败：${errMsg}`;
+              } else {
+                throw err;
+              }
             }
           }
         } else {

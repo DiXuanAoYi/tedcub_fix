@@ -1,3 +1,4 @@
+import { TERMINAL_RUN_EVENT, drainTerminalCommands } from "../terminal-bus";
 import React, { useEffect, useRef, useState } from "react";
 import {
   CornerDownLeft,
@@ -37,6 +38,15 @@ export function TerminalPaneTab({ cwd, isEn = false }: TerminalPaneTabProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const lineIdRef = useRef(1);
 
+  const flushQueuedCommands = () => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    for (const cmd of drainTerminalCommands()) {
+      appendLine("system", `> ${cmd}\n`);
+      ws.send(JSON.stringify({ type: "input", data: `${cmd}\n` }));
+    }
+  };
+
   const appendLine = (stream: TermLine["stream"], rawText: string) => {
     const clean = stripAnsi(rawText);
     if (!clean) return;
@@ -68,6 +78,7 @@ export function TerminalPaneTab({ cwd, isEn = false }: TerminalPaneTabProps) {
           if (msg.shell) setShellName(msg.shell);
           if (msg.cwd) setActiveCwd(msg.cwd);
           appendLine("system", `[${msg.shell || "terminal"} 已就绪 · 目录: ${msg.cwd || ""}]\n`);
+          flushQueuedCommands();
         } else if (msg.type === "stdout" && msg.data) {
           appendLine("stdout", msg.data);
         } else if (msg.type === "stderr" && msg.data) {
@@ -96,6 +107,12 @@ export function TerminalPaneTab({ cwd, isEn = false }: TerminalPaneTabProps) {
       wsRef.current = null;
     };
   }, [reconnectSeq]);
+
+  useEffect(() => {
+    window.addEventListener(TERMINAL_RUN_EVENT, flushQueuedCommands);
+    return () => window.removeEventListener(TERMINAL_RUN_EVENT, flushQueuedCommands);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     const onWsChanged = (ev: Event) => {

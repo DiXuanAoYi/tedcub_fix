@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
+import { CliAccountsManagerPanel } from "./CliAccountsManagerPanel";
+const EXTERNAL_CLI_IDS = new Set<string>(["gemini-cli", "claude-cli", "codebuddy-cli", "codex-cli", "opencode-cli", "deepseek-harness"]);
 import {
   Check,
   ChevronDown,
@@ -1485,6 +1487,7 @@ export function LlmSettingsDialog({
             )}
           </div>
         )}
+        {EXTERNAL_CLI_IDS.has(id) && <CliAccountsManagerPanel provider={id} isZh={isZh} />}
       </div>
     );
   };

@@ -16,6 +16,7 @@ import {
   runDeepSeekHarnessTurn,
 } from "./deepseek-harness.js";
 import { runExternalCliTurn } from "./external-cli.js";
+import { CliAccountError, runWithCliAccountLease } from "./cli-account-manager.js";
 import { createPresetPolicy, type HarnessAuthPolicy } from "@chat-sop/harness-auth";
 import type { ProviderPluginId } from "@chat-sop/provider-plugins";
 import { buildPiModel, isLiveModelApiConfig, type ModelGatewayConfig } from "./model-gateway.js";
@@ -463,42 +464,78 @@ async function runLlmSynthesis(
   }
   if (llmConfig.mode === "demo") return null;
 
+  const roomPref = roomAccess.kernel.getRoom(roomAccess.roomId)?.preferredLlm;
+  const boundAccountFor = (mode: string) =>
+    roomPref?.mode === mode ? roomPref.accountId : undefined;
+
   if (llmConfig.mode === "gemini-cli") {
     const summaryModel = resolveFastSummaryAgyModel(llmConfig.model || "gemini-4-hydrogen-low");
-    const res = await runAgyCliTurn({
-      model: summaryModel,
-      effort: "low",
-      prompt,
-      existingSessionId: undefined,
-      timeoutMs: 45_000,
-      signal,
-    });
-    if (signal?.aborted || res.aborted) {
-      throw createAbortError();
+    try {
+      const res = await runWithCliAccountLease(
+        "gemini-cli",
+        boundAccountFor("gemini-cli"),
+        signal,
+        (cliAccount) =>
+          runAgyCliTurn({
+            model: summaryModel,
+            effort: "low",
+            prompt,
+            existingSessionId: undefined,
+            timeoutMs: 45_000,
+            signal,
+            cliAccount,
+          }),
+      );
+      if (signal?.aborted || res.aborted) {
+        throw createAbortError();
+      }
+      if (res.ok && res.text.trim()) {
+        return { text: res.text.trim(), modelUsed: summaryModel };
+      }
+      return null;
+    } catch (err) {
+      if (err instanceof CliAccountError) {
+        if (err.code === "aborted") throw createAbortError();
+        console.warn(`[Summary] gemini-cli account error: ${err.message}`);
+        return null;
+      }
+      throw err;
     }
-    if (res.ok && res.text.trim()) {
-      return { text: res.text.trim(), modelUsed: summaryModel };
-    }
-    return null;
   }
 
   if (llmConfig.mode === "deepseek-harness") {
     const summaryModel = llmConfig.model || DEEPSEEK_HARNESS_DEFAULT_MODEL;
-    const res = await runDeepSeekHarnessTurn({
-      model: summaryModel,
-      effort: "low",
-      prompt,
-      existingSessionId: undefined,
-      timeoutMs: 60_000,
-      signal,
-    });
-    if (signal?.aborted || res.aborted) {
-      throw createAbortError();
+    try {
+      const res = await runWithCliAccountLease(
+        "deepseek-harness",
+        boundAccountFor("deepseek-harness"),
+        signal,
+        (cliAccount) =>
+          runDeepSeekHarnessTurn({
+            model: summaryModel,
+            effort: "low",
+            prompt,
+            existingSessionId: undefined,
+            timeoutMs: 60_000,
+            signal,
+            cliAccount,
+          }),
+      );
+      if (signal?.aborted || res.aborted) {
+        throw createAbortError();
+      }
+      if (res.ok && res.text.trim()) {
+        return { text: res.text.trim(), modelUsed: summaryModel };
+      }
+      return null;
+    } catch (err) {
+      if (err instanceof CliAccountError) {
+        if (err.code === "aborted") throw createAbortError();
+        console.warn(`[Summary] deepseek-harness account error: ${err.message}`);
+        return null;
+      }
+      throw err;
     }
-    if (res.ok && res.text.trim()) {
-      return { text: res.text.trim(), modelUsed: summaryModel };
-    }
-    return null;
   }
 
   if (
@@ -520,27 +557,43 @@ async function runLlmSynthesis(
       console.warn(`[Summary] Generic CLI ${genericCliMode} blocked: ${access.reason || "room access denied"}`);
       return null;
     }
-    const res = await launchGenericExternalCliInRoom(
-      roomAccess.kernel,
-      roomAccess.defaultPolicy,
-      roomAccess.roomId,
-      genericCliMode,
-      () =>
-        runExternalCliTurn(genericCliMode, {
-          model: llmConfig.model || "",
-          prompt,
-          existingSessionId: undefined,
-          timeoutMs: 45_000,
-          signal,
-        }),
-    );
-    if (signal?.aborted || res.aborted) {
-      throw createAbortError();
+    try {
+      const res = await runWithCliAccountLease(
+        genericCliMode,
+        boundAccountFor(genericCliMode),
+        signal,
+        (cliAccount) =>
+          launchGenericExternalCliInRoom(
+            roomAccess.kernel,
+            roomAccess.defaultPolicy,
+            roomAccess.roomId,
+            genericCliMode,
+            () =>
+              runExternalCliTurn(genericCliMode, {
+                model: llmConfig.model || "",
+                prompt,
+                existingSessionId: undefined,
+                timeoutMs: 45_000,
+                signal,
+                cliAccount,
+              }),
+          ),
+      );
+      if (signal?.aborted || res.aborted) {
+        throw createAbortError();
+      }
+      if (res.ok && res.text.trim()) {
+        return { text: res.text.trim(), modelUsed: llmConfig.model || llmConfig.mode };
+      }
+      return null;
+    } catch (err) {
+      if (err instanceof CliAccountError) {
+        if (err.code === "aborted") throw createAbortError();
+        console.warn(`[Summary] ${genericCliMode} account error: ${err.message}`);
+        return null;
+      }
+      throw err;
     }
-    if (res.ok && res.text.trim()) {
-      return { text: res.text.trim(), modelUsed: llmConfig.model || llmConfig.mode };
-    }
-    return null;
   }
 
   const useLive = isLiveModelApiConfig(llmConfig);

@@ -1,3 +1,4 @@
+import { OPEN_TERMINAL_EVENT } from "./terminal-bus";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { toast } from "sonner";
@@ -2850,6 +2851,12 @@ export default function App() {
     },
     [uiPlugins, activeRoomId, rooms, selectedRoom, openSquadBoardTab],
   );
+
+  useEffect(() => {
+    const onOpenTerminal = () => latestUiActionsRef.current.handleOpenBuiltinTerminal();
+    window.addEventListener(OPEN_TERMINAL_EVENT, onOpenTerminal);
+    return () => window.removeEventListener(OPEN_TERMINAL_EVENT, onOpenTerminal);
+  }, []);
 
   useEffect(() => {
     const onOpenBrowserEvent = (ev: Event) => {

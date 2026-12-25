@@ -1,3 +1,5 @@
+import { RoomCliAccountSelect } from "./RoomCliAccountSelect";
+const EXTERNAL_CLI_MODE_IDS = new Set<string>(["gemini-cli", "claude-cli", "codebuddy-cli", "codex-cli", "opencode-cli", "deepseek-harness"]);
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import {
@@ -2515,6 +2517,9 @@ ${text}` : text);
                       </div>
                     )}
 
+                    {viewingModuleId && EXTERNAL_CLI_MODE_IDS.has(viewingModuleId) && (
+                      <RoomCliAccountSelect provider={viewingModuleId} roomId={currentRoomId} roomPreferredLlm={roomPreferredLlm} isZh={isZh} />
+                    )}
                     {/* Bottom: Model List for Selected Module */}
                     {viewingModuleState && !viewingModuleState.available && (
                       <div className="mb-1.5 rounded-xl bg-amber-50 px-2.5 py-1.5 text-[10.5px] leading-snug text-amber-800">

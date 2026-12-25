@@ -1,10 +1,16 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  EXTERNAL_CLI_PLUGIN_IDS,
   isApiProtocol,
   isClientCompatibilityProfile,
+  isExternalCliMode,
   type ApiProtocol,
+  type CliAccountConfig,
+  type CliProviderAccountSettings,
+  type CliRoutingPolicy,
   type ClientCompatibilityProfile,
+  type ExternalCliPluginId,
   type ModelMetadataEntry,
   type ProviderModuleConfig,
   type ProviderPluginId,
@@ -27,6 +33,17 @@ export interface PersistedLlmConfig {
   apiKey?: string;
   model?: string;
   modules?: Partial<Record<ProviderPluginId, ProviderModuleConfig>>;
+  cliAccounts?: Partial<Record<ExternalCliPluginId, CliProviderAccountSettings>>;
+  /** Non-secret runtime health (blocked / auth_expired / cooldown) so a restart never auto-unblocks. */
+  cliAccountHealth?: Record<
+    string,
+    {
+      status: "cooling" | "auth_expired" | "blocked";
+      cooldownUntil: number;
+      consecutiveFailures: number;
+      lastErrorMessage: string | null;
+    }
+  >;
   standaloneProviders?: StandaloneApiProviderConfig[];
   activeStandaloneProviderId?: string | null;
   fallbackModule?: ProviderPluginId | null;
@@ -67,6 +84,69 @@ function toPositiveInt(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value > 0
     ? Math.floor(value)
     : undefined;
+}
+
+function clampInt(value: unknown, min: number, max: number, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(value)));
+}
+
+function normalizeCliAccountSettings(
+  provider: ExternalCliPluginId,
+  raw: Record<string, unknown>,
+): CliProviderAccountSettings {
+  const routingPolicy: CliRoutingPolicy =
+    raw.routingPolicy === "auto-failover" ? "auto-failover" : "sticky";
+  const maxConcurrentPerAccount = clampInt(raw.maxConcurrentPerAccount, 1, 3, 1);
+  const minSwitchIntervalSec = clampInt(raw.minSwitchIntervalSec, 30, 600, 120);
+  const minRequestGapMs = clampInt(raw.minRequestGapMs, 0, 10_000, 1500);
+  const accounts: CliAccountConfig[] = [];
+  const seen = new Set<string>();
+  if (Array.isArray(raw.accounts)) {
+    for (const item of raw.accounts) {
+      if (!isPlainRecord(item)) continue;
+      const id = typeof item.id === "string" ? item.id.trim() : "";
+      if (!id || seen.has(id) || id === "__proto__" || id === "constructor" || id === "prototype") {
+        continue;
+      }
+      if (!/^[a-zA-Z0-9._-]{1,64}$/.test(id)) continue;
+      seen.add(id);
+      const isDefaultHost = item.isDefaultHost === true || id === "host-default";
+      const label =
+        typeof item.label === "string" && item.label.trim()
+          ? item.label.trim().slice(0, 64)
+          : isDefaultHost
+            ? "宿主机默认账号"
+            : id;
+      accounts.push({
+        id,
+        provider,
+        label,
+        enabled: item.enabled !== false,
+        ...(isDefaultHost ? { isDefaultHost: true } : {}),
+        priority: clampInt(item.priority, 0, 9999, accounts.length),
+        createdAt:
+          typeof item.createdAt === "string" && item.createdAt.trim()
+            ? item.createdAt.trim()
+            : new Date(0).toISOString(),
+      });
+    }
+  }
+  const activeCandidate =
+    typeof raw.activeAccountId === "string" ? raw.activeAccountId.trim() : "";
+  const activeAccountId =
+    (activeCandidate && accounts.some((a) => a.id === activeCandidate) ? activeCandidate : "") ||
+    accounts.find((a) => a.enabled)?.id ||
+    accounts[0]?.id ||
+    "host-default";
+  return {
+    activeAccountId,
+    routingPolicy,
+    maxConcurrentPerAccount,
+    minSwitchIntervalSec,
+    minRequestGapMs,
+    accounts,
+  };
 }
 
 /** Mirrors the engine's `normalizeModelMetadata` so the sanitized view only holds safe metadata. */
@@ -163,6 +243,34 @@ export function normalizePersistedLlmConfig(raw: unknown): PersistedLlmConfig | 
       if (isPlainRecord(slot)) modules[id] = normalizeModuleConfig(slot);
     }
     next.modules = modules;
+  }
+
+  if (isPlainRecord(raw.cliAccountHealth)) {
+    const health: NonNullable<PersistedLlmConfig["cliAccountHealth"]> = {};
+    for (const [key, v] of Object.entries(raw.cliAccountHealth)) {
+      if (!isPlainRecord(v) || !/^[a-z-]+::[a-zA-Z0-9._-]{1,64}$/.test(key)) continue;
+      if (v.status !== "cooling" && v.status !== "auth_expired" && v.status !== "blocked") continue;
+      health[key] = {
+        status: v.status,
+        cooldownUntil: typeof v.cooldownUntil === "number" && Number.isFinite(v.cooldownUntil) ? v.cooldownUntil : 0,
+        consecutiveFailures: clampInt(v.consecutiveFailures, 0, 1000, 0),
+        lastErrorMessage: typeof v.lastErrorMessage === "string" ? v.lastErrorMessage.slice(0, 300) : null,
+      };
+    }
+    if (Object.keys(health).length > 0) next.cliAccountHealth = health;
+  }
+
+  if (isPlainRecord(raw.cliAccounts)) {
+    const cliAccounts: Partial<Record<ExternalCliPluginId, CliProviderAccountSettings>> = {};
+    for (const id of EXTERNAL_CLI_PLUGIN_IDS) {
+      const slot = raw.cliAccounts[id];
+      if (isExternalCliMode(id) && isPlainRecord(slot)) {
+        cliAccounts[id] = normalizeCliAccountSettings(id, slot);
+      }
+    }
+    if (Object.keys(cliAccounts).length > 0) {
+      next.cliAccounts = cliAccounts;
+    }
   }
 
   if (Array.isArray(raw.standaloneProviders)) {

@@ -1408,7 +1408,56 @@ export interface ArtifactMeta {
   rawUrl: string;
 }
 
+export type { CliProviderAccountsPublicState, CliAccountPublicState, CliRoutingPolicy } from "@chat-sop/provider-plugins";
+
+const cliAccountsUrl = (provider: string, ...rest: string[]) =>
+  ["/api/config/llm/cli-accounts", encodeURIComponent(provider), ...rest.map(encodeURIComponent)].join("/");
+
 export const api = {
+  getCliAccounts: (provider: string) =>
+    jsonFetch<{ ok: boolean; providers: import("@chat-sop/provider-plugins").CliProviderAccountsPublicState[] }>(
+      `/api/config/llm/cli-accounts?provider=${encodeURIComponent(provider)}`,
+    ),
+  addCliAccount: (provider: string, body: { label?: string }) =>
+    jsonFetch<{ ok: boolean; state: import("@chat-sop/provider-plugins").CliProviderAccountsPublicState }>(
+      cliAccountsUrl(provider),
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  updateCliAccount: (provider: string, id: string, body: { label?: string; enabled?: boolean; priority?: number }) =>
+    jsonFetch<{ ok: boolean; state: import("@chat-sop/provider-plugins").CliProviderAccountsPublicState }>(
+      cliAccountsUrl(provider, id),
+      { method: "PUT", body: JSON.stringify(body) },
+    ),
+  deleteCliAccount: (provider: string, id: string, wipeProfile = false) =>
+    jsonFetch<{ ok: boolean; state: import("@chat-sop/provider-plugins").CliProviderAccountsPublicState }>(
+      `${cliAccountsUrl(provider, id)}${wipeProfile ? "?wipeProfile=1" : ""}`,
+      { method: "DELETE" },
+    ),
+  activateCliAccount: (provider: string, id: string) =>
+    jsonFetch<{ ok: boolean; state: import("@chat-sop/provider-plugins").CliProviderAccountsPublicState }>(
+      cliAccountsUrl(provider, id, "activate"),
+      { method: "POST" },
+    ),
+  probeCliAccount: (provider: string, id: string) =>
+    jsonFetch<{ ok: boolean }>(cliAccountsUrl(provider, id, "probe"), { method: "POST" }),
+  resetCliAccountHealth: (provider: string, id: string) =>
+    jsonFetch<{ ok: boolean; state: import("@chat-sop/provider-plugins").CliProviderAccountsPublicState }>(
+      cliAccountsUrl(provider, id, "reset-health"),
+      { method: "POST" },
+    ),
+  updateCliAccountPolicy: (
+    provider: string,
+    body: {
+      routingPolicy?: "sticky" | "auto-failover";
+      maxConcurrentPerAccount?: number;
+      minSwitchIntervalSec?: number;
+      minRequestGapMs?: number;
+    },
+  ) =>
+    jsonFetch<{ ok: boolean; state: import("@chat-sop/provider-plugins").CliProviderAccountsPublicState }>(
+      cliAccountsUrl(provider, "policy"),
+      { method: "PUT", body: JSON.stringify(body) },
+    ),
   health: () => jsonFetch<HealthInfo>("/api/health"),
   devReloadCore: () =>
     jsonFetch<{
@@ -1513,6 +1562,7 @@ export const api = {
       latestTopicSummary?: string;
       primaryPersonaId?: string;
       squadState?: RoomSquadState | null;
+      preferredLlm?: { mode: string; model: string; accountId?: string } | null;
       expectedUpdatedAt?: string;
       expectedVersion?: string;
     },

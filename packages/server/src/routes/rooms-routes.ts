@@ -421,6 +421,10 @@ app.patch("/api/rooms/:id", async (c) => {
             ? {
                 mode: String((body.preferredLlm as Record<string, unknown>).mode || ""),
                 model: String((body.preferredLlm as Record<string, unknown>).model || ""),
+                ...(typeof (body.preferredLlm as Record<string, unknown>).accountId === "string" &&
+                /^[a-zA-Z0-9._-]{1,64}$/.test(String((body.preferredLlm as Record<string, unknown>).accountId))
+                  ? { accountId: String((body.preferredLlm as Record<string, unknown>).accountId) }
+                  : {}),
               }
             : undefined,
     });

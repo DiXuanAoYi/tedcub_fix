@@ -1,6 +1,7 @@
 import type { Hono } from "hono";
 import type { SopKernel } from "@chat-sop/sop-kernel";
-import { probeGithubMirrors, type GithubMirrorConfigStore } from "@chat-sop/harness-pi";
+import type { ExternalCliPluginId } from "@chat-sop/provider-plugins";
+import { cliAccountManager, ensureCliAccountDirs, probeGithubMirrors, type GithubMirrorConfigStore } from "@chat-sop/harness-pi";
 import type { AsrConfigStore } from "../asr-config.js";
 import { testAsrProviderConnection } from "../asr-proxy.js";
 import {
@@ -8,11 +9,13 @@ import {
   encryptSettingsVault,
   isEncryptedSettingsVault,
 } from "../backup-crypto.js";
+import { normalizePersistedLlmConfig, type LlmConfigStore } from "../llm-config.js";
 import type { StandaloneProviderManager } from "../standalone-providers.js";
 import type { WebSearchService } from "../web-search-service.js";
 
 export interface SettingsBackupRouteDeps {
   kernel: SopKernel;
+  llmConfigStore?: LlmConfigStore;
   standaloneProviders: StandaloneProviderManager;
   asrConfigStore: AsrConfigStore;
   githubMirrorStore: GithubMirrorConfigStore;
@@ -21,7 +24,30 @@ export interface SettingsBackupRouteDeps {
 
 /** 设置备份与恢复：/api/settings/backup* */
 export function registerSettingsBackupRoutes(app: Hono, deps: SettingsBackupRouteDeps): void {
-  const { kernel, standaloneProviders, asrConfigStore, githubMirrorStore, webSearchService } = deps;
+  const { kernel, llmConfigStore, standaloneProviders, asrConfigStore, githubMirrorStore, webSearchService } = deps;
+
+  /** Restore non-secret CLI account metadata; imported accounts start with empty isolated dirs (= needs login). */
+  const restoreCliAccounts = (raw: unknown, restored: string[], warnings: string[]) => {
+    if (!raw || typeof raw !== "object") return;
+    const norm = normalizePersistedLlmConfig({ cliAccounts: raw })?.cliAccounts;
+    if (!norm) return;
+    let count = 0;
+    for (const [provider, settings] of Object.entries(norm)) {
+      if (!settings) continue;
+      cliAccountManager.setSettings(provider as ExternalCliPluginId, settings);
+      for (const a of settings.accounts) {
+        if (a.isDefaultHost) continue;
+        try {
+          ensureCliAccountDirs(provider as ExternalCliPluginId, a.id);
+        } catch {
+          warnings.push(`CLI 账号目录创建失败：${provider}/${a.id}`);
+        }
+        count += 1;
+      }
+    }
+    llmConfigStore?.save({ cliAccounts: cliAccountManager.exportSettings() });
+    restored.push(`外接 CLI 多账号元数据（${count} 个隔离账号，需在本机重新登录）`);
+  };
 
   const applySettingsBackupBody = (
     body: Record<string, any>,
@@ -29,6 +55,7 @@ export function registerSettingsBackupRoutes(app: Hono, deps: SettingsBackupRout
   ): { restored: string[]; warnings: string[] } => {
     const restored: string[] = [];
     const warnings: string[] = [];
+    restoreCliAccounts(body.cliAccounts, restored, warnings);
     if (body.githubMirrors && typeof body.githubMirrors === "object") {
       githubMirrorStore.save(body.githubMirrors);
       restored.push("GitHub 加速镜像");
@@ -145,6 +172,7 @@ export function registerSettingsBackupRoutes(app: Hono, deps: SettingsBackupRout
       schema: "tedcub-settings-backup-v2",
       exportedAt: new Date().toISOString(),
       standaloneProviders: standaloneProviders.listPublic(),
+      cliAccounts: cliAccountManager.exportSettings(),
       asr: asrConfigStore.getPublic(),
       githubMirrors: githubMirrorStore.load(),
       contextConfig: kernel.getContextConfig(),
@@ -183,6 +211,7 @@ export function registerSettingsBackupRoutes(app: Hono, deps: SettingsBackupRout
       exportedAt: new Date().toISOString(),
       includesSecrets: includeSecrets,
       standaloneProviders: includeSecrets ? standaloneProviders.list() : standaloneProviders.listPublic(),
+      cliAccounts: cliAccountManager.exportSettings(),
       asr: includeSecrets ? asrConfigStore.load() : asrConfigStore.getPublic(),
       githubMirrors: githubMirrorStore.load(),
       contextConfig: kernel.getContextConfig(),

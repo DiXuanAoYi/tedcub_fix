@@ -20,6 +20,12 @@ import {
 } from "./agy-acp-client.js";
 import { killProcessTree, processGuard, resolvePlatformSpawn } from "./process-guard.js";
 import {
+  buildCliAccountSpawnEnv,
+  cliAccountManager,
+  computeCliAccountIsolation,
+  type CliAccountLaunchContext,
+} from "./cli-account-manager.js";
+import {
   formatInteractivePromptFallbackText,
   interactivePromptSignature,
   isInteractivePromptToolName,
@@ -87,6 +93,8 @@ export interface AgyCliRunOptions {
   roomId?: string;
   /** Optional sub-scope key (e.g. `groupId::personaId`) for parallel member runs under one roomId. */
   daemonScopeKey?: string;
+  /** Isolated external CLI account (env/flags injected into the official CLI; never credentials). */
+  cliAccount?: CliAccountLaunchContext;
   existingSessionId?: string;
   cwd?: string;
   /** Optional HTTP MCP servers appended into ACP session/new and session/resume (merges with host MCPs). */
@@ -289,7 +297,10 @@ function triggerBackgroundAgyModelsRefresh(): void {
 
   agyModelsLastRefreshedAt = now;
   agyModelsRefreshInFlight = new Promise<void>((resolve) => {
-    const launch = resolvePlatformSpawn(bin, ["models"]);
+    const activeId = cliAccountManager.getSettings("gemini-cli").activeAccountId;
+    const iso = computeCliAccountIsolation("gemini-cli", activeId);
+    const modelArgs = iso.geminiDir ? ["models", "--gemini-dir", iso.geminiDir] : ["models"];
+    const launch = resolvePlatformSpawn(bin, modelArgs);
     execFile(
       launch.command,
       launch.args,
@@ -298,7 +309,7 @@ function triggerBackgroundAgyModelsRefresh(): void {
         shell: launch.shell,
         windowsVerbatimArguments: launch.windowsVerbatimArguments,
         windowsHide: true,
-        env: { ...process.env, NO_COLOR: "1" },
+        env: { ...buildCliAccountSpawnEnv(process.env, iso), NO_COLOR: "1" },
       },
       (err, stdout) => {
         if (!err && stdout) {
@@ -582,6 +593,10 @@ export async function runAgyCliTurn(opts: AgyCliRunOptions): Promise<AgyCliRunRe
     args.push("--effort", opts.effort);
   }
 
+  if (opts.cliAccount?.geminiDir) {
+    args.push("--gemini-dir", opts.cliAccount.geminiDir);
+  }
+
   if (resumed && opts.existingSessionId) {
     args.push("--resume", opts.existingSessionId);
   }
@@ -654,7 +669,7 @@ export async function runAgyCliTurn(opts: AgyCliRunOptions): Promise<AgyCliRunRe
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
       env: {
-        ...process.env,
+        ...buildCliAccountSpawnEnv(process.env, opts.cliAccount),
         NO_COLOR: "1",
       },
     });

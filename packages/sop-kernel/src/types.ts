@@ -300,6 +300,8 @@ export interface SegmentMeta {
   cliSessionId?: string;
   /** External CLI provider mode that owns cliSessionId (prevents cross-CLI session mismatch). */
   cliSessionProvider?: string;
+  /** External CLI account ID that owns cliSessionId (prevents cross-account session correlation). */
+  cliSessionAccountId?: string;
   /** Timestamp of the persona version last synced into this segment's CLI session. */
   cliPersonaSyncedAt?: string;
   /** Immutable concise Baton summarizing the previous segment (generated once on rollover). */
@@ -480,6 +482,7 @@ export interface VirtualRoom {
   preferredLlm?: {
     mode: string;
     model: string;
+    accountId?: string;
   };
   /** Per-room persisted authorization policy & state-linked grants (overrides global new-chat default). */
   authState?: RoomAuthState;

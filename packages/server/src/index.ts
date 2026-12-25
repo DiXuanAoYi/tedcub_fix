@@ -97,6 +97,8 @@ import { registerArchiveRoutes } from "./routes/archive-routes.js";
 import { registerSquadsRoutes } from "./routes/squads-routes.js";
 import { registerIosSimulatorRoutes } from "./routes/ios-simulator-routes.js";
 import { registerLlmConfigRoutes } from "./routes/llm-config-routes.js";
+import { registerCliAccountsRoutes } from "./routes/cli-accounts-routes.js";
+import { cliAccountManager } from "@chat-sop/harness-pi";
 import { registerSettingsBackupRoutes } from "./routes/settings-backup-routes.js";
 import { registerContextRoutes } from "./routes/context-routes.js";
 import { registerContextUsageRoutes } from "./routes/context-usage-routes.js";
@@ -281,6 +283,11 @@ function normalizeEngineMode(raw: unknown): EngineMode {
 // The store's raw `load()` preserves unknown fields for round-trip persistence; boot/engine
 // consumes the sanitized view so damaged nested values can never throw during bootstrap.
 const persistedLlm = llmConfigStore.loadNormalized();
+cliAccountManager.configure(persistedLlm?.cliAccounts);
+cliAccountManager.importHealth(persistedLlm?.cliAccountHealth);
+cliAccountManager.setHealthChangeHook(() => {
+  llmConfigStore.save({ cliAccountHealth: cliAccountManager.exportHealth() });
+});
 const initialLlmMode =
   (persistedLlm?.mode as EngineMode | undefined) ||
   (process.env.LLM_MODE as EngineMode | undefined);
@@ -1789,6 +1796,7 @@ registerBuiltinBrowserRoutes(app, {
 // External On-Demand Plugin: iOS Simulator
 registerIosSimulatorRoutes(app, { iosSimulatorPlugin });
 
+registerCliAccountsRoutes(app, { llmConfigStore });
 registerLlmConfigRoutes(app, {
   engine,
   kernel,
@@ -2118,6 +2126,7 @@ ${m.content}
 // Portable Settings Backup Export / Restore (sanitized by default)
 registerSettingsBackupRoutes(app, {
   kernel,
+  llmConfigStore,
   standaloneProviders,
   asrConfigStore,
   githubMirrorStore,

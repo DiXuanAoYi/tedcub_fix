@@ -2230,7 +2230,7 @@ export class SopKernel {
       activePersonaId?: string;
       personas?: Persona[];
       squadState?: RoomSquadState | null;
-      preferredLlm?: { mode: string; model: string } | null;
+      preferredLlm?: { mode: string; model: string; accountId?: string } | null;
       authState?: RoomAuthState | null;
       goalState?: RoomGoalState | null;
       supervisorRoomId?: string | null;
@@ -2314,8 +2314,13 @@ export class SopKernel {
       } else {
         const nextMode = patch.preferredLlm.mode?.trim();
         const nextModel = patch.preferredLlm.model?.trim();
+        const nextAccountId = patch.preferredLlm.accountId?.trim();
         if (nextMode && nextModel) {
-          room.preferredLlm = { mode: nextMode, model: nextModel };
+          room.preferredLlm = {
+            mode: nextMode,
+            model: nextModel,
+            ...(nextAccountId ? { accountId: nextAccountId } : {}),
+          };
         }
       }
     }
@@ -2482,7 +2487,7 @@ export class SopKernel {
       mode?: ForkBoundaryMode;
       name?: string;
       label?: string;
-      preferredLlm?: { mode: string; model: string };
+      preferredLlm?: { mode: string; model: string; accountId?: string };
     },
   ): { room: VirtualRoom; copiedCount: number; sourceSegmentId: string } {
     const sourceRoom = this.requireRoom(sourceRoomId);
@@ -2532,7 +2537,13 @@ export class SopKernel {
         ? { goalState: sanitizeForkGoalState(sourceRoom.goalState, now) }
         : {}),
       ...(options?.preferredLlm
-        ? { preferredLlm: { mode: options.preferredLlm.mode, model: options.preferredLlm.model } }
+        ? {
+            preferredLlm: {
+              mode: options.preferredLlm.mode,
+              model: options.preferredLlm.model,
+              ...(options.preferredLlm.accountId ? { accountId: options.preferredLlm.accountId } : {}),
+            },
+          }
         : sourceRoom.preferredLlm
           ? { preferredLlm: { ...sourceRoom.preferredLlm } }
           : {}),
@@ -4155,6 +4166,7 @@ export class SopKernel {
     cliSessionId: string,
     personaSyncedAt?: string,
     cliSessionProvider?: string,
+    cliSessionAccountId?: string,
   ): void {
     const room = this.requireRoom(roomId);
     const seg = room.segments.find((s) => s.segmentId === segmentId);
@@ -4162,6 +4174,9 @@ export class SopKernel {
     seg.cliSessionId = cliSessionId;
     if (cliSessionProvider) {
       seg.cliSessionProvider = cliSessionProvider;
+    }
+    if (cliSessionAccountId !== undefined) {
+      seg.cliSessionAccountId = cliSessionAccountId || undefined;
     }
     if (personaSyncedAt) {
       seg.cliPersonaSyncedAt = personaSyncedAt;
@@ -4180,9 +4195,10 @@ export class SopKernel {
     const targetSegId = segmentId || room.activeSegmentId;
     const seg = room.segments.find((s) => s.segmentId === targetSegId);
     if (!seg) return;
-    if (!seg.cliSessionId && !seg.cliSessionProvider && !seg.cliPersonaSyncedAt) return;
+    if (!seg.cliSessionId && !seg.cliSessionProvider && !seg.cliSessionAccountId && !seg.cliPersonaSyncedAt) return;
     seg.cliSessionId = undefined;
     seg.cliSessionProvider = undefined;
+    seg.cliSessionAccountId = undefined;
     seg.cliPersonaSyncedAt = undefined;
     room.updatedAt = new Date().toISOString();
     this.storage.saveRoom(room);

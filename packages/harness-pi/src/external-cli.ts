@@ -11,6 +11,7 @@ import {
   type RawAgyToolCallEvent,
 } from "./gemini-cli.js";
 import { extractRawPathsFromToolInput } from "./agy-acp-client.js";
+import { buildCliAccountSpawnEnv } from "./cli-account-manager.js";
 import { ReasoningTagStreamFilter } from "./reasoning-stream-filter.js";
 import { InTurnWatermark } from "./turn-watermark.js";
 import { extractCacheWriteTokens, normalizeCodexUsage } from "./usage-accounting.js";
@@ -1059,7 +1060,7 @@ export async function runExternalCliTurn(
       windowsVerbatimArguments: launch.windowsVerbatimArguments,
       windowsHide: true,
       env: {
-        ...process.env,
+        ...buildCliAccountSpawnEnv(process.env, opts.cliAccount),
         ...(provider === "codebuddy-cli" ? { CODEBUDDY_CODE_DISABLE_BACKGROUND_TASKS: "1" } : {}),
         NO_COLOR: "1",
         FORCE_COLOR: "0",

@@ -18,6 +18,15 @@ export type ExternalCliPluginId =
   | "codex-cli"
   | "opencode-cli";
 
+export const EXTERNAL_CLI_PLUGIN_IDS: readonly ExternalCliPluginId[] = [
+  "gemini-cli",
+  "claude-cli",
+  "codebuddy-cli",
+  "codex-cli",
+  "opencode-cli",
+  "deepseek-harness",
+] as const;
+
 export type ProviderPluginId =
   | ExternalCliPluginId
   | "ninerouter"
@@ -162,4 +171,65 @@ export interface ProviderModulePublicState {
   loginCommand?: string;
   setupHint?: string;
   setupHintZh?: string;
+  /** Summary of configured multi-account state for external CLIs (no credentials). */
+  cliAccountsSummary?: {
+    total: number;
+    enabled: number;
+    activeAccountId: string;
+    activeAccountLabel: string;
+    routingPolicy: CliRoutingPolicy;
+  };
+}
+
+export type CliRoutingPolicy = "sticky" | "auto-failover";
+
+export type CliAccountHealthStatus =
+  | "ready"
+  | "cooling"
+  | "auth_expired"
+  | "blocked";
+
+export interface CliAccountConfig {
+  id: string;
+  provider: ExternalCliPluginId;
+  label: string;
+  enabled: boolean;
+  isDefaultHost?: boolean;
+  priority: number;
+  createdAt: string;
+}
+
+export interface CliProviderAccountSettings {
+  activeAccountId: string;
+  routingPolicy: CliRoutingPolicy;
+  maxConcurrentPerAccount: number;
+  minSwitchIntervalSec: number;
+  minRequestGapMs: number;
+  accounts: CliAccountConfig[];
+}
+
+export interface CliAccountPublicState extends CliAccountConfig {
+  isActive: boolean;
+  profileDir: string;
+  authConfigured: boolean | null;
+  authSummary?: string;
+  healthStatus: CliAccountHealthStatus;
+  activeRequests: number;
+  cooldownUntil: string | null;
+  cooldownRemainingSec: number;
+  consecutiveFailures: number;
+  lastUsedAt: string | null;
+  lastErrorMessage: string | null;
+  loginCommand: string;
+}
+
+export interface CliProviderAccountsPublicState {
+  provider: ExternalCliPluginId;
+  activeAccountId: string;
+  routingPolicy: CliRoutingPolicy;
+  maxConcurrentPerAccount: number;
+  minSwitchIntervalSec: number;
+  minRequestGapMs: number;
+  lastAutoSwitchAt: string | null;
+  accounts: CliAccountPublicState[];
 }
