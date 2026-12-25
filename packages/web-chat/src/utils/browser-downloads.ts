@@ -236,7 +236,7 @@ function capDownloadList(list: BrowserDownloadRecord[]): BrowserDownloadRecord[]
   const active: BrowserDownloadRecord[] = [];
   const finished: BrowserDownloadRecord[] = [];
   for (const item of sorted) {
-    if (isDownloadActiveState(item.state)) {
+    if (isDownloadActiveState(item.state) || item.state === "pending_confirm") {
       active.push(item);
     } else {
       finished.push(item);
@@ -380,7 +380,7 @@ export function removeDownloadRecord(
 export function clearFinishedDownloads(
   list: BrowserDownloadRecord[],
 ): BrowserDownloadRecord[] {
-  return list.filter((item) => isDownloadActiveState(item.state));
+  return list.filter((item) => isDownloadActiveState(item.state) || item.state === "pending_confirm");
 }
 
 export function filterDownloads(

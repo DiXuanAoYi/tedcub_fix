@@ -1144,39 +1144,7 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         // The bridge script lives in shells/shared/native-bridge.js and is embedded here by
         // scripts/generate-native-bridge.mjs (GeneratedNativeBridge.swift). Only the appearance
         // placeholder is substituted at runtime.
-        let baseBridgeScript = nativeBridgeScript(initialSystemAppearance)
-        let extFallbackScript = """
-        (() => {
-          if (!window.TedcubNativeShell || !window.webkit || !window.webkit.messageHandlers || !window.webkit.messageHandlers.tedcubBridge) return;
-          const s = window.TedcubNativeShell;
-          if (s.browserSetTabMuted && s.browserSetTabZoom && s.browserListExtensions && s.browserInstallExtension && s.browserSetExtensionEnabled && s.browserRemoveExtension) return;
-          const extPending = new Map();
-          let extSeq = 1000000000;
-          const origResolve = window.__tedcubBridgeResolve;
-          window.__tedcubBridgeResolve = (id, ok, payload) => {
-            if (id >= 1000000000 && extPending.has(id)) {
-              const entry = extPending.get(id);
-              extPending.delete(id);
-              if (ok) entry.resolve(payload);
-              else entry.reject(new Error(String(payload || 'Native shell call failed')));
-              return;
-            }
-            if (typeof origResolve === 'function') origResolve(id, ok, payload);
-          };
-          const extInvoke = (method, args = {}) => new Promise((resolve, reject) => {
-            const id = extSeq++;
-            extPending.set(id, { resolve, reject });
-            window.webkit.messageHandlers.tedcubBridge.postMessage({ id, method, args });
-          });
-          if (!s.browserSetTabMuted) s.browserSetTabMuted = (payload) => extInvoke('browserSetTabMuted', payload || {});
-          if (!s.browserSetTabZoom) s.browserSetTabZoom = (payload) => extInvoke('browserSetTabZoom', payload || {});
-          if (!s.browserListExtensions) s.browserListExtensions = () => extInvoke('browserListExtensions');
-          if (!s.browserInstallExtension) s.browserInstallExtension = (payload) => extInvoke('browserInstallExtension', payload || {});
-          if (!s.browserSetExtensionEnabled) s.browserSetExtensionEnabled = (payload) => extInvoke('browserSetExtensionEnabled', payload || {});
-          if (!s.browserRemoveExtension) s.browserRemoveExtension = (payload) => extInvoke('browserRemoveExtension', payload || {});
-        })();
-        """
-        let bridgeScript = baseBridgeScript + "\n" + extFallbackScript
+        let bridgeScript = nativeBridgeScript(initialSystemAppearance)
         contentController.addUserScript(
             WKUserScript(source: bridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: true)
         )

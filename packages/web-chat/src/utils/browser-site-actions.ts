@@ -8,7 +8,7 @@ export interface SiteContextAction {
   promptEn: (url: string, title: string) => string;
 }
 
-/** Detect semantic page context and return smart AI quick-actions for BrowserPartnerBar. */
+/** Detect semantic page context and return smart AI quick-actions for the browser menu. */
 export function detectSiteContextActions(url?: string | null): SiteContextAction[] {
   if (!url || isNewTabUrl(url)) return [];
   const lower = url.toLowerCase();

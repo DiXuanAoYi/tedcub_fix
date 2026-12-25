@@ -14,7 +14,8 @@ test("rewriteProxiedHtml strips frame-blocking/CSP meta tags and preserves $ seq
   assert.equal(/http-equiv="Refresh"/i.test(out), false);
   assert.ok(out.includes('href="https://example.com/path?a=$&amp;b=$&#39;"'));
   assert.ok(out.includes("makeMemoryStorage"));
-  assert.ok(out.includes("tedcub:browser-navigate"));
+  assert.ok(out.includes("tedcub:browser-nav"));
+  assert.ok(out.includes("ctrlClick: true"));
   assert.ok(out.includes("<title>Demo</title>"));
 });
 

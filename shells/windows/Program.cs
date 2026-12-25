@@ -1129,38 +1129,7 @@ Object.defineProperty(window, '__tedcubGetLogs', {
             // The bridge script lives in shells/shared/native-bridge.js and is embedded here by
             // scripts/generate-native-bridge.mjs (GeneratedNativeBridge.cs). Only the appearance
             // placeholder is substituted at runtime.
-            string baseScript = GeneratedNativeBridge.BuildNativeBridgeInjectionScript(_lastSystemAppearance);
-            string extFallback = @"(function(){
-if (!window.TedcubNativeShell || !window.chrome || !window.chrome.webview) return;
-var s = window.TedcubNativeShell;
-if (s.browserSetTabMuted && s.browserSetTabZoom && s.browserListExtensions && s.browserInstallExtension && s.browserSetExtensionEnabled && s.browserRemoveExtension) return;
-var extPending = new Map();
-var extSeq = 1000000000;
-var origResolve = window.__tedcubBridgeResolve;
-window.__tedcubBridgeResolve = function(id, ok, payload) {
-  if (id >= 1000000000 && extPending.has(id)) {
-    var entry = extPending.get(id);
-    extPending.delete(id);
-    if (ok) entry.resolve(payload); else entry.reject(new Error(String(payload || 'Native shell call failed')));
-    return;
-  }
-  if (typeof origResolve === 'function') origResolve(id, ok, payload);
-};
-var extInvoke = function(method, args) {
-  return new Promise(function(resolve, reject) {
-    var id = extSeq++;
-    extPending.set(id, { resolve: resolve, reject: reject });
-    window.chrome.webview.postMessage({ id: id, method: method, args: args || {} });
-  });
-};
-if (!s.browserSetTabMuted) s.browserSetTabMuted = function(p){ return extInvoke('browserSetTabMuted', p || {}); };
-if (!s.browserSetTabZoom) s.browserSetTabZoom = function(p){ return extInvoke('browserSetTabZoom', p || {}); };
-if (!s.browserListExtensions) s.browserListExtensions = function(){ return extInvoke('browserListExtensions'); };
-if (!s.browserInstallExtension) s.browserInstallExtension = function(p){ return extInvoke('browserInstallExtension', p || {}); };
-if (!s.browserSetExtensionEnabled) s.browserSetExtensionEnabled = function(p){ return extInvoke('browserSetExtensionEnabled', p || {}); };
-if (!s.browserRemoveExtension) s.browserRemoveExtension = function(p){ return extInvoke('browserRemoveExtension', p || {}); };
-})();";
-            return baseScript + "\n" + extFallback;
+            return GeneratedNativeBridge.BuildNativeBridgeInjectionScript(_lastSystemAppearance);
         }
 
         private void OnNewWindowRequested(object sender, CoreWebView2NewWindowRequestedEventArgs e)
@@ -4505,6 +4474,7 @@ if (!s.browserRemoveExtension) s.browserRemoveExtension = function(p){ return ex
                 if (!string.IsNullOrEmpty(meta.Version)) item["version"] = meta.Version;
                 if (!string.IsNullOrEmpty(meta.InstallPath)) item["installPath"] = meta.InstallPath;
                 if (!string.IsNullOrEmpty(meta.Source)) item["source"] = meta.Source;
+                if (!string.IsNullOrEmpty(meta.StoreId)) item["storeId"] = meta.StoreId;
                 if (!string.IsNullOrEmpty(meta.Description)) item["description"] = meta.Description;
                 if (!string.IsNullOrEmpty(meta.HomepageUrl)) item["homepageUrl"] = meta.HomepageUrl;
             }

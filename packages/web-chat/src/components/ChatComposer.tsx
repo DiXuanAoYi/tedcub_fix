@@ -640,7 +640,7 @@ ${text}` : text);
             dispatchGoalUpdated(currentRoomId, res);
             onChange(objectiveText);
             latestValueRef.current = objectiveText;
-            window.setTimeout(() => onSubmit(), 30);
+            window.setTimeout(() => onSubmitRef.current(), 60);
             return;
           } catch (err) {
             onNotice?.(

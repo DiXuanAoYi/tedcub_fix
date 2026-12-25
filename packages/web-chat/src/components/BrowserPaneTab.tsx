@@ -327,7 +327,6 @@ export function BrowserPaneTab({
   const [hasUnseenCompleteDownload, setHasUnseenCompleteDownload] = useState(false);
   const [downloadFeedback, setDownloadFeedback] = useState<string | null>(null);
   const [downloadFeedbackTone, setDownloadFeedbackTone] = useState<"ok" | "error">("ok");
-  const [quickSearchOpen, setQuickSearchOpen] = useState(false);
   const [cookieDomains, setCookieDomains] = useState<NativeBrowserCookieDomainItem[]>([]);
   const [cookieFilter, setCookieFilter] = useState("");
   const [cookieBusy, setCookieBusy] = useState(false);
@@ -367,6 +366,10 @@ export function BrowserPaneTab({
   const modalAncestorsRef = useRef<Set<Element>>(new Set());
   const activeTabIdRef = useRef(activeTab.id);
   activeTabIdRef.current = activeTab.id;
+  const activeTabUrlRef = useRef(activeTab.url);
+  activeTabUrlRef.current = activeTab.url;
+  const zoomLevelRef = useRef(zoomLevel);
+  zoomLevelRef.current = zoomLevel;
   const stateRef = useRef(state);
   stateRef.current = state;
   const splitStateRef = useRef(splitState);
@@ -555,7 +558,7 @@ export function BrowserPaneTab({
   useEffect(() => {
     return subscribeBrowserSettings((next) => {
       setBrowserSettings(next);
-      setZoomLevel(next.defaultZoom);
+      setZoomLevel(getDomainZoom(extractDomainFromUrl(activeTabUrlRef.current), next.defaultZoom));
     });
   }, []);
 
@@ -898,7 +901,7 @@ export function BrowserPaneTab({
         const dom = extractDomainFromUrl(targetTab.url);
         const curZoom =
           targetId === activeTabIdRef.current
-            ? zoomLevel
+            ? zoomLevelRef.current
             : getDomainZoom(dom, browserSettingsRef.current.defaultZoom);
         if (detail.delta === "in") {
           applyTabZoom(targetId, targetTab.url, curZoom + 0.1, false);
@@ -944,7 +947,7 @@ export function BrowserPaneTab({
     };
     window.addEventListener("tedcub:native-browser-event", onNativeEvent);
     return () => window.removeEventListener("tedcub:native-browser-event", onNativeEvent);
-  }, [isNativeEngine, isEn, showDownloadFeedback, applyTabZoom, ensureNativeTab, zoomLevel]);
+  }, [isNativeEngine, isEn, showDownloadFeedback, applyTabZoom, ensureNativeTab]);
 
   useEffect(() => {
     if (!isNativeEngine) return;
@@ -1007,7 +1010,6 @@ export function BrowserPaneTab({
     !readerOpen &&
     !omniboxOpen &&
     !downloadsOpen &&
-    !quickSearchOpen &&
     !zoomPopoverOpen &&
     !moreMenuOpen &&
     !extensionsOpen &&
@@ -2677,9 +2679,6 @@ export function BrowserPaneTab({
     if (downloadsOpen) {
       return isEn ? "Paused while Downloads panel is open" : "下载管理面板打开期间已暂停显示原生视图";
     }
-    if (quickSearchOpen) {
-      return isEn ? "Paused while Quick Search is open" : "快捷搜索面板打开期间已暂停显示原生视图";
-    }
     if (zoomPopoverOpen) {
       return isEn ? "Paused while Zoom bar is open" : "缩放调节浮条打开期间已暂停显示原生视图";
     }
@@ -2718,7 +2717,6 @@ export function BrowserPaneTab({
     bookmarksOpen,
     tabManagerOpen,
     downloadsOpen,
-    quickSearchOpen,
     zoomPopoverOpen,
     moreMenuOpen,
     extensionsOpen,

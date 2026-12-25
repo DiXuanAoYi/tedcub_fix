@@ -18,6 +18,8 @@ export type ExtensionPlatform = "chrome" | "edge" | "github" | "local";
 
 export interface BrowserExtensionItem {
   id: string;
+  serverId?: string;
+  nativeId?: string;
   name: string;
   version?: string;
   platform?: string;
@@ -90,18 +92,31 @@ function unwrapExtensionList(raw: unknown): BrowserExtensionItem[] {
       : [];
   return arr
     .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"))
-    .map((x) => ({
-      id: String(x.id || x.storeId || x.name || ""),
-      name: String(x.name || x.id || "Extension"),
-      version: typeof x.version === "string" ? x.version : undefined,
-      platform: typeof x.platform === "string" ? x.platform : undefined,
-      storeId: typeof x.storeId === "string" ? x.storeId : undefined,
-      homepageUrl: typeof x.homepageUrl === "string" ? x.homepageUrl : undefined,
-      unpackedPath: typeof x.unpackedPath === "string" ? x.unpackedPath : undefined,
-      description: typeof x.description === "string" ? x.description : undefined,
-      enabled: typeof x.enabled === "boolean" ? x.enabled : true,
-      installedAt: typeof x.installedAt === "number" ? x.installedAt : undefined,
-    }))
+    .map((x) => {
+      const pathVal =
+        typeof x.unpackedPath === "string"
+          ? x.unpackedPath
+          : typeof x.installPath === "string"
+            ? x.installPath
+            : undefined;
+      return {
+        id: String(x.id || x.storeId || x.name || ""),
+        name: String(x.name || x.id || "Extension"),
+        version: typeof x.version === "string" ? x.version : undefined,
+        platform:
+          typeof x.platform === "string"
+            ? x.platform
+            : typeof x.source === "string"
+              ? x.source
+              : undefined,
+        storeId: typeof x.storeId === "string" ? x.storeId : undefined,
+        homepageUrl: typeof x.homepageUrl === "string" ? x.homepageUrl : undefined,
+        unpackedPath: pathVal,
+        description: typeof x.description === "string" ? x.description : undefined,
+        enabled: typeof x.enabled === "boolean" ? x.enabled : true,
+        installedAt: typeof x.installedAt === "number" ? x.installedAt : undefined,
+      };
+    })
     .filter((x) => Boolean(x.id));
 }
 
@@ -190,21 +205,43 @@ export function BrowserExtensionsPopover({
 
       const serverItems = unwrapExtensionList(serverResp);
       const nativeItems = unwrapExtensionList(nativeList);
-      const merged = new Map<string, BrowserExtensionItem>();
-      for (const item of serverItems) {
-        merged.set(item.id, item);
-      }
+      const normalizeExtPath = (p?: string) => (p ? p.replace(/[\\/]+$/, "").toLowerCase() : "");
+      const mergedList: BrowserExtensionItem[] = serverItems.map((item) => ({
+        ...item,
+        serverId: item.id,
+      }));
       for (const nat of nativeItems) {
-        const existing = merged.get(nat.id);
-        merged.set(nat.id, {
-          ...(existing || {}),
-          ...nat,
-          enabled: nat.enabled,
-        });
+        const natPath = normalizeExtPath(nat.unpackedPath);
+        const natName = nat.name.trim().toLowerCase();
+        const matchIdx = mergedList.findIndex(
+          (item) =>
+            item.id === nat.id ||
+            (nat.storeId && item.storeId === nat.storeId) ||
+            (natPath && normalizeExtPath(item.unpackedPath) === natPath) ||
+            (natName && item.name.trim().toLowerCase() === natName),
+        );
+        if (matchIdx >= 0) {
+          const existing = mergedList[matchIdx];
+          mergedList[matchIdx] = {
+            ...existing,
+            version: existing.version || nat.version,
+            platform: existing.platform || nat.platform,
+            storeId: existing.storeId || nat.storeId,
+            homepageUrl: existing.homepageUrl || nat.homepageUrl,
+            unpackedPath: existing.unpackedPath || nat.unpackedPath,
+            description: existing.description || nat.description,
+            enabled: nat.enabled,
+            nativeId: nat.id,
+          };
+        } else {
+          mergedList.push({
+            ...nat,
+            nativeId: nat.id,
+          });
+        }
       }
-      const list = Array.from(merged.values());
-      setInstalled(list);
-      onInstalledCountChange?.(list.length);
+      setInstalled(mergedList);
+      onInstalledCountChange?.(mergedList.length);
     } finally {
       setLoadingList(false);
     }
@@ -353,9 +390,10 @@ export function BrowserExtensionsPopover({
   const handleToggleEnabled = async (item: BrowserExtensionItem) => {
     const nextEnabled = !item.enabled;
     const extBridge = getExtensionBridge();
+    const targetNativeId = item.nativeId || item.id;
     if (isWindowsNative && extBridge.browserSetExtensionEnabled) {
       const ok = await extBridge.browserSetExtensionEnabled({
-        id: item.id,
+        id: targetNativeId,
         enabled: nextEnabled,
       });
       if (!ok) {
@@ -375,11 +413,13 @@ export function BrowserExtensionsPopover({
     setFeedback(null);
     const extBridge = getExtensionBridge();
     try {
-      await fetch(`/api/browser/extensions/${encodeURIComponent(item.id)}`, {
-        method: "DELETE",
-      });
+      if (item.serverId || !item.nativeId) {
+        await fetch(`/api/browser/extensions/${encodeURIComponent(item.serverId || item.id)}`, {
+          method: "DELETE",
+        });
+      }
       if (isWindowsNative && extBridge.browserRemoveExtension) {
-        await extBridge.browserRemoveExtension({ id: item.id });
+        await extBridge.browserRemoveExtension({ id: item.nativeId || item.id });
       }
       setFeedback({
         tone: "ok",

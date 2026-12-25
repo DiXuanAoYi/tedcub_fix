@@ -178,3 +178,34 @@ test("reconcile, recover stale, filter, clear, remove, and summarize", () => {
   const removed = removeDownloadRecord(onlyActive, "live_1");
   assert.equal(removed.length, 0);
 });
+
+test("clearFinishedDownloads preserves pending_confirm risky downloads", () => {
+  const list: BrowserDownloadRecord[] = [
+    {
+      id: "pending_1",
+      tabId: "t1",
+      url: "https://example.com/installer.exe",
+      fileName: "installer.exe",
+      savePath: "C:\\Downloads\\installer.exe.tedcub-pending",
+      state: "pending_confirm",
+      bytesReceived: 1024,
+      totalBytes: 1024,
+      startedAt: 500,
+      isDangerous: true,
+    },
+    {
+      id: "done_1",
+      tabId: "t1",
+      url: "https://example.com/readme.txt",
+      fileName: "readme.txt",
+      savePath: "C:\\Downloads\\readme.txt",
+      state: "completed",
+      bytesReceived: 120,
+      totalBytes: 120,
+      startedAt: 400,
+    },
+  ];
+  const kept = clearFinishedDownloads(list);
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].id, "pending_1");
+});
