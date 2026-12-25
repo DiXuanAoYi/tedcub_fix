@@ -431,6 +431,7 @@ export function evaluateTurnContinuation(
 
 export function buildGoalContinuationPrompt(opts: {
   objective: string;
+  goalState?: Pick<RoomGoalState, "objective"> | null;
   plan?: TaskPlanStep[];
   nextHop: number;
   maxHops: number;
@@ -441,11 +442,19 @@ export function buildGoalContinuationPrompt(opts: {
     (s) => s.status === "pending" || s.status === "in_progress",
   );
   const doneCount = (opts.plan || []).filter((s) => s.status === "done").length;
+  const anchoredObjective = String(opts.goalState?.objective || opts.objective || "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const objectiveSummary =
+    anchoredObjective.length > 160 ? `${anchoredObjective.slice(0, 160)}…` : anchoredObjective;
 
   if (!isZh) {
     const lines = remaining.slice(0, 8).map((s, idx) => `  ${idx + 1}. [${s.status}] ${s.title}`);
     return [
-      `Continue autonomously toward the original goal (${opts.nextHop}/${opts.maxHops}): ${opts.objective}`,
+      `Continue autonomously toward the original goal (${opts.nextHop}/${opts.maxHops})${anchoredObjective ? `: ${anchoredObjective}` : "."}`,
+      ...(objectiveSummary
+        ? [`Primary objective anchor (stay aligned across hops; do not drift): ${objectiveSummary}`]
+        : []),
       ...(doneCount > 0 ? [`Completed plan steps so far: ${doneCount}. Do NOT redo completed work.`] : []),
       ...(lines.length > 0 ? ["Remaining steps:", ...lines] : []),
       "Proceed directly with tools to finish and verify the remaining steps. Update plan statuses as you go. Pause only if you hit a genuine design fork, irreversible high-risk action (push/live overwrite/destructive delete), or hard blocker.",
@@ -454,7 +463,10 @@ export function buildGoalContinuationPrompt(opts: {
 
   const lines = remaining.slice(0, 8).map((s, idx) => `  ${idx + 1}. [${s.status}] ${s.title}`);
   return [
-    `请直接继续推进原定目标（自动续跑 ${opts.nextHop}/${opts.maxHops}）：${opts.objective}`,
+    `请直接继续推进原定目标（自动续跑 ${opts.nextHop}/${opts.maxHops}）${anchoredObjective ? `：${anchoredObjective}` : "。"}`,
+    ...(objectiveSummary
+      ? [`主目标锚定（多轮推进时请始终对齐此目标，避免跑偏）：${objectiveSummary}`]
+      : []),
     ...(doneCount > 0 ? [`已完成计划步数：${doneCount}，请勿重复已完成操作。`] : []),
     ...(lines.length > 0 ? ["尚未完成的步骤：", ...lines] : []),
     "请直接调用工具完成并校验剩余步骤，实时更新步骤状态。除非遇到真正的产品/设计分叉、高风险不可逆操作（如 git push、覆盖运行目录、删数据）或硬性阻塞，否则不要停下来询问「要不要继续」。",
@@ -466,15 +478,24 @@ export function buildGoalContinuationNotice(opts: {
   maxHops: number;
   remainingSteps: number;
   delaySeconds: number;
+  objective?: string;
+  goalState?: Pick<RoomGoalState, "objective"> | null;
   locale?: "zh-CN" | "en";
 }): string {
   const isZh = opts.locale !== "en";
+  const rawObjective = String(opts.goalState?.objective || opts.objective || "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const objectiveSummary =
+    rawObjective.length > 80 ? `${rawObjective.slice(0, 80)}…` : rawObjective;
   if (!isZh) {
     const stepText = opts.remainingSteps > 0 ? ` (${opts.remainingSteps} remaining step(s))` : "";
-    return `🔁 **Auto-continuing (${opts.nextHop}/${opts.maxHops})**${stepText}: next hop starts in ~${opts.delaySeconds}s — click Stop or toggle Auto-Continue off anytime to pause.`;
+    const objText = objectiveSummary ? ` · Goal: "${objectiveSummary}"` : "";
+    return `🔁 **Auto-continuing (${opts.nextHop}/${opts.maxHops})**${stepText}${objText}: next hop starts in ~${opts.delaySeconds}s — click Stop or toggle Auto-Continue off anytime to pause.`;
   }
   const stepText = opts.remainingSteps > 0 ? `（剩余 ${opts.remainingSteps} 个未完成步骤）` : "";
-  return `🔁 **已进入长程自动续跑（${opts.nextHop}/${opts.maxHops}）**${stepText}：约 ${opts.delaySeconds} 秒后自动推进下一轮，随时可点停止或关闭「自主续跑」暂停。`;
+  const objText = objectiveSummary ? ` · 主目标「${objectiveSummary}」` : "";
+  return `🔁 **已进入长程自动续跑（${opts.nextHop}/${opts.maxHops}）**${stepText}${objText}：约 ${opts.delaySeconds} 秒后自动推进下一轮，随时可点停止或关闭「自主续跑」暂停。`;
 }
 
 export function buildGoalPausedNotice(opts: {

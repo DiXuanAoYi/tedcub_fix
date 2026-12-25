@@ -64,11 +64,14 @@ export function rewriteProxiedHtml(rawHtml: string, finalUrl: string, parentOrig
         history.pushState = function(){ try { return origPush.apply(history, arguments); } catch (_) {} };
         history.replaceState = function(){ try { return origReplace.apply(history, arguments); } catch (_) {} };
       } catch (_) {}
-      function requestNavigate(href){
+      function requestNavigate(href, ctrlClick){
         try {
           var resolved = new URL(href, document.baseURI).href;
           if (/^https?:\\/\\//i.test(resolved)) {
-            window.parent.postMessage({ type: "tedcub:browser-navigate", url: resolved }, targetOrigin);
+            var payload = ctrlClick
+              ? { type: "tedcub:browser-nav", url: resolved, ctrlClick: true }
+              : { type: "tedcub:browser-nav", url: resolved };
+            window.parent.postMessage(payload, targetOrigin);
             return true;
           }
         } catch (_) {}
@@ -77,17 +80,18 @@ export function rewriteProxiedHtml(rawHtml: string, finalUrl: string, parentOrig
       try {
         var origOpen = window.open;
         window.open = function(url){
-          if (typeof url === "string" && requestNavigate(url)) return null;
+          if (typeof url === "string" && requestNavigate(url, false)) return null;
           return origOpen ? origOpen.apply(window, arguments) : null;
         };
       } catch (_) {}
       document.addEventListener("click", function(e){
-        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+        if (e.shiftKey || e.altKey || e.button !== 0) return;
         var a = e.target && e.target.closest ? e.target.closest("a[href]") : null;
         if (!a || a.hasAttribute("download")) return;
         var href = a.getAttribute("href") || "";
         if (!href || href.startsWith("#") || /^javascript:/i.test(href) || /^mailto:/i.test(href) || /^tel:/i.test(href)) return;
-        if (requestNavigate(href)) {
+        var isCtrlClick = !!(e.ctrlKey || e.metaKey);
+        if (requestNavigate(a.href || href, isCtrlClick)) {
           e.preventDefault();
         }
       }, true);

@@ -4300,3 +4300,71 @@ export interface WorkflowReplayReport {
     linked: boolean;
   }>;
 }
+
+export interface BrowserExtensionRecord {
+  id: string;
+  name: string;
+  version: string;
+  description?: string;
+  platform: "chrome" | "edge" | "github" | "local";
+  storeId?: string;
+  homepageUrl?: string;
+  unpackedPath: string;
+  installedAt: number;
+}
+
+export interface BrowserExtensionSearchResult {
+  id: string;
+  name: string;
+  description?: string;
+  platform: "chrome" | "edge" | "github";
+  storeUrl?: string;
+  version?: string;
+  publisher?: string;
+  iconText?: string;
+}
+
+export async function searchBrowserExtensions(
+  platform: "chrome" | "edge" | "github" | "all",
+  q: string,
+): Promise<BrowserExtensionSearchResult[]> {
+  const qs = new URLSearchParams({ platform, q });
+  const data = await jsonFetch<
+    BrowserExtensionSearchResult[] | { ok?: boolean; results?: BrowserExtensionSearchResult[] }
+  >(`/api/browser/extensions/search?${qs.toString()}`);
+  if (Array.isArray(data)) return data;
+  return Array.isArray(data?.results) ? data.results : [];
+}
+
+export async function listServerBrowserExtensions(): Promise<BrowserExtensionRecord[]> {
+  const data = await jsonFetch<
+    BrowserExtensionRecord[] | { ok?: boolean; extensions?: BrowserExtensionRecord[] }
+  >("/api/browser/extensions/installed");
+  if (Array.isArray(data)) return data;
+  return Array.isArray(data?.extensions) ? data.extensions : [];
+}
+
+export async function installBrowserExtension(payload: {
+  platform: "chrome" | "edge" | "github" | "local";
+  queryOrUrl?: string;
+  unpackedDirPath?: string;
+  fileName?: string;
+  archiveBase64?: string;
+}): Promise<{ ok: boolean; extension: BrowserExtensionRecord; error?: string }> {
+  return jsonFetch<{ ok: boolean; extension: BrowserExtensionRecord; error?: string }>(
+    "/api/browser/extensions/install",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function removeServerBrowserExtension(
+  id: string,
+): Promise<{ ok: boolean; id?: string; error?: string }> {
+  return jsonFetch<{ ok: boolean; id?: string; error?: string }>(
+    `/api/browser/extensions/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+  );
+}

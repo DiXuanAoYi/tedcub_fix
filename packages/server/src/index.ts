@@ -118,6 +118,8 @@ import { registerDiagnosticsRoutes } from "./routes/diagnostics-routes.js";
 import { registerLanRoutes } from "./routes/lan-routes.js";
 import { registerCapabilitiesRoutes } from "./routes/capabilities-routes.js";
 import { registerBuiltinBrowserRoutes } from "./routes/builtin-browser-routes.js";
+import { registerBrowserExtensionsRoutes } from "./routes/browser-extensions-routes.js";
+import { BrowserExtensionsManager } from "./browser-extensions.js";
 import { BuiltinBrowserHub } from "./builtin-browser-hub.js";
 import { WebSearchService } from "./web-search-service.js";
 import { registerSetupRoutes } from "./routes/setup-routes.js";
@@ -1787,9 +1789,16 @@ registerCapabilitiesRoutes(app, {
   isLocalDesktopRequest,
 });
 
+const browserExtensionsManager = new BrowserExtensionsManager(defaultDataDir);
+
 registerBuiltinBrowserRoutes(app, {
   builtinBrowserHub,
   webSearchService,
+  isLocalDesktopRequest,
+});
+
+registerBrowserExtensionsRoutes(app, {
+  browserExtensionsManager,
   isLocalDesktopRequest,
 });
 
