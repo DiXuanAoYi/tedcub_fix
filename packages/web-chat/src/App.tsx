@@ -3801,6 +3801,22 @@ export default function App() {
       run: () => openSettingsWindow("model"),
     },
     {
+      id: "set-cli-accounts",
+      group: uiZh ? "设置" : "Settings",
+      title: uiZh ? "外接 CLI 多账号与防封管理" : "CLI Multi-Account & Anti-Ban",
+      subtitle: uiZh ? "独立出口代理 · 隔离 OAuth 登录 · OS/容器边界" : "Clean exit proxies · Isolated OAuth · Sandbox boundaries",
+      icon: "🛡️",
+      run: () => openSettingsWindow("model"),
+    },
+    ...rooms.slice(0, 12).map((room) => ({
+      id: `room-jump-${room.id}`,
+      group: uiZh ? "切换会话房间" : "Switch room",
+      title: room.name || room.id,
+      subtitle: room.description || undefined,
+      icon: room.id === selectedRoom?.id ? "●" : "💬",
+      run: () => handleSelectRoomStable(room.id),
+    })),
+    {
       id: "set-permission",
       group: uiZh ? "设置" : "Settings",
       title: uiZh ? "权限预设" : "Permission presets",

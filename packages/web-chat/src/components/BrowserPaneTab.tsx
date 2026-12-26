@@ -6,6 +6,7 @@ import {
   Check,
   Columns2,
   Copy,
+  Globe,
   Info,
   Minus,
   Plus,
@@ -19,6 +20,7 @@ import {
   X,
   ZoomIn,
 } from "lucide-react";
+import { api } from "../api";
 import {
   shellBridge,
   type NativeBrowserAnchorMode,
@@ -418,6 +420,58 @@ export function BrowserPaneTab({
   const secondaryTabRef = useRef(secondaryTab);
   secondaryTabRef.current = secondaryTab;
   const browserSettingsRef = useRef(browserSettings);
+  const [browserProfiles, setBrowserProfiles] = useState<
+    Array<{
+      profileId: string;
+      label: string;
+      driver: "native-webview" | "isolated-chrome" | "external-cdp";
+      isDefault?: boolean;
+      proxyConfigured?: boolean;
+      proxyDisplay?: string;
+      externalCdpUrl?: string;
+    }>
+  >([{ profileId: "default", label: isEn ? "Default Workspace" : "默认环境", driver: "native-webview", isDefault: true }]);
+  const [activeProfileId, setActiveProfileId] = useState<string>("default");
+  const activeProfileIdRef = useRef<string>("default");
+  activeProfileIdRef.current = activeProfileId;
+  const profileProxyMapRef = useRef<Map<string, string>>(new Map());
+
+  useEffect(() => {
+    if (!isNativeEngine) return;
+    let cancelled = false;
+    void api
+      .getBrowserProfiles()
+      .then((res) => {
+        if (!cancelled && res.ok && Array.isArray(res.profiles) && res.profiles.length > 0) {
+          setBrowserProfiles(res.profiles);
+        }
+      })
+      .catch(() => {
+        /* keep default profile */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isNativeEngine]);
+
+  const handleSelectBrowserProfile = useCallback(
+    async (nextProfileId: string) => {
+      setActiveProfileId(nextProfileId);
+      activeProfileIdRef.current = nextProfileId;
+      if (nextProfileId === "default") return;
+      try {
+        const res = await api.prepareBrowserProfileRelay(nextProfileId);
+        if (res.ok && res.localProxyUrl) {
+          profileProxyMapRef.current.set(nextProfileId, res.localProxyUrl);
+        } else {
+          profileProxyMapRef.current.delete(nextProfileId);
+        }
+      } catch {
+        profileProxyMapRef.current.delete(nextProfileId);
+      }
+    },
+    [],
+  );
   browserSettingsRef.current = browserSettings;
   const syncNativeViewportRef = useRef<() => void>(() => {});
   const resyncTimerRef = useRef<number>(0);
@@ -580,12 +634,19 @@ export function BrowserPaneTab({
         extractDomainFromUrl(tab.url),
         browserSettingsRef.current.defaultZoom,
       );
+      const currentProfileId = activeProfileIdRef.current;
+      const currentProxyServer =
+        currentProfileId && currentProfileId !== "default"
+          ? profileProxyMapRef.current.get(currentProfileId)
+          : undefined;
       return (
         shellBridge
           .browserEnsureTab?.({
             tabId: tab.id,
             url: tab.url,
             incognito: Boolean(tab.incognito),
+            ...(currentProfileId && currentProfileId !== "default" ? { profileId: currentProfileId } : {}),
+            ...(currentProxyServer ? { proxyServer: currentProxyServer } : {}),
           })
           ?.then((ok) => {
             if (tab.muted) {
@@ -1665,10 +1726,14 @@ export function BrowserPaneTab({
       if (isNativeEngine && targetTab && !isNewTabUrl(targetTab.url)) {
         if (!ensuredNativeTabsRef.current.has(tabId)) {
           ensuredNativeTabsRef.current.add(tabId);
+          const pid = activeProfileIdRef.current;
+          const pxy = pid && pid !== "default" ? profileProxyMapRef.current.get(pid) : undefined;
           void shellBridge.browserEnsureTab?.({
             tabId,
             url: targetTab.url,
             incognito: Boolean(targetTab.incognito),
+            ...(pid && pid !== "default" ? { profileId: pid } : {}),
+            ...(pxy ? { proxyServer: pxy } : {}),
           });
         }
       }
@@ -1724,10 +1789,14 @@ export function BrowserPaneTab({
       const target = next.tabs.find((t) => t.id === duplicatedTabId);
       if (isNativeEngine && target && !isNewTabUrl(target.url)) {
         ensuredNativeTabsRef.current.add(duplicatedTabId);
+        const pid = activeProfileIdRef.current;
+        const pxy = pid && pid !== "default" ? profileProxyMapRef.current.get(pid) : undefined;
         void shellBridge.browserEnsureTab?.({
           tabId: duplicatedTabId,
           url: target.url,
           incognito: Boolean(target.incognito),
+          ...(pid && pid !== "default" ? { profileId: pid } : {}),
+          ...(pxy ? { proxyServer: pxy } : {}),
         });
       }
     },
@@ -3636,6 +3705,33 @@ export function BrowserPaneTab({
             onHover={setOmniboxIdx}
           />
         </form>
+
+        {/* Per-Account Session & Proxy Profile Workspace Selector */}
+        {isNativeEngine && browserProfiles.length > 1 && (
+          <label
+            className="inline-flex h-[26px] shrink-0 items-center gap-1 rounded-full border border-teal-200 bg-teal-50/90 px-2 text-[10.5px] font-medium text-teal-800 dark:border-teal-500/40 dark:bg-teal-950/60 dark:text-teal-200"
+            title={
+              isEn
+                ? "Switch isolated browser session & proxy workspace for new tabs (Cookie/Storage + Exit IP isolation)"
+                : "为新建标签页切换独立会话与代理环境（按账号隔离 Cookie/存储与出口代理，不注入伪指纹脚本）"
+            }
+          >
+            <Globe className="h-2.5 w-2.5 shrink-0" />
+            <select
+              aria-label={isEn ? "Browser profile workspace" : "浏览器隔离环境"}
+              value={activeProfileId}
+              onChange={(e) => void handleSelectBrowserProfile(e.target.value)}
+              className="max-w-[132px] cursor-pointer truncate bg-transparent text-[10.5px] font-medium outline-none"
+            >
+              {browserProfiles.map((p) => (
+                <option key={p.profileId} value={p.profileId} className="bg-white text-slate-800 dark:bg-slate-900 dark:text-slate-100">
+                  {p.label}
+                  {p.proxyConfigured ? " 🔒" : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
 
         {/* Immediately right of address input: 【人机共驾已就绪】 */}
         {isNativeEngine && (

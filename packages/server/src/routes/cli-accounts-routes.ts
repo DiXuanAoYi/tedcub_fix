@@ -4,11 +4,15 @@ import {
   CliAccountError,
   HOST_DEFAULT_ACCOUNT_ID,
   agyLiveProbe,
+  buildIsolatedBrowserLoginCommand,
   checkCliAccountSandbox,
   cliAccountManager,
+  httpGetViaLocalProxy,
+  localProxyRelayManager,
   maskCliAccountProxyUrl,
   normalizeCliIsolationMode,
   normalizeCliSandboxConfig,
+  prepareIsolatedOAuthLoginSession,
 } from "@chat-sop/harness-pi";
 import {
   EXTERNAL_CLI_PLUGIN_IDS,
@@ -23,6 +27,72 @@ import { UrlValidationError, resolveAndValidateTcpTarget } from "../ssrf-guard.j
 export interface CliAccountsRouteDeps {
   llmConfigStore: LlmConfigStore;
   isLocalDesktopRequest?: (c: Context) => boolean;
+  /** Optional override for deterministic exit-IP probe testing. */
+  exitIpProbeUrls?: string[];
+}
+
+interface CachedProxyExitSnapshot {
+  provider: ExternalCliPluginId;
+  accountId: string;
+  label: string;
+  exitIp: string;
+  checkedAt: number;
+}
+
+const DEFAULT_EXIT_IP_PROBE_URLS = [
+  "https://ipwho.is/",
+  "https://ipapi.co/json/",
+  "https://api.ipify.org?format=json",
+];
+
+function parseExitIpPayload(rawBody: string): {
+  exitIp?: string;
+  country?: string;
+  city?: string;
+  timezone?: string;
+  org?: string;
+} | null {
+  try {
+    const data = JSON.parse(rawBody) as Record<string, unknown>;
+    const ip = typeof data.ip === "string" ? data.ip.trim() : "";
+    if (!ip) return null;
+    const country =
+      typeof data.country_name === "string"
+        ? data.country_name.trim()
+        : typeof data.country === "string"
+          ? data.country.trim()
+          : undefined;
+    const city = typeof data.city === "string" && data.city.trim() ? data.city.trim() : undefined;
+    let timezone: string | undefined;
+    if (typeof data.timezone === "string" && data.timezone.trim()) {
+      timezone = data.timezone.trim();
+    } else if (
+      data.timezone &&
+      typeof data.timezone === "object" &&
+      typeof (data.timezone as Record<string, unknown>).id === "string"
+    ) {
+      timezone = String((data.timezone as Record<string, unknown>).id).trim() || undefined;
+    }
+    let org: string | undefined;
+    if (typeof data.org === "string" && data.org.trim()) {
+      org = data.org.trim();
+    } else if (
+      data.connection &&
+      typeof data.connection === "object" &&
+      typeof (data.connection as Record<string, unknown>).isp === "string"
+    ) {
+      org = String((data.connection as Record<string, unknown>).isp).trim() || undefined;
+    }
+    return {
+      exitIp: ip,
+      ...(country ? { country } : {}),
+      ...(city ? { city } : {}),
+      ...(timezone ? { timezone } : {}),
+      ...(org ? { org } : {}),
+    };
+  } catch {
+    return null;
+  }
 }
 
 function attachCachedLiveUsage(state: CliProviderAccountsPublicState): CliProviderAccountsPublicState {
@@ -42,6 +112,7 @@ function attachCachedLiveUsage(state: CliProviderAccountsPublicState): CliProvid
  */
 export function registerCliAccountsRoutes(app: Hono, deps: CliAccountsRouteDeps): void {
   const { llmConfigStore, isLocalDesktopRequest } = deps;
+  const cachedExitIps = new Map<string, CachedProxyExitSnapshot>();
 
   const requireDesktop = (c: Context): Response | null => {
     if (isLocalDesktopRequest && !isLocalDesktopRequest(c)) {
@@ -314,11 +385,86 @@ export function registerCliAccountsRoutes(app: Hono, deps: CliAccountsRouteDeps)
       sock.once("connect", () => finish(true));
       sock.once("error", (err) => finish(false, err.message));
     });
+
+    const hostTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+    const target = maskCliAccountProxyUrl(acct.proxyUrl) || `${parsed.protocol}//${host}:${port}`;
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const shouldProbeExitIp = probe.reachable && body.checkExitIp !== false;
+
+    let exitInfo: {
+      exitIp?: string;
+      country?: string;
+      city?: string;
+      timezone?: string;
+      org?: string;
+    } | null = null;
+    let exitProbeError: string | undefined;
+
+    if (shouldProbeExitIp) {
+      const relayKey = `cli-acct:${provider}:${id}`;
+      try {
+        const relay = await localProxyRelayManager.ensureRelay(relayKey, acct.proxyUrl);
+        const probeUrls = deps.exitIpProbeUrls?.length ? deps.exitIpProbeUrls : DEFAULT_EXIT_IP_PROBE_URLS;
+        for (const probeUrl of probeUrls) {
+          try {
+            const resp = await httpGetViaLocalProxy(relay.localUrl, probeUrl, { timeoutMs: 5000 });
+            if (resp.status >= 200 && resp.status < 300) {
+              const parsedExit = parseExitIpPayload(resp.body);
+              if (parsedExit?.exitIp) {
+                exitInfo = parsedExit;
+                break;
+              }
+            } else {
+              exitProbeError = `出口探测返回 HTTP ${resp.status}`;
+            }
+          } catch (err) {
+            exitProbeError = err instanceof Error ? err.message : "出口探测失败";
+          }
+        }
+      } catch (err) {
+        exitProbeError = err instanceof Error ? err.message : "本地代理中继启动失败";
+      }
+    }
+
+    const collidingAccounts: Array<{ provider: string; accountId: string; label: string }> = [];
+    if (exitInfo?.exitIp) {
+      const selfKey = `${provider}:${id}`;
+      cachedExitIps.set(selfKey, {
+        provider,
+        accountId: id,
+        label: acct.label,
+        exitIp: exitInfo.exitIp,
+        checkedAt: Date.now(),
+      });
+      for (const [k, snap] of cachedExitIps.entries()) {
+        if (k !== selfKey && snap.exitIp === exitInfo.exitIp) {
+          collidingAccounts.push({
+            provider: snap.provider,
+            accountId: snap.accountId,
+            label: snap.label,
+          });
+        }
+      }
+    }
+
+    const timezoneMismatch = Boolean(
+      exitInfo?.timezone && hostTimezone && exitInfo.timezone !== hostTimezone,
+    );
+
     return c.json({
       ok: true,
       reachable: probe.reachable,
       latencyMs: probe.latencyMs,
-      target: maskCliAccountProxyUrl(acct.proxyUrl) || `${parsed.protocol}//${host}:${port}`,
+      target,
+      hostTimezone,
+      ...(exitInfo?.exitIp ? { exitIp: exitInfo.exitIp } : {}),
+      ...(exitInfo?.country ? { country: exitInfo.country } : {}),
+      ...(exitInfo?.city ? { city: exitInfo.city } : {}),
+      ...(exitInfo?.timezone ? { timezone: exitInfo.timezone } : {}),
+      ...(exitInfo?.org ? { org: exitInfo.org } : {}),
+      ...(exitInfo?.timezone ? { timezoneMismatch } : {}),
+      ...(collidingAccounts.length > 0 ? { collidingAccounts } : {}),
+      ...(!exitInfo?.exitIp && exitProbeError ? { exitProbeError } : {}),
       ...(probe.error ? { error: probe.error } : {}),
     });
   });
@@ -360,5 +506,67 @@ export function registerCliAccountsRoutes(app: Hono, deps: CliAccountsRouteDeps)
       profileDir: cliAccountManager.getProfileDirDisplay(provider, id),
     });
     return c.json(result);
+  });
+
+  // One-click isolated external Chromium OAuth login session:
+  // creates per-account browser-profile + QW-2 loopback proxy relay (fail-closed) + BROWSER wrapper.
+  app.post("/api/config/llm/cli-accounts/:provider/:accountId/launch-isolated-login", async (c) => {
+    const denied = requireDesktop(c);
+    if (denied) return denied;
+    const provider = parseProvider(c.req.param("provider"));
+    if (!provider) return badProvider(c);
+    const id = c.req.param("accountId");
+    const acct = cliAccountManager.getSettings(provider).accounts.find((a) => a.id === id);
+    if (!acct) return c.json({ ok: false, error: "账号不存在", code: "not_found" }, 404);
+    if (acct.isDefaultHost || id === HOST_DEFAULT_ACCOUNT_ID) {
+      return c.json(
+        { ok: false, error: "宿主机默认账号直接使用系统默认浏览器，无需独立隔离登录", code: "invalid_account" },
+        400,
+      );
+    }
+
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const launchWindow = body.launchWindow === true;
+    const lang = typeof body.lang === "string" ? body.lang : undefined;
+    const initialUrl = typeof body.initialUrl === "string" ? body.initialUrl : undefined;
+
+    const accountDir = cliAccountManager.getProfileDirDisplay(provider, id);
+    const pubState = cliAccountManager.publicState(provider);
+    const pubAcct = pubState.accounts.find((a) => a.id === id);
+    const baseLoginCmd = pubAcct?.loginCommand || "";
+
+    try {
+      const session = await prepareIsolatedOAuthLoginSession({
+        provider,
+        accountId: id,
+        accountDir,
+        proxyUrl: acct.proxyUrl,
+        lang,
+        initialUrl,
+        launchWindow,
+      });
+      const isolatedLoginCommand = baseLoginCmd
+        ? buildIsolatedBrowserLoginCommand(baseLoginCmd, session.wrapperScriptPath)
+        : "";
+      return c.json({
+        ok: true,
+        browserName: session.browserName,
+        profileDir: session.profileDir,
+        wrapperScriptPath: session.wrapperScriptPath,
+        ...(session.localProxyUrl ? { localProxyUrl: session.localProxyUrl } : {}),
+        ...(session.maskedProxy ? { maskedProxy: session.maskedProxy } : {}),
+        launchedWindow: session.launchedWindow,
+        isolatedLoginCommand,
+      });
+    } catch (err) {
+      return c.json(
+        {
+          ok: false,
+          error: err instanceof Error ? err.message : "隔离浏览器登录准备失败",
+          code: "isolated_login_failed",
+        },
+        400,
+      );
+    }
   });
 }

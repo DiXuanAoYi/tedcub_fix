@@ -46,6 +46,19 @@ interface ProbeFeedback {
   at: string;
   text: string;
   tone: "ok" | "info" | "warn";
+  exitHealth?: {
+    target: string;
+    latencyMs: number;
+    exitIp?: string;
+    country?: string;
+    city?: string;
+    timezone?: string;
+    hostTimezone?: string;
+    org?: string;
+    timezoneMismatch?: boolean;
+    collidingAccounts?: Array<{ provider: string; accountId: string; label: string }>;
+    exitProbeError?: string;
+  };
 }
 
 function formatClock(iso?: string): string {
@@ -249,18 +262,57 @@ export function CliAccountsManagerPanel({ provider, isZh }: { provider: string; 
     setBusy(true);
     setError(null);
     try {
-      const res = await api.testCliAccountProxy(provider, acct.id);
+      const res = await api.testCliAccountProxy(provider, acct.id, { checkExitIp: true });
+      const hasCollision = Boolean(res.collidingAccounts && res.collidingAccounts.length > 0);
       setProbeFeedback({
         accountId: acct.id,
         at: formatClock(),
-        tone: res.reachable ? "ok" : "warn",
+        tone: !res.reachable || hasCollision ? "warn" : "ok",
         text: res.reachable
           ? isZh
-            ? `独立代理连通正常：${res.target}（TCP 握手 ${res.latencyMs}ms，仅检测本地/代理端口，未访问上游 AI 服务）`
-            : `Proxy reachable: ${res.target} (${res.latencyMs}ms TCP handshake)`
+            ? `独立代理出口体检完成：${res.target}（TCP ${res.latencyMs}ms，仅经由代理探测出口 IP，未访问任何 AI 后端）`
+            : `Proxy exit health check complete: ${res.target} (${res.latencyMs}ms TCP)`
           : isZh
             ? `独立代理不可达 (${res.target})：${res.error || "连接失败"}`
             : `Proxy unreachable (${res.target}): ${res.error || "connect failed"}`,
+        exitHealth: res.reachable
+          ? {
+              target: res.target,
+              latencyMs: res.latencyMs,
+              exitIp: res.exitIp,
+              country: res.country,
+              city: res.city,
+              timezone: res.timezone,
+              hostTimezone: res.hostTimezone,
+              org: res.org,
+              timezoneMismatch: res.timezoneMismatch,
+              collidingAccounts: res.collidingAccounts,
+              exitProbeError: res.exitProbeError,
+            }
+          : undefined,
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleIsolatedBrowserLogin = async (acct: CliAccountPublicState) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.launchIsolatedCliLogin(provider, acct.id, { launchWindow: false });
+      if (res.isolatedLoginCommand) {
+        queueTerminalCommand(res.isolatedLoginCommand);
+      }
+      setProbeFeedback({
+        accountId: acct.id,
+        at: formatClock(),
+        tone: "ok",
+        text: isZh
+          ? `已就绪隔离 ${res.browserName} OAuth 登录环境并发送至内置终端（独立 Profile 目录${res.maskedProxy ? ` · 经由本地中继锁定代理 ${res.maskedProxy}，本地回调自动直连` : " · 未绑定代理"}）`
+          : `Isolated ${res.browserName} OAuth login prepared and sent to terminal${res.maskedProxy ? ` via ${res.maskedProxy}` : ""}`,
       });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -829,18 +881,74 @@ export function CliAccountsManagerPanel({ provider, isZh }: { provider: string; 
         )}
 
         {feedback && (
-          <div
-            className={`flex items-start justify-between gap-1.5 rounded border px-2 py-1 text-[10.5px] ${feedbackToneCls}`}
-          >
-            <span>{feedback.text}</span>
-            <button
-              type="button"
-              onClick={() => setProbeFeedback(null)}
-              className="shrink-0 opacity-75 hover:opacity-100"
-              aria-label={isZh ? "关闭提示" : "Dismiss"}
-            >
-              <X className="h-3 w-3" />
-            </button>
+          <div className={`space-y-1.5 rounded border px-2 py-1.5 text-[10.5px] ${feedbackToneCls}`}>
+            <div className="flex items-start justify-between gap-1.5">
+              <span>{feedback.text}</span>
+              <button
+                type="button"
+                onClick={() => setProbeFeedback(null)}
+                className="shrink-0 opacity-75 hover:opacity-100"
+                aria-label={isZh ? "关闭提示" : "Dismiss"}
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+            {feedback.exitHealth && (
+              <div className="space-y-1 border-t border-current/15 pt-1 text-[10px]">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                  <span>
+                    {isZh ? "真实出口 IP：" : "Exit IP: "}
+                    <strong className="font-mono">
+                      {feedback.exitHealth.exitIp || (isZh ? "未获取" : "N/A")}
+                    </strong>
+                  </span>
+                  {(feedback.exitHealth.country || feedback.exitHealth.city) && (
+                    <span>
+                      {isZh ? "地区：" : "Geo: "}
+                      {[feedback.exitHealth.country, feedback.exitHealth.city].filter(Boolean).join(" / ")}
+                    </span>
+                  )}
+                  {feedback.exitHealth.org && (
+                    <span className="truncate" title={feedback.exitHealth.org}>
+                      ISP/ASN: {feedback.exitHealth.org}
+                    </span>
+                  )}
+                  {feedback.exitHealth.timezone && (
+                    <span>
+                      {isZh ? "代理时区：" : "Proxy TZ: "}
+                      <span className="font-mono">{feedback.exitHealth.timezone}</span>
+                    </span>
+                  )}
+                </div>
+                {feedback.exitHealth.timezoneMismatch && (
+                  <div className="flex items-center gap-1 font-medium">
+                    <AlertTriangle className="h-3 w-3 shrink-0" />
+                    <span>
+                      {isZh
+                        ? `时区偏差提醒：本机时区 (${feedback.exitHealth.hostTimezone}) 与代理出口时区 (${feedback.exitHealth.timezone}) 不一致，隔离浏览器登录时会自动注入目标语言/时区线索。`
+                        : `Timezone mismatch: host (${feedback.exitHealth.hostTimezone}) != proxy (${feedback.exitHealth.timezone}).`}
+                    </span>
+                  </div>
+                )}
+                {feedback.exitHealth.collidingAccounts && feedback.exitHealth.collidingAccounts.length > 0 && (
+                  <div className="flex items-center gap-1 font-semibold">
+                    <ShieldAlert className="h-3 w-3 shrink-0" />
+                    <span>
+                      {isZh
+                        ? `出口 IP 碰撞警告：与账号「${feedback.exitHealth.collidingAccounts.map((x) => x.label).join("、")}」解析到相同出口 IP (${feedback.exitHealth.exitIp})，存在关联风控风险！`
+                        : `Exit IP collision with ${feedback.exitHealth.collidingAccounts.map((x) => x.label).join(", ")} (${feedback.exitHealth.exitIp})!`}
+                    </span>
+                  </div>
+                )}
+                {!feedback.exitHealth.exitIp && feedback.exitHealth.exitProbeError && (
+                  <div className="opacity-85">
+                    {isZh
+                      ? `出口 IP 探测未返回：${feedback.exitHealth.exitProbeError}（TCP 端口本身已连通）`
+                      : `Exit IP probe note: ${feedback.exitHealth.exitProbeError}`}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
         {isGemini && renderLiveQuota(a)}
@@ -868,10 +976,24 @@ export function CliAccountsManagerPanel({ provider, isZh }: { provider: string; 
             <button
               type="button"
               onClick={() => queueTerminalCommand(a.loginCommand)}
-              className="inline-flex shrink-0 items-center gap-1 rounded bg-slate-900 px-1.5 py-0.5 text-[10.5px] text-white hover:bg-slate-800"
+              className="inline-flex shrink-0 items-center gap-1 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10.5px] text-slate-700 hover:bg-slate-50"
             >
               <Terminal className="h-3 w-3" />
-              {isZh ? "在内置终端登录" : "Sign in via terminal"}
+              {isZh ? "终端登录" : "Terminal"}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleIsolatedBrowserLogin(a)}
+              title={
+                isZh
+                  ? "使用独立 Chrome/Edge Profile + 本机回环代理中继启动 OAuth 登录（不污染宿主机 Cookie，绕过 Google WebView 403 限制）"
+                  : "Sign in via isolated external Chromium profile + loopback proxy relay"
+              }
+              className="inline-flex shrink-0 items-center gap-1 rounded bg-slate-900 px-1.5 py-0.5 text-[10.5px] text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              <Globe className="h-3 w-3" />
+              {isZh ? "隔离浏览器登录" : "Isolated OAuth"}
             </button>
           </div>
         )}

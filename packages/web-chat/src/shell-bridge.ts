@@ -100,6 +100,8 @@ export interface NativeBrowserEnsureTabPayload {
   tabId: string;
   url?: string;
   incognito?: boolean;
+  profileId?: string;
+  proxyServer?: string;
 }
 
 export interface NativeBrowserNavigatePayload {

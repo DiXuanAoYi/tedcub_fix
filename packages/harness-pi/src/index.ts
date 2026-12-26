@@ -23,6 +23,8 @@ export * from "./turn-progress-monitor.js";
 export { disposeIdleAgyAcpDaemons, disposeAgyAcpDaemonsForAccount } from "./agy-acp-client.js";
 export * from "./cli-account-manager.js";
 export * from "./cli-sandbox.js";
+export * from "./local-proxy-relay.js";
+export * from "./isolated-oauth-browser.js";
 export * from "./agy-live-probe.js";
 export * from "./gemini-cli.js";
 export * from "./deepseek-harness.js";

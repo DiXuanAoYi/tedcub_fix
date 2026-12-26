@@ -2,8 +2,29 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Context, Hono } from "hono";
+import {
+  HOST_DEFAULT_ACCOUNT_ID,
+  cliAccountManager,
+  localProxyRelayManager,
+  maskCliAccountProxyUrl,
+} from "@chat-sop/harness-pi";
+import { EXTERNAL_CLI_PLUGIN_IDS, isExternalCliMode, type ExternalCliPluginId } from "@chat-sop/provider-plugins";
 import type { BuiltinBrowserHub } from "../builtin-browser-hub.js";
 import type { WebSearchService } from "../web-search-service.js";
+
+export type BrowserProfileDriver = "native-webview" | "isolated-chrome" | "external-cdp";
+
+export interface BrowserProfileSpec {
+  profileId: string;
+  label: string;
+  driver: BrowserProfileDriver;
+  isDefault?: boolean;
+  provider?: ExternalCliPluginId;
+  accountId?: string;
+  proxyConfigured?: boolean;
+  proxyDisplay?: string;
+  externalCdpUrl?: string;
+}
 
 export interface BuiltinBrowserRouteDeps {
   builtinBrowserHub: BuiltinBrowserHub;
@@ -240,6 +261,179 @@ export function registerBuiltinBrowserRoutes(app: Hono, deps: BuiltinBrowserRout
       return c.json({ ok: true, updatedAt: Date.now() });
     } catch (err) {
       return c.json({ ok: false, error: (err as Error).message || "Failed to save state" }, 500);
+    }
+  });
+
+  // Per-account & External-CDP Browser Profile Workspaces (Session & Exit-IP isolation, no JS fingerprint spoofing).
+  const resolveBrowserProfilesPath = () => {
+    const baseDir = process.env.TEDCUB_DATA_DIR?.trim() || path.join(os.homedir(), ".tedcub");
+    return path.join(baseDir, "builtin-browser-profiles.json");
+  };
+
+  const readCustomProfiles = (): BrowserProfileSpec[] => {
+    const filePath = resolveBrowserProfilesPath();
+    try {
+      if (!fs.existsSync(filePath)) return [];
+      const raw = JSON.parse(fs.readFileSync(filePath, "utf8")) as unknown;
+      if (!Array.isArray(raw)) return [];
+      return raw.filter(
+        (item): item is BrowserProfileSpec =>
+          Boolean(item) &&
+          typeof item === "object" &&
+          typeof (item as BrowserProfileSpec).profileId === "string" &&
+          typeof (item as BrowserProfileSpec).label === "string",
+      );
+    } catch {
+      return [];
+    }
+  };
+
+  const writeCustomProfiles = (items: BrowserProfileSpec[]) => {
+    const filePath = resolveBrowserProfilesPath();
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, JSON.stringify(items, null, 2), "utf8");
+  };
+
+  const buildUnifiedBrowserProfiles = (): BrowserProfileSpec[] => {
+    const profiles: BrowserProfileSpec[] = [
+      {
+        profileId: "default",
+        label: "默认环境 (Default)",
+        driver: "native-webview",
+        isDefault: true,
+      },
+    ];
+    for (const provider of EXTERNAL_CLI_PLUGIN_IDS) {
+      const settings = cliAccountManager.getSettings(provider);
+      for (const acct of settings.accounts) {
+        if (acct.isDefaultHost || acct.id === HOST_DEFAULT_ACCOUNT_ID || !acct.enabled) continue;
+        profiles.push({
+          profileId: `acct-${provider}-${acct.id}`,
+          label: `${acct.label} (${provider})`,
+          driver: "native-webview",
+          provider,
+          accountId: acct.id,
+          proxyConfigured: Boolean(acct.proxyUrl),
+          ...(acct.proxyUrl ? { proxyDisplay: maskCliAccountProxyUrl(acct.proxyUrl) || undefined } : {}),
+        });
+      }
+    }
+    for (const custom of readCustomProfiles()) {
+      if (custom.profileId === "default" || custom.profileId.startsWith("acct-")) continue;
+      profiles.push(custom);
+    }
+    return profiles;
+  };
+
+  app.get("/api/browser/profiles", (c) => {
+    if (!isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "Only desktop localhost can list browser profiles" }, 403);
+    }
+    return c.json({ ok: true, profiles: buildUnifiedBrowserProfiles() });
+  });
+
+  app.post("/api/browser/profiles", async (c) => {
+    if (!isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "Only desktop localhost can create browser profiles" }, 403);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const label = typeof body.label === "string" ? body.label.trim() : "";
+    const driver: BrowserProfileDriver =
+      body.driver === "external-cdp" || body.driver === "isolated-chrome" ? body.driver : "native-webview";
+    const externalCdpUrl =
+      typeof body.externalCdpUrl === "string" && body.externalCdpUrl.trim()
+        ? body.externalCdpUrl.trim()
+        : undefined;
+    if (!label) {
+      return c.json({ ok: false, error: "缺少环境名称 (label)" }, 400);
+    }
+    if (driver === "external-cdp") {
+      if (!externalCdpUrl) {
+        return c.json({ ok: false, error: "external-cdp 模式必须提供本机 CDP 端点地址" }, 400);
+      }
+      try {
+        const parsed = new URL(externalCdpUrl);
+        const h = parsed.hostname.replace(/^\[|\]$/g, "");
+        if (h !== "127.0.0.1" && h !== "localhost" && h !== "::1") {
+          return c.json({ ok: false, error: "external-cdp 端点仅允许本机回环地址 (127.0.0.1 / localhost)" }, 403);
+        }
+      } catch {
+        return c.json({ ok: false, error: "externalCdpUrl 格式无效" }, 400);
+      }
+    }
+    const rawId =
+      typeof body.profileId === "string" && /^[a-zA-Z0-9_-]{2,48}$/.test(body.profileId.trim())
+        ? body.profileId.trim()
+        : `custom-${Date.now().toString(36)}`;
+    if (rawId === "default" || rawId.startsWith("acct-")) {
+      return c.json({ ok: false, error: "profileId 不能使用保留前缀 default / acct-" }, 400);
+    }
+    const spec: BrowserProfileSpec = {
+      profileId: rawId,
+      label,
+      driver,
+      ...(externalCdpUrl ? { externalCdpUrl } : {}),
+    };
+    const existing = readCustomProfiles().filter((p) => p.profileId !== rawId);
+    existing.push(spec);
+    writeCustomProfiles(existing);
+    return c.json({ ok: true, profile: spec, profiles: buildUnifiedBrowserProfiles() });
+  });
+
+  app.delete("/api/browser/profiles/:profileId", (c) => {
+    if (!isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "Only desktop localhost can delete browser profiles" }, 403);
+    }
+    const profileId = c.req.param("profileId");
+    if (profileId === "default" || profileId.startsWith("acct-")) {
+      return c.json({ ok: false, error: "内置或账号关联环境不可直接删除" }, 400);
+    }
+    const next = readCustomProfiles().filter((p) => p.profileId !== profileId);
+    writeCustomProfiles(next);
+    return c.json({ ok: true, profiles: buildUnifiedBrowserProfiles() });
+  });
+
+  app.post("/api/browser/profiles/:profileId/prepare-relay", async (c) => {
+    if (!isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "Only desktop localhost can prepare profile proxy relay" }, 403);
+    }
+    const profileId = c.req.param("profileId");
+    if (!profileId || profileId === "default") {
+      return c.json({ ok: true, profileId: "default" });
+    }
+    // Format: acct-<provider>-<accountId>
+    const match = /^acct-(gemini-cli|claude-cli|codex-cli|opencode-cli|codebuddy-cli|deepseek-harness)-(.+)$/.exec(
+      profileId,
+    );
+    if (!match) {
+      return c.json({ ok: true, profileId });
+    }
+    const provider = match[1];
+    const accountId = match[2];
+    if (!isExternalCliMode(provider)) {
+      return c.json({ ok: false, error: "无效的账号通道" }, 400);
+    }
+    const acct = cliAccountManager.getSettings(provider).accounts.find((a) => a.id === accountId);
+    if (!acct) {
+      return c.json({ ok: false, error: "关联 CLI 账号不存在" }, 404);
+    }
+    if (!acct.proxyUrl) {
+      return c.json({ ok: true, profileId, proxyConfigured: false });
+    }
+    try {
+      const relay = await localProxyRelayManager.ensureRelay(`cli-acct:${provider}:${accountId}`, acct.proxyUrl);
+      return c.json({
+        ok: true,
+        profileId,
+        proxyConfigured: true,
+        localProxyUrl: relay.localUrl,
+        maskedProxy: relay.maskedUpstream,
+      });
+    } catch (err) {
+      return c.json(
+        { ok: false, error: err instanceof Error ? err.message : "启动本地代理中继失败" },
+        502,
+      );
     }
   });
 }

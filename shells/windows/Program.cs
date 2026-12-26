@@ -364,6 +364,8 @@ Object.defineProperty(window, '__tedcubGetLogs', {
 })();";
 
         private CoreWebView2Environment _browserEnv;
+        private readonly Dictionary<string, CoreWebView2Environment> _browserEnvsByProfile =
+            new Dictionary<string, CoreWebView2Environment>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, BrowserTabHost> _browserTabs = new Dictionary<string, BrowserTabHost>(StringComparer.Ordinal);
         private readonly Dictionary<string, BrowserSleepingTab> _sleepingBrowserTabs = new Dictionary<string, BrowserSleepingTab>(StringComparer.Ordinal);
         private readonly Dictionary<string, double> _pendingBrowserScrollY = new Dictionary<string, double>(StringComparer.Ordinal);
@@ -1686,7 +1688,9 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                         string tabId = GetStringArg(args, "tabId");
                         string url = GetStringArg(args, "url");
                         bool incognito = GetBoolArg(args, "incognito", false);
-                        HandleBrowserEnsureTabAsync(id, tabId, url, incognito);
+                        string profileId = GetStringArg(args, "profileId");
+                        string proxyServer = GetStringArg(args, "proxyServer");
+                        HandleBrowserEnsureTabAsync(id, tabId, url, incognito, profileId, proxyServer);
                         return;
                     }
                     case "browserNavigate":
@@ -1996,38 +2000,109 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                    string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase);
         }
 
-        private async Task<CoreWebView2Environment> EnsureBrowserEnvironmentAsync()
+        private static string SanitizeBrowserProfileId(string raw)
         {
-            if (_browserEnv != null) return _browserEnv;
+            if (string.IsNullOrWhiteSpace(raw)) return "";
+            string trimmed = raw.Trim();
+            if (string.Equals(trimmed, "default", StringComparison.OrdinalIgnoreCase)) return "";
+            System.Text.StringBuilder sb = new System.Text.StringBuilder();
+            foreach (char ch in trimmed)
+            {
+                if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                    (ch >= '0' && ch <= '9') || ch == '-' || ch == '_')
+                {
+                    sb.Append(ch);
+                }
+                else
+                {
+                    sb.Append('_');
+                }
+                if (sb.Length >= 64) break;
+            }
+            return sb.ToString();
+        }
+
+        private static bool IsSafeLoopbackProxyServer(string proxyServer)
+        {
+            if (string.IsNullOrWhiteSpace(proxyServer)) return false;
+            string trimmed = proxyServer.Trim();
+            if (trimmed.Contains("@") || trimmed.Contains(" ") || trimmed.Contains("\"")) return false;
+            Uri uri;
+            if (!Uri.TryCreate(trimmed, UriKind.Absolute, out uri)) return false;
+            if (!string.Equals(uri.Scheme, "http", StringComparison.OrdinalIgnoreCase)) return false;
+            return string.Equals(uri.Host, "127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private async Task<CoreWebView2Environment> EnsureBrowserEnvironmentAsync(string profileId = null, string proxyServer = null)
+        {
+            string safeProfile = SanitizeBrowserProfileId(profileId);
+            string safeProxy = IsSafeLoopbackProxyServer(proxyServer) ? proxyServer.Trim() : "";
+            if (string.IsNullOrEmpty(safeProfile) && string.IsNullOrEmpty(safeProxy))
+            {
+                if (_browserEnv != null) return _browserEnv;
+            }
+            string cacheKey = safeProfile + "|" + safeProxy;
             await _browserEnvLock.WaitAsync();
             try
             {
-                if (_browserEnv != null) return _browserEnv;
-                // Strictly isolated UserDataFolder from Tedcub's own app shell WebView2.
-                string browserDataDir = Path.Combine(
+                if (string.IsNullOrEmpty(safeProfile) && string.IsNullOrEmpty(safeProxy))
+                {
+                    if (_browserEnv != null) return _browserEnv;
+                    // Strictly isolated UserDataFolder from Tedcub's own app shell WebView2.
+                    string browserDataDir = Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                        "Tedcub",
+                        "BrowserWebView2"
+                    );
+                    Directory.CreateDirectory(browserDataDir);
+                    bool needFallbackEnv = false;
+                    try
+                    {
+                        CoreWebView2EnvironmentOptions options = new CoreWebView2EnvironmentOptions();
+                        options.AreBrowserExtensionsEnabled = true;
+                        _browserEnv = await CoreWebView2Environment.CreateAsync(null, browserDataDir, options);
+                    }
+                    catch (Exception optEx)
+                    {
+                        LogShell("CreateAsync with AreBrowserExtensionsEnabled failed, falling back: " + optEx.Message);
+                        needFallbackEnv = true;
+                    }
+                    if (needFallbackEnv)
+                    {
+                        _browserEnv = await CoreWebView2Environment.CreateAsync(null, browserDataDir);
+                    }
+                    LogShell("Embedded browser WebView2 env created at " + browserDataDir);
+                    return _browserEnv;
+                }
+
+                CoreWebView2Environment cachedEnv;
+                if (_browserEnvsByProfile.TryGetValue(cacheKey, out cachedEnv) && cachedEnv != null)
+                {
+                    return cachedEnv;
+                }
+
+                string profileFolderName = string.IsNullOrEmpty(safeProfile) ? "proxied-default" : safeProfile;
+                string profileDataDir = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "Tedcub",
-                    "BrowserWebView2"
+                    "BrowserWebView2",
+                    "profiles",
+                    profileFolderName
                 );
-                Directory.CreateDirectory(browserDataDir);
-                bool needFallbackEnv = false;
-                try
+                Directory.CreateDirectory(profileDataDir);
+
+                CoreWebView2EnvironmentOptions profileOpts = new CoreWebView2EnvironmentOptions();
+                profileOpts.AreBrowserExtensionsEnabled = true;
+                if (!string.IsNullOrEmpty(safeProxy))
                 {
-                    CoreWebView2EnvironmentOptions options = new CoreWebView2EnvironmentOptions();
-                    options.AreBrowserExtensionsEnabled = true;
-                    _browserEnv = await CoreWebView2Environment.CreateAsync(null, browserDataDir, options);
+                    profileOpts.AdditionalBrowserArguments =
+                        "--proxy-server=" + safeProxy + " --proxy-bypass-list=127.0.0.1;localhost;[::1]";
                 }
-                catch (Exception optEx)
-                {
-                    LogShell("CreateAsync with AreBrowserExtensionsEnabled failed, falling back: " + optEx.Message);
-                    needFallbackEnv = true;
-                }
-                if (needFallbackEnv)
-                {
-                    _browserEnv = await CoreWebView2Environment.CreateAsync(null, browserDataDir);
-                }
-                LogShell("Embedded browser WebView2 env created at " + browserDataDir);
-                return _browserEnv;
+                CoreWebView2Environment createdEnv = await CoreWebView2Environment.CreateAsync(null, profileDataDir, profileOpts);
+                _browserEnvsByProfile[cacheKey] = createdEnv;
+                LogShell("Embedded browser profile WebView2 env created: profile=" + profileFolderName + " proxy=" + (string.IsNullOrEmpty(safeProxy) ? "direct" : safeProxy));
+                return createdEnv;
             }
             finally
             {
@@ -2035,7 +2110,7 @@ Object.defineProperty(window, '__tedcubGetLogs', {
             }
         }
 
-        private async void HandleBrowserEnsureTabAsync(int id, string tabId, string url, bool incognito)
+        private async void HandleBrowserEnsureTabAsync(int id, string tabId, string url, bool incognito, string profileId = null, string proxyServer = null)
         {
             if (string.IsNullOrWhiteSpace(tabId) || _isClosing)
             {
@@ -2058,7 +2133,7 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                 }
                 _sleepingBrowserTabs.Remove(tabId);
 
-                CoreWebView2Environment env = await EnsureBrowserEnvironmentAsync();
+                CoreWebView2Environment env = await EnsureBrowserEnvironmentAsync(profileId, proxyServer);
                 if (_isClosing)
                 {
                     ResolveBridge(id, false, "Window closing");

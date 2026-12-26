@@ -1578,14 +1578,26 @@ export const api = {
       cliAccountsUrl(provider, id, "reset-health"),
       { method: "POST" },
     ),
-  testCliAccountProxy: (provider: string, id: string) =>
+  testCliAccountProxy: (provider: string, id: string, opts?: { checkExitIp?: boolean }) =>
     jsonFetch<{
       ok: boolean;
       reachable: boolean;
       latencyMs: number;
       target: string;
+      hostTimezone?: string;
+      exitIp?: string;
+      country?: string;
+      city?: string;
+      timezone?: string;
+      org?: string;
+      timezoneMismatch?: boolean;
+      collidingAccounts?: Array<{ provider: string; accountId: string; label: string }>;
+      exitProbeError?: string;
       error?: string;
-    }>(cliAccountsUrl(provider, id, "test-proxy"), { method: "POST" }),
+    }>(cliAccountsUrl(provider, id, "test-proxy"), {
+      method: "POST",
+      body: JSON.stringify(opts ?? { checkExitIp: true }),
+    }),
   checkCliAccountSandbox: (
     provider: string,
     id: string,
@@ -1598,6 +1610,51 @@ export const api = {
       cliAccountsUrl(provider, id, "check-sandbox"),
       { method: "POST", body: JSON.stringify(body ?? {}) },
     ),
+  launchIsolatedCliLogin: (
+    provider: string,
+    id: string,
+    body?: { launchWindow?: boolean; lang?: string; initialUrl?: string },
+  ) =>
+    jsonFetch<{
+      ok: boolean;
+      browserName: string;
+      profileDir: string;
+      wrapperScriptPath: string;
+      localProxyUrl?: string;
+      maskedProxy?: string;
+      launchedWindow: boolean;
+      isolatedLoginCommand: string;
+      error?: string;
+    }>(cliAccountsUrl(provider, id, "launch-isolated-login"), {
+      method: "POST",
+      body: JSON.stringify(body ?? { launchWindow: false }),
+    }),
+  getBrowserProfiles: () =>
+    jsonFetch<{
+      ok: boolean;
+      profiles: Array<{
+        profileId: string;
+        label: string;
+        driver: "native-webview" | "isolated-chrome" | "external-cdp";
+        isDefault?: boolean;
+        provider?: string;
+        accountId?: string;
+        proxyConfigured?: boolean;
+        proxyDisplay?: string;
+        externalCdpUrl?: string;
+      }>;
+    }>("/api/browser/profiles"),
+  prepareBrowserProfileRelay: (profileId: string) =>
+    jsonFetch<{
+      ok: boolean;
+      profileId: string;
+      proxyConfigured?: boolean;
+      localProxyUrl?: string;
+      maskedProxy?: string;
+      error?: string;
+    }>(`/api/browser/profiles/${encodeURIComponent(profileId)}/prepare-relay`, {
+      method: "POST",
+    }),
   updateCliAccountPolicy: (
     provider: string,
     body: {

@@ -1,5 +1,7 @@
 import ApplicationServices
 import Cocoa
+import CryptoKit
+import Network
 import WebKit
 
 // MARK: - Layer 4: Native macOS Thin Desktop Shell for Tedcub
@@ -528,6 +530,8 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     private var browserPaneSlots: [BrowserPaneSyncSlot] = []
     private var browserEventMonitor: Any? = nil
     private var firstResponderObservation: NSKeyValueObservation? = nil
+    private var browserDataStoresByProfile: [String: WKWebsiteDataStore] = [:]
+
     private lazy var persistentBrowserDataStore: WKWebsiteDataStore = {
         if #available(macOS 14.0, *),
            let id = UUID(uuidString: "9C1E8B10-6F3A-4E2F-A7D5-000000000001") {
@@ -2284,12 +2288,20 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             let tabId = (args["tabId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let urlStr = (args["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let incognito = args["incognito"] as? Bool ?? false
+            let profileId = (args["profileId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let proxyServer = (args["proxyServer"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             DispatchQueue.main.async { [weak self] in
                 guard let self = self, !tabId.isEmpty else {
                     self?.resolveBridge(id: id, ok: false, payload: "Invalid tabId")
                     return
                 }
-                self.ensureBrowserTab(tabId: tabId, urlString: urlStr, incognito: incognito)
+                self.ensureBrowserTab(
+                    tabId: tabId,
+                    urlString: urlStr,
+                    incognito: incognito,
+                    profileId: profileId,
+                    proxyServer: proxyServer
+                )
                 self.resolveBridge(id: id, ok: true, payload: true)
             }
 
@@ -2681,7 +2693,62 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         return url
     }
 
-    private func ensureBrowserTab(tabId: String, urlString: String, incognito: Bool) {
+    private func resolveBrowserDataStore(incognito: Bool, profileId: String, proxyServer: String) -> WKWebsiteDataStore {
+        if incognito {
+            if incognitoBrowserDataStore == nil {
+                incognitoBrowserDataStore = WKWebsiteDataStore.nonPersistent()
+            }
+            return incognitoBrowserDataStore!
+        }
+        let trimmedProfile = profileId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedProxy = proxyServer.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedProfile.isEmpty || trimmedProfile == "default", trimmedProxy.isEmpty {
+            return persistentBrowserDataStore
+        }
+        let cacheKey = "\(trimmedProfile)|\(trimmedProxy)"
+        if let cached = browserDataStoresByProfile[cacheKey] {
+            return cached
+        }
+        if #available(macOS 14.0, *) {
+            // Deterministic UUID from profileId for isolated WKWebsiteDataStore storage.
+            let digest = SHA256.hash(data: Data("tedcub-browser-profile:\(trimmedProfile.isEmpty ? "proxied" : trimmedProfile)".utf8))
+            let bytes = Array(digest.prefix(16))
+            let uuid = UUID(uuid: (
+                bytes[0], bytes[1], bytes[2], bytes[3],
+                bytes[4], bytes[5],
+                (bytes[6] & 0x0F) | 0x50, bytes[7],
+                (bytes[8] & 0x3F) | 0x80, bytes[9],
+                bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
+            ))
+            let store = WKWebsiteDataStore(forIdentifier: uuid)
+            if !trimmedProxy.isEmpty,
+               !trimmedProxy.contains("@"),
+               let proxyUrl = URL(string: trimmedProxy),
+               proxyUrl.scheme?.lowercased() == "http",
+               let host = proxyUrl.host?.lowercased(),
+               (host == "127.0.0.1" || host == "localhost"),
+               let portInt = proxyUrl.port,
+               portInt > 0, portInt <= 65535,
+               let nwPort = NWEndpoint.Port(rawValue: UInt16(portInt)) {
+                let endpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: nwPort)
+                let cfg = ProxyConfiguration(httpCONNECTProxy: endpoint)
+                store.proxyConfigurations = [cfg]
+            }
+            browserDataStoresByProfile[cacheKey] = store
+            return store
+        }
+        let fallback = WKWebsiteDataStore.nonPersistent()
+        browserDataStoresByProfile[cacheKey] = fallback
+        return fallback
+    }
+
+    private func ensureBrowserTab(
+        tabId: String,
+        urlString: String,
+        incognito: Bool,
+        profileId: String = "",
+        proxyServer: String = ""
+    ) {
         if let existing = browserTabs[tabId] {
             if let url = isAllowedBrowserURL(urlString) {
                 existing.webView.load(URLRequest(url: url))
@@ -2690,14 +2757,11 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             return
         }
         let config = WKWebViewConfiguration()
-        if incognito {
-            if incognitoBrowserDataStore == nil {
-                incognitoBrowserDataStore = WKWebsiteDataStore.nonPersistent()
-            }
-            config.websiteDataStore = incognitoBrowserDataStore!
-        } else {
-            config.websiteDataStore = persistentBrowserDataStore
-        }
+        config.websiteDataStore = resolveBrowserDataStore(
+            incognito: incognito,
+            profileId: profileId,
+            proxyServer: proxyServer
+        )
         // Security isolation: never attach `tedcubBridge` or privileged user scripts.
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
         let consoleHook = """

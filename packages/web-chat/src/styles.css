@@ -17,6 +17,35 @@
   --text-xl: calc(1.25rem * var(--tc-font-scale, 1));
   --text-2xl: calc(1.5rem * var(--tc-font-scale, 1));
   --text-3xl: calc(1.875rem * var(--tc-font-scale, 1));
+
+  /* Semantic light/dark surface, border, ink, and input tokens (additive foundation) */
+  --tc-surface: #ffffff;
+  --tc-surface-subtle: #f8fafc;
+  --tc-surface-elevated: #ffffff;
+  --tc-border: #e2e8f0;
+  --tc-border-strong: #cbd5e1;
+  --tc-ink: #0f172a;
+  --tc-ink-muted: #64748b;
+  --tc-input-bg: #ffffff;
+  --tc-input-text: #0f172a;
+  --tc-accent: #0f766e;
+  --tc-warn-bg: #fffbeb;
+  --tc-warn-ink: #78350f;
+}
+
+html[data-theme="dark"] {
+  --tc-surface: #111827;
+  --tc-surface-subtle: #1e293b;
+  --tc-surface-elevated: #1f2937;
+  --tc-border: rgba(148, 163, 184, 0.22);
+  --tc-border-strong: rgba(148, 163, 184, 0.36);
+  --tc-ink: #f1f5f9;
+  --tc-ink-muted: #94a3b8;
+  --tc-input-bg: #0f172a;
+  --tc-input-text: #f1f5f9;
+  --tc-accent: #2dd4bf;
+  --tc-warn-bg: rgba(120, 53, 15, 0.45);
+  --tc-warn-ink: #fef3c7;
 }
 
 @layer base {
