@@ -422,3 +422,64 @@ test("POST /api/config/llm persists config, updates the room's preferred model a
   assert.equal(body2.warning, "cli missing");
   assert.ok(!("room" in body2));
 });
+
+test("POST /api/config/llm preserves room accountId on same-mode switch and blocks LAN callers with 403", async () => {
+  const app = new Hono();
+  const { deps, calls } = makeDeps({
+    engine: {
+      getLlmPublicConfig: () => ({ mode: "codex-cli", model: "gpt-5.3-codex" }),
+    },
+    kernel: {
+      getRoom: (id: string) =>
+        id === "r1"
+          ? { id: "r1", preferredLlm: { mode: "codex-cli", model: "old-model", accountId: "acct_bound_1" } }
+          : null,
+    },
+  });
+  registerLlmConfigRoutes(app, deps);
+
+  const res = await app.request("/api/config/llm", {
+    method: "POST",
+    body: JSON.stringify({ mode: "codex-cli", model: "gpt-5.3-codex", roomId: "r1" }),
+  });
+  assert.equal(res.status, 200);
+  assert.ok(
+    calls.includes('updateRoom:r1:{"preferredLlm":{"mode":"codex-cli","model":"gpt-5.3-codex","accountId":"acct_bound_1"}}'),
+    `expected accountId preserved in room patch, got: ${JSON.stringify(calls)}`,
+  );
+
+  // Switching to a different mode drops the old provider's accountId
+  const resDiff = await app.request("/api/config/llm", {
+    method: "POST",
+    body: JSON.stringify({ mode: "openai-compatible", model: "gpt-x", roomId: "r1" }),
+  });
+  assert.equal(resDiff.status, 200);
+
+  // Non-local LAN callers receive 403 on mutating/probing llm-config routes
+  const lanApp = new Hono();
+  const lanDeps = makeDeps();
+  lanDeps.deps.isLocalDesktopRequest = () => false;
+  registerLlmConfigRoutes(lanApp, lanDeps.deps);
+  for (const [method, url] of [
+    ["POST", "/api/config/llm"],
+    ["PATCH", "/api/config/llm/modules/openai-compatible"],
+    ["PUT", "/api/config/llm/fallback"],
+    ["POST", "/api/config/llm/evaluate"],
+    ["POST", "/api/config/llm/models/discover"],
+    ["POST", "/api/config/llm/standalone"],
+  ] as const) {
+    const lanRes = await lanApp.request(url, {
+      method,
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(lanRes.status, 403, `${method} ${url} should deny LAN caller`);
+  }
+
+  // Invalid accountId on POST /api/config/llm is rejected with 400 before mutating room
+  const badAcctRes = await app.request("/api/config/llm", {
+    method: "POST",
+    body: JSON.stringify({ mode: "codex-cli", model: "gpt-5.3-codex", roomId: "r1", accountId: "../evil" }),
+  });
+  assert.equal(badAcctRes.status, 400);
+});

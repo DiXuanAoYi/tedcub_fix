@@ -130,6 +130,7 @@ import {
 } from "./gemini-cli.js";
 import {
   detectInstalledExternalClis,
+  isExternalCliRunnable,
   probeExternalCliHealth,
   resolveExternalCliBinary,
   runExternalCliTurn,
@@ -991,7 +992,7 @@ export class ChatSopEngine {
         if (!this.providerRegistry.get(id)) continue;
         let enabled = Boolean(rawCfg.enabled);
         // Self-heal stale enabled external CLI modules that are no longer installed on this machine
-        if (enabled && isExternalCliMode(id) && !resolveExternalCliBinary(id)) {
+        if (enabled && isExternalCliMode(id) && !isExternalCliRunnable(id)) {
           enabled = false;
           changed = true;
           if (this.fallbackModuleId === id) {
@@ -1054,7 +1055,7 @@ export class ChatSopEngine {
       }
       // Guarantee current active non-demo mode is actually installed/enabled, else promote a healthy module
       if (this.llmConfig.mode !== "demo") {
-        if (isExternalCliMode(this.llmConfig.mode) && !resolveExternalCliBinary(this.llmConfig.mode)) {
+        if (isExternalCliMode(this.llmConfig.mode) && !isExternalCliRunnable(this.llmConfig.mode)) {
           changed = true;
           this.activateModuleAsDefault("demo");
         } else if (!this.moduleConfigs[this.llmConfig.mode]?.enabled) {
@@ -2479,7 +2480,7 @@ export class ChatSopEngine {
 
     for (const cand of candidates) {
       if (isExternalCliMode(cand.mode)) {
-        if (!resolveExternalCliBinary(cand.mode)) continue;
+        if (!isExternalCliRunnable(cand.mode)) continue;
         const cfg = this.buildRuntimeConfigForMode(cand.mode, cand.model);
         if (cfg) return { config: cfg, reason: cand.reason };
         continue;

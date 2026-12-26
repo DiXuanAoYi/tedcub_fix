@@ -535,3 +535,28 @@ test("POST resolve：非法决策 400；过期 404；成功推房事件并回传
   assert.equal("roomAuth" in gbody, false);
   assert.equal(emitted.length, 1);
 });
+
+test("auth-policy-routes blocks non-local LAN requests with 403", async () => {
+  const lanApp = new Hono();
+  registerAuthPolicyRoutes(lanApp, {
+    kernel: { getRoom: () => ({ id: "r1", kind: "direct", personas: [] }), listRooms: () => [] } as any,
+    engine: {} as any,
+    emitRoomUpdated: () => {},
+    isLocalDesktopRequest: () => false,
+  });
+  for (const [method, url] of [
+    ["GET", "/api/auth/policy"],
+    ["PUT", "/api/auth/policy"],
+    ["POST", "/api/auth/directories"],
+    ["GET", "/api/rooms/r1/auth"],
+    ["PUT", "/api/rooms/r1/auth"],
+    ["GET", "/api/auth/pending"],
+    ["POST", "/api/auth/pending/q1/resolve"],
+  ] as const) {
+    const res = await lanApp.request(url, {
+      method,
+      ...(method !== "GET" ? { headers: { "content-type": "application/json" }, body: "{}" } : {}),
+    });
+    assert.equal(res.status, 403, `${method} ${url} should return 403 for LAN caller`);
+  }
+});

@@ -130,6 +130,7 @@ export function ChatComposer({
   onUpdateGoalState,
   onOpenArtifact,
   onNotice,
+  onRoomUpdated,
   inputRefExternal,
   contextUsage = null,
 }: {
@@ -147,7 +148,7 @@ export function ChatComposer({
   runningRoomIds?: string[];
   hub?: SopHubSnapshot | null;
   health?: HealthInfo | null;
-  roomPreferredLlm?: { mode: string; model: string } | null;
+  roomPreferredLlm?: { mode: string; model: string; accountId?: string } | null;
   roomAuthState?: RoomAuthState | null;
   roomGoalState?: RoomGoalState | null;
   draftAuthPreset?: PermissionProfilePreset | null;
@@ -176,6 +177,7 @@ export function ChatComposer({
   }) => Promise<void> | void;
   onOpenArtifact?: (path: string, label?: string) => void;
   onNotice?: (message: string) => void;
+  onRoomUpdated?: (room: VirtualRoom) => void;
   inputRefExternal?: React.RefObject<HTMLTextAreaElement | null>;
   /** Context usage meter (computed in ChatStage from segment/message token estimates). */
   contextUsage?: ContextUsageInfo | null;
@@ -2653,7 +2655,7 @@ ${text}` : text);
                     )}
 
                     {viewingModuleId && EXTERNAL_CLI_MODE_IDS.has(viewingModuleId) && (
-                      <RoomCliAccountSelect provider={viewingModuleId} roomId={currentRoomId} roomPreferredLlm={roomPreferredLlm} isZh={isZh} />
+                      <RoomCliAccountSelect provider={viewingModuleId} roomId={currentRoomId} roomPreferredLlm={roomPreferredLlm} isZh={isZh} onRoomUpdated={onRoomUpdated} />
                     )}
                     {/* Bottom: Model List for Selected Module */}
                     {viewingModuleState && !viewingModuleState.available && (

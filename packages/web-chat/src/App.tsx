@@ -201,6 +201,7 @@ import {
 } from "./preferences";
 import { TokenOptimizationStage } from "./components/TokenOptimizationStage";
 import { MissionControlStage } from "./components/MissionControlStage";
+import { SopMemoryStage, type SopMemoryStageTab } from "./components/SopMemoryStage";
 import { AbCompareModal } from "./components/AbCompareModal";
 import {
   findDirectRoomForPersona,
@@ -335,6 +336,9 @@ export default function App() {
   } | null>(null);
   const [activeRail, setActiveRail] = useState<RailSectionId>(
     initialWorkspace?.rail ?? "chats",
+  );
+  const [sopMemoryTab, setSopMemoryTab] = useState<SopMemoryStageTab>(
+    initialWorkspace?.sopMemoryTab ?? "loop",
   );
   const [selectedContact, setSelectedContact] = useState<SelectedContactRef | null>(
     initialWorkspace?.selectedContact ?? null,
@@ -1495,6 +1499,7 @@ export default function App() {
     savePersistedWorkspaceState({
       version: 1,
       rail: activeRail,
+      sopMemoryTab,
       selectedContact,
       stage: isInRoom
         ? {
@@ -1529,6 +1534,7 @@ export default function App() {
   }, [
     booting,
     activeRail,
+    sopMemoryTab,
     selectedContact,
     draftMode,
     activeRoomId,
@@ -3445,6 +3451,9 @@ export default function App() {
 
   const handleSelectRailStable = useCallback((nextRail: RailSectionId) => {
     const cur = latestUiActionsRef.current;
+    if (nextRail === "sop-memory") {
+      void refreshSopStatus();
+    }
     if (cur.isPreviewOpen) {
       cur.handleCollapseRightPane();
       setActiveRail(nextRail);
@@ -4115,7 +4124,13 @@ export default function App() {
             typingCount={typingRoomIds.length}
             attentionCount={attentionCount}
             schedulerEnabled={uiPlugins.scheduler}
-            schedulerActive={activeRail !== "token-opt" && activeRail !== "mission-control" && isPreviewOpen && isSchedulerOpen}
+            schedulerActive={
+              activeRail !== "token-opt" &&
+              activeRail !== "sop-memory" &&
+              activeRail !== "mission-control" &&
+              isPreviewOpen &&
+              isSchedulerOpen
+            }
             scheduleIndicator={scheduleIndicator}
             health={health}
             appUpdateState={appUpdateState}
@@ -4135,7 +4150,13 @@ export default function App() {
           attentionCount={attentionCount}
           typingCount={typingRoomIds.length}
           schedulerEnabled={uiPlugins.scheduler}
-          schedulerActive={activeRail !== "token-opt" && activeRail !== "mission-control" && isPreviewOpen && isSchedulerOpen}
+          schedulerActive={
+            activeRail !== "token-opt" &&
+            activeRail !== "sop-memory" &&
+            activeRail !== "mission-control" &&
+            isPreviewOpen &&
+            isSchedulerOpen
+          }
           scheduleIndicator={scheduleIndicator}
           hasAppUpdate={hasAppUpdateForBadge}
           health={health}
@@ -4209,6 +4230,53 @@ export default function App() {
                   }}
                   onOpenModelSettings={() => openSettingsWindow("model")}
                   onStartCalibration={handleStartTokenCalibration}
+                />
+              </div>
+            )}
+            {activeRail === "sop-memory" && (
+              <div className="absolute inset-0 z-30 flex flex-col overflow-hidden bg-white">
+                <SopMemoryStage
+                  activeTab={sopMemoryTab}
+                  onTabChange={setSopMemoryTab}
+                  sopTopologyEnabled={uiPlugins["sop-consolidation"] !== false}
+                  room={selectedRoom}
+                  health={health}
+                  hub={hub}
+                  trails={trails}
+                  onToggleMobileSidebar={() => setMobileSidebarOpen(true)}
+                  onRefreshAll={async () => {
+                    await refreshAll();
+                  }}
+                  onForceRollover={handleForceRollover}
+                  onOpenHubSettings={() => openSettingsWindow("model")}
+                  onStartAiGuide={(prompt, _title, targetPersonaId) => {
+                    setShowSettingsWindow(false);
+                    if (sending || reviewRunning) {
+                      detachForegroundTurnToBackground();
+                    }
+                    setActiveRail("chats");
+                    if (targetPersonaId) {
+                      const targetRoom = rooms.find(
+                        (r) =>
+                          r.kind !== "group" &&
+                          !r.parentGroupId &&
+                          !r.archived &&
+                          !r.deletedAt &&
+                          r.primaryPersonaId === targetPersonaId,
+                      );
+                      if (targetRoom) {
+                        setDraftMode(false);
+                        setActiveRoomId(targetRoom.id);
+                        setPendingRoomAutoSend({ roomId: targetRoom.id, prompt });
+                        return;
+                      }
+                    }
+                    setDraftMode(true);
+                    setActiveRoomId("");
+                    setDraftNotices([]);
+                    setDraftTextForKey("draft", "");
+                    setPendingAiGuidePrompt(prompt);
+                  }}
                 />
               </div>
             )}
@@ -4376,6 +4444,7 @@ export default function App() {
               viewingSegmentRoomId={viewingSegmentRoomId}
               viewingSegmentTopic={viewingSegmentTopic}
               waitingScheduleByRoom={waitingScheduleByRoom}
+              upsertFreshRoom={upsertFreshRoom}
             />
 
             {/* Layer 3: Right Column（已外迁至 components/AppRightColumn，P6-G） */}
@@ -4495,6 +4564,7 @@ export default function App() {
         reviewRunning={reviewRunning}
         detachForegroundTurnToBackground={detachForegroundTurnToBackground}
         setActiveRail={setActiveRail}
+        setSopMemoryTab={setSopMemoryTab}
         setDraftMode={setDraftMode}
         setActiveRoomId={setActiveRoomId}
         setDraftNotices={setDraftNotices}

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { CreateTemplateInput, TemplateStore, WorkflowTemplateCategory } from "./template-store.js";
 import type { HookPhase } from "./audit-webhooks.js";
+import { writeJsonAtomic } from "./json-store.js";
 
 export const TEDCUB_PLUGIN_MANIFEST_VERSION = 1;
 export const TEDCUB_PLUGIN_MANIFEST_FILES = ["tedcub-plugin.json", "plugin.json"] as const;
@@ -130,13 +131,6 @@ const VALID_TEMPLATE_CATEGORIES = new Set<string>([
   "custom",
 ]);
 const SKIP_COPY_NAMES = new Set([".git", "node_modules", ".DS_Store", "Thumbs.db"]);
-
-function writeJsonAtomic(filePath: string, data: unknown): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), "utf8");
-  fs.renameSync(tmpPath, filePath);
-}
 
 export function isPathInsideDir(baseDir: string, targetPath: string): boolean {
   const baseResolved = path.resolve(baseDir);

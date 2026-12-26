@@ -1,4 +1,4 @@
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import type { SopKernel } from "@chat-sop/sop-kernel";
 import type { ExternalCliPluginId } from "@chat-sop/provider-plugins";
 import { cliAccountManager, ensureCliAccountDirs, probeGithubMirrors, type GithubMirrorConfigStore } from "@chat-sop/harness-pi";
@@ -20,11 +20,19 @@ export interface SettingsBackupRouteDeps {
   asrConfigStore: AsrConfigStore;
   githubMirrorStore: GithubMirrorConfigStore;
   webSearchService?: WebSearchService;
+  isLocalDesktopRequest?: (c: Context) => boolean;
 }
 
 /** 设置备份与恢复：/api/settings/backup* */
 export function registerSettingsBackupRoutes(app: Hono, deps: SettingsBackupRouteDeps): void {
-  const { kernel, llmConfigStore, standaloneProviders, asrConfigStore, githubMirrorStore, webSearchService } = deps;
+  const { kernel, llmConfigStore, standaloneProviders, asrConfigStore, githubMirrorStore, webSearchService, isLocalDesktopRequest } = deps;
+
+  const denyIfNotLocal = (c: Context): Response | null => {
+    if (isLocalDesktopRequest && !isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "仅允许本机桌面端访问或修改系统配置备份" }, 403);
+    }
+    return null;
+  };
 
   /** Restore non-secret CLI account metadata; imported accounts start with empty isolated dirs (= needs login). */
   const restoreCliAccounts = (raw: unknown, restored: string[], warnings: string[]) => {
@@ -38,7 +46,10 @@ export function registerSettingsBackupRoutes(app: Hono, deps: SettingsBackupRout
       for (const a of settings.accounts) {
         if (a.isDefaultHost) continue;
         try {
-          ensureCliAccountDirs(provider as ExternalCliPluginId, a.id);
+          ensureCliAccountDirs(provider as ExternalCliPluginId, a.id, undefined, a.proxyUrl, {
+            isolationMode: a.isolationMode,
+            sandboxConfig: a.sandboxConfig,
+          });
         } catch {
           warnings.push(`CLI 账号目录创建失败：${provider}/${a.id}`);
         }
@@ -168,11 +179,13 @@ export function registerSettingsBackupRoutes(app: Hono, deps: SettingsBackupRout
   };
 
   app.get("/api/settings/backup", (c) => {
+    const denied = denyIfNotLocal(c);
+    if (denied) return denied;
     const backup = {
       schema: "tedcub-settings-backup-v2",
       exportedAt: new Date().toISOString(),
       standaloneProviders: standaloneProviders.listPublic(),
-      cliAccounts: cliAccountManager.exportSettings(),
+      cliAccounts: cliAccountManager.exportPublicSettings(),
       asr: asrConfigStore.getPublic(),
       githubMirrors: githubMirrorStore.load(),
       contextConfig: kernel.getContextConfig(),
@@ -183,6 +196,8 @@ export function registerSettingsBackupRoutes(app: Hono, deps: SettingsBackupRout
   });
 
   app.post("/api/settings/backup/restore", async (c) => {
+    const denied = denyIfNotLocal(c);
+    if (denied) return denied;
     const body = (await c.req.json().catch(() => null)) as Record<string, any> | null;
     if (
       !body ||
@@ -198,6 +213,8 @@ export function registerSettingsBackupRoutes(app: Hono, deps: SettingsBackupRout
   });
 
   app.post("/api/settings/backup/export-encrypted", async (c) => {
+    const denied = denyIfNotLocal(c);
+    if (denied) return denied;
     const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
     const passphrase = typeof body?.passphrase === "string" ? body.passphrase : "";
     const includeSecrets = body?.includeSecrets !== false;
@@ -211,7 +228,7 @@ export function registerSettingsBackupRoutes(app: Hono, deps: SettingsBackupRout
       exportedAt: new Date().toISOString(),
       includesSecrets: includeSecrets,
       standaloneProviders: includeSecrets ? standaloneProviders.list() : standaloneProviders.listPublic(),
-      cliAccounts: cliAccountManager.exportSettings(),
+      cliAccounts: includeSecrets ? cliAccountManager.exportSettings() : cliAccountManager.exportPublicSettings(),
       asr: includeSecrets ? asrConfigStore.load() : asrConfigStore.getPublic(),
       githubMirrors: githubMirrorStore.load(),
       contextConfig: kernel.getContextConfig(),
@@ -234,6 +251,8 @@ export function registerSettingsBackupRoutes(app: Hono, deps: SettingsBackupRout
   });
 
   app.post("/api/settings/backup/restore-encrypted", async (c) => {
+    const denied = denyIfNotLocal(c);
+    if (denied) return denied;
     const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
     const passphrase = typeof body?.passphrase === "string" ? body.passphrase : "";
     const envelope = body?.envelope ?? body;
@@ -261,31 +280,43 @@ export function registerSettingsBackupRoutes(app: Hono, deps: SettingsBackupRout
   });
 
   app.get("/api/settings/github-mirrors", (c) => {
+    const denied = denyIfNotLocal(c);
+    if (denied) return denied;
     return c.json(githubMirrorStore.load());
   });
 
   app.put("/api/settings/github-mirrors", async (c) => {
+    const denied = denyIfNotLocal(c);
+    if (denied) return denied;
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
     const saved = githubMirrorStore.save(body);
     return c.json({ ok: true, config: saved });
   });
 
   app.post("/api/settings/github-mirrors/test", async (c) => {
+    const denied = denyIfNotLocal(c);
+    if (denied) return denied;
     const results = await probeGithubMirrors(githubMirrorStore.load());
     return c.json({ ok: true, results });
   });
 
   app.get("/api/settings/asr", (c) => {
+    const denied = denyIfNotLocal(c);
+    if (denied) return denied;
     return c.json(asrConfigStore.getPublic());
   });
 
   app.put("/api/settings/asr", async (c) => {
+    const denied = denyIfNotLocal(c);
+    if (denied) return denied;
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
     const updated = asrConfigStore.save(body);
     return c.json({ ok: true, config: updated });
   });
 
   app.post("/api/settings/asr/test", async (c) => {
+    const denied = denyIfNotLocal(c);
+    if (denied) return denied;
     const body = (await c.req.json().catch(() => ({}))) as { provider?: string };
     const raw = body.provider || asrConfigStore.load().activeProvider;
     const provider =

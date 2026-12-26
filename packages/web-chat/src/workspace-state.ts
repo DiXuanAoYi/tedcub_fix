@@ -13,6 +13,7 @@
  */
 
 import type { SettingsTabId } from "./components/SettingsWindow";
+import type { SopMemoryStageTab } from "./components/SopMemoryStage";
 import type { RightPaneTab } from "./plugins/right-pane-tabs";
 
 export const WORKSPACE_STATE_STORAGE_KEY = "tedcub_workspace_state_v1";
@@ -32,7 +33,12 @@ const VALID_SETTINGS_TABS: ReadonlySet<SettingsTabId> = new Set<SettingsTabId>([
   "about",
 ]);
 
-export type RailSectionId = "chats" | "contacts" | "token-opt" | "mission-control";
+export type RailSectionId =
+  | "chats"
+  | "contacts"
+  | "token-opt"
+  | "sop-memory"
+  | "mission-control";
 
 export interface SelectedContactRef {
   kind: "persona" | "room";
@@ -59,6 +65,7 @@ export interface SettingsSubTabState {
 export interface PersistedWorkspaceState {
   version: 1;
   rail?: RailSectionId;
+  sopMemoryTab?: SopMemoryStageTab;
   selectedContact?: SelectedContactRef | null;
   stage: PersistedStage;
   settings: {
@@ -217,9 +224,15 @@ function parseWorkspaceState(raw: string | null): PersistedWorkspaceState | null
         ? "contacts"
         : parsed.rail === "token-opt"
           ? "token-opt"
-          : parsed.rail === "mission-control"
-            ? "mission-control"
-            : "chats";
+          : parsed.rail === "sop-memory"
+            ? "sop-memory"
+            : parsed.rail === "mission-control"
+              ? "mission-control"
+              : "chats";
+    const sopMemoryTab: SopMemoryStageTab =
+      parsed.sopMemoryTab === "memory" || parsed.sopMemoryTab === "topology"
+        ? parsed.sopMemoryTab
+        : "loop";
     const rawContact = parsed.selectedContact as Record<string, unknown> | null | undefined;
     const selectedContact: SelectedContactRef | null =
       rawContact &&
@@ -233,6 +246,7 @@ function parseWorkspaceState(raw: string | null): PersistedWorkspaceState | null
     return {
       version: 1,
       rail,
+      sopMemoryTab,
       selectedContact,
       stage,
       settings,

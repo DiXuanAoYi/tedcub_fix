@@ -12,6 +12,7 @@ import type {
   TrailSign,
   UpstreamCoreStatus,
 } from "./types.js";
+import { parseSimpleWorkspaceYaml } from "./hub.js";
 
 const STRICT_ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -283,6 +284,7 @@ export class UpstreamSopCoreBridge {
   invalidateCache(): void {
     this.smellCache.clear();
     this.catalogCache.clear();
+    this.trailsProbeCache.clear();
     this.statusCache = null;
   }
 
@@ -484,11 +486,70 @@ export class UpstreamSopCoreBridge {
     ]);
   }
 
+  private trailsProbeCache = new Map<string, { yamlMtimeMs: number; probes: string[] }>();
+
+  private resolveTrailsProbePaths(workspaceDir: string): string[] {
+    const rootYaml = path.resolve(workspaceDir, "sop-workspace.yaml");
+    let rootMtime = -1;
+    try {
+      rootMtime = fs.statSync(rootYaml).mtimeMs;
+    } catch {
+      rootMtime = -1;
+    }
+    const cached = this.trailsProbeCache.get(workspaceDir);
+    if (cached && cached.yamlMtimeMs === rootMtime) {
+      return cached.probes;
+    }
+
+    const probes: string[] = [];
+    const seenProbes = new Set<string>();
+    const addProbe = (p: string) => {
+      const rp = path.resolve(p);
+      if (!seenProbes.has(rp)) {
+        seenProbes.add(rp);
+        probes.push(rp);
+      }
+    };
+
+    const visitedYaml = new Set<string>();
+    const visit = (yamlOrDir: string) => {
+      const resolved = path.resolve(yamlOrDir);
+      if (visitedYaml.has(resolved) || !fs.existsSync(resolved)) return;
+      visitedYaml.add(resolved);
+      let actualYaml = resolved;
+      try {
+        if (fs.statSync(resolved).isDirectory()) {
+          actualYaml = path.join(resolved, "sop-workspace.yaml");
+        }
+      } catch {
+        return;
+      }
+      if (!fs.existsSync(actualYaml)) return;
+      visitedYaml.add(actualYaml);
+      addProbe(actualYaml);
+
+      const wsDir = path.dirname(actualYaml);
+      try {
+        const parsed = parseSimpleWorkspaceYaml(fs.readFileSync(actualYaml, "utf8"));
+        addProbe(path.resolve(wsDir, parsed.trailsFile || "trails.log"));
+        for (const ext of parsed.extendsList) {
+          visit(path.resolve(wsDir, ext));
+        }
+      } catch {
+        addProbe(path.join(wsDir, "trails.log"));
+      }
+    };
+
+    addProbe(path.join(workspaceDir, "trails.log"));
+    addProbe(rootYaml);
+    visit(rootYaml);
+
+    this.trailsProbeCache.set(workspaceDir, { yamlMtimeMs: rootMtime, probes });
+    return probes;
+  }
+
   private computeTrailsSignature(workspaceDir: string): string {
-    const probes = [
-      path.join(workspaceDir, "trails.log"),
-      path.join(workspaceDir, "sop-workspace.yaml"),
-    ];
+    const probes = this.resolveTrailsProbePaths(workspaceDir);
     return probes
       .map((p) => {
         try {

@@ -151,6 +151,7 @@ export interface AppCenterColumnProps {
   viewingSegmentRoomId: string | null;
   viewingSegmentTopic: string | undefined;
   waitingScheduleByRoom: Record<string, RoomWaitingScheduleSummary>;
+  upsertFreshRoom: (incoming: VirtualRoom) => void;
 }
 
 export function AppCenterColumn({
@@ -257,6 +258,7 @@ export function AppCenterColumn({
   viewingSegmentRoomId,
   viewingSegmentTopic,
   waitingScheduleByRoom,
+  upsertFreshRoom,
 }: AppCenterColumnProps) {
   return (
     <>
@@ -469,6 +471,7 @@ export function AppCenterColumn({
               messagesFreshVersion={roomFreshVersions[selectedRoom.id] ?? 0}
               onConsumeUnreadEntry={consumeUnreadEntrySignal}
               onNotice={(msg) => appendSystemNotice(msg, selectedRoom.id)}
+              onRoomUpdated={upsertFreshRoom}
             />
           )}
         </div>

@@ -181,21 +181,40 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const selectWorkflow = useCallback((wf: WorkflowPlaybook) => {
-    setSelectedId(wf.id);
-    setDraft(structuredClone(wf));
-    setDirty(false);
-    setSelectedNodeId(null);
-    setSelectedEdgeId(null);
-    setConnectFromId(null);
-    setReplayPlaying(false);
-    setReplayCursor(-1);
-    if (wf.linkedRoomIds && wf.linkedRoomIds.length > 0) {
-      setReplayScope("linked");
-    } else {
-      setReplayScope("all");
-    }
-  }, []);
+  const selectWorkflow = useCallback(
+    (wf: WorkflowPlaybook) => {
+      if (
+        dirty &&
+        draft &&
+        !draft.builtin &&
+        wf.id !== draft.id &&
+        !window.confirm(
+          isEn
+            ? `Discard unsaved changes to "${draft.name}"?`
+            : `当前剧本「${draft.name}」有未保存修改，确定放弃修改并切换吗？`,
+        )
+      ) {
+        return;
+      }
+      setSelectedId(wf.id);
+      setDraft(structuredClone(wf));
+      setDirty(false);
+      setSelectedNodeId(null);
+      setSelectedEdgeId(null);
+      setConnectFromId(null);
+      setReplayPlaying(false);
+      setReplayCursor(-1);
+      setReplayRoomId("");
+      setReplayScope((prev) =>
+        prev === "room"
+          ? "all"
+          : prev === "linked" && !(wf.linkedRoomIds && wf.linkedRoomIds.length > 0)
+            ? "all"
+            : prev,
+      );
+    },
+    [dirty, draft, isEn],
+  );
 
   // Debounced graph validation whenever draft nodes/edges change
   useEffect(() => {
@@ -330,6 +349,18 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
   };
 
   const handleCreateNew = async () => {
+    if (
+      dirty &&
+      draft &&
+      !draft.builtin &&
+      !window.confirm(
+        isEn
+          ? `Discard unsaved changes to "${draft.name}"?`
+          : `当前剧本「${draft.name}」有未保存修改，确定放弃修改并新建吗？`,
+      )
+    ) {
+      return;
+    }
     try {
       const res = await api.createWorkflow({
         name: isEn ? "New Workflow Playbook" : "新建可视化剧本",
@@ -337,6 +368,7 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
         category: "custom",
       });
       setWorkflows((prev) => [res.workflow, ...prev]);
+      setDirty(false);
       selectWorkflow(res.workflow);
       toast.success(isEn ? "Workflow created" : "已新建剧本");
     } catch (err) {
@@ -363,10 +395,20 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
       await api.deleteWorkflow(draft.id);
       const remaining = workflows.filter((w) => w.id !== draft.id);
       setWorkflows(remaining);
-      if (remaining[0]) selectWorkflow(remaining[0]);
-      else {
+      if (remaining[0]) {
+        setDirty(false);
+        selectWorkflow(remaining[0]);
+      } else {
         setSelectedId(null);
         setDraft(null);
+        setDirty(false);
+        setSelectedNodeId(null);
+        setSelectedEdgeId(null);
+        setConnectFromId(null);
+        setReplayPlaying(false);
+        setReplayCursor(-1);
+        setReplayRoomId("");
+        setReplayReport(null);
       }
       toast.success(isEn ? "Workflow deleted" : "剧本已删除");
     } catch (err) {
@@ -578,7 +620,7 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
               />
             </div>
             <div className="flex flex-wrap gap-1">
-              {CATEGORIES.slice(0, 4).map((cat) => (
+              {CATEGORIES.map((cat) => (
                 <button
                   key={cat.value}
                   type="button"
@@ -829,6 +871,7 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
           <div className="min-h-0 flex-1">
             {draft ? (
               <WorkflowCanvas
+                key={draft.id}
                 isEn={isEn}
                 readOnly={isReadOnly}
                 nodes={draft.nodes}
@@ -1092,7 +1135,7 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
                           ),
                         }));
                       }}
-                      className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-[12px] disabled:bg-slate-50"
+                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[12px] text-slate-900 focus:border-slate-400 focus:outline-none disabled:bg-slate-50 disabled:text-slate-700"
                     >
                       {NODE_PALETTE.map((p) => (
                         <option key={p.kind} value={p.kind}>
@@ -1116,7 +1159,7 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
                           ),
                         }));
                       }}
-                      className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-[12px] disabled:bg-slate-50"
+                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[12px] text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none disabled:bg-slate-50 disabled:text-slate-700"
                     />
                   </label>
 
@@ -1134,7 +1177,7 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
                           ),
                         }));
                       }}
-                      className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-[12px] disabled:bg-slate-50"
+                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[12px] text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none disabled:bg-slate-50 disabled:text-slate-700"
                     />
                   </label>
 
@@ -1156,7 +1199,7 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
                               ),
                             }));
                           }}
-                          className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-[12px] disabled:bg-slate-50"
+                          className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[12px] text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none disabled:bg-slate-50 disabled:text-slate-700"
                         />
                       </label>
                       <label className="block space-y-1">
@@ -1173,7 +1216,7 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
                               ),
                             }));
                           }}
-                          className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-center text-[12px] disabled:bg-slate-50"
+                          className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-center text-[12px] text-slate-900 focus:border-slate-400 focus:outline-none disabled:bg-slate-50 disabled:text-slate-700"
                         />
                       </label>
                     </div>
@@ -1196,7 +1239,7 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
                             ),
                           }));
                         }}
-                        className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-[12px] disabled:bg-slate-50"
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[12px] text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none disabled:bg-slate-50 disabled:text-slate-700"
                       />
                     </label>
                   )}
@@ -1218,7 +1261,7 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
                             ),
                           }));
                         }}
-                        className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-[12px] disabled:bg-slate-50"
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[12px] text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none disabled:bg-slate-50 disabled:text-slate-700"
                       />
                     </label>
                   )}
@@ -1240,7 +1283,7 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
                           ),
                         }));
                       }}
-                      className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-[11.5px] disabled:bg-slate-50"
+                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-[11.5px] text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none disabled:bg-slate-50 disabled:text-slate-700"
                     />
                   </label>
 
@@ -1261,7 +1304,7 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
                           ),
                         }));
                       }}
-                      className="w-full resize-none rounded-lg border border-slate-200 px-2.5 py-1.5 text-[12px] disabled:bg-slate-50"
+                      className="w-full resize-none rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[12px] text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none disabled:bg-slate-50 disabled:text-slate-700"
                     />
                   </label>
 
@@ -1281,7 +1324,7 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
                             ),
                           }));
                         }}
-                        className="w-full rounded-lg border border-slate-200 px-2 py-1 font-mono text-[11.5px] disabled:bg-slate-50"
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-[11.5px] text-slate-900 focus:border-slate-400 focus:outline-none disabled:bg-slate-50 disabled:text-slate-700"
                       />
                     </label>
                     <label className="block space-y-1">
@@ -1299,7 +1342,7 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
                             ),
                           }));
                         }}
-                        className="w-full rounded-lg border border-slate-200 px-2 py-1 font-mono text-[11.5px] disabled:bg-slate-50"
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-[11.5px] text-slate-900 focus:border-slate-400 focus:outline-none disabled:bg-slate-50 disabled:text-slate-700"
                       />
                     </label>
                   </div>
@@ -1348,7 +1391,7 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
                           ),
                         }));
                       }}
-                      className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-[12px] disabled:bg-slate-50"
+                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[12px] text-slate-900 focus:border-slate-400 focus:outline-none disabled:bg-slate-50 disabled:text-slate-700"
                     >
                       <option value="default">{isEn ? "Default" : "默认流转"}</option>
                       <option value="true">{isEn ? "True / Pass (YES)" : "条件通过 (YES)"}</option>
@@ -1372,7 +1415,7 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
                           ),
                         }));
                       }}
-                      className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-[12px] disabled:bg-slate-50"
+                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[12px] text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none disabled:bg-slate-50 disabled:text-slate-700"
                     />
                   </label>
                 </div>
@@ -1462,7 +1505,7 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
                     disabled={isReadOnly}
                     value={draft.name}
                     onChange={(e) => mutateDraft((p) => ({ ...p, name: e.target.value }))}
-                    className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-[12px] disabled:bg-slate-50"
+                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[12px] text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none disabled:bg-slate-50 disabled:text-slate-700"
                   />
                 </label>
                 <label className="block space-y-1">
@@ -1474,7 +1517,7 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
                     disabled={isReadOnly}
                     value={draft.description}
                     onChange={(e) => mutateDraft((p) => ({ ...p, description: e.target.value }))}
-                    className="w-full resize-none rounded-lg border border-slate-200 px-2.5 py-1.5 text-[12px] disabled:bg-slate-50"
+                    className="w-full resize-none rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[12px] text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none disabled:bg-slate-50 disabled:text-slate-700"
                   />
                 </label>
                 <label className="block space-y-1">
@@ -1483,7 +1526,7 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
                     disabled={isReadOnly}
                     value={draft.sopGoal}
                     onChange={(e) => mutateDraft((p) => ({ ...p, sopGoal: e.target.value }))}
-                    className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-[12px] disabled:bg-slate-50"
+                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[12px] text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none disabled:bg-slate-50 disabled:text-slate-700"
                   />
                 </label>
 

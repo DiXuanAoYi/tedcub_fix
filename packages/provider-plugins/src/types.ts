@@ -189,12 +189,66 @@ export type CliAccountHealthStatus =
   | "auth_expired"
   | "blocked";
 
+export interface AgyQuotaBucket {
+  id: string;
+  name: string;
+  window: string;
+  remainingFraction: number;
+  resetTime?: string;
+  description?: string;
+}
+
+export interface AgyQuotaGroup {
+  name: string;
+  description?: string;
+  buckets: AgyQuotaBucket[];
+}
+
+export interface AgyAccountLiveUsage {
+  email?: string;
+  signedIn: boolean;
+  checkedAt: string;
+  groups: AgyQuotaGroup[];
+  cached?: boolean;
+  error?: string;
+}
+
+export type CliAccountIsolationMode = "dir" | "os-user" | "container";
+export type CliContainerRuntime = "docker" | "podman" | "wsl";
+
+export interface CliAccountSandboxConfig {
+  /** Dedicated OS username for `os-user` (Unix `sudo -n -u`) or optional WSL distro username. */
+  osUser?: string;
+  /** Container/VM runtime (`docker`, `podman`, or `wsl` on Windows). */
+  containerRuntime?: CliContainerRuntime;
+  /** Container image for Docker/Podman runs (must include the target CLI binary). */
+  containerImage?: string;
+  /** WSL distro name on Windows (`wsl -d <distro>`, empty uses default distro). */
+  wslDistro?: string;
+  /** Optional Docker/Podman network mode (`bridge`, `none`, or custom proxy network). */
+  networkMode?: string;
+}
+
+export interface CliAccountSandboxCheckResult {
+  ok: boolean;
+  ready: boolean;
+  mode: CliAccountIsolationMode;
+  platformSupported: boolean;
+  summary: string;
+  setupHint?: string;
+}
+
 export interface CliAccountConfig {
   id: string;
   provider: ExternalCliPluginId;
   label: string;
   enabled: boolean;
   isDefaultHost?: boolean;
+  /** Optional sticky per-account egress proxy (`http://`, `https://`, `socks5://`, `socks4://`) for isolated accounts only. */
+  proxyUrl?: string;
+  /** Execution boundary beyond config-dir isolation: `dir` (default), `os-user`, or `container` (Docker/Podman/WSL2). */
+  isolationMode?: CliAccountIsolationMode;
+  sandboxConfig?: CliAccountSandboxConfig;
   priority: number;
   createdAt: string;
 }
@@ -210,12 +264,18 @@ export interface CliProviderAccountSettings {
   accounts: CliAccountConfig[];
 }
 
-export interface CliAccountPublicState extends CliAccountConfig {
+export interface CliAccountPublicState extends Omit<CliAccountConfig, "proxyUrl"> {
   isActive: boolean;
   isPrimary?: boolean;
   profileDir: string;
   authConfigured: boolean | null;
   authSummary?: string;
+  /** True when an explicit per-account egress proxy is bound (host-default never accepts one). */
+  proxyConfigured?: boolean;
+  /** Masked proxy display (`http://***@host:port`) — never contains username or password. */
+  proxyDisplay?: string;
+  /** Latest in-memory manual `agy` live check result (gemini-cli host-default only, never persisted to disk). */
+  liveUsage?: AgyAccountLiveUsage;
   healthStatus: CliAccountHealthStatus;
   activeRequests: number;
   cooldownUntil: string | null;

@@ -1,5 +1,9 @@
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import { getRecentTerminalOutput } from "../terminal-ws.js";
+
+export interface TerminalRouteDeps {
+  isLocalDesktopRequest?: (c: Context) => boolean;
+}
 
 /**
  * Terminal context reference for the composer `@终端输出`.
@@ -8,8 +12,12 @@ import { getRecentTerminalOutput } from "../terminal-ws.js";
  * Returns the tail of the most recent terminal session buffer (ANSI stripped),
  * so the user can pull real command output into the prompt without copy-paste.
  */
-export function registerTerminalRoutes(app: Hono): void {
+export function registerTerminalRoutes(app: Hono, deps?: TerminalRouteDeps): void {
+  const isLocalDesktopRequest = deps?.isLocalDesktopRequest;
   app.get("/api/terminal/recent", (c) => {
+    if (isLocalDesktopRequest && !isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "仅允许本机桌面端读取终端缓冲" }, 403);
+    }
     const maxParam = c.req.query("maxChars");
     const maxRaw = maxParam !== undefined && maxParam.trim() !== "" ? Number(maxParam) : NaN;
     const maxChars =

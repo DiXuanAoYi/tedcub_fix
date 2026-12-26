@@ -783,6 +783,12 @@ function makeProjectId(rootPath: string): string {
  */
 export class HotContextStore {
   private filePath: string;
+  private loadCache: {
+    filePath: string;
+    mtimeMs: number;
+    size: number;
+    data: HotContextData;
+  } | null = null;
 
   constructor(filePath: string) {
     this.filePath = path.resolve(filePath);
@@ -794,11 +800,13 @@ export class HotContextStore {
 
   setFilePath(nextPath: string): void {
     this.filePath = path.resolve(nextPath);
+    this.loadCache = null;
   }
 
   load(): HotContextData {
     try {
       if (!fs.existsSync(this.filePath)) {
+        this.loadCache = null;
         return {
           version: "1",
           updatedAt: new Date().toISOString(),
@@ -806,6 +814,15 @@ export class HotContextStore {
           scripts: [],
           decisions: [],
         };
+      }
+      const st = fs.statSync(this.filePath);
+      if (
+        this.loadCache &&
+        this.loadCache.filePath === this.filePath &&
+        this.loadCache.mtimeMs === st.mtimeMs &&
+        this.loadCache.size === st.size
+      ) {
+        return structuredClone(this.loadCache.data);
       }
       const raw = fs.readFileSync(this.filePath, "utf8");
       const parsed = parseHotContextYaml(raw);
@@ -847,6 +864,17 @@ export class HotContextStore {
       });
       for (const s of parsed.scripts) {
         s.hits = Math.min(MAX_TRACKED_HITS, Math.max(1, s.hits || 1));
+      }
+      try {
+        const stAfter = fs.statSync(this.filePath);
+        this.loadCache = {
+          filePath: this.filePath,
+          mtimeMs: stAfter.mtimeMs,
+          size: stAfter.size,
+          data: structuredClone(parsed),
+        };
+      } catch {
+        this.loadCache = null;
       }
       return parsed;
     } catch {
@@ -943,6 +971,17 @@ export class HotContextStore {
     const tmpPath = `${this.filePath}.${process.pid}.${nonce}.tmp`;
     fs.writeFileSync(tmpPath, yamlText, "utf8");
     fs.renameSync(tmpPath, this.filePath);
+    try {
+      const stAfter = fs.statSync(this.filePath);
+      this.loadCache = {
+        filePath: this.filePath,
+        mtimeMs: stAfter.mtimeMs,
+        size: stAfter.size,
+        data: structuredClone(data),
+      };
+    } catch {
+      this.loadCache = null;
+    }
   }
 
   recordPathActivity(params: {
@@ -956,115 +995,142 @@ export class HotContextStore {
     roomWorkspacePaths?: string[];
     overwriteTopic?: boolean;
   }): { project?: HotProjectEntry; script?: HotScriptEntry } {
-    const rawPath = (params.filePath || "").trim();
-    if (!rawPath || !path.isAbsolute(rawPath)) return {};
+    return this.recordPathActivitiesBatch([params])[0] ?? {};
+  }
+
+  recordPathActivitiesBatch(
+    items: Array<{
+      filePath: string;
+      partnerName?: string;
+      topic?: string;
+      mountAbsPaths?: string[];
+      pinned?: boolean;
+      purpose?: string;
+      roomWorkspacePath?: string;
+      roomWorkspacePaths?: string[];
+      overwriteTopic?: boolean;
+    }>,
+  ): Array<{ project?: HotProjectEntry; script?: HotScriptEntry }> {
+    const validItems = items.filter(
+      (params) => Boolean(params.filePath?.trim()) && path.isAbsolute(params.filePath.trim()),
+    );
+    if (validItems.length === 0) return [];
 
     return this.withFileLock(() => {
-      const resolved = path.resolve(rawPath);
       const now = new Date().toISOString();
       const data = this.load();
-      let recordedScript: HotScriptEntry | undefined;
-      let recordedProject: HotProjectEntry | undefined;
-      const cleanTopic = sanitizeHotTopic(params.topic);
-      const cleanPurpose = sanitizeHotTopic(params.purpose) || cleanTopic;
+      let anyMutated = false;
+      const results: Array<{ project?: HotProjectEntry; script?: HotScriptEntry }> = [];
 
-      // 1. Track high-value scripts (including scratch audit/inspection scripts!)
-      const ext = path.extname(resolved).toLowerCase();
-      const inScratch = isScratchScriptPath(resolved);
-      if (SCRIPT_EXTENSIONS.has(ext) && (!isNoisePath(resolved, params.mountAbsPaths || []) || inScratch)) {
-        const label = path.basename(resolved);
-        const existingScript = data.scripts.find((s) => s.path === resolved);
-        if (existingScript) {
-          existingScript.hits = Math.min(MAX_TRACKED_HITS, (existingScript.hits || 1) + 1);
-          existingScript.lastUsed = now;
-          if (cleanPurpose && !existingScript.purpose) {
-            existingScript.purpose = cleanPurpose.slice(0, 100);
+      for (const params of validItems) {
+        const resolved = path.resolve(params.filePath.trim());
+        let recordedScript: HotScriptEntry | undefined;
+        let recordedProject: HotProjectEntry | undefined;
+        const cleanTopic = sanitizeHotTopic(params.topic);
+        const cleanPurpose = sanitizeHotTopic(params.purpose) || cleanTopic;
+
+        // 1. Track high-value scripts (including scratch audit/inspection scripts!)
+        const ext = path.extname(resolved).toLowerCase();
+        const inScratch = isScratchScriptPath(resolved);
+        if (SCRIPT_EXTENSIONS.has(ext) && (!isNoisePath(resolved, params.mountAbsPaths || []) || inScratch)) {
+          const label = path.basename(resolved);
+          const existingScript = data.scripts.find((s) => s.path === resolved);
+          if (existingScript) {
+            existingScript.hits = Math.min(MAX_TRACKED_HITS, (existingScript.hits || 1) + 1);
+            existingScript.lastUsed = now;
+            if (cleanPurpose && !existingScript.purpose) {
+              existingScript.purpose = cleanPurpose.slice(0, 100);
+            }
+            recordedScript = existingScript;
+          } else {
+            recordedScript = {
+              label,
+              path: resolved,
+              purpose: cleanPurpose?.slice(0, 100),
+              lastUsed: now,
+              hits: 1,
+              inScratch: inScratch || undefined,
+            };
+            data.scripts.unshift(recordedScript);
           }
-          recordedScript = existingScript;
-        } else {
-          recordedScript = {
-            label,
-            path: resolved,
-            purpose: cleanPurpose?.slice(0, 100),
-            lastUsed: now,
-            hits: 1,
-            inScratch: inScratch || undefined,
-          };
-          data.scripts.unshift(recordedScript);
+          anyMutated = true;
         }
+
+        // 2. Track active project root (skip temp/scratch/uploads/media noise)
+        const root = isEphemeralMediaFile(resolved)
+          ? null
+          : inferProjectRoot(resolved, params.mountAbsPaths || []);
+        if (root) {
+          const existing = data.projects.find((p) => p.root === root);
+          const isFileCandidate =
+            resolved !== root &&
+            !isNoisePath(resolved, params.mountAbsPaths || []) &&
+            !isEphemeralKeyFile(resolved) &&
+            (Boolean(path.extname(resolved)) ||
+              (fs.existsSync(resolved) && fs.statSync(resolved).isFile()));
+          const cleanPartner = params.partnerName?.trim();
+          const baseName = path.basename(root);
+          const wsHints =
+            params.roomWorkspacePaths !== undefined
+              ? params.roomWorkspacePaths
+              : params.roomWorkspacePath;
+          const allowTopicWrite =
+            params.overwriteTopic === true
+              ? true
+              : params.overwriteTopic === false
+                ? false
+                : wsHints !== undefined
+                  ? isTopicAlignedWithProject(
+                      cleanTopic,
+                      root,
+                      existing?.label || baseName,
+                      wsHints,
+                      params.mountAbsPaths || [],
+                    )
+                  : true;
+
+          if (existing) {
+            existing.hits = Math.min(MAX_TRACKED_HITS, (existing.hits || 1) + 1);
+            existing.lastActive = now;
+            if (params.pinned !== undefined) existing.pinned = params.pinned;
+            if (cleanTopic && allowTopicWrite) existing.topic = cleanTopic;
+            if (cleanPartner) {
+              existing.partners = [
+                cleanPartner,
+                ...existing.partners.filter((p) => p !== cleanPartner),
+              ].slice(0, MAX_PARTNERS_PER_PROJECT);
+            }
+            if (isFileCandidate) {
+              existing.keyFiles = [
+                resolved,
+                ...existing.keyFiles.filter((f) => f !== resolved),
+              ].slice(0, MAX_KEY_FILES_PER_PROJECT);
+            }
+            recordedProject = existing;
+          } else {
+            recordedProject = {
+              id: makeProjectId(root),
+              label: baseName,
+              root,
+              topic: allowTopicWrite ? cleanTopic : undefined,
+              partners: cleanPartner ? [cleanPartner] : [],
+              keyFiles: isFileCandidate ? [resolved] : [],
+              hits: 1,
+              lastActive: now,
+              pinned: Boolean(params.pinned),
+            };
+            data.projects.unshift(recordedProject);
+          }
+          anyMutated = true;
+        }
+
+        results.push({ project: recordedProject, script: recordedScript });
       }
 
-      // 2. Track active project root (skip temp/scratch/uploads/media noise)
-      const root = isEphemeralMediaFile(resolved)
-        ? null
-        : inferProjectRoot(resolved, params.mountAbsPaths || []);
-      if (root) {
-        const existing = data.projects.find((p) => p.root === root);
-        const isFileCandidate =
-          resolved !== root &&
-          !isNoisePath(resolved, params.mountAbsPaths || []) &&
-          !isEphemeralKeyFile(resolved) &&
-          (Boolean(path.extname(resolved)) ||
-            (fs.existsSync(resolved) && fs.statSync(resolved).isFile()));
-        const cleanPartner = params.partnerName?.trim();
-        const baseName = path.basename(root);
-        const wsHints =
-          params.roomWorkspacePaths !== undefined
-            ? params.roomWorkspacePaths
-            : params.roomWorkspacePath;
-        const allowTopicWrite =
-          params.overwriteTopic === true
-            ? true
-            : params.overwriteTopic === false
-              ? false
-              : wsHints !== undefined
-                ? isTopicAlignedWithProject(
-                    cleanTopic,
-                    root,
-                    existing?.label || baseName,
-                    wsHints,
-                    params.mountAbsPaths || [],
-                  )
-                : true;
-
-        if (existing) {
-          existing.hits = Math.min(MAX_TRACKED_HITS, (existing.hits || 1) + 1);
-          existing.lastActive = now;
-          if (params.pinned !== undefined) existing.pinned = params.pinned;
-          if (cleanTopic && allowTopicWrite) existing.topic = cleanTopic;
-          if (cleanPartner) {
-            existing.partners = [
-              cleanPartner,
-              ...existing.partners.filter((p) => p !== cleanPartner),
-            ].slice(0, MAX_PARTNERS_PER_PROJECT);
-          }
-          if (isFileCandidate) {
-            existing.keyFiles = [
-              resolved,
-              ...existing.keyFiles.filter((f) => f !== resolved),
-            ].slice(0, MAX_KEY_FILES_PER_PROJECT);
-          }
-          recordedProject = existing;
-        } else {
-          recordedProject = {
-            id: makeProjectId(root),
-            label: baseName,
-            root,
-            topic: allowTopicWrite ? cleanTopic : undefined,
-            partners: cleanPartner ? [cleanPartner] : [],
-            keyFiles: isFileCandidate ? [resolved] : [],
-            hits: 1,
-            lastActive: now,
-            pinned: Boolean(params.pinned),
-          };
-          data.projects.unshift(recordedProject);
-        }
-      }
-
-      if (recordedProject || recordedScript) {
+      if (anyMutated) {
         this.save(data);
       }
-      return { project: recordedProject, script: recordedScript };
+      return results;
     });
   }
 

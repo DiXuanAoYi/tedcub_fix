@@ -1,4 +1,4 @@
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import type { SopKernel, VirtualRoom } from "@chat-sop/sop-kernel";
 import {
   countDispatchesToday,
@@ -16,11 +16,18 @@ export interface AuthPolicyRouteDeps {
   kernel: SopKernel;
   engine: ChatSopEngine;
   emitRoomUpdated: (room: VirtualRoom) => void;
+  isLocalDesktopRequest?: (c: Context) => boolean;
 }
 
 /** Harness 授权策略与房间授权：/api/auth*、/api/rooms/:id/auth* */
 export function registerAuthPolicyRoutes(app: Hono, deps: AuthPolicyRouteDeps): void {
-  const { kernel, engine, emitRoomUpdated } = deps;
+  const { kernel, engine, emitRoomUpdated, isLocalDesktopRequest } = deps;
+  const denyIfNotLocal = (c: Context): Response | null => {
+    if (isLocalDesktopRequest && !isLocalDesktopRequest(c)) {
+      return c.json({ error: "仅允许本机桌面端修改或审批授权策略" }, 403);
+    }
+    return null;
+  };
 
   function buildManagersGovernanceSnapshot() {
     return kernel
@@ -42,6 +49,8 @@ export function registerAuthPolicyRoutes(app: Hono, deps: AuthPolicyRouteDeps): 
   }
 
   app.get("/api/auth/policy", (c) => {
+    const denied = denyIfNotLocal(c);
+    if (denied) return denied;
     return c.json({
       policy: engine.authManager.getPolicy(),
       managers: buildManagersGovernanceSnapshot(),
@@ -52,6 +61,8 @@ export function registerAuthPolicyRoutes(app: Hono, deps: AuthPolicyRouteDeps): 
   });
 
   app.put("/api/auth/policy", async (c) => {
+    const denied = denyIfNotLocal(c);
+    if (denied) return denied;
     const body = (await c.req.json()) as Partial<HarnessAuthPolicy> & {
       applyPresetOnly?: PermissionProfilePreset;
     };
@@ -67,6 +78,8 @@ export function registerAuthPolicyRoutes(app: Hono, deps: AuthPolicyRouteDeps): 
   });
 
   app.post("/api/auth/directories", async (c) => {
+    const denied = denyIfNotLocal(c);
+    if (denied) return denied;
     const body = await c.req.json();
     const dirPath = typeof body?.path === "string" ? body.path.trim() : "";
     if (!dirPath) return c.json({ error: "path is required" }, 400);
@@ -75,6 +88,8 @@ export function registerAuthPolicyRoutes(app: Hono, deps: AuthPolicyRouteDeps): 
   });
 
   app.delete("/api/auth/directories", async (c) => {
+    const denied = denyIfNotLocal(c);
+    if (denied) return denied;
     const body = await c.req.json().catch(() => ({}));
     const dirPath =
       typeof body?.path === "string"
@@ -86,6 +101,8 @@ export function registerAuthPolicyRoutes(app: Hono, deps: AuthPolicyRouteDeps): 
   });
 
   app.get("/api/rooms/:id/auth", (c) => {
+    const denied = denyIfNotLocal(c);
+    if (denied) return denied;
     const roomId = c.req.param("id");
     const snapshot = engine.getRoomAuthSnapshot(roomId);
     if (!snapshot) return c.json({ error: "Room not found" }, 404);
@@ -98,6 +115,8 @@ export function registerAuthPolicyRoutes(app: Hono, deps: AuthPolicyRouteDeps): 
   });
 
   app.put("/api/rooms/:id/auth", async (c) => {
+    const denied = denyIfNotLocal(c);
+    if (denied) return denied;
     const roomId = c.req.param("id");
     const body = await c.req.json().catch(() => ({}));
     try {
@@ -115,6 +134,8 @@ export function registerAuthPolicyRoutes(app: Hono, deps: AuthPolicyRouteDeps): 
   });
 
   app.post("/api/rooms/:id/auth/directories", async (c) => {
+    const denied = denyIfNotLocal(c);
+    if (denied) return denied;
     const roomId = c.req.param("id");
     const body = await c.req.json().catch(() => ({}));
     const dirPath = typeof body?.path === "string" ? body.path.trim() : "";
@@ -129,6 +150,8 @@ export function registerAuthPolicyRoutes(app: Hono, deps: AuthPolicyRouteDeps): 
   });
 
   app.delete("/api/rooms/:id/auth/directories", async (c) => {
+    const denied = denyIfNotLocal(c);
+    if (denied) return denied;
     const roomId = c.req.param("id");
     const body = await c.req.json().catch(() => ({}));
     const dirPath =
@@ -146,11 +169,15 @@ export function registerAuthPolicyRoutes(app: Hono, deps: AuthPolicyRouteDeps): 
   });
 
   app.get("/api/auth/pending", (c) => {
+    const denied = denyIfNotLocal(c);
+    if (denied) return denied;
     const roomId = c.req.query("roomId") || undefined;
     return c.json({ pending: engine.authManager.listPending(roomId) });
   });
 
   app.post("/api/auth/pending/:requestId/resolve", async (c) => {
+    const denied = denyIfNotLocal(c);
+    if (denied) return denied;
     const requestId = c.req.param("requestId");
     const body = await c.req.json();
     const decision = String(body?.decision || "deny") as ApprovalDecision;

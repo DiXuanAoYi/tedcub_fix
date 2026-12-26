@@ -4,11 +4,20 @@ import path from "node:path";
 import type {
   CliAccountConfig,
   CliAccountHealthStatus,
+  CliAccountIsolationMode,
   CliAccountPublicState,
+  CliAccountSandboxConfig,
   CliProviderAccountSettings,
   CliProviderAccountsPublicState,
   ExternalCliPluginId,
 } from "@chat-sop/provider-plugins";
+import {
+  buildSandboxedLoginCommand,
+  normalizeCliIsolationMode,
+  normalizeCliSandboxConfig,
+  type CliAccountSandboxLaunchSpec,
+} from "./cli-sandbox.js";
+import { TEDCUB_ISOLATED_GEMINI_MD } from "./turn-continuation.js";
 
 /**
  * Multi-account isolation + anti-ban scheduling for local external CLIs.
@@ -25,6 +34,62 @@ export interface CliAccountLaunchContext {
   env: Record<string, string>;
   /** `--gemini-dir` override for `agy` isolated accounts. */
   geminiDir?: string;
+  /** Optional sticky per-account proxy URL (isolated non-host accounts only; never logged/exported). */
+  proxyUrl?: string;
+  /** Optional OS-user / container / WSL2 sandbox specification (isolated accounts only). */
+  sandbox?: CliAccountSandboxLaunchSpec;
+}
+
+const ALLOWED_PROXY_PROTOCOLS = new Set(["http:", "https:", "socks4:", "socks4a:", "socks5:", "socks5h:"]);
+
+/** Validate and normalize an optional per-account proxy URL (rejects control chars / non-proxy schemes). */
+export function normalizeCliAccountProxyUrl(
+  raw: unknown,
+): { ok: true; value?: string } | { ok: false; error: string } {
+  if (raw === undefined || raw === null) return { ok: true, value: undefined };
+  if (typeof raw !== "string") return { ok: false, error: "代理地址必须是字符串" };
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, value: undefined };
+  if (/[\r\n\0\s]/.test(trimmed)) {
+    return { ok: false, error: "代理地址不能包含空白或控制字符" };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, error: "代理地址格式无效（示例：http://127.0.0.1:7890 或 socks5://user:pass@ip:port）" };
+  }
+  if (!ALLOWED_PROXY_PROTOCOLS.has(parsed.protocol) || !parsed.hostname) {
+    return { ok: false, error: "仅支持 http://、https://、socks4://、socks5:// 协议代理" };
+  }
+  const cleanPath = parsed.pathname && parsed.pathname !== "/" ? parsed.pathname : "";
+  const authPrefix =
+    parsed.username || parsed.password
+      ? `${parsed.username}:${parsed.password}@`
+      : "";
+  return {
+    ok: true,
+    value: `${parsed.protocol}//${authPrefix}${parsed.host}${cleanPath}`,
+  };
+}
+
+/** Mask embedded username/password in a proxy URL before sending to UI or logs. */
+export function maskCliAccountProxyUrl(raw: string | undefined): string | undefined {
+  const norm = normalizeCliAccountProxyUrl(raw);
+  if (!norm.ok || !norm.value) return undefined;
+  const parsed = new URL(norm.value);
+  const cleanPath = parsed.pathname && parsed.pathname !== "/" ? parsed.pathname : "";
+  const auth = parsed.username || parsed.password ? "***@" : "";
+  return `${parsed.protocol}//${auth}${parsed.host}${cleanPath}`;
+}
+
+/** Strip credentialed proxy URLs for unencrypted settings backup exports. */
+export function sanitizeCliProxyUrlForPublicExport(raw: string | undefined): string | undefined {
+  const norm = normalizeCliAccountProxyUrl(raw);
+  if (!norm.ok || !norm.value) return undefined;
+  const parsed = new URL(norm.value);
+  if (parsed.username || parsed.password) return undefined;
+  return norm.value;
 }
 
 export type CliErrorKind = "blocked" | "auth_expired" | "rate_limited" | "other";
@@ -138,21 +203,51 @@ export function computeCliAccountIsolation(
   provider: ExternalCliPluginId,
   accountId: string,
   root = getCliAccountsRoot(),
+  proxyUrl?: string,
+  isolation?: { isolationMode?: CliAccountIsolationMode; sandboxConfig?: CliAccountSandboxConfig },
 ): CliAccountLaunchContext {
   if (accountId === HOST_DEFAULT_ACCOUNT_ID) return { accountId, env: {} };
   const dir = getCliAccountProfileDir(provider, accountId, root);
   const xdg = (name: string) => path.join(dir, "xdg", name);
+  const normProxy = normalizeCliAccountProxyUrl(proxyUrl);
+  const cleanProxy = normProxy.ok ? normProxy.value : undefined;
+  const proxyEnv: Record<string, string> = cleanProxy
+    ? {
+        HTTP_PROXY: cleanProxy,
+        HTTPS_PROXY: cleanProxy,
+        ALL_PROXY: cleanProxy,
+        http_proxy: cleanProxy,
+        https_proxy: cleanProxy,
+        all_proxy: cleanProxy,
+      }
+    : {};
+  const mode = normalizeCliIsolationMode(isolation?.isolationMode);
+  const normSb = normalizeCliSandboxConfig(mode, isolation?.sandboxConfig);
+  const sandbox: CliAccountSandboxLaunchSpec | undefined =
+    mode !== "dir"
+      ? {
+          isolationMode: mode,
+          sandboxConfig: (normSb.ok ? normSb.value : undefined) || {},
+          ...(mode === "container" ? { sandboxHomeDir: path.join(dir, "sandbox-home") } : {}),
+        }
+      : undefined;
+  const ctxWithExtras = (ctx: CliAccountLaunchContext): CliAccountLaunchContext => ({
+    ...ctx,
+    env: { ...ctx.env, ...proxyEnv },
+    ...(cleanProxy ? { proxyUrl: cleanProxy } : {}),
+    ...(sandbox ? { sandbox } : {}),
+  });
   switch (provider) {
     case "gemini-cli":
-      return { accountId, env: {}, geminiDir: path.join(dir, "gemini-dir") };
+      return ctxWithExtras({ accountId, env: {}, geminiDir: path.join(dir, "gemini-dir") });
     case "claude-cli":
-      return { accountId, env: { CLAUDE_CONFIG_DIR: path.join(dir, "claude-config") } };
+      return ctxWithExtras({ accountId, env: { CLAUDE_CONFIG_DIR: path.join(dir, "claude-config") } });
     case "codebuddy-cli":
-      return { accountId, env: { CODEBUDDY_CONFIG_DIR: path.join(dir, "codebuddy-config") } };
+      return ctxWithExtras({ accountId, env: { CODEBUDDY_CONFIG_DIR: path.join(dir, "codebuddy-config") } });
     case "codex-cli":
-      return { accountId, env: { CODEX_HOME: path.join(dir, "codex-home") } };
+      return ctxWithExtras({ accountId, env: { CODEX_HOME: path.join(dir, "codex-home") } });
     case "opencode-cli":
-      return {
+      return ctxWithExtras({
         accountId,
         env: {
           XDG_CONFIG_HOME: xdg("config"),
@@ -160,9 +255,9 @@ export function computeCliAccountIsolation(
           XDG_STATE_HOME: xdg("state"),
           XDG_CACHE_HOME: xdg("cache"),
         },
-      };
+      });
     case "deepseek-harness":
-      return {
+      return ctxWithExtras({
         accountId,
         env: {
           DSH_HOME: path.join(dir, "dsh-home"),
@@ -171,9 +266,18 @@ export function computeCliAccountIsolation(
           XDG_STATE_HOME: xdg("state"),
           XDG_CACHE_HOME: xdg("cache"),
         },
-      };
+      });
   }
 }
+
+const PROXY_ENV_KEYS = new Set([
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "all_proxy",
+]);
 
 function mkdir700(dir: string): void {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -189,17 +293,39 @@ export function ensureCliAccountDirs(
   provider: ExternalCliPluginId,
   accountId: string,
   root = getCliAccountsRoot(),
+  proxyUrl?: string,
+  isolation?: { isolationMode?: CliAccountIsolationMode; sandboxConfig?: CliAccountSandboxConfig },
 ): CliAccountLaunchContext {
-  const ctx = computeCliAccountIsolation(provider, accountId, root);
+  const ctx = computeCliAccountIsolation(provider, accountId, root, proxyUrl, isolation);
   if (accountId === HOST_DEFAULT_ACCOUNT_ID) return ctx;
   mkdir700(getCliAccountProfileDir(provider, accountId, root));
-  for (const v of Object.values(ctx.env)) mkdir700(v);
+  for (const [k, v] of Object.entries(ctx.env)) {
+    if (!PROXY_ENV_KEYS.has(k) && v) mkdir700(v);
+  }
+  if (ctx.sandbox?.sandboxHomeDir) {
+    mkdir700(ctx.sandbox.sandboxHomeDir);
+    if (provider === "gemini-cli" && process.env.CHAT_SOP_AGY_INHERIT_GLOBAL_RULES !== "1") {
+      try {
+        const sbGeminiDir = path.join(ctx.sandbox.sandboxHomeDir, ".gemini");
+        mkdir700(sbGeminiDir);
+        const sbRules = path.join(sbGeminiDir, "GEMINI.md");
+        if (!fs.existsSync(sbRules) || !fs.readFileSync(sbRules, "utf8").trim()) {
+          fs.writeFileSync(sbRules, TEDCUB_ISOLATED_GEMINI_MD, { encoding: "utf8", mode: 0o600 });
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+  }
   if (ctx.geminiDir) {
     mkdir700(ctx.geminiDir);
     const rules = path.join(ctx.geminiDir, "GEMINI.md");
-    if (!fs.existsSync(rules)) {
+    const shouldWriteRules =
+      process.env.CHAT_SOP_AGY_INHERIT_GLOBAL_RULES !== "1" &&
+      (!fs.existsSync(rules) || !fs.readFileSync(rules, "utf8").trim());
+    if (shouldWriteRules) {
       try {
-        fs.writeFileSync(rules, "", { mode: 0o600 });
+        fs.writeFileSync(rules, TEDCUB_ISOLATED_GEMINI_MD, { encoding: "utf8", mode: 0o600 });
       } catch {
         /* ignore */
       }
@@ -208,8 +334,13 @@ export function ensureCliAccountDirs(
   return ctx;
 }
 
-/** Shell-ready login command with the isolation env prefix (no secrets involved). */
-export function buildCliAccountLoginCommand(provider: ExternalCliPluginId, accountId: string, root = getCliAccountsRoot()): string {
+/** Shell-ready login command with the isolation env prefix or sandbox wrapper (no secrets involved). */
+export function buildCliAccountLoginCommand(
+  provider: ExternalCliPluginId,
+  accountId: string,
+  root = getCliAccountsRoot(),
+  isolation?: { isolationMode?: CliAccountIsolationMode; sandboxConfig?: CliAccountSandboxConfig; proxyUrl?: string },
+): string {
   const base: Record<ExternalCliPluginId, string> = {
     "gemini-cli": "agy login",
     "claude-cli": "claude auth login",
@@ -218,15 +349,27 @@ export function buildCliAccountLoginCommand(provider: ExternalCliPluginId, accou
     "opencode-cli": "opencode auth login",
     "deepseek-harness": "dsh login",
   };
-  const ctx = computeCliAccountIsolation(provider, accountId, root);
+  const safePublicProxy = sanitizeCliProxyUrlForPublicExport(isolation?.proxyUrl);
+  const ctx = computeCliAccountIsolation(provider, accountId, root, safePublicProxy, isolation);
   let cmd = base[provider];
-  if (ctx.geminiDir) cmd += ` --gemini-dir "${ctx.geminiDir}"`;
+  // NOTE: `agy login` / `agy usage` read the OS keyring and reject `--gemini-dir`; only `agy acp` accepts it.
+  if (ctx.geminiDir && provider !== "gemini-cli") cmd += ` --gemini-dir "${ctx.geminiDir}"`;
   const entries = Object.entries(ctx.env);
-  if (entries.length === 0) return cmd;
-  if (process.platform === "win32") {
-    return `${entries.map(([k, v]) => `$env:${k}='${v.replace(/'/g, "''")}'`).join("; ")}; ${cmd}`;
+  let dirCmd = cmd;
+  if (entries.length > 0) {
+    dirCmd =
+      process.platform === "win32"
+        ? `${entries.map(([k, v]) => `$env:${k}='${v.replace(/'/g, "''")}'`).join("; ")}; ${cmd}`
+        : `${entries.map(([k, v]) => `${k}='${v.replace(/'/g, "'\\''")}'`).join(" ")} ${cmd}`;
   }
-  return `${entries.map(([k, v]) => `${k}='${v.replace(/'/g, "'\\''")}'`).join(" ")} ${cmd}`;
+  return buildSandboxedLoginCommand({
+    provider,
+    accountId,
+    baseLoginCmd: dirCmd,
+    sandbox: ctx.sandbox,
+    proxyUrl: safePublicProxy,
+    extraEnv: ctx.env,
+  });
 }
 
 /**
@@ -237,12 +380,19 @@ export function probeCliAccountProfile(
   provider: ExternalCliPluginId,
   accountId: string,
   root = getCliAccountsRoot(),
+  isolation?: { isolationMode?: CliAccountIsolationMode; sandboxConfig?: CliAccountSandboxConfig },
 ): { authConfigured: boolean | null; authSummary: string } {
   if (accountId === HOST_DEFAULT_ACCOUNT_ID) {
     return { authConfigured: null, authSummary: "使用宿主机默认登录态（由官方 CLI 自行维护）" };
   }
-  const ctx = computeCliAccountIsolation(provider, accountId, root);
-  const dirs = [ctx.geminiDir, ...Object.values(ctx.env)].filter(Boolean) as string[];
+  const ctx = computeCliAccountIsolation(provider, accountId, root, undefined, isolation);
+  if (ctx.sandbox?.isolationMode === "os-user") {
+    return {
+      authConfigured: null,
+      authSummary: `OS 多用户隔离（用户 ${ctx.sandbox.sandboxConfig.osUser || ""} · 凭据存于目标系统用户空间）`,
+    };
+  }
+  const dirs = [ctx.sandbox?.sandboxHomeDir, ctx.geminiDir, ...Object.entries(ctx.env).filter(([k]) => !PROXY_ENV_KEYS.has(k)).map(([, v]) => v)].filter(Boolean) as string[];
   let populated = false;
   for (const d of dirs) {
     try {
@@ -318,7 +468,7 @@ function withHostDefault(provider: ExternalCliPluginId, s: CliProviderAccountSet
 export class CliAccountError extends Error {
   constructor(
     message: string,
-    readonly code: "blocked" | "auth_expired" | "cooling" | "disabled" | "not_found" | "queue_timeout" | "aborted",
+    readonly code: "blocked" | "auth_expired" | "cooling" | "disabled" | "not_found" | "queue_timeout" | "aborted" | "busy" | "invalid_proxy" | "invalid_sandbox",
   ) {
     super(message);
     this.name = "CliAccountError";
@@ -538,9 +688,9 @@ export class CliAccountManager {
         signal?.addEventListener("abort", wake, { once: true });
       });
     }
-    // Reserve the slot immediately so concurrent callers see it while pacing.
+    // Reserve the concurrency slot while pacing, but defer totalRequests & permanent lastStartAt
+    // mutation until pacing finishes without abort.
     r.activeRequests += 1;
-    r.totalRequests += 1;
     let released = false;
     const release = () => {
       if (released) return;
@@ -550,20 +700,63 @@ export class CliAccountManager {
       const w = r.waiters.shift();
       if (w) w();
     };
+    let prevLastStartAt: number | null = null;
+    let reservedStartAt: number | null = null;
     try {
+      if (signal?.aborted) throw new CliAccountError("已取消", "aborted");
       const jitter = Math.floor(this.random() * 400);
       const gap = s.minRequestGapMs > 0 ? s.minRequestGapMs + jitter : 0;
       const wait = r.lastStartAt + gap - this.now();
       if (wait > 0) {
-        r.lastStartAt = this.now() + wait; // claim the next slot time
-        await this.sleep(wait);
+        prevLastStartAt = r.lastStartAt;
+        reservedStartAt = this.now() + wait;
+        r.lastStartAt = reservedStartAt; // claim the next slot time across concurrent callers
+        if (signal) {
+          await new Promise<void>((resolve, reject) => {
+            let done = false;
+            const onAbort = () => {
+              if (done) return;
+              done = true;
+              reject(new CliAccountError("已取消", "aborted"));
+            };
+            signal.addEventListener("abort", onAbort, { once: true });
+            void this.sleep(wait).then(
+              () => {
+                signal.removeEventListener("abort", onAbort);
+                if (!done) {
+                  done = true;
+                  resolve();
+                }
+              },
+              (err) => {
+                signal.removeEventListener("abort", onAbort);
+                if (!done) {
+                  done = true;
+                  reject(err);
+                }
+              },
+            );
+          });
+        } else {
+          await this.sleep(wait);
+        }
       } else {
-        r.lastStartAt = this.now();
+        prevLastStartAt = r.lastStartAt;
+        reservedStartAt = this.now();
+        r.lastStartAt = reservedStartAt;
       }
       if (signal?.aborted) throw new CliAccountError("已取消", "aborted");
-      const context = ensureCliAccountDirs(provider, accountId, this.root);
+      r.totalRequests += 1;
+      const acct = s.accounts.find((a) => a.id === accountId);
+      const context = ensureCliAccountDirs(provider, accountId, this.root, acct?.proxyUrl, {
+        isolationMode: acct?.isolationMode,
+        sandboxConfig: acct?.sandboxConfig,
+      });
       return { provider, accountId, context, release };
     } catch (err) {
+      if (prevLastStartAt !== null && reservedStartAt !== null && r.lastStartAt === reservedStartAt) {
+        r.lastStartAt = prevLastStartAt;
+      }
       release();
       throw err;
     }
@@ -649,6 +842,34 @@ export class CliAccountManager {
     this.onHealthChange?.();
   }
 
+  getIsolationContext(provider: ExternalCliPluginId, accountId: string): CliAccountLaunchContext {
+    const acct = this.getSettings(provider).accounts.find((a) => a.id === accountId);
+    return computeCliAccountIsolation(provider, accountId, this.root, acct?.proxyUrl, {
+      isolationMode: acct?.isolationMode,
+      sandboxConfig: acct?.sandboxConfig,
+    });
+  }
+
+  /** Export non-secret settings for plain unencrypted backups (strips credentialed proxy URLs). */
+  exportPublicSettings(): Partial<Record<ExternalCliPluginId, CliProviderAccountSettings>> {
+    const out: Partial<Record<ExternalCliPluginId, CliProviderAccountSettings>> = {};
+    for (const [provider, settings] of Object.entries(this.exportSettings())) {
+      if (!settings) continue;
+      out[provider as ExternalCliPluginId] = {
+        ...settings,
+        accounts: settings.accounts.map((a) => {
+          const cleanProxy = sanitizeCliProxyUrlForPublicExport(a.proxyUrl);
+          const { proxyUrl: _omit, ...rest } = a;
+          return {
+            ...rest,
+            ...(cleanProxy ? { proxyUrl: cleanProxy } : {}),
+          };
+        }),
+      };
+    }
+    return out;
+  }
+
   getProfileDirDisplay(provider: ExternalCliPluginId, accountId: string): string {
     return accountId === HOST_DEFAULT_ACCOUNT_ID ? "宿主机默认目录" : getCliAccountProfileDir(provider, accountId, this.root);
   }
@@ -657,7 +878,10 @@ export class CliAccountManager {
     const s = this.getSettings(provider);
     const r = this.rt(provider, account.id);
     const status = this.effectiveStatus(provider, account.id);
-    const probe = probeCliAccountProfile(provider, account.id, this.root);
+    const probe = probeCliAccountProfile(provider, account.id, this.root, {
+      isolationMode: account.isolationMode,
+      sandboxConfig: account.sandboxConfig,
+    });
     const remaining = status === "cooling" ? Math.max(0, Math.ceil((r.cooldownUntil - this.now()) / 1000)) : 0;
     const totalMs = status === "cooling" && r.cooldownStartedAt > 0 ? Math.max(1000, r.cooldownUntil - r.cooldownStartedAt) : 0;
     const totalSec = totalMs > 0 ? Math.ceil(totalMs / 1000) : remaining;
@@ -665,13 +889,16 @@ export class CliAccountManager {
       status === "cooling" && totalMs > 0
         ? Math.max(0, Math.min(100, Math.round(((r.cooldownUntil - this.now()) / totalMs) * 100)))
         : 0;
+    const { proxyUrl, ...safeAccount } = account;
+    const proxyDisplay = !account.isDefaultHost && account.id !== HOST_DEFAULT_ACCOUNT_ID ? maskCliAccountProxyUrl(proxyUrl) : undefined;
     return {
-      ...account,
+      ...safeAccount,
       isActive: s.activeAccountId === account.id,
       isPrimary: (s.primaryAccountId || s.activeAccountId) === account.id,
       profileDir: this.getProfileDirDisplay(provider, account.id),
       authConfigured: status === "auth_expired" ? false : probe.authConfigured,
       authSummary: probe.authSummary,
+      ...(proxyDisplay ? { proxyConfigured: true, proxyDisplay } : {}),
       healthStatus: status,
       activeRequests: r.activeRequests,
       cooldownUntil: status === "cooling" ? new Date(r.cooldownUntil).toISOString() : null,
@@ -684,7 +911,11 @@ export class CliAccountManager {
       totalAuthFailures: r.totalAuthFailures,
       lastUsedAt: r.lastUsedAt ? new Date(r.lastUsedAt).toISOString() : null,
       lastErrorMessage: r.lastErrorMessage,
-      loginCommand: buildCliAccountLoginCommand(provider, account.id, this.root),
+      loginCommand: buildCliAccountLoginCommand(provider, account.id, this.root, {
+        isolationMode: account.isolationMode,
+        sandboxConfig: account.sandboxConfig,
+        proxyUrl: account.proxyUrl,
+      }),
     };
   }
 
@@ -708,21 +939,42 @@ export class CliAccountManager {
   }
 
   /** Create a new isolated account config + directories. Does not persist. */
-  addAccount(provider: ExternalCliPluginId, input: { label?: string; enabled?: boolean; priority?: number }): CliAccountConfig {
+  addAccount(
+    provider: ExternalCliPluginId,
+    input: {
+      label?: string;
+      enabled?: boolean;
+      priority?: number;
+      proxyUrl?: string;
+      isolationMode?: CliAccountIsolationMode;
+      sandboxConfig?: CliAccountSandboxConfig;
+    },
+  ): CliAccountConfig {
     const s = this.getSettings(provider);
+    const normProxy = normalizeCliAccountProxyUrl(input.proxyUrl);
+    if (!normProxy.ok) throw new CliAccountError(normProxy.error, "invalid_proxy");
+    const mode = normalizeCliIsolationMode(input.isolationMode);
+    const normSb = normalizeCliSandboxConfig(mode, input.sandboxConfig);
+    if (!normSb.ok) throw new CliAccountError(normSb.error, "invalid_sandbox");
     const id = `acct_${Date.now().toString(16)}${Math.floor(this.random() * 0xffff).toString(16).padStart(4, "0")}`;
     const account: CliAccountConfig = {
       id,
       provider,
       label: (input.label || "").trim().slice(0, 64) || `账号 ${s.accounts.length}`,
       enabled: input.enabled !== false,
+      ...(normProxy.value ? { proxyUrl: normProxy.value } : {}),
+      ...(mode !== "dir" ? { isolationMode: mode } : {}),
+      ...(mode !== "dir" && normSb.value ? { sandboxConfig: normSb.value } : {}),
       priority:
         typeof input.priority === "number" && Number.isFinite(input.priority)
           ? Math.max(0, Math.min(9999, Math.floor(input.priority)))
           : s.accounts.length,
       createdAt: new Date(this.now()).toISOString(),
     };
-    ensureCliAccountDirs(provider, id, this.root);
+    ensureCliAccountDirs(provider, id, this.root, normProxy.value, {
+      isolationMode: account.isolationMode,
+      sandboxConfig: account.sandboxConfig,
+    });
     this.settings.set(provider, { ...s, accounts: [...s.accounts, account] });
     return account;
   }
@@ -757,19 +1009,73 @@ export class CliAccountManager {
   updateAccount(
     provider: ExternalCliPluginId,
     accountId: string,
-    patch: { label?: string; enabled?: boolean; priority?: number },
+    patch: {
+      label?: string;
+      enabled?: boolean;
+      priority?: number;
+      proxyUrl?: string | null;
+      isolationMode?: CliAccountIsolationMode;
+      sandboxConfig?: CliAccountSandboxConfig | null;
+    },
   ): CliAccountConfig | null {
     const s = this.getSettings(provider);
     const idx = s.accounts.findIndex((a) => a.id === accountId);
     if (idx < 0) return null;
     const cur = s.accounts[idx];
+    const isHost = Boolean(cur.isDefaultHost || accountId === HOST_DEFAULT_ACCOUNT_ID);
+    let nextProxy = cur.proxyUrl;
+    let proxyChanged = false;
+    if (patch.proxyUrl !== undefined) {
+      if (isHost) {
+        if (patch.proxyUrl !== null && String(patch.proxyUrl).trim() !== "") {
+          throw new CliAccountError("宿主机默认账号沿用系统/宿主网络环境，不支持单独绑定代理", "invalid_proxy");
+        }
+        nextProxy = undefined;
+      } else if (patch.proxyUrl === null || String(patch.proxyUrl).trim() === "") {
+        proxyChanged = Boolean(cur.proxyUrl);
+        nextProxy = undefined;
+      } else {
+        const norm = normalizeCliAccountProxyUrl(patch.proxyUrl);
+        if (!norm.ok) throw new CliAccountError(norm.error, "invalid_proxy");
+        proxyChanged = norm.value !== cur.proxyUrl;
+        nextProxy = norm.value;
+      }
+    }
+
+    let nextMode: CliAccountIsolationMode | undefined = cur.isolationMode;
+    let nextSandbox: CliAccountSandboxConfig | undefined = cur.sandboxConfig;
+    let sandboxChanged = false;
+    if (patch.isolationMode !== undefined || patch.sandboxConfig !== undefined) {
+      const requestedMode = normalizeCliIsolationMode(patch.isolationMode ?? cur.isolationMode);
+      if (isHost) {
+        if (requestedMode !== "dir") {
+          throw new CliAccountError("宿主机默认账号不能修改为 OS 用户或容器隔离", "invalid_sandbox");
+        }
+        nextMode = undefined;
+        nextSandbox = undefined;
+      } else {
+        const rawSb = patch.sandboxConfig === null ? undefined : (patch.sandboxConfig ?? cur.sandboxConfig);
+        const normSb = normalizeCliSandboxConfig(requestedMode, rawSb);
+        if (!normSb.ok) throw new CliAccountError(normSb.error, "invalid_sandbox");
+        const prevSig = `${cur.isolationMode || "dir"}:${JSON.stringify(cur.sandboxConfig || {})}`;
+        const nextSig = `${requestedMode}:${JSON.stringify(normSb.value || {})}`;
+        sandboxChanged = prevSig !== nextSig;
+        nextMode = requestedMode !== "dir" ? requestedMode : undefined;
+        nextSandbox = requestedMode !== "dir" ? normSb.value : undefined;
+      }
+    }
+
+    const { proxyUrl: _oldProxy, isolationMode: _oldMode, sandboxConfig: _oldSb, ...restCur } = cur;
     const next: CliAccountConfig = {
-      ...cur,
+      ...restCur,
       ...(typeof patch.label === "string" && patch.label.trim() ? { label: patch.label.trim().slice(0, 64) } : {}),
       ...(typeof patch.enabled === "boolean" ? { enabled: patch.enabled } : {}),
       ...(typeof patch.priority === "number" && Number.isFinite(patch.priority)
         ? { priority: Math.max(0, Math.min(9999, Math.floor(patch.priority))) }
         : {}),
+      ...(nextProxy ? { proxyUrl: nextProxy } : {}),
+      ...(nextMode ? { isolationMode: nextMode } : {}),
+      ...(nextSandbox ? { sandboxConfig: nextSandbox } : {}),
     };
     const accounts = [...s.accounts];
     accounts[idx] = next;
@@ -778,7 +1084,15 @@ export class CliAccountManager {
       activeAccountId = accounts.find((a) => a.enabled && a.id !== accountId)?.id || activeAccountId;
     }
     this.settings.set(provider, { ...s, accounts, activeAccountId });
-    if (!next.enabled) this.onAccountReset?.(provider, accountId);
+    if (!next.enabled) {
+      this.onAccountReset?.(provider, accountId);
+    } else if (proxyChanged || sandboxChanged) {
+      ensureCliAccountDirs(provider, accountId, this.root, nextProxy, {
+        isolationMode: nextMode,
+        sandboxConfig: nextSandbox,
+      });
+      this.onAccountReset?.(provider, accountId, { idleOnly: true });
+    }
     return next;
   }
 

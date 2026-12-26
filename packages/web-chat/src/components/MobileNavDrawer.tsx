@@ -1,5 +1,5 @@
 import React from "react";
-import { Activity, AlarmClock, Gauge, MessageCircle, Settings, Users } from "lucide-react";
+import { Activity, AlarmClock, Brain, Gauge, MessageCircle, Settings, Users } from "lucide-react";
 import type { HealthInfo } from "../api";
 import { useAppPreferences } from "../preferences";
 import type { ScheduleIndicatorState } from "../plugins/scheduler";
@@ -125,6 +125,19 @@ export function MobileNavDrawer({
           >
             <Gauge className="h-[18px] w-[18px]" />
             <span>{t("rail.tokenOpt.short")}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              onSelectRail("sop-memory");
+              onClose();
+            }}
+            aria-label={t("rail.sopMemory")}
+            className={tabBtnCls(activeRail === "sop-memory" && !schedulerActive)}
+          >
+            <Brain className="h-[18px] w-[18px]" />
+            <span>{t("rail.sopMemory.short")}</span>
           </button>
 
           <button

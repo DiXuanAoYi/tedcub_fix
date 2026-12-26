@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { aggregateTokenOptimizationSummary, type TurnTrace } from "@chat-sop/sop-kernel";
 import type { AuditTrailStore } from "./audit-webhooks.js";
+import { writeJsonAtomic } from "./json-store.js";
 
 /**
  * Cost & failure-rate alert threshold store and evaluator.
@@ -287,10 +288,7 @@ export class UsageAlertStore {
 
   private save(): void {
     if (!this.filePath) return;
-    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-    const tmp = `${this.filePath}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.config, null, 2), "utf8");
-    fs.renameSync(tmp, this.filePath);
+    writeJsonAtomic(this.filePath, this.config);
   }
 
   getConfig(): UsageAlertConfig {

@@ -178,6 +178,7 @@ export function SettingsWindow({
   onClearTraces,
   onSynced,
   onLoadTabData,
+  onOpenSopMemoryFullscreen,
   appUpdateState,
   onAppUpdateStateChange,
 }: {
@@ -221,6 +222,7 @@ export function SettingsWindow({
   onTrailAdded?: (trails: TrailEntry[]) => void;
   onSynced: (msg: string, ok: boolean) => void;
   onLoadTabData?: (tab: SettingsTabId) => void;
+  onOpenSopMemoryFullscreen?: (tab: "memory" | "topology") => void;
   appUpdateState?: AppUpdateState | null;
   onAppUpdateStateChange?: (next: AppUpdateState | null) => void;
 }) {
@@ -536,6 +538,7 @@ export function SettingsWindow({
                   onClearTraces={onClearTraces}
                   onSynced={onSynced}
                   onStartAiGuide={onStartAiGuide}
+                  onOpenSopMemoryFullscreen={onOpenSopMemoryFullscreen}
                 />
               )}
 

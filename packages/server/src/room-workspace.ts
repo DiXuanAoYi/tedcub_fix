@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { loadProjectRules } from "@chat-sop/harness-pi";
+import { readJsonSafe, writeJsonAtomic } from "./json-store.js";
 import { isSensitiveSecretPath, isUncOrDevicePath } from "./lan-access.js";
 
 export type RoomWorkspaceMode = "auto" | "project" | "temp";
@@ -44,22 +45,13 @@ export class RoomWorkspaceStore {
   }
 
   private readAll(): Record<string, RoomWorkspaceBinding> {
-    try {
-      if (!fs.existsSync(this.filePath)) return {};
-      const raw = JSON.parse(fs.readFileSync(this.filePath, "utf8"));
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
-      return raw as Record<string, RoomWorkspaceBinding>;
-    } catch {
-      return {};
-    }
+    const raw = readJsonSafe<unknown>(this.filePath, null);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+    return raw as Record<string, RoomWorkspaceBinding>;
   }
 
   private writeAll(map: Record<string, RoomWorkspaceBinding>): void {
-    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-    fs.writeFileSync(this.filePath, `${JSON.stringify(map, null, 2)}\n`, {
-      encoding: "utf8",
-      mode: 0o600,
-    });
+    writeJsonAtomic(this.filePath, map, { mode: 0o600, trailingNewline: true });
   }
 
   getTempDirForRoom(roomId: string): string {

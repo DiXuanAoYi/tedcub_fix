@@ -13,8 +13,29 @@ import {
   computeCliAccountIsolation,
   computeCooldownSec,
   ensureCliAccountDirs,
+  maskCliAccountProxyUrl,
+  normalizeCliAccountProxyUrl,
+  sanitizeCliProxyUrlForPublicExport,
 } from "./cli-account-manager.js";
-import { computeAgyDaemonScopeKey } from "./agy-acp-client.js";
+import {
+  AgyLiveProbeController,
+  parseAgyUsageJson,
+  parseSignedInEmail,
+} from "./agy-live-probe.js";
+import {
+  buildSandboxedLoginCommand,
+  normalizeCliSandboxConfig,
+  rewriteProxyUrlForContainer,
+  toWslPath,
+  wrapCliCommandWithSandbox,
+} from "./cli-sandbox.js";
+import {
+  computeAgyDaemonScopeKey,
+  resolveAcpSandboxSessionParams,
+  resolveDaemonWorkspaceCwd,
+} from "./agy-acp-client.js";
+import { isExternalCliRunnable } from "./external-cli.js";
+import { TEDCUB_ISOLATED_GEMINI_MD } from "./turn-continuation.js";
 import { EXTERNAL_CLI_PLUGIN_IDS } from "@chat-sop/provider-plugins";
 
 function tmpRoot(): string {
@@ -374,4 +395,443 @@ test("observability counters, cooldownProgressPct, and primary rebalance respect
   advance(301_000);
   assert.equal(mgr.resolveAccountId("codex-cli"), primary.id);
   assert.equal(mgr.publicState("codex-cli").activeAccountId, primary.id);
+});
+
+test("per-account proxy URL validates, injects proxy env cleanly, and masks credentials in public state", async () => {
+  const { mgr } = mkManager();
+  assert.equal(normalizeCliAccountProxyUrl("ftp://1.2.3.4:21").ok, false);
+  assert.equal(normalizeCliAccountProxyUrl("http://bad\nline:8080").ok, false);
+
+  const a = mgr.addAccount("claude-cli", {
+    label: "Residential Proxy",
+    proxyUrl: "socks5://alice:s3cr3t@203.0.113.10:1080/",
+  });
+  const pub = mgr.publicState("claude-cli").accounts.find((x) => x.id === a.id)!;
+  assert.equal(pub.proxyConfigured, true);
+  assert.equal(pub.proxyDisplay, "socks5://***@203.0.113.10:1080");
+  assert.equal((pub as any).proxyUrl, undefined);
+  assert.equal(JSON.stringify(pub).includes("s3cr3t"), false);
+
+  assert.equal(maskCliAccountProxyUrl("http://127.0.0.1:7890"), "http://127.0.0.1:7890");
+  assert.equal(sanitizeCliProxyUrlForPublicExport("socks5://alice:s3cr3t@203.0.113.10:1080"), undefined);
+  assert.equal(sanitizeCliProxyUrlForPublicExport("http://127.0.0.1:7890"), "http://127.0.0.1:7890");
+
+  // Acquire injects proxy env vars without failing mkdir on proxy URLs
+  const lease = await mgr.acquire("claude-cli", a.id);
+  assert.equal(lease.context.env.HTTP_PROXY, "socks5://alice:s3cr3t@203.0.113.10:1080");
+  assert.equal(lease.context.env.HTTPS_PROXY, "socks5://alice:s3cr3t@203.0.113.10:1080");
+  assert.equal(lease.context.env.ALL_PROXY, "socks5://alice:s3cr3t@203.0.113.10:1080");
+  lease.release();
+
+  // host-default never permits custom proxyUrl
+  assert.throws(
+    () => mgr.updateAccount("claude-cli", HOST_DEFAULT_ACCOUNT_ID, { proxyUrl: "http://127.0.0.1:7890" }),
+    (e: unknown) => e instanceof CliAccountError && e.code === "invalid_proxy",
+  );
+});
+
+test("AgyLiveProbeController parses output and enforces anti-ban guardrails + 60s cooldown cache", async () => {
+  const sampleUsageJson = JSON.stringify({
+    command: {
+      data: {
+        groups: [
+          {
+            name: "Gemini 2.5 Pro",
+            buckets: [
+              { id: "g-5h", name: "5h", window: "5h", remaining_fraction: 0.85, reset_time: "2026-12-26T10:00:00Z" },
+              { id: "g-wk", name: "weekly", window: "weekly", remaining_fraction: 0.72 },
+            ],
+          },
+        ],
+      },
+    },
+  });
+  assert.equal(parseSignedInEmail("Signed in as alice@example.com (Google OAuth)."), "alice@example.com");
+  const parsedGroups = parseAgyUsageJson(`Fetching quota...\n${sampleUsageJson}`);
+  assert.equal(parsedGroups.length, 1);
+  assert.equal(parsedGroups[0].buckets[0].remainingFraction, 0.85);
+
+  const root = tmpRoot();
+  let t = 5_000_000;
+  const mgr = new CliAccountManager({ root, now: () => t, sleep: async () => {} });
+  const calls: string[][] = [];
+  const controller = new AgyLiveProbeController({
+    accountManager: mgr,
+    now: () => t,
+    execCommand: async (args) => {
+      calls.push(args);
+      if (args[0] === "login") {
+        return { stdout: "Signed in as alice@example.com (Google OAuth).\n", stderr: "", exitCode: 0 };
+      }
+      return { stdout: sampleUsageJson, stderr: "", exitCode: 0 };
+    },
+  });
+
+  // 1. Isolated slot honestly skips OS-keyring probe without running agy
+  const iso = mgr.addAccount("gemini-cli", { label: "IsoSlot" });
+  const isoRes = await controller.verify(iso.id);
+  assert.equal(isoRes.liveChecked, false);
+  assert.ok(isoRes.unsupportedReason);
+  assert.equal(calls.length, 0);
+
+  // 2. Host-default runs sequential commands (never passes --gemini-dir)
+  const r1 = await controller.verify(HOST_DEFAULT_ACCOUNT_ID);
+  assert.equal(r1.liveChecked, true);
+  assert.equal(r1.cached, false);
+  assert.equal(r1.usage?.email, "alice@example.com");
+  assert.equal(r1.usage?.signedIn, true);
+  assert.deepEqual(calls, [["login", "--status"], ["usage", "--json"]]);
+
+  // 3. Click again within 60s returns cached result with zero subprocesses
+  t += 15_000;
+  const r2 = await controller.verify(HOST_DEFAULT_ACCOUNT_ID);
+  assert.equal(r2.liveChecked, false);
+  assert.equal(r2.cached, true);
+  assert.equal(r2.cooldownRemainingSec, 45);
+  assert.equal(calls.length, 2);
+
+  // 4. Rejects while account has an active request
+  t += 50_000;
+  const lease = await mgr.acquire("gemini-cli", HOST_DEFAULT_ACCOUNT_ID);
+  await assert.rejects(
+    () => controller.verify(HOST_DEFAULT_ACCOUNT_ID),
+    (e: unknown) => e instanceof CliAccountError && e.code === "busy",
+  );
+  lease.release();
+
+  // 5. Rejects while blocked/quarantined
+  mgr.reportOutcome("gemini-cli", HOST_DEFAULT_ACCOUNT_ID, false, "Your account has been suspended");
+  await assert.rejects(
+    () => controller.verify(HOST_DEFAULT_ACCOUNT_ID),
+    (e: unknown) => e instanceof CliAccountError && e.code === "blocked",
+  );
+  mgr.resetHealth("gemini-cli", HOST_DEFAULT_ACCOUNT_ID);
+
+  // 6. After 60s elapsed + healthy, runs live check again
+  const r3 = await controller.verify(HOST_DEFAULT_ACCOUNT_ID);
+  assert.equal(r3.liveChecked, true);
+  assert.equal(calls.length, 4);
+
+  // 7. Isolated gemini-cli slot WITH container/OS-user sandbox IS allowed to verify inside sandbox
+  const sandboxed = mgr.addAccount("gemini-cli", {
+    label: "WslIso",
+    isolationMode: "container",
+    sandboxConfig: { containerRuntime: "wsl", wslDistro: "Ubuntu-24", osUser: "agent2" },
+  });
+  const sbCalls: Array<{ cmd?: string; args: string[] }> = [];
+  const sbController = new AgyLiveProbeController({
+    accountManager: mgr,
+    now: () => t,
+    execCommand: async (args, _env, _ms, cmd) => {
+      sbCalls.push({ cmd, args });
+      if (args.includes("login")) {
+        return { stdout: "Signed in as iso2@example.com (Google OAuth).\n", stderr: "", exitCode: 0 };
+      }
+      return { stdout: sampleUsageJson, stderr: "", exitCode: 0 };
+    },
+  });
+  const rSb = await sbController.verify(sandboxed.id);
+  assert.equal(rSb.liveChecked, true);
+  assert.equal(rSb.usage?.email, "iso2@example.com");
+  assert.equal(sbCalls.length, 2);
+  assert.ok(sbCalls[0].cmd === "wsl.exe" || sbCalls[0].cmd === "wsl");
+  assert.ok(sbCalls[0].args.includes("-d"));
+  assert.ok(sbCalls[0].args.includes("Ubuntu-24"));
+});
+
+test("cli-sandbox validates inputs, wraps os-user/docker/wsl cleanly, and rewrites localhost proxies", () => {
+  assert.equal(normalizeCliSandboxConfig("os-user", {}).ok, false);
+  assert.equal(normalizeCliSandboxConfig("os-user", { osUser: "-badflag" }).ok, false);
+  assert.equal(normalizeCliSandboxConfig("container", { containerImage: "-evil" }).ok, false);
+  assert.equal(rewriteProxyUrlForContainer("socks5://u:p@127.0.0.1:7890"), "socks5://u:p@host.docker.internal:7890");
+  assert.equal(toWslPath("C:\\Users\\demo\\repo"), "/mnt/c/Users/demo/repo");
+
+  // Unix OS-user uses passwordless sudo -n -u and preserves portable binary name
+  const unixWrapped = wrapCliCommandWithSandbox({
+    provider: "gemini-cli",
+    accountId: "acct_u1",
+    binary: "/opt/homebrew/bin/agy",
+    args: ["acp", "--gemini-dir", "/tmp/gdir"],
+    extraEnv: { HTTP_PROXY: "http://10.0.0.5:8080", NO_COLOR: "1" },
+    baseEnv: { PATH: "/usr/bin" },
+    workspaceCwd: "/tmp/ws",
+    sandbox: { isolationMode: "os-user", sandboxConfig: { osUser: "cli_user_1" } },
+    platform: "darwin",
+  });
+  assert.equal(unixWrapped.wrapped, true);
+  assert.equal(unixWrapped.command, "sudo");
+  assert.deepEqual(unixWrapped.args.slice(0, 5), ["-n", "-u", "cli_user_1", "-H", "--"]);
+  assert.ok(unixWrapped.args.includes("agy"));
+
+  // Windows refuses os-user without plaintext secrets
+  assert.throws(
+    () =>
+      wrapCliCommandWithSandbox({
+        provider: "gemini-cli",
+        accountId: "acct_u1",
+        binary: "agy.exe",
+        args: ["acp"],
+        extraEnv: {},
+        baseEnv: {},
+        workspaceCwd: "C:\\work",
+        sandbox: { isolationMode: "os-user", sandboxConfig: { osUser: "cli_user_1" } },
+        platform: "win32",
+      }),
+    /容器|WSL2/,
+  );
+
+  // Docker container maps localhost proxy -> host.docker.internal, isolates hostname & /home/agent, and maps --gemini-dir
+  const dockerWrapped = wrapCliCommandWithSandbox({
+    provider: "gemini-cli",
+    accountId: "acct_d12345678",
+    binary: "C:\\agy.exe",
+    args: ["acp", "--gemini-dir", "C:\\iso\\gemini-dir"],
+    extraEnv: { HTTP_PROXY: "http://127.0.0.1:7890", NO_COLOR: "1" },
+    baseEnv: {},
+    workspaceCwd: "C:\\repo",
+    sandbox: {
+      isolationMode: "container",
+      sandboxConfig: { containerRuntime: "docker", containerImage: "tedcub/cli:1.0", networkMode: "isolated-net" },
+      sandboxHomeDir: "C:\\iso\\sandbox-home",
+    },
+    platform: "win32",
+  });
+  assert.equal(dockerWrapped.wrapped, true);
+  assert.equal(dockerWrapped.command, "docker");
+  assert.ok(dockerWrapped.cleanupCommand?.args.includes("rm"));
+  assert.ok(dockerWrapped.args.includes("isolated-net"));
+  assert.ok(dockerWrapped.args.includes("HTTP_PROXY=http://host.docker.internal:7890"));
+  assert.ok(dockerWrapped.args.includes("/home/agent/.gemini"));
+  assert.equal(dockerWrapped.args.includes("C:\\iso\\gemini-dir"), false);
+
+  // WSL container translates workspace cwd and injects -d / -u
+  const wslWrapped = wrapCliCommandWithSandbox({
+    provider: "claude-cli",
+    accountId: "acct_w1",
+    binary: "claude.cmd",
+    args: ["-p", "hello"],
+    extraEnv: { HTTPS_PROXY: "socks5://10.0.0.9:1080" },
+    baseEnv: {},
+    workspaceCwd: "D:\\proj\\app",
+    sandbox: {
+      isolationMode: "container",
+      sandboxConfig: { containerRuntime: "wsl", wslDistro: "Ubuntu", osUser: "worker2" },
+    },
+    platform: "win32",
+  });
+  assert.equal(wslWrapped.command, "wsl.exe");
+  assert.deepEqual(wslWrapped.args.slice(0, 6), ["-d", "Ubuntu", "-u", "worker2", "--cd", "/mnt/d/proj/app"]);
+
+  // Interactive login command matches selected sandbox
+  const loginCmd = buildSandboxedLoginCommand({
+    provider: "claude-cli",
+    accountId: "acct_d12345678",
+    baseLoginCmd: "claude auth login",
+    sandbox: { isolationMode: "os-user", sandboxConfig: { osUser: "cli_user_1" } },
+    platform: "linux",
+  });
+  assert.equal(loginCmd, "sudo -u cli_user_1 -H claude auth login");
+});
+
+test("cli-account regression & property guards: abort pacing rollback, isolated GEMINI.md, WSL/Docker path translation, live-probe workspace, runnable sandbox", async () => {
+  const root = tmpRoot();
+  const prevRoot = process.env.TEDCUB_CLI_ACCOUNTS_DIR;
+  process.env.TEDCUB_CLI_ACCOUNTS_DIR = root;
+  try {
+    // 1. AbortSignal mid-pacing in acquire() must NOT inflate totalRequests or leave lastStartAt poisoned
+    let fakeNow = 10_000;
+    const mgr = new CliAccountManager({ now: () => fakeNow, random: () => 0 });
+    const baseSettings = mgr.getSettings("codex-cli");
+    mgr.setSettings("codex-cli", {
+      ...baseSettings,
+      maxConcurrentPerAccount: 1,
+      minRequestGapMs: 5000,
+    });
+    const added = mgr.addAccount("codex-cli", { label: "PaceTest" });
+    const l1 = await mgr.acquire("codex-cli", added.id);
+    l1.release();
+    assert.equal(mgr.publicState("codex-cli").accounts.find((a) => a.id === added.id)?.totalRequests, 1);
+
+    // Second acquire must wait ~5000ms; abort at 10ms and ensure stats/lastStartAt roll back cleanly
+    fakeNow += 100;
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(new Error("user_stop")), 15);
+    await assert.rejects(() => mgr.acquire("codex-cli", added.id, ac.signal), /已取消|aborted/i);
+    const snapAfterAbort = mgr.publicState("codex-cli").accounts.find((a) => a.id === added.id)!;
+    assert.equal(snapAfterAbort.totalRequests, 1, "aborted acquire must not increment totalRequests");
+    assert.equal(snapAfterAbort.activeRequests, 0, "aborted acquire must release concurrency slot");
+
+    // Advance past original gap from l1 (10_000 + 5_000) -> next acquire succeeds immediately without poisoned delay
+    fakeNow = 15_100;
+    const l2 = await mgr.acquire("codex-cli", added.id);
+    l2.release();
+    assert.equal(mgr.publicState("codex-cli").accounts.find((a) => a.id === added.id)?.totalRequests, 2);
+
+    // 2. ensureCliAccountDirs writes TEDCUB_ISOLATED_GEMINI_MD to both geminiDir and container sandboxHomeDir/.gemini/GEMINI.md
+    const ctx = ensureCliAccountDirs("gemini-cli", added.id, undefined, undefined, {
+      isolationMode: "container",
+      sandboxConfig: { containerRuntime: "docker", containerImage: "tedcub/cli:test" },
+    });
+    assert.equal(fs.readFileSync(path.join(ctx.geminiDir!, "GEMINI.md"), "utf8"), TEDCUB_ISOLATED_GEMINI_MD);
+    assert.equal(
+      fs.readFileSync(path.join(ctx.sandbox!.sandboxHomeDir!, ".gemini", "GEMINI.md"), "utf8"),
+      TEDCUB_ISOLATED_GEMINI_MD,
+    );
+
+    // 3. Property test over random Windows paths for WSL & Docker --add-dir / --gemini-dir / env translation
+    const drives = ["C", "D", "E"];
+    for (let i = 0; i < 12; i += 1) {
+      const drv = drives[i % drives.length];
+      const extraDir = `${drv}:\\proj\\extra_${i}`;
+      const gemDir = `${drv}:\\iso\\gem_${i}`;
+      const cfgDir = `${drv}:\\iso\\claude_${i}`;
+
+      const wslRes = wrapCliCommandWithSandbox({
+        provider: "claude-cli",
+        accountId: `acct_wsl_${i}`,
+        binary: "claude.cmd",
+        args: ["-p", "hi", "--add-dir", extraDir, "--gemini-dir", gemDir],
+        extraEnv: { CLAUDE_CONFIG_DIR: cfgDir, CODEX_HOME: extraDir, XDG_CONFIG_HOME: cfgDir },
+        baseEnv: {},
+        workspaceCwd: `${drv}:\\work\\repo_${i}`,
+        sandbox: { isolationMode: "container", sandboxConfig: { containerRuntime: "wsl", wslDistro: "Ubuntu" } },
+        platform: "win32",
+      });
+      const joinedWsl = wslRes.args.join(" ");
+      assert.ok(joinedWsl.includes(toWslPath(extraDir)), "WSL translates --add-dir");
+      assert.ok(joinedWsl.includes(toWslPath(gemDir)), "WSL translates --gemini-dir");
+      assert.ok(joinedWsl.includes(`CLAUDE_CONFIG_DIR=${toWslPath(cfgDir)}`), "WSL translates CLAUDE_CONFIG_DIR");
+      assert.ok(joinedWsl.includes(`CODEX_HOME=${toWslPath(extraDir)}`), "WSL translates CODEX_HOME");
+      assert.ok(joinedWsl.includes(`XDG_CONFIG_HOME=${toWslPath(cfgDir)}`), "WSL translates XDG_CONFIG_DIR");
+
+      const docRes = wrapCliCommandWithSandbox({
+        provider: "claude-cli",
+        accountId: `acct_doc_${i}`,
+        binary: "claude",
+        args: ["-p", "hi", `--add-dir=${extraDir}`],
+        extraEnv: { CLAUDE_CONFIG_DIR: cfgDir },
+        baseEnv: {},
+        workspaceCwd: `${drv}:\\work\\repo_${i}`,
+        sandbox: { isolationMode: "container", sandboxConfig: { containerRuntime: "docker", containerImage: "tedcub/cli:1" } },
+        platform: "win32",
+      });
+      const addIdx = docRes.args.findIndex((a) => a.startsWith("--add-dir="));
+      assert.ok(addIdx >= 0, "Docker preserves --add-dir= flag");
+      assert.ok(docRes.args[addIdx].startsWith("--add-dir=/workspace-extra/dir_"), "Docker rewrites --add-dir to /workspace-extra/dir_N");
+      assert.ok(docRes.args.some((a) => a.startsWith(`${path.resolve(extraDir)}:/workspace-extra/dir_`)));
+    }
+
+    // 4. buildSandboxedLoginCommand preserves container proxy rewriting & extraEnv
+    const dockerLogin = buildSandboxedLoginCommand({
+      provider: "claude-cli",
+      accountId: "acct_login_1",
+      baseLoginCmd: "claude login",
+      extraEnv: { CLAUDE_CONFIG_DIR: "C:\\iso\\cl", HTTP_PROXY: "http://127.0.0.1:7890" },
+      proxyUrl: "http://127.0.0.1:7890",
+      sandbox: { isolationMode: "container", sandboxConfig: { containerRuntime: "docker", containerImage: "tedcub/cli:1" }, sandboxHomeDir: "C:\\iso\\sh" },
+      platform: "win32",
+    });
+    assert.ok(dockerLogin.includes("http://host.docker.internal:7890"));
+    assert.ok(dockerLogin.includes("CLAUDE_CONFIG_DIR=/home/agent/.claude"));
+
+    // 5. AgyLiveProbeController uses isolated probe-workspace (never os.homedir()), passes wrapped.hostCwd, and runs cleanup
+    const probeMgr = new CliAccountManager();
+    const docAcct = probeMgr.addAccount("gemini-cli", {
+      label: "DockerProbe",
+      isolationMode: "container",
+      sandboxConfig: { containerRuntime: "docker", containerImage: "tedcub/agy:latest" },
+    });
+    const seenInvocations: Array<{ args: string[]; commandOverride?: string; cwd?: string }> = [];
+    const probeCtrl = new AgyLiveProbeController({
+      accountManager: probeMgr,
+      execCommand: async (args, _env, _timeout, commandOverride, cwd) => {
+        seenInvocations.push({ args, commandOverride, cwd });
+        if (commandOverride === "docker" && args[0] === "rm") {
+          return { stdout: "", stderr: "", exitCode: 0 };
+        }
+        const full = args.join(" ");
+        if (full.includes("login")) return { stdout: "Signed in as bot@example.com", stderr: "", exitCode: 0 };
+        return { stdout: JSON.stringify({ command: { data: { groups: [{ name: "g", buckets: [{ id: "b", name: "b", window: "1d", remaining_fraction: 0.9 }] }] } } }), stderr: "", exitCode: 0 };
+      },
+    });
+    const probeResult = await probeCtrl.verify(docAcct.id);
+    assert.equal(probeResult.liveChecked, true);
+    assert.equal(probeResult.usage?.email, "bot@example.com");
+    const runCalls = seenInvocations.filter((c) => c.commandOverride === "docker" && c.args[0] === "run");
+    assert.equal(runCalls.length, 2, "login --status + usage --json run in docker");
+    for (const c of runCalls) {
+      const joined = c.args.join(" ");
+      assert.ok(c.args.includes("--name") && c.args.some((a) => a.startsWith("tedcub-cli-")), "docker run assigns container name for cleanup");
+      assert.ok(joined.includes("probe-workspace:/workspace"), "must mount isolated probe-workspace rather than homedir");
+      assert.equal(joined.includes(`${os.homedir()}:/workspace`), false);
+      assert.ok(c.cwd && c.cwd.endsWith("probe-workspace"), "exec cwd must match wrapped.hostCwd");
+    }
+
+    // 6. isExternalCliRunnable recognizes sandboxed accounts even when host binary is absent
+    const { cliAccountManager: globalMgr } = await import("./cli-account-manager.js");
+    const prevCodexSettings = globalMgr.getSettings("codex-cli");
+    try {
+      const fakeSB = globalMgr.addAccount("codex-cli", {
+        label: "WslOnly",
+        isolationMode: "container",
+        sandboxConfig: { containerRuntime: "wsl", wslDistro: "Ubuntu" },
+      });
+      assert.equal(isExternalCliRunnable("codex-cli"), true);
+      globalMgr.removeAccount("codex-cli", fakeSB.id);
+    } finally {
+      globalMgr.setSettings("codex-cli", prevCodexSettings);
+    }
+
+    // 7. ACP daemon container isolation: scopeKey varies per cwd, session cwd/MCP URLs translate, WSL login quotes spaces
+    const dockerAcctCtx = ensureCliAccountDirs("gemini-cli", docAcct.id, undefined, undefined, {
+      isolationMode: "container",
+      sandboxConfig: { containerRuntime: "docker", containerImage: "tedcub/agy:latest" },
+    });
+    const skA = computeAgyDaemonScopeKey("agy::room_a", "agy", "C:\\ws\\alpha", dockerAcctCtx);
+    const skB = computeAgyDaemonScopeKey("agy::room_b", "agy", "C:\\ws\\beta", dockerAcctCtx);
+    assert.ok(skA.includes("::cwd="), "Docker ACP daemon scopeKey must isolate by workspace cwd");
+    assert.notEqual(skA, skB);
+    assert.equal(resolveDaemonWorkspaceCwd("agy", "C:\\ws\\alpha", dockerAcctCtx), "C:\\ws\\alpha");
+    assert.notEqual(
+      path.resolve(resolveDaemonWorkspaceCwd("agy", os.homedir(), dockerAcctCtx)),
+      path.resolve(os.homedir()),
+      "Docker ACP daemon must never mount os.homedir() into /workspace",
+    );
+
+    const acpDocker = resolveAcpSandboxSessionParams("C:\\ws\\alpha", dockerAcctCtx);
+    assert.equal(acpDocker.sessionCwd, "/workspace");
+    assert.equal(
+      acpDocker.rewriteLoopbackHttpUrl("http://127.0.0.1:3789/api/mcp"),
+      "http://host.docker.internal:3789/api/mcp",
+    );
+
+    const wslAcctCtx = ensureCliAccountDirs("gemini-cli", added.id, undefined, undefined, {
+      isolationMode: "container",
+      sandboxConfig: { containerRuntime: "wsl", wslDistro: "Ubuntu" },
+    });
+    const acpWsl = resolveAcpSandboxSessionParams("D:\\My Repo\\app", wslAcctCtx);
+    assert.equal(acpWsl.sessionCwd, "/mnt/d/My Repo/app");
+    assert.equal(
+      acpWsl.rewriteLoopbackHttpUrl("http://127.0.0.1:3789/api/mcp"),
+      "http://127.0.0.1:3789/api/mcp",
+    );
+
+    const wslLoginWithSpace = buildSandboxedLoginCommand({
+      provider: "claude-cli",
+      accountId: "acct_wsl_space",
+      baseLoginCmd: "claude auth login",
+      extraEnv: { CLAUDE_CONFIG_DIR: "C:\\Users\\Alice Smith\\cfg" },
+      sandbox: { isolationMode: "container", sandboxConfig: { containerRuntime: "wsl", wslDistro: "Ubuntu" } },
+      platform: "win32",
+    });
+    assert.ok(wslLoginWithSpace.includes("'CLAUDE_CONFIG_DIR=/mnt/c/Users/Alice Smith/cfg'"));
+  } finally {
+    if (prevRoot === undefined) delete process.env.TEDCUB_CLI_ACCOUNTS_DIR;
+    else process.env.TEDCUB_CLI_ACCOUNTS_DIR = prevRoot;
+    try {
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 30 });
+    } catch {
+      // ignore
+    }
+  }
 });

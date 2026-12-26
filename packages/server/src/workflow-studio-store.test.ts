@@ -111,11 +111,15 @@ function makeTrace(overrides: Partial<TurnTrace> = {}): TurnTrace {
 }
 
 test("WorkflowStudioStore validates all built-in playbooks with zero errors and no cycles", () => {
-  assert.ok(BUILTIN_WORKFLOW_PLAYBOOKS.length > 0);
+  assert.ok(BUILTIN_WORKFLOW_PLAYBOOKS.length >= 9);
+  const seenIds = new Set<string>();
   for (const wf of BUILTIN_WORKFLOW_PLAYBOOKS) {
+    assert.ok(!seenIds.has(wf.id), `duplicate builtin workflow id: ${wf.id}`);
+    seenIds.add(wf.id);
     const res = validateWorkflowGraph(wf.nodes, wf.edges);
     assert.equal(res.hasCycle, false, `builtin ${wf.id} has cycle`);
     assert.equal(res.ok, true, `builtin ${wf.id} invalid: ${JSON.stringify(res.issues)}`);
+    assert.equal(res.issues.length, 0, `builtin ${wf.id} has warnings/issues: ${JSON.stringify(res.issues)}`);
     assert.equal(res.topologicalOrder.length, wf.nodes.length);
   }
 });
@@ -392,4 +396,86 @@ test("buildWorkflowReplayReport prefers exact personaName match over substring m
   assert.equal(report.summary.totalRuns, 1);
   assert.equal(report.timeline[0].mappedNodeId, "p_exact");
   assert.equal(report.timeline[0].matchReason, "persona");
+});
+
+test("property test: autoLayoutWorkflow maintains topological x(target) > x(source) on DAGs with shortcut edges & duplicate preserves nameEn/descriptionEn", async () => {
+  // Explicit diamond + shortcut case: A->C alongside A->B->C->D (which previously mis-layered C onto col 1 before B/C overlap)
+  const shortcutNodes = [
+    { id: "A", kind: "trigger" as const, title: "A", x: 0, y: 0 },
+    { id: "B", kind: "persona_step" as const, title: "B", x: 0, y: 0 },
+    { id: "C", kind: "persona_step" as const, title: "C", x: 0, y: 0 },
+    { id: "D", kind: "output" as const, title: "D", x: 0, y: 0 },
+  ];
+  const shortcutEdges = [
+    { id: "e1", source: "A", target: "C", branch: "default" as const },
+    { id: "e2", source: "A", target: "B", branch: "default" as const },
+    { id: "e3", source: "B", target: "C", branch: "default" as const },
+    { id: "e4", source: "C", target: "D", branch: "default" as const },
+  ];
+  const laid = autoLayoutWorkflow(shortcutNodes, shortcutEdges);
+  const byId = new Map(laid.map((n) => [n.id, n]));
+  for (const edge of shortcutEdges) {
+    assert.ok(
+      byId.get(edge.target)!.x > byId.get(edge.source)!.x,
+      `expected x(${edge.target}) > x(${edge.source})`,
+    );
+  }
+
+  // Deterministic PRNG property test across 40 random DAGs (including multi-root & disconnected components)
+  let seed = 0x51a9d3f1;
+  const nextRand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 0xffffffff;
+  };
+  for (let trial = 0; trial < 40; trial += 1) {
+    const nCount = 4 + (trial % 10);
+    const nodes = Array.from({ length: nCount }, (_, idx) => ({
+      id: `n_${idx}`,
+      kind: (idx === 0 ? "trigger" : idx === nCount - 1 ? "output" : "persona_step") as
+        | "trigger"
+        | "output"
+        | "persona_step",
+      title: `Node ${idx}`,
+      x: 0,
+      y: 0,
+    }));
+    const edges: Array<{ id: string; source: string; target: string; branch: "default" }> = [];
+    for (let u = 0; u < nCount; u += 1) {
+      for (let v = u + 1; v < nCount; v += 1) {
+        if (nextRand() < 0.38) {
+          edges.push({ id: `e_${u}_${v}`, source: `n_${u}`, target: `n_${v}`, branch: "default" });
+        }
+      }
+    }
+    const out = autoLayoutWorkflow(nodes, edges);
+    assert.equal(out.length, nodes.length);
+    const pos = new Map(out.map((n) => [n.id, n]));
+    for (const e of edges) {
+      assert.ok(
+        pos.get(e.target)!.x > pos.get(e.source)!.x,
+        `trial ${trial}: edge ${e.source}->${e.target} violated strict left-to-right topological x order`,
+      );
+    }
+  }
+
+  // duplicate() preserves nameEn and descriptionEn
+  await withTempDir(async (dir) => {
+    const store = new WorkflowStudioStore(dir);
+    const created = store.create({
+      name: "中文工作流",
+      nameEn: "English Workflow",
+      description: "中文描述",
+      descriptionEn: "English Description",
+      nodes: shortcutNodes,
+      edges: shortcutEdges,
+    });
+    const dup = store.duplicate(created.id, "自定义副本");
+    assert.ok(dup);
+    assert.equal(dup!.name, "自定义副本");
+    assert.equal(dup!.nameEn, "English Workflow (Copy)");
+    assert.equal(dup!.descriptionEn, "English Description");
+    const dupDefault = store.duplicate(created.id);
+    assert.equal(dupDefault?.nameEn, "English Workflow (Copy)");
+    assert.equal(dupDefault?.descriptionEn, "English Description");
+  });
 });

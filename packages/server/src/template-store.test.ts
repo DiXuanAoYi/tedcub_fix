@@ -21,7 +21,15 @@ test("TemplateStore supports CRUD, protects builtins, and saves from room", asyn
   await withTempDir((dir) => {
     const store = new TemplateStore(dir);
     const initial = store.list();
+    assert.ok(BUILTIN_WORKFLOW_TEMPLATES.length >= 14);
     assert.ok(initial.length >= BUILTIN_WORKFLOW_TEMPLATES.length);
+    const ids = new Set<string>();
+    for (const tpl of BUILTIN_WORKFLOW_TEMPLATES) {
+      assert.ok(!ids.has(tpl.id), `duplicate template id: ${tpl.id}`);
+      ids.add(tpl.id);
+      assert.ok(tpl.personas.length > 0, `empty personas in ${tpl.id}`);
+      assert.ok(tpl.kickoffPrompt.trim().length > 0, `empty kickoffPrompt in ${tpl.id}`);
+    }
 
     const builtinId = BUILTIN_WORKFLOW_TEMPLATES[0].id;
     assert.throws(() => store.update(builtinId, { name: "篡改" }), /内置模板/);

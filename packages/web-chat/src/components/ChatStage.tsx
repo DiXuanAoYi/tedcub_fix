@@ -319,6 +319,7 @@ interface ChatStageProps {
   messagesFreshVersion?: number;
   onConsumeUnreadEntry?: (roomId: string) => void;
   onNotice?: (message: string) => void;
+  onRoomUpdated?: (room: VirtualRoom) => void;
 }
 
 export function ChatStage({
@@ -408,6 +409,7 @@ export function ChatStage({
   messagesFreshVersion = 0,
   onConsumeUnreadEntry,
   onNotice,
+  onRoomUpdated,
 }: ChatStageProps) {
   const isGroup = room.kind === "group" || room.personas.length > 1;
   const preventSleepEnabled = Boolean(room.preventSleep);
@@ -2558,6 +2560,7 @@ export function ChatStage({
               onOpenAuthSettings={onOpenAuthSettings}
               onOpenArtifact={onOpenArtifact}
               onNotice={onNotice}
+              onRoomUpdated={onRoomUpdated}
               inputRefExternal={composerRef}
               contextUsage={contextUsage}
             />

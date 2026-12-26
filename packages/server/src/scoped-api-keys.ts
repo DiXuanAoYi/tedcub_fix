@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { writeJsonAtomic } from "./json-store.js";
 
 export const SCOPED_API_SCOPES = [
   "rooms:read",
@@ -65,13 +66,6 @@ const VALID_SCOPES = new Set<string>(SCOPED_API_SCOPES);
 const TOKEN_RE = /^tcub_([a-f0-9]{8})_([a-f0-9]{32})$/;
 const DEFAULT_RATE_LIMIT_PER_MIN = 60;
 const RATE_WINDOW_MS = 60_000;
-
-function writeJsonAtomic(filePath: string, data: unknown): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), "utf8");
-  fs.renameSync(tmpPath, filePath);
-}
 
 function hashToken(rawToken: string): string {
   return crypto.createHash("sha256").update(rawToken, "utf8").digest("hex");

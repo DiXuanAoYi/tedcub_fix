@@ -254,6 +254,10 @@ namespace TedcubWindowsShell
             public double CssY;
             public double CssW;
             public double CssH;
+            public double AnchorCssX;
+            public double AnchorCssY;
+            public double AnchorCssW;
+            public double AnchorCssH;
             public Rectangle BoundsPx = Rectangle.Empty;
         }
 
@@ -2511,6 +2515,39 @@ Object.defineProperty(window, '__tedcubGetLogs', {
             _lastBrowserCssY = cssY;
             _lastBrowserCssW = cssW;
             _lastBrowserCssH = cssH;
+
+            if (_browserPaneSlots.Count > 0 && _anchorClientW > 0 && _anchorClientH > 0)
+            {
+                double dwCss = (ClientSize.Width - _anchorClientW) / scale;
+                double dhCss = (ClientSize.Height - _anchorClientH) / scale;
+                double baseW = _anchorCssW > 1 ? _anchorCssW : 1;
+                double baseH = _anchorCssH > 1 ? _anchorCssH : 1;
+                double nextTotalW = Math.Max(0, _anchorCssW + dwCss);
+                double nextTotalH = Math.Max(0, _anchorCssH + dhCss);
+                for (int i = 0; i < _browserPaneSlots.Count; i++)
+                {
+                    BrowserPaneSyncSlot slot = _browserPaneSlots[i];
+                    double relY = (slot.AnchorCssY - _anchorCssY) / baseH;
+                    double relH = slot.AnchorCssH / baseH;
+                    if (string.Equals(_anchorMode, "expanded", StringComparison.Ordinal))
+                    {
+                        double relX = (slot.AnchorCssX - _anchorCssX) / baseW;
+                        double relW = slot.AnchorCssW / baseW;
+                        slot.CssX = _anchorCssX + relX * nextTotalW;
+                        slot.CssY = _anchorCssY + relY * nextTotalH;
+                        slot.CssW = Math.Max(0, relW * nextTotalW);
+                        slot.CssH = Math.Max(0, relH * nextTotalH);
+                    }
+                    else if (string.Equals(_anchorMode, "docked-right", StringComparison.Ordinal))
+                    {
+                        slot.CssX = Math.Max(0, slot.AnchorCssX + dwCss);
+                        slot.CssY = _anchorCssY + relY * nextTotalH;
+                        slot.CssW = slot.AnchorCssW;
+                        slot.CssH = Math.Max(0, relH * nextTotalH);
+                    }
+                }
+            }
+
             RecomputeBrowserBoundsPx(scale);
         }
 
@@ -2590,6 +2627,10 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                     slot.CssY = GetDoubleArg(paneBounds, "y", 0);
                     slot.CssW = GetDoubleArg(paneBounds, "width", 0);
                     slot.CssH = GetDoubleArg(paneBounds, "height", 0);
+                    slot.AnchorCssX = slot.CssX;
+                    slot.AnchorCssY = slot.CssY;
+                    slot.AnchorCssW = slot.CssW;
+                    slot.AnchorCssH = slot.CssH;
                     _browserPaneSlots.Add(slot);
                 }
             }

@@ -192,21 +192,12 @@ export interface UrlValidationOptions {
   allowFakeIp?: boolean;
 }
 
-async function resolveAndValidateHttpTarget(
-  rawUrl: string,
+async function resolveAndValidateHostTarget(
+  rawHost: string,
   options?: UrlValidationOptions,
-): Promise<ValidatedHttpTarget> {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl.trim());
-  } catch {
-    throw new UrlValidationError("URL 格式不正确", 400);
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new UrlValidationError("仅支持 http:// 或 https:// 协议", 400);
-  }
-  const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
-  if (!host) throw new UrlValidationError("URL 缺少主机名", 400);
+): Promise<{ pinnedIp: string; pinnedFamily: 4 | 6 }> {
+  const host = rawHost.trim().toLowerCase().replace(/\.$/, "");
+  if (!host) throw new UrlValidationError("缺少主机名", 400);
 
   const allowLoopback = Boolean(options?.allowLoopback);
   const allowFakeIp = options?.allowFakeIp ?? process.env.TEDCUB_BLOCK_FAKE_IP !== "1";
@@ -229,7 +220,7 @@ async function resolveAndValidateHttpTarget(
     if (isPrivateOrReservedIp(unbracketed) && !(allowLoopback && isLoopbackIp(unbracketed))) {
       throw new UrlValidationError("禁止访问本机、私网或保留 IP 地址", 403);
     }
-    return { url: parsed, pinnedIp: unbracketed, pinnedFamily: ipFamily };
+    return { pinnedIp: unbracketed, pinnedFamily: ipFamily };
   }
 
   let resolved: Array<{ address: string; family: number }>;
@@ -249,7 +240,36 @@ async function resolveAndValidateHttpTarget(
   }
   const first = resolved[0];
   const family = (first.family === 6 || net.isIP(first.address) === 6 ? 6 : 4) as 4 | 6;
-  return { url: parsed, pinnedIp: first.address, pinnedFamily: family };
+  return { pinnedIp: first.address, pinnedFamily: family };
+}
+
+export async function resolveAndValidateTcpTarget(
+  rawHost: string,
+  port: number,
+  options?: UrlValidationOptions,
+): Promise<{ pinnedIp: string; pinnedFamily: 4 | 6; port: number }> {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new UrlValidationError("端口无效", 400);
+  }
+  const { pinnedIp, pinnedFamily } = await resolveAndValidateHostTarget(rawHost, options);
+  return { pinnedIp, pinnedFamily, port };
+}
+
+async function resolveAndValidateHttpTarget(
+  rawUrl: string,
+  options?: UrlValidationOptions,
+): Promise<ValidatedHttpTarget> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw new UrlValidationError("URL 格式不正确", 400);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new UrlValidationError("仅支持 http:// 或 https:// 协议", 400);
+  }
+  const { pinnedIp, pinnedFamily } = await resolveAndValidateHostTarget(parsed.hostname, options);
+  return { url: parsed, pinnedIp, pinnedFamily };
 }
 
 export async function assertSafePublicHttpUrl(

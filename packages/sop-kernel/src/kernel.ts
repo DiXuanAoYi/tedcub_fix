@@ -190,6 +190,7 @@ export class SopKernel {
   private readonly upstream: UpstreamSopCoreBridge;
   private readonly diagnostics: DiagnosticsLogger;
   private readonly hotContext: HotContextStore;
+  private readonly recentToolGuardPathCache = new Map<string, { at: number; asset?: LogicalAsset }>();
   private explicitRoomWorkDirResolver: ((roomId?: string) => string | null) | null = null;
 
   setExplicitRoomWorkDirResolver(resolver: ((roomId?: string) => string | null) | null): void {
@@ -221,7 +222,7 @@ export class SopKernel {
       sopCoreDir: config.sopCoreDir ?? null,
       vendorCoreDir: config.vendorCoreDir ?? null,
     });
-    this.diagnostics = new DiagnosticsLogger(config.dataDir);
+    this.diagnostics = new DiagnosticsLogger(config.dataDir, this.storage.getDatabase());
     this.ensurePersonaRegistrySynced();
     this.seedHotContextFromExistingRooms();
   }
@@ -735,6 +736,26 @@ export class SopKernel {
     });
   }
 
+  recordHotPathBatch(
+    items: Array<{
+      filePath: string;
+      partnerName?: string;
+      topic?: string;
+      pinned?: boolean;
+      purpose?: string;
+      roomWorkspacePath?: string;
+      roomWorkspacePaths?: string[];
+      overwriteTopic?: boolean;
+    }>,
+  ): Array<{ project?: HotProjectEntry; script?: HotScriptEntry }> {
+    if (items.length === 0) return [];
+    this.subWorkspacesCache = null;
+    const mountAbsPaths = this.getProjectInferenceMountRoots();
+    return this.hotContext.recordPathActivitiesBatch(
+      items.map((item) => ({ ...item, mountAbsPaths })),
+    );
+  }
+
   recordHotDecision(params: {
     decision: string;
     roomName: string;
@@ -1084,8 +1105,8 @@ export class SopKernel {
     return this.diagnostics.listRecent(limit);
   }
 
-  listAllTraces(): TurnTrace[] {
-    return this.diagnostics.listAll();
+  listAllTraces(sinceMs?: number): TurnTrace[] {
+    return this.diagnostics.listAll(sinceMs);
   }
 
   /** Newest-first traces for a single room, optionally narrowed to one segment. */
@@ -1112,7 +1133,7 @@ export class SopKernel {
     // Enrich trails with real upstream time-decayed cmd_smell when available
     const upstreamTrails = this.upstream.smellAsTrailEntries(this.config.sopHubDir, "hub");
     if (upstreamTrails && upstreamTrails.length > 0) {
-      snap.trails = upstreamTrails;
+      return { ...snap, trails: upstreamTrails };
     }
     return snap;
   }
@@ -1833,6 +1854,7 @@ export class SopKernel {
 
     const deleted = this.storage.deleteRoom(roomId);
     if (deleted) {
+      this.invalidateToolGuardCacheForRoom(roomId);
       this.storage.deleteInflightTurn(roomId);
       this.purgeScheduledTasksForRoom(roomId);
     }
@@ -1890,6 +1912,7 @@ export class SopKernel {
       };
     }
 
+    this.invalidateToolGuardCacheForRoom(roomId);
     this.storage.deleteInflightTurn(roomId);
 
     const nowMs = Date.now();
@@ -2648,6 +2671,7 @@ export class SopKernel {
   registerAsset(
     roomId: string,
     input: { label: string; location: string; kind: LogicalAsset["kind"] },
+    options?: { skipHotContext?: boolean },
   ): LogicalAsset {
     const room = this.requireRoom(roomId);
     const partner =
@@ -2655,7 +2679,11 @@ export class SopKernel {
       room.personas[0]?.name ||
       room.name;
     const topic = room.latestTopicSummary || room.runState?.goal || undefined;
-    if ((input.kind === "file" || input.kind === "folder") && path.isAbsolute(input.location)) {
+    if (
+      !options?.skipHotContext &&
+      (input.kind === "file" || input.kind === "folder") &&
+      path.isAbsolute(input.location)
+    ) {
       this.recordHotPath({
         filePath: input.location,
         partnerName: partner,
@@ -3740,35 +3768,61 @@ export class SopKernel {
 
     let registeredAsset: LogicalAsset | undefined;
     if (uniquePaths.length > 0 && FILE_TOOL_RE.test(toolName)) {
-      const room = this.storage.loadRoom(roomId);
-      const partner =
-        room?.personas.find((p) => p.id === room.activePersonaId)?.name ||
-        room?.personas[0]?.name ||
-        room?.name;
-      const topic = room?.latestTopicSummary || room?.runState?.goal || undefined;
-
-      for (const p of uniquePaths) {
-        if (!path.isAbsolute(p)) continue;
-        // Record to hot-context (including scratch scripts with inScratch flag!)
-        this.recordHotPath({
-          filePath: p,
-          partnerName: partner,
-          topic,
-          roomWorkspacePaths: room?.authState?.allowedDirectories ?? [],
-        });
-        // Skip noisy/malformed internal/temp paths for room.assets, but keep real project files & scripts
-        if (isNoisyAssetPath(p)) {
-          continue;
+      const nowMs = Date.now();
+      const absPaths = uniquePaths.filter((p) => path.isAbsolute(p));
+      const uncachedPaths: string[] = [];
+      for (const p of absPaths) {
+        const cacheKey = `${roomId}::${p}`;
+        const hit = this.recentToolGuardPathCache.get(cacheKey);
+        if (hit && nowMs - hit.at < 15_000) {
+          if (!registeredAsset && hit.asset) registeredAsset = hit.asset;
+        } else {
+          uncachedPaths.push(p);
         }
-        const label = path.basename(p) || p;
-        const kind: LogicalAsset["kind"] =
-          fs.existsSync(p) && fs.statSync(p).isDirectory() ? "folder" : "file";
-        const reg = this.registerAsset(roomId, {
-          label,
-          location: p,
-          kind,
-        });
-        if (!registeredAsset) registeredAsset = reg;
+      }
+
+      if (uncachedPaths.length > 0) {
+        const room = this.storage.loadRoom(roomId);
+        const partner =
+          room?.personas.find((p) => p.id === room.activePersonaId)?.name ||
+          room?.personas[0]?.name ||
+          room?.name;
+        const topic = room?.latestTopicSummary || room?.runState?.goal || undefined;
+        const allowedDirs = room?.authState?.allowedDirectories ?? [];
+
+        this.recordHotPathBatch(
+          uncachedPaths.map((p) => ({
+            filePath: p,
+            partnerName: partner,
+            topic,
+            roomWorkspacePaths: allowedDirs,
+          })),
+        );
+
+        for (const p of uncachedPaths) {
+          let reg: LogicalAsset | undefined;
+          // Skip noisy/malformed internal/temp paths for room.assets, but keep real project files & scripts
+          if (!isNoisyAssetPath(p)) {
+            const label = path.basename(p) || p;
+            const kind: LogicalAsset["kind"] =
+              fs.existsSync(p) && fs.statSync(p).isDirectory() ? "folder" : "file";
+            reg = this.registerAsset(
+              roomId,
+              {
+                label,
+                location: p,
+                kind,
+              },
+              { skipHotContext: true },
+            );
+            if (!registeredAsset) registeredAsset = reg;
+          }
+          if (this.recentToolGuardPathCache.size >= 500) {
+            const oldestKey = this.recentToolGuardPathCache.keys().next().value;
+            if (oldestKey) this.recentToolGuardPathCache.delete(oldestKey);
+          }
+          this.recentToolGuardPathCache.set(`${roomId}::${p}`, { at: nowMs, asset: reg });
+        }
       }
     }
 
@@ -3920,14 +3974,20 @@ export class SopKernel {
     }
     if (allHarvestedPaths.size > 0) {
       const topic = room.latestTopicSummary || room.runState?.goal || undefined;
-      for (const p of allHarvestedPaths) {
-        if (typeof p === "string" && path.isAbsolute(p)) {
-          this.recordHotPath({
+      const allowedDirs = room.authState?.allowedDirectories ?? [];
+      const absPaths = Array.from(allHarvestedPaths).filter(
+        (p): p is string => typeof p === "string" && path.isAbsolute(p),
+      );
+      if (absPaths.length > 0) {
+        this.recordHotPathBatch(
+          absPaths.map((p) => ({
             filePath: p,
             partnerName: persona.name,
             topic,
-            roomWorkspacePaths: room.authState?.allowedDirectories ?? [],
-          });
+            roomWorkspacePaths: allowedDirs,
+          })),
+        );
+        for (const p of absPaths) {
           upsertRoomAssetLru(room, p, now);
         }
       }
@@ -5282,7 +5342,17 @@ export class SopKernel {
 
   dispose(): void {
     this.upstream.dispose();
+    this.diagnostics.dispose();
     this.storage.close();
+  }
+
+  private invalidateToolGuardCacheForRoom(roomId: string): void {
+    const prefix = `${roomId}::`;
+    for (const key of this.recentToolGuardPathCache.keys()) {
+      if (key.startsWith(prefix)) {
+        this.recentToolGuardPathCache.delete(key);
+      }
+    }
   }
 
   private requireRoom(roomId: string): VirtualRoom {

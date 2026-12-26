@@ -451,6 +451,10 @@ export class LocalSopStorage {
     return this.dataDir;
   }
 
+  getDatabase(): DatabaseSync {
+    return this.db;
+  }
+
   getDbPath(): string {
     return this.dbPath;
   }

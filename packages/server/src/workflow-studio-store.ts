@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { writeJsonAtomic } from "./json-store.js";
 import {
   resolveModelTokenProfile,
   resolveUsageCostWeights,
@@ -376,13 +377,6 @@ function sanitizeEdges(raw: unknown, validNodeIds: Set<string>): WorkflowEdge[] 
   return out;
 }
 
-function writeJsonAtomic(filePath: string, data: unknown): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), "utf8");
-  fs.renameSync(tmpPath, filePath);
-}
-
 /**
  * Estimates static USD cost for a single workflow node using sop-kernel's reference pricing table.
  */
@@ -622,7 +616,9 @@ export function validateWorkflowGraph(
 }
 
 /**
- * Deterministic layered BFS auto-layout for visual DAG editing.
+ * Deterministic longest-path topological auto-layout (Kahn's algorithm) for visual DAG editing.
+ * Guarantees that for every DAG edge (u -> v), layer(v) >= layer(u) + 1 (and x(v) > x(u)),
+ * even when shortcut edges (e.g. A->C alongside A->B->C->D) are present.
  */
 export function autoLayoutWorkflow(nodes: WorkflowNode[], edges: WorkflowEdge[]): WorkflowNode[] {
   if (nodes.length === 0) return [];
@@ -633,49 +629,57 @@ export function autoLayoutWorkflow(nodes: WorkflowNode[], edges: WorkflowEdge[])
     adj.set(n.id, []);
     inDeg.set(n.id, 0);
   }
+  const seenEdge = new Set<string>();
   for (const e of edges) {
     if (!validIds.has(e.source) || !validIds.has(e.target) || e.source === e.target) continue;
+    const edgeKey = `${e.source}->${e.target}`;
+    if (seenEdge.has(edgeKey)) continue;
+    seenEdge.add(edgeKey);
     adj.get(e.source)!.push(e.target);
     inDeg.set(e.target, (inDeg.get(e.target) || 0) + 1);
   }
 
   const layerById = new Map<string, number>();
+  const remInDeg = new Map(inDeg);
   const queue: string[] = [];
   for (const n of nodes) {
-    if ((inDeg.get(n.id) || 0) === 0) {
+    if ((remInDeg.get(n.id) || 0) === 0) {
       layerById.set(n.id, 0);
       queue.push(n.id);
     }
   }
-  if (queue.length === 0) {
-    layerById.set(nodes[0].id, 0);
-    queue.push(nodes[0].id);
-  }
 
-  const seen = new Set<string>();
-  while (queue.length > 0) {
-    const cur = queue.shift()!;
-    if (seen.has(cur)) continue;
-    seen.add(cur);
-    const curLayer = layerById.get(cur) || 0;
-    for (const next of adj.get(cur) || []) {
-      const prevLayer = layerById.get(next);
-      if (prevLayer === undefined || curLayer + 1 > prevLayer) {
-        layerById.set(next, curLayer + 1);
-      }
-      if (!seen.has(next)) {
-        queue.push(next);
+  const processed = new Set<string>();
+  const runKahn = () => {
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      if (processed.has(cur)) continue;
+      processed.add(cur);
+      const curLayer = layerById.get(cur) || 0;
+      for (const next of adj.get(cur) || []) {
+        const prevLayer = layerById.get(next);
+        if (prevLayer === undefined || curLayer + 1 > prevLayer) {
+          layerById.set(next, curLayer + 1);
+        }
+        const nextIn = (remInDeg.get(next) || 0) - 1;
+        remInDeg.set(next, nextIn);
+        if (nextIn <= 0 && !processed.has(next)) {
+          queue.push(next);
+        }
       }
     }
-  }
+  };
+  runKahn();
 
-  let maxLayer = 0;
-  for (const l of layerById.values()) {
-    if (l > maxLayer) maxLayer = l;
-  }
-  for (const n of nodes) {
-    if (!layerById.has(n.id)) {
-      layerById.set(n.id, maxLayer + 1);
+  // Cycle fallback: break remaining cycles deterministically without disturbing acyclic layers
+  if (processed.size < nodes.length) {
+    for (const n of nodes) {
+      if (processed.has(n.id)) continue;
+      if (!layerById.has(n.id)) {
+        layerById.set(n.id, 0);
+      }
+      queue.push(n.id);
+      runKahn();
     }
   }
 
@@ -1406,6 +1410,631 @@ export const BUILTIN_WORKFLOW_PLAYBOOKS: readonly WorkflowPlaybook[] = [
     createdAt: BUILTIN_TS,
     updatedAt: BUILTIN_TS,
   },
+  {
+    id: "builtin_wf_product_launch",
+    builtin: true,
+    name: "产品发布与全渠道宣发剧本",
+    nameEn: "Product Launch Playbook",
+    description: "需求输入 -> 卖点提炼 -> 并行生成(主文案 + 演示脚本) -> 人工审稿门 -> 宣发物料汇总。",
+    descriptionEn: "Intake -> Positioning -> Parallel copy & demo script -> Human review gate -> Launch kit.",
+    category: "content",
+    icon: "📣",
+    tags: ["launch", "copywriting", "marketing"],
+    sopName: "product-launch.sop",
+    sopGoal: "提炼差异化卖点并一次性产出发版公告、短文案与演示脚本。",
+    sourceTemplateId: "builtin_product_launch_copy",
+    linkedRoomIds: [],
+    nodes: [
+      {
+        id: "pl_trigger",
+        kind: "trigger",
+        title: "版本特性输入",
+        subtitle: "核心更新与受众",
+        x: 52,
+        y: 200,
+      },
+      {
+        id: "pl_strategist",
+        kind: "persona_step",
+        title: "产品策划 · 卖点定调",
+        subtitle: "定位对比与价值提炼",
+        x: 320,
+        y: 200,
+        personaName: "产品策划",
+        personaAvatar: "🎯",
+        accentColor: "#2563eb",
+        model: "claude-sonnet-4",
+        prompt: "将技术改动翻译成 3 个具体用户场景卖点，明确目标读者与核心行动号召。",
+        estimatedInputTokens: 4500,
+        estimatedOutputTokens: 1100,
+      },
+      {
+        id: "pl_copy",
+        kind: "persona_step",
+        title: "文案主笔 · 多平台文案",
+        subtitle: "Release Notes / 社媒短帖",
+        x: 610,
+        y: 110,
+        personaName: "文案主笔",
+        personaAvatar: "✍️",
+        accentColor: "#059669",
+        model: "deepseek-chat",
+        prompt: "撰写官网 Release Notes 与 X / 即刻 / 小红书适配文案，避免空洞形容词。",
+        estimatedInputTokens: 5000,
+        estimatedOutputTokens: 1800,
+      },
+      {
+        id: "pl_script",
+        kind: "persona_step",
+        title: "分镜编导 · 30s 演示脚本",
+        subtitle: "画面节奏与字幕提示",
+        x: 610,
+        y: 295,
+        personaName: "分镜编导",
+        personaAvatar: "🎬",
+        accentColor: "#7c3aed",
+        model: "deepseek-chat",
+        prompt: "设计 30 秒产品演示分镜表：前 3 秒钩子、核心前后对比、结尾转化画面。",
+        estimatedInputTokens: 4000,
+        estimatedOutputTokens: 1200,
+      },
+      {
+        id: "pl_approval",
+        kind: "approval",
+        title: "语气与口径人工审定",
+        subtitle: "发布前最终确认",
+        x: 900,
+        y: 200,
+      },
+      {
+        id: "pl_out",
+        kind: "output",
+        title: "全渠道宣发物料包",
+        subtitle: "主稿 + 短文案 + 脚本",
+        x: 1170,
+        y: 200,
+      },
+    ],
+    edges: [
+      { id: "ple_1", source: "pl_trigger", target: "pl_strategist", branch: "default" },
+      { id: "ple_2", source: "pl_strategist", target: "pl_copy", branch: "default" },
+      { id: "ple_3", source: "pl_strategist", target: "pl_script", branch: "default" },
+      { id: "ple_4", source: "pl_copy", target: "pl_approval", branch: "default" },
+      { id: "ple_5", source: "pl_script", target: "pl_approval", branch: "default" },
+      { id: "ple_6", source: "pl_approval", target: "pl_out", branch: "default" },
+    ],
+    createdAt: BUILTIN_TS,
+    updatedAt: BUILTIN_TS,
+  },
+  {
+    id: "builtin_wf_research_memo",
+    builtin: true,
+    name: "深度竞品与选型调研剧本",
+    nameEn: "Tech Research & Selection",
+    description: "选题输入 -> 资料核验 -> 横评矩阵 -> 证据门禁(充足 -> 红队反驳 / 缺漏 -> 补证清单) -> 决策简报。",
+    descriptionEn: "Topic -> Evidence check -> Comparison matrix -> Sufficiency gate -> Final memo.",
+    category: "research",
+    icon: "📚",
+    tags: ["research", "teardown", "selection"],
+    sopName: "research-memo.sop",
+    sopGoal: "用可验证事实与横向对比表给出明确选型结论，标出假设边界。",
+    sourceTemplateId: "builtin_research_memo",
+    linkedRoomIds: [],
+    nodes: [
+      {
+        id: "rm_trigger",
+        kind: "trigger",
+        title: "调研命题与约束",
+        subtitle: "候选清单与评判标准",
+        x: 52,
+        y: 200,
+      },
+      {
+        id: "rm_explore",
+        kind: "tool_action",
+        title: "一手资料与源码检索",
+        subtitle: "官方文档 / 仓库 / Benchmark",
+        x: 315,
+        y: 200,
+        toolHint: "search_web / read_file / gh",
+        estimatedInputTokens: 3500,
+        estimatedOutputTokens: 900,
+      },
+      {
+        id: "rm_analyst",
+        kind: "persona_step",
+        title: "调研分析师 · 横评建模",
+        subtitle: "能力 / 成本 / 生态 / 风险矩阵",
+        x: 585,
+        y: 200,
+        personaName: "调研分析师",
+        personaAvatar: "🔬",
+        accentColor: "#7c3aed",
+        model: "claude-sonnet-4",
+        prompt: "汇总一手证据形成多维对比矩阵，明确区分已实测事实与合理推断。",
+        estimatedInputTokens: 8000,
+        estimatedOutputTokens: 2000,
+      },
+      {
+        id: "rm_gate",
+        kind: "decision",
+        title: "核心结论证据是否闭环?",
+        subtitle: "可信度检查分支",
+        x: 860,
+        y: 200,
+        condition: "all key claims backed by primary sources or tests",
+      },
+      {
+        id: "rm_critique",
+        kind: "persona_step",
+        title: "反方挑战 · 迁移风险审视",
+        subtitle: "假设压测与避坑提示",
+        x: 1135,
+        y: 110,
+        personaName: "红队顾问",
+        personaAvatar: "🥊",
+        accentColor: "#0891b2",
+        model: "deepseek-chat",
+        prompt: "从锁定风险、维护成本与极端边界角度挑战推荐选型，补充缓解措施。",
+        estimatedInputTokens: 5000,
+        estimatedOutputTokens: 1100,
+      },
+      {
+        id: "rm_fix_gap",
+        kind: "persona_step",
+        title: "补证待测项清单",
+        subtitle: "失败回退路径",
+        x: 1135,
+        y: 295,
+        personaName: "补证专员",
+        personaAvatar: "📌",
+        accentColor: "#d97706",
+        model: "deepseek-chat",
+        prompt: "梳理当前证据缺口，给出最短 PoC 验证实验步骤与预期判据。",
+        estimatedInputTokens: 3500,
+        estimatedOutputTokens: 900,
+      },
+      {
+        id: "rm_out",
+        kind: "output",
+        title: "可执行选型简报",
+        subtitle: "结论 + 对比表 + 行动项",
+        x: 1410,
+        y: 200,
+      },
+    ],
+    edges: [
+      { id: "rme_1", source: "rm_trigger", target: "rm_explore", branch: "default" },
+      { id: "rme_2", source: "rm_explore", target: "rm_analyst", branch: "default" },
+      { id: "rme_3", source: "rm_analyst", target: "rm_gate", branch: "default" },
+      { id: "rme_4", source: "rm_gate", target: "rm_critique", branch: "true", label: "证据充分" },
+      { id: "rme_5", source: "rm_gate", target: "rm_fix_gap", branch: "false", label: "需 PoC 补证" },
+      { id: "rme_6", source: "rm_critique", target: "rm_out", branch: "default" },
+      { id: "rme_7", source: "rm_fix_gap", target: "rm_out", branch: "fallback", label: "带验证清单收束" },
+    ],
+    createdAt: BUILTIN_TS,
+    updatedAt: BUILTIN_TS,
+  },
+  {
+    id: "builtin_wf_perf_tuning",
+    builtin: true,
+    name: "性能瓶颈压测与调优剧本",
+    nameEn: "Performance Profiling & Tuning",
+    description: "慢热点反馈 -> 基线压测采数 -> 性能定位 -> 调优改造 -> 同环境复测决策门 -> 实证报告。",
+    descriptionEn: "Baseline benchmark -> Hotspot analysis -> Optimize -> Verification gate -> Bench report.",
+    category: "debugging",
+    icon: "⚡",
+    tags: ["performance", "benchmark", "profiling"],
+    sopName: "perf-tuning.sop",
+    sopGoal: "用同环境真实压测对比数据验证性能目标达成且无行为回退。",
+    sourceTemplateId: "builtin_perf_profiling",
+    linkedRoomIds: [],
+    nodes: [
+      {
+        id: "pt_trigger",
+        kind: "trigger",
+        title: "性能告警 / 慢请求",
+        subtitle: "P95 延迟或资源阈值",
+        x: 48,
+        y: 200,
+      },
+      {
+        id: "pt_bench_before",
+        kind: "tool_action",
+        title: "跑出基线基准数据",
+        subtitle: "记录 P50 / P95 / 内存基线",
+        x: 310,
+        y: 200,
+        toolHint: "node --cpu-prof / vitest bench / ab",
+        estimatedInputTokens: 2500,
+        estimatedOutputTokens: 600,
+      },
+      {
+        id: "pt_profiler",
+        kind: "persona_step",
+        title: "性能诊断师 · 锁死热点",
+        subtitle: "定位 CPU / IO / 分配瓶颈",
+        x: 575,
+        y: 200,
+        personaName: "性能诊断师",
+        personaAvatar: "📈",
+        accentColor: "#dc2626",
+        model: "claude-sonnet-4",
+        prompt: "基于基线 profile 找出耗时占比最高的函数、重复扫描或锁争用，明确核心不变量。",
+        estimatedInputTokens: 6500,
+        estimatedOutputTokens: 1300,
+      },
+      {
+        id: "pt_optimizer",
+        kind: "persona_step",
+        title: "调优工程师 · 架构/算法改造",
+        subtitle: "索引 / 缓存 / 批处理 / 零拷贝",
+        x: 840,
+        y: 200,
+        personaName: "调优工程师",
+        personaAvatar: "🏎️",
+        accentColor: "#059669",
+        model: "deepseek-chat",
+        prompt: "实施高杠杆性能优化并确保不破坏任何现有功能语义，同步执行功能单测。",
+        estimatedInputTokens: 8500,
+        estimatedOutputTokens: 2200,
+      },
+      {
+        id: "pt_bench_after",
+        kind: "tool_action",
+        title: "同环境复测对比",
+        subtitle: "A/B Benchmark + 单测",
+        x: 1105,
+        y: 200,
+        toolHint: "run_bench && npm test",
+        estimatedInputTokens: 2500,
+        estimatedOutputTokens: 600,
+      },
+      {
+        id: "pt_gate",
+        kind: "decision",
+        title: "收益是否达到预期?",
+        subtitle: "延迟 & 测试门禁",
+        x: 1370,
+        y: 200,
+        condition: "speedup meets target && zero test regression",
+      },
+      {
+        id: "pt_out",
+        kind: "output",
+        title: "实证性能对比报告",
+        subtitle: "Before vs After 真实数据",
+        x: 1645,
+        y: 115,
+      },
+      {
+        id: "pt_bottleneck_note",
+        kind: "persona_step",
+        title: "理论极限与替代路径分析",
+        subtitle: "未达目标时诚实汇报上限",
+        x: 1645,
+        y: 295,
+        personaName: "调优顾问",
+        personaAvatar: "🧭",
+        accentColor: "#d97706",
+        model: "claude-sonnet-4",
+        prompt: "量化 IO/网络/序列化的客观上限并列出结构性替代方案（如异构、异步管线）。",
+        estimatedInputTokens: 4000,
+        estimatedOutputTokens: 1000,
+      },
+    ],
+    edges: [
+      { id: "pte_1", source: "pt_trigger", target: "pt_bench_before", branch: "default" },
+      { id: "pte_2", source: "pt_bench_before", target: "pt_profiler", branch: "default" },
+      { id: "pte_3", source: "pt_profiler", target: "pt_optimizer", branch: "default" },
+      { id: "pte_4", source: "pt_optimizer", target: "pt_bench_after", branch: "default" },
+      { id: "pte_5", source: "pt_bench_after", target: "pt_gate", branch: "default" },
+      { id: "pte_6", source: "pt_gate", target: "pt_out", branch: "true", label: "达标交付" },
+      { id: "pte_7", source: "pt_gate", target: "pt_bottleneck_note", branch: "false", label: "触及瓶颈" },
+    ],
+    createdAt: BUILTIN_TS,
+    updatedAt: BUILTIN_TS,
+  },
+  {
+    id: "builtin_wf_pr_review",
+    builtin: true,
+    name: "PR 深度评审与自动修复剧本",
+    nameEn: "Deep PR Review & Gate",
+    description: "Diff 输入 -> 变更解读 -> 守门评审 -> 分支(通过直接审批 / 阻塞先修复) -> 评审结案。",
+    descriptionEn: "PR diff -> Impact walkthrough -> Gate review -> Fix or Approve -> Final verdict.",
+    category: "audit",
+    icon: "🔍",
+    tags: ["pr", "review", "ci-gate"],
+    sopName: "pr-review.sop",
+    sopGoal: "零漏报高风险缺陷，确保合入代码具备充分回归测试。",
+    sourceTemplateId: "builtin_pr_code_review",
+    linkedRoomIds: [],
+    nodes: [
+      {
+        id: "pr_trigger",
+        kind: "trigger",
+        title: "PR / Git Diff 范围",
+        subtitle: "分支对比与改动文件",
+        x: 52,
+        y: 200,
+      },
+      {
+        id: "pr_diff_analyst",
+        kind: "persona_step",
+        title: "变更分析员 · 影响面测绘",
+        subtitle: "识别破坏性契约与隐式耦合",
+        x: 320,
+        y: 200,
+        personaName: "变更分析员",
+        personaAvatar: "🧬",
+        accentColor: "#2563eb",
+        model: "claude-sonnet-4",
+        prompt: "逐文件梳理核心逻辑变动、公开接口签名变化与跨模块调用链影响。",
+        estimatedInputTokens: 7000,
+        estimatedOutputTokens: 1300,
+      },
+      {
+        id: "pr_reviewer",
+        kind: "persona_step",
+        title: "守门评审员 · 缺陷与覆盖审查",
+        subtitle: "P0/P1 问题与测试缺口",
+        x: 590,
+        y: 200,
+        personaName: "守门评审员",
+        personaAvatar: "⚖️",
+        accentColor: "#7c3aed",
+        model: "claude-sonnet-4",
+        prompt: "按严重度排查竞态、越权、边界空值和异常 swallow，只报有文件行号证据的问题。",
+        estimatedInputTokens: 7500,
+        estimatedOutputTokens: 1400,
+      },
+      {
+        id: "pr_gate",
+        kind: "decision",
+        title: "是否存在 P0/P1 阻塞缺陷?",
+        subtitle: "合入风险判定",
+        x: 865,
+        y: 200,
+        condition: "p0Count === 0 && p1Count === 0",
+      },
+      {
+        id: "pr_approval",
+        kind: "approval",
+        title: "Maintainer 合入签名",
+        subtitle: "人工确认 Merge",
+        x: 1140,
+        y: 110,
+      },
+      {
+        id: "pr_fix",
+        kind: "persona_step",
+        title: "补齐缺陷与边界单测",
+        subtitle: "打回修复建议补丁",
+        x: 1140,
+        y: 295,
+        personaName: "PR 修复手",
+        personaAvatar: "🛠️",
+        accentColor: "#d97706",
+        model: "deepseek-chat",
+        prompt: "根据 P0/P1 清单完成最小修复并补上回归测试，确保验证命令全绿。",
+        estimatedInputTokens: 5500,
+        estimatedOutputTokens: 1400,
+      },
+      {
+        id: "pr_out",
+        kind: "output",
+        title: "PR 评审结案报告",
+        subtitle: "合入建议 + Diff 摘要",
+        x: 1415,
+        y: 200,
+      },
+    ],
+    edges: [
+      { id: "pre_1", source: "pr_trigger", target: "pr_diff_analyst", branch: "default" },
+      { id: "pre_2", source: "pr_diff_analyst", target: "pr_reviewer", branch: "default" },
+      { id: "pre_3", source: "pr_reviewer", target: "pr_gate", branch: "default" },
+      { id: "pre_4", source: "pr_gate", target: "pr_approval", branch: "true", label: "无阻塞" },
+      { id: "pre_5", source: "pr_gate", target: "pr_fix", branch: "false", label: "需先修复" },
+      { id: "pre_6", source: "pr_approval", target: "pr_out", branch: "default" },
+      { id: "pre_7", source: "pr_fix", target: "pr_out", branch: "fallback", label: "修复清单输出" },
+    ],
+    createdAt: BUILTIN_TS,
+    updatedAt: BUILTIN_TS,
+  },
+  {
+    id: "builtin_wf_api_migration",
+    builtin: true,
+    name: "API 兼容迁移与灰度上线剧本",
+    nameEn: "API Migration & Canary Rollout",
+    description: "契约设计 -> 双写/适配改造 -> 契约回归测试 -> 灰度切流人工审批 -> 迁移交付。",
+    descriptionEn: "Expand schema -> Dual adapter -> Contract tests -> Canary approval -> Delivery.",
+    category: "engineering",
+    icon: "🔄",
+    tags: ["api", "migration", "canary"],
+    sopName: "api-migration.sop",
+    sopGoal: "通过 Expand-Migrate-Contract 模式零停机迁移生产接口与数据。",
+    sourceTemplateId: "builtin_api_migration",
+    linkedRoomIds: [],
+    nodes: [
+      {
+        id: "am_trigger",
+        kind: "trigger",
+        title: "旧接口淘汰需求",
+        subtitle: "目标 Schema 与兼容期",
+        x: 48,
+        y: 200,
+      },
+      {
+        id: "am_arch",
+        kind: "persona_step",
+        title: "契约架构师 · 兼容过渡",
+        subtitle: "双读双写与版本协商",
+        x: 315,
+        y: 200,
+        personaName: "契约架构师",
+        personaAvatar: "📜",
+        accentColor: "#2563eb",
+        model: "claude-sonnet-4",
+        prompt: "制定零破坏 Expand-Migrate-Contract 方案，列清所有调用端切换顺序。",
+        estimatedInputTokens: 6000,
+        estimatedOutputTokens: 1300,
+      },
+      {
+        id: "am_dev",
+        kind: "persona_step",
+        title: "迁移工程师 · 适配实现",
+        subtitle: "双写层 & 调用方迁移",
+        x: 585,
+        y: 200,
+        personaName: "迁移工程师",
+        personaAvatar: "🔧",
+        accentColor: "#059669",
+        model: "deepseek-chat",
+        prompt: "实现兼容适配层与调用方渐进迁移代码，确保旧请求继续正常运行。",
+        estimatedInputTokens: 9000,
+        estimatedOutputTokens: 2500,
+      },
+      {
+        id: "am_test",
+        kind: "tool_action",
+        title: "新老协议矩阵测试",
+        subtitle: "老客户端 / 新客户端 / 回退",
+        x: 855,
+        y: 200,
+        toolHint: "npm run typecheck && npm test",
+        estimatedInputTokens: 2800,
+        estimatedOutputTokens: 650,
+      },
+      {
+        id: "am_approval",
+        kind: "approval",
+        title: "灰度切流人工批准",
+        subtitle: "观察期指标达标确认",
+        x: 1125,
+        y: 200,
+      },
+      {
+        id: "am_out",
+        kind: "output",
+        title: "迁移交付与退场清单",
+        subtitle: "切流手册 + 旧字段清理排期",
+        x: 1395,
+        y: 200,
+      },
+    ],
+    edges: [
+      { id: "ame_1", source: "am_trigger", target: "am_arch", branch: "default" },
+      { id: "ame_2", source: "am_arch", target: "am_dev", branch: "default" },
+      { id: "ame_3", source: "am_dev", target: "am_test", branch: "default" },
+      { id: "ame_4", source: "am_test", target: "am_approval", branch: "default" },
+      { id: "ame_5", source: "am_approval", target: "am_out", branch: "default" },
+    ],
+    createdAt: BUILTIN_TS,
+    updatedAt: BUILTIN_TS,
+  },
+  {
+    id: "builtin_wf_release_check",
+    builtin: true,
+    name: "发版清单与回滚预案剧本",
+    nameEn: "Release Checklist & Rollback",
+    description: "发布触发 -> 并行(发布经理核对 + 构建冒烟检查) -> 门禁分支(放行签字 / 触发回滚预案) -> 结案。",
+    descriptionEn: "Trigger -> Parallel notes check & smoke build -> Gate (Approve / Rollback plan) -> Summary.",
+    category: "audit",
+    icon: "🚦",
+    tags: ["release", "sre", "rollback"],
+    sopName: "release-readiness.sop",
+    sopGoal: "保证每次发版前置验证完整，异常时有清晰回滚触发标准。",
+    sourceTemplateId: "builtin_release_readiness",
+    linkedRoomIds: [],
+    nodes: [
+      {
+        id: "rc_trigger",
+        kind: "trigger",
+        title: "拟发布版本号 / Tag",
+        subtitle: "Release Candidate",
+        x: 52,
+        y: 200,
+      },
+      {
+        id: "rc_manager",
+        kind: "persona_step",
+        title: "发布经理 · 清单与 Notes",
+        subtitle: "配置 / 迁移 / 破坏性声明",
+        x: 330,
+        y: 110,
+        personaName: "发布经理",
+        personaAvatar: "📋",
+        accentColor: "#2563eb",
+        model: "claude-sonnet-4",
+        prompt: "核查版本变更日志、环境变量新增项、数据迁移可逆性与外部兼容性说明。",
+        estimatedInputTokens: 5500,
+        estimatedOutputTokens: 1200,
+      },
+      {
+        id: "rc_smoke",
+        kind: "tool_action",
+        title: "全量构建与冒烟命令",
+        subtitle: "typecheck / test / dist build",
+        x: 330,
+        y: 295,
+        toolHint: "npm run typecheck && npm test && npm run build",
+        estimatedInputTokens: 2500,
+        estimatedOutputTokens: 600,
+      },
+      {
+        id: "rc_gate",
+        kind: "decision",
+        title: "上线前置检查全过?",
+        subtitle: "发布放行门禁",
+        x: 615,
+        y: 200,
+        condition: "smoke checks pass && migration reversible",
+      },
+      {
+        id: "rc_approve",
+        kind: "approval",
+        title: "生产发布最终授权",
+        subtitle: "打标 / 推包人工确认",
+        x: 895,
+        y: 110,
+      },
+      {
+        id: "rc_rollback",
+        kind: "persona_step",
+        title: "SRE · 紧急止损与回滚剧本",
+        subtitle: "失败回退或止损预案",
+        x: 895,
+        y: 295,
+        personaName: "SRE 守门员",
+        personaAvatar: "🛟",
+        accentColor: "#d97706",
+        model: "deepseek-chat",
+        prompt: "制定明确告警阈值、暂缓上线原因以及一键回退/数据库恢复命令。",
+        estimatedInputTokens: 4500,
+        estimatedOutputTokens: 1100,
+      },
+      {
+        id: "rc_out",
+        kind: "output",
+        title: "发版 Go/No-Go 档案",
+        subtitle: "发布公告 + 监控与回滚卡",
+        x: 1175,
+        y: 200,
+      },
+    ],
+    edges: [
+      { id: "rce_1", source: "rc_trigger", target: "rc_manager", branch: "default" },
+      { id: "rce_2", source: "rc_trigger", target: "rc_smoke", branch: "default" },
+      { id: "rce_3", source: "rc_manager", target: "rc_gate", branch: "default" },
+      { id: "rce_4", source: "rc_smoke", target: "rc_gate", branch: "default" },
+      { id: "rce_5", source: "rc_gate", target: "rc_approve", branch: "true", label: "允许发版" },
+      { id: "rce_6", source: "rc_gate", target: "rc_rollback", branch: "false", label: "暂缓/备回滚" },
+      { id: "rce_7", source: "rc_approve", target: "rc_out", branch: "default" },
+      { id: "rce_8", source: "rc_rollback", target: "rc_out", branch: "fallback", label: "归档风险预案" },
+    ],
+    createdAt: BUILTIN_TS,
+    updatedAt: BUILTIN_TS,
+  },
 ];
 
 export class WorkflowStudioStore {
@@ -1628,12 +2257,14 @@ export class WorkflowStudioStore {
     return true;
   }
 
-  duplicate(id: string, name?: string): WorkflowPlaybook {
+  duplicate(id: string, name?: string, nameEn?: string): WorkflowPlaybook {
     const src = this.getById(id);
     if (!src) throw new Error("源剧本不存在");
     return this.create({
       name: name?.trim() || `${src.name} (副本)`,
+      nameEn: nameEn?.trim() || (src.nameEn ? `${src.nameEn} (Copy)` : undefined),
       description: src.description,
+      descriptionEn: src.descriptionEn,
       category: src.category,
       icon: src.icon,
       tags: src.tags,

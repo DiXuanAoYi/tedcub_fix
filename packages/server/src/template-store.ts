@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { Persona, VirtualRoom } from "@chat-sop/sop-kernel";
+import { writeJsonAtomic } from "./json-store.js";
 
 export type WorkflowTemplateCategory =
   | "engineering"
@@ -309,6 +310,319 @@ export const BUILTIN_WORKFLOW_TEMPLATES: readonly WorkflowTemplate[] = [
     createdAt: BUILTIN_CREATED_AT,
     updatedAt: BUILTIN_CREATED_AT,
   },
+  {
+    id: "builtin_pr_code_review",
+    builtin: true,
+    name: "PR 深度评审与合入守门",
+    nameEn: "Deep PR Review & Merge Gate",
+    description: "Diff 解读 -> 逻辑与边界缺陷扫描 -> 单测覆盖核查 -> 合入建议分级清单。",
+    descriptionEn: "Diff walkthrough, logic & edge-case scan, coverage check, prioritized verdict.",
+    category: "audit",
+    kind: "group",
+    icon: "🔍",
+    tags: ["pr", "review", "quality"],
+    sopName: "pr-review.sop",
+    sopGoal: "识别隐藏 Bug、破坏性变更与测试缺口，给出明确是否可合入结论。",
+    kickoffPrompt:
+      "请对本次 PR / Commit Diff（【填写分支名、PR 号或变更路径】）做合入前深度评审：\n1. 总结核心意图与影响模块；\n2. 指出 P0 阻塞缺陷、P1 边界隐患与 P2 可读性建议；\n3. 列出缺失的测试场景与最小验证命令。",
+    personas: [
+      {
+        name: "变更分析员",
+        avatar: "🧬",
+        role: "Diff 影响面与破坏性变更识别",
+        bio: "梳理 API 签名、状态流转和隐式耦合改动。",
+        systemPrompt:
+          "你是代码变更分析专家。优先排查向后兼容性、契约破坏与未同步的调用方。",
+        accentColor: "#2563eb",
+      },
+      {
+        name: "守门评审员",
+        avatar: "⚖️",
+        role: "边界漏洞与测试缺口裁决",
+        bio: "对照单测与真实运行时路径判断是否放行。",
+        systemPrompt:
+          "你是严格但务实的合入守门人。所有建议必须附带文件和行号证据，避免主观风格争论。",
+        accentColor: "#7c3aed",
+      },
+    ],
+    createdAt: BUILTIN_CREATED_AT,
+    updatedAt: BUILTIN_CREATED_AT,
+  },
+  {
+    id: "builtin_api_migration",
+    builtin: true,
+    name: "API 接口迁移与兼容演进小队",
+    nameEn: "API Migration & Compat Squad",
+    description: "新旧契约双写 -> 调用方渐进切换 -> 契约测试与灰度切流回滚方案。",
+    descriptionEn: "Dual-schema rollout, caller migration, contract verification, and rollback prep.",
+    category: "engineering",
+    kind: "group",
+    icon: "🔄",
+    tags: ["api", "migration", "compat"],
+    sopName: "api-migration.sop",
+    sopGoal: "零停机完成接口/数据结构平滑迁移与旧字段下线验证。",
+    kickoffPrompt:
+      "我们需要迁移接口或数据结构：【在此描述旧结构与目标结构】。\n请按零停机演进步骤推进：\n1. 设计兼容过渡期（双读/双写或适配层）；\n2. 列出全量调用方改造清单；\n3. 编写兼容性测试并制定灰度切换与回滚步骤。",
+    personas: [
+      {
+        name: "契约架构师",
+        avatar: "📜",
+        role: "Schema 版本演进与适配设计",
+        bio: "保证老客户端与未升级消费者持续可用。",
+        systemPrompt:
+          "你是接口演进架构师。强调 Expand-Migrate-Contract 三段式兼容迁移。",
+        accentColor: "#2563eb",
+      },
+      {
+        name: "迁移工程师",
+        avatar: "🔧",
+        role: "服务端适配与调用方同步切换",
+        bio: "精准改动生产路径与边界校验。",
+        systemPrompt:
+          "你是全栈迁移工程师。确保每步改动均可单独编译和回滚，不遗漏前端与脚本调用方。",
+        accentColor: "#059669",
+      },
+      {
+        name: "契约测试员",
+        avatar: "✅",
+        role: "新老协议回归与边界校验",
+        bio: "验证老请求、新请求与畸形输入行为均符合预期。",
+        systemPrompt:
+          "你是契约测试工程师。构造新老混合输入矩阵，证明兼容期零破坏。",
+        accentColor: "#d97706",
+      },
+    ],
+    createdAt: BUILTIN_CREATED_AT,
+    updatedAt: BUILTIN_CREATED_AT,
+  },
+  {
+    id: "builtin_perf_profiling",
+    builtin: true,
+    name: "性能瓶颈剖析与基准调优",
+    nameEn: "Performance Profiling & Tuning",
+    description: "建立基线基准 -> 锁定 CPU/内存/IO 热点 -> 精准优化 -> 同环境对比复测。",
+    descriptionEn: "Baseline benchmark, hotspot profiling, targeted optimization, and A/B verification.",
+    category: "debugging",
+    kind: "group",
+    icon: "⚡",
+    tags: ["performance", "benchmark", "profiling"],
+    sopName: "perf-tuning.sop",
+    sopGoal: "用真实同环境基准数据证明吞吐、耗时或内存占用获得显著改善。",
+    kickoffPrompt:
+      "存在性能瓶颈：【在此描述慢接口、高内存、高 CPU 或长延迟场景】。\n请按实证流程执行：\n1. 先写最小基准测试/采集脚本测出基线 P50/P95/内存；\n2. 定位关键瓶颈热点并设计不破坏语义的优化方案；\n3. 同环境复跑基准并对比优化前后真实数据。",
+    personas: [
+      {
+        name: "性能诊断师",
+        avatar: "📈",
+        role: "热点定位与基线采数",
+        bio: "先量化再优化，拒绝盲猜。",
+        systemPrompt:
+          "你是系统性能剖析专家。在提出优化代码前，先设计可复现的基线测量方式并定位耗时大头。",
+        accentColor: "#dc2626",
+      },
+      {
+        name: "调优工程师",
+        avatar: "🏎️",
+        role: "算法、缓存与批处理改造",
+        bio: "减少重复扫描、无效序列化与锁争用。",
+        systemPrompt:
+          "你是高性能工程师。在不改变业务行为和并发安全的前提下，通过数据结构、索引、缓存或批处理实现数量级提速。",
+        accentColor: "#059669",
+      },
+    ],
+    createdAt: BUILTIN_CREATED_AT,
+    updatedAt: BUILTIN_CREATED_AT,
+  },
+  {
+    id: "builtin_competitive_teardown",
+    builtin: true,
+    name: "开源项目与竞品深度拆解",
+    nameEn: "Open-Source & Product Teardown",
+    description: "拆解源码架构、核心机制、交互体验与安全护栏，沉淀可落地借鉴清单。",
+    descriptionEn: "Dissects architecture, core mechanics, UX flows, and actionable takeaways.",
+    category: "research",
+    kind: "group",
+    icon: "🔭",
+    tags: ["teardown", "architecture", "benchmark"],
+    sopName: "competitive-teardown.sop",
+    sopGoal: "产出带代码/流程证据的技术拆解报告与本项目落地建议。",
+    kickoffPrompt:
+      "请拆解分析参考项目/产品：【填写仓库地址、版本号或产品名称】。\n请从 3 个维度输出：\n1. 核心架构与数据流图；\n2. 值得我们直接借鉴的高价值设计与工程细节；\n3. 它存在哪些短板或不可直接照搬的前提条件。",
+    personas: [
+      {
+        name: "架构研究员",
+        avatar: "🧭",
+        role: "源码结构与核心机制逆向",
+        bio: "直击状态管理、并发模型与隔离设计。",
+        systemPrompt:
+          "你是架构研究员。只总结实际看到的代码或一手文档，注明推断边界，重点提炼高杠杆设计。",
+        accentColor: "#7c3aed",
+      },
+      {
+        name: "产品落地顾问",
+        avatar: "💡",
+        role: "体验差距识别与融合排期",
+        bio: "评估 ROI，将优秀设计转成本仓库可落地任务。",
+        systemPrompt:
+          "你是务实的产品技术顾问。将调研发现映射成本项目最小可交付改动清单，按收益成本比排序。",
+        accentColor: "#0891b2",
+      },
+    ],
+    createdAt: BUILTIN_CREATED_AT,
+    updatedAt: BUILTIN_CREATED_AT,
+  },
+  {
+    id: "builtin_tech_rfc_review",
+    builtin: true,
+    name: "技术方案 RFC 起草与红蓝对抗",
+    nameEn: "RFC Design & Red-Team Critique",
+    description: "主笔起草设计方案，红队挑战单点故障与边界极端情况，达成可执行定稿。",
+    descriptionEn: "Author drafts RFC while red-team stress-tests failure modes and edge cases.",
+    category: "engineering",
+    kind: "group",
+    icon: "📐",
+    tags: ["rfc", "design", "red-team"],
+    sopName: "tech-rfc.sop",
+    sopGoal: "在动手编码前识别架构盲区，冻结清晰的实施规格。",
+    kickoffPrompt:
+      "请围绕主题起草并评审技术方案：【在此填写背景与核心问题】。\n约束条件：【填写兼容/预算/性能/安全约束】。\n流程：\n1. 先给方案选项对比与推荐架构；\n2. 红队围绕故障恢复、并发竞争与运维成本逐条挑刺；\n3. 收敛形成最终可实施的里程碑清单。",
+    personas: [
+      {
+        name: "方案主笔",
+        avatar: "🏛️",
+        role: "架构选型、数据模型与演进路径",
+        bio: "设计端到端闭环且兼顾可测试性。",
+        systemPrompt:
+          "你是技术方案主笔。清晰列出备选方案、接口契约、状态流与非目标边界。",
+        accentColor: "#2563eb",
+      },
+      {
+        name: "红队挑战者",
+        avatar: "🥊",
+        role: "故障模式与边缘假设压力测试",
+        bio: "专门假设断网、重启、并发写与异常输入。",
+        systemPrompt:
+          "你是苛刻的红队评审专家。专找隐式假设、死锁风险、存储膨胀与回滚困难点，逼出更稳健设计。",
+        accentColor: "#dc2626",
+      },
+    ],
+    createdAt: BUILTIN_CREATED_AT,
+    updatedAt: BUILTIN_CREATED_AT,
+  },
+  {
+    id: "builtin_weekly_digest",
+    builtin: true,
+    name: "技术周报与版本动态编译",
+    nameEn: "Tech Digest & Changelog Brief",
+    description: "素材梳理 -> 工程师向硬核解读 -> 多平台可读摘要与标题备选。",
+    descriptionEn: "Curate release/research notes into crisp, high-signal digests for engineers.",
+    category: "content",
+    kind: "group",
+    icon: "📰",
+    tags: ["digest", "changelog", "newsletter"],
+    sopName: "weekly-digest.sop",
+    sopGoal: "产出信息密度高、不水字数的周报正文与渠道分发导语。",
+    kickoffPrompt:
+      "请整理本期素材/Commit 记录/行业动态：【在此粘贴原始链接或更新条目】。\n目标读者：【技术团队 / 开源社区用户】。\n请输出：\n1. Top 3 核心变化（一句话说清为什么重要）；\n2. 结构化分类明细；\n3. 适用于群公告 / X / 公众号的短导语。",
+    personas: [
+      {
+        name: "信息策展人",
+        avatar: "🗂️",
+        role: "去伪存真与重点聚类",
+        bio: "删去套话，只保留对读者决策与实战有用的变化。",
+        systemPrompt:
+          "你是技术信息策展人。把杂乱更新按重要性排序，剔除营销噪音。",
+        accentColor: "#0891b2",
+      },
+      {
+        name: "技术编辑",
+        avatar: "🖋️",
+        role: "结构化撰稿与标题打磨",
+        bio: "节奏紧凑、术语准确、自带实操看点。",
+        systemPrompt:
+          "你是资深技术编辑。用短句和列表组织长内容，确保每条亮点都有明确结论。",
+        accentColor: "#059669",
+      },
+    ],
+    createdAt: BUILTIN_CREATED_AT,
+    updatedAt: BUILTIN_CREATED_AT,
+  },
+  {
+    id: "builtin_release_readiness",
+    builtin: true,
+    name: "发版上线检查与回滚预案",
+    nameEn: "Release Readiness & Rollback",
+    description: "构建/迁移核对 -> Release Notes -> 灰度观测指标与一键回滚剧本。",
+    descriptionEn: "Pre-flight checklist, release notes, monitoring signals, and rollback plan.",
+    category: "audit",
+    kind: "group",
+    icon: "🚦",
+    tags: ["release", "ops", "rollback"],
+    sopName: "release-readiness.sop",
+    sopGoal: "确保新版本具备可观测性、可验证性与秒级/分钟级回退预案。",
+    kickoffPrompt:
+      "准备发布版本：【版本号与包含的核心改动】。\n请逐项确认：\n1. 构建/单测/数据迁移前置检查清单；\n2. 上线后重点盯防的错误日志与指标；\n3. 触发回滚的明确阈值及回滚执行步骤。",
+    personas: [
+      {
+        name: "发布经理",
+        avatar: "📋",
+        role: "发版前置项与 Release Notes 核对",
+        bio: "确保配置、版本号、破坏性变更说明无遗漏。",
+        systemPrompt:
+          "你是发布经理。逐条核对发版门禁、环境变量变更、依赖升级与对外公告。",
+        accentColor: "#2563eb",
+      },
+      {
+        name: "SRE 回滚守门员",
+        avatar: "🛟",
+        role: "监控告警与紧急回滚预案",
+        bio: "提前写好止损触发条件与不可逆操作防线。",
+        systemPrompt:
+          "你是资深 SRE。假设发布 10 分钟后出现异常，给出清晰观测点与零猜测回滚命令清单。",
+        accentColor: "#d97706",
+      },
+    ],
+    createdAt: BUILTIN_CREATED_AT,
+    updatedAt: BUILTIN_CREATED_AT,
+  },
+  {
+    id: "builtin_ui_polish_studio",
+    builtin: true,
+    name: "UI/UX 交互走查与暗黑主题打磨",
+    nameEn: "UI/UX Polish & Dark Mode Audit",
+    description: "对比度/键盘焦距/响应式审计 -> 最小样式与交互重构 -> 视觉自检收口。",
+    descriptionEn: "Contrast, responsive & keyboard audit followed by clean frontend polish.",
+    category: "custom",
+    kind: "group",
+    icon: "🎨",
+    tags: ["ui", "dark-mode", "a11y"],
+    sopName: "ui-polish.sop",
+    sopGoal: "消除深浅双主题对比度问题与交互卡顿，保持克制优雅视觉规范。",
+    kickoffPrompt:
+      "请走查界面组件或页面：【在此填写组件路径、页面名称或用户反馈】。\n请重点检查：\n1. 深色/浅色模式下的文本、输入框、边框与禁用态可读性；\n2. 鼠标/键盘/拖拽交互死角；\n3. 给出最小 CSS/TSX 修复补丁并构建验证。",
+    personas: [
+      {
+        name: "体验审计师",
+        avatar: "👁️",
+        role: "对比度、状态反馈与边界交互挑刺",
+        bio: "用真实深浅主题检查每一处输入框、浮窗与截断场景。",
+        systemPrompt:
+          "你是 UI/UX 审计专家。检查色彩对比度、disabled/focus 状态、overflow 截断与微交互反馈。",
+        accentColor: "#7c3aed",
+      },
+      {
+        name: "前端工匠",
+        avatar: "✨",
+        role: "Tailwind/CSS 精确修复与动效收敛",
+        bio: "保留既有设计语言，解决根本主题 Token 遗漏。",
+        systemPrompt:
+          "你是资深前端工程师。统一复用现有主题样式系统，避免零碎硬编码，完成后运行 typecheck 与 build:web 验证。",
+        accentColor: "#059669",
+      },
+    ],
+    createdAt: BUILTIN_CREATED_AT,
+    updatedAt: BUILTIN_CREATED_AT,
+  },
 ];
 
 function sanitizeCategory(raw: unknown): WorkflowTemplateCategory {
@@ -357,14 +671,6 @@ function sanitizePersonas(raw: unknown): TemplatePersonaSpec[] {
     if (out.length >= 8) break;
   }
   return out;
-}
-
-function writeJsonAtomic(filePath: string, data: unknown): void {
-  const dir = path.dirname(filePath);
-  fs.mkdirSync(dir, { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), "utf8");
-  fs.renameSync(tmpPath, filePath);
 }
 
 export class TemplateStore {

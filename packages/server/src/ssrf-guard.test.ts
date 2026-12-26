@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { assertSafePublicHttpUrl, isFakeIpBenchmarkIp, isPrivateOrReservedIp } from "./ssrf-guard.js";
+import {
+  assertSafePublicHttpUrl,
+  isFakeIpBenchmarkIp,
+  isPrivateOrReservedIp,
+  resolveAndValidateTcpTarget,
+} from "./ssrf-guard.js";
 
 test("isPrivateOrReservedIp blocks IPv4 private/metadata and IPv6 embedded/reserved ranges", () => {
   // IPv4 private & reserved
@@ -68,4 +73,33 @@ test("assertSafePublicHttpUrl rejects Fake-IP hostname when allowFakeIp is false
     () => assertSafePublicHttpUrl("http://198.18.0.62/", { allowFakeIp: false }),
     /禁止访问/,
   );
+});
+
+test("resolveAndValidateTcpTarget enforces SSRF checks and pins resolved address", async () => {
+  // Blocks metadata and private LAN IPs even when allowLoopback is true
+  await assert.rejects(
+    () => resolveAndValidateTcpTarget("169.254.169.254", 80, { allowLoopback: true }),
+    /禁止访问/,
+  );
+  await assert.rejects(
+    () => resolveAndValidateTcpTarget("10.0.0.1", 7890, { allowLoopback: true }),
+    /禁止访问/,
+  );
+  await assert.rejects(
+    () => resolveAndValidateTcpTarget("192.168.1.10", 7890, { allowLoopback: true }),
+    /禁止访问/,
+  );
+  await assert.rejects(
+    () => resolveAndValidateTcpTarget("metadata.google.internal", 80, { allowLoopback: true }),
+    /禁止访问/,
+  );
+
+  // Loopback blocked by default, permitted only when allowLoopback: true
+  await assert.rejects(
+    () => resolveAndValidateTcpTarget("127.0.0.1", 7890, { allowLoopback: false }),
+    /禁止访问/,
+  );
+  const resolved = await resolveAndValidateTcpTarget("127.0.0.1", 7890, { allowLoopback: true });
+  assert.equal(resolved.pinnedIp, "127.0.0.1");
+  assert.equal(resolved.pinnedFamily, 4);
 });

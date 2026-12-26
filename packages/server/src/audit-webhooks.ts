@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { AuthAuditEntry } from "@chat-sop/harness-auth";
 import type { BuiltinBrowserAuditEntry } from "./builtin-browser-hub.js";
+import { writeJsonAtomic } from "./json-store.js";
 import { safeFetchPublicUrl } from "./ssrf-guard.js";
 
 export type LifecycleEventName =
@@ -146,13 +147,6 @@ function sanitizeArgs(raw: unknown): string[] {
     .filter((x): x is string => typeof x === "string")
     .map((x) => x.slice(0, 512))
     .slice(0, 32);
-}
-
-function writeJsonAtomic(filePath: string, data: unknown): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), "utf8");
-  fs.renameSync(tmpPath, filePath);
 }
 
 export function signWebhookPayload(secret: string, body: string): string {

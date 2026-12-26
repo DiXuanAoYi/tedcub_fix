@@ -207,10 +207,83 @@ const isDevPrototype =
   !prototypeRoot.includes(".app/Contents/") &&
   fs.existsSync(path.join(prototypeRoot, "packages", "server", "src", "index.ts"));
 let cachedBackendStaleProbe: { checkedAtMs: number; stale: boolean } | null = null;
+let backendWatchedStale = false;
+let backendWatchActive = false;
+const backendCodeWatchers: fs.FSWatcher[] = [];
+
+function startBackendCodeWatchers(): void {
+  if (!isDevPrototype || backendWatchActive) return;
+  const isRelevantSourceFile = (filename: string | Buffer | null): boolean => {
+    if (!filename) return true;
+    const rel = String(filename).replace(/\\/g, "/");
+    const base = rel.slice(rel.lastIndexOf("/") + 1);
+    if (
+      !base ||
+      base.startsWith(".") ||
+      base.startsWith("verify-") ||
+      base.startsWith("bench-") ||
+      rel.includes("/node_modules/") ||
+      rel.includes("/dist/")
+    ) {
+      return false;
+    }
+    return (
+      base.endsWith(".ts") ||
+      base.endsWith(".mts") ||
+      base.endsWith(".mjs") ||
+      base.endsWith(".json")
+    );
+  };
+  try {
+    const pkgJsonPath = path.join(prototypeRoot, "package.json");
+    if (fs.existsSync(pkgJsonPath)) {
+      const w = fs.watch(pkgJsonPath, () => {
+        backendWatchedStale = true;
+      });
+      w.unref();
+      backendCodeWatchers.push(w);
+    }
+    const distDir = path.join(prototypeRoot, "packages", "server", "dist");
+    if (fs.existsSync(distDir)) {
+      const w = fs.watch(distDir, (_ev, fname) => {
+        if (!fname || String(fname) === "server.mjs") {
+          backendWatchedStale = true;
+        }
+      });
+      w.unref();
+      backendCodeWatchers.push(w);
+    }
+    for (const pkg of ["sop-kernel", "harness-auth", "provider-plugins", "harness-pi", "server"]) {
+      const srcDir = path.join(prototypeRoot, "packages", pkg, "src");
+      if (!fs.existsSync(srcDir)) continue;
+      const w = fs.watch(srcDir, { recursive: true }, (_ev, fname) => {
+        if (isRelevantSourceFile(fname)) {
+          backendWatchedStale = true;
+        }
+      });
+      w.unref();
+      backendCodeWatchers.push(w);
+    }
+    backendWatchActive = backendCodeWatchers.length > 0;
+  } catch {
+    for (const w of backendCodeWatchers.splice(0)) {
+      try {
+        w.close();
+      } catch {
+        // ignore
+      }
+    }
+    backendWatchActive = false;
+  }
+}
+
+startBackendCodeWatchers();
+
 function isBackendCodeStale(): boolean {
   if (!isDevPrototype) return false;
+  if (backendWatchActive) return backendWatchedStale;
   const now = Date.now();
-  if (cachedBackendStaleProbe && now - cachedBackendStaleProbe.checkedAtMs < 1500) {
+  if (cachedBackendStaleProbe && now - cachedBackendStaleProbe.checkedAtMs < 5000) {
     return cachedBackendStaleProbe.stale;
   }
   const latestMeta = readAppVersionMeta();
@@ -1905,7 +1978,7 @@ registerBrowserExtensionsRoutes(app, {
 // External On-Demand Plugin: iOS Simulator
 registerIosSimulatorRoutes(app, { iosSimulatorPlugin });
 
-registerCliAccountsRoutes(app, { llmConfigStore });
+registerCliAccountsRoutes(app, { llmConfigStore, isLocalDesktopRequest });
 registerLlmConfigRoutes(app, {
   engine,
   kernel,
@@ -1914,6 +1987,7 @@ registerLlmConfigRoutes(app, {
   normalizeEngineMode,
   getActiveTokenOptimizationState,
   detectInstalledExternalClis,
+  isLocalDesktopRequest,
 });
 
 const agent2apiDownloadDir = path.join(defaultDataDir, "downloads", "agent2api");
@@ -2146,7 +2220,7 @@ registerScopedOpenApiRoutes(app, {
 });
 
 // 输入框 `@` 上下文引用扩容：终端最近输出 / 网页正文抓取
-registerTerminalRoutes(app);
+registerTerminalRoutes(app, { isLocalDesktopRequest });
 registerUrlFetchRoutes(app);
 
 // Git Panel Routes
@@ -2240,6 +2314,7 @@ registerSettingsBackupRoutes(app, {
   asrConfigStore,
   githubMirrorStore,
   webSearchService,
+  isLocalDesktopRequest,
 });
 
 
@@ -2257,7 +2332,7 @@ registerContextRoutes(app, { kernel, engine, getActiveTokenOptimizationState });
 registerContextUsageRoutes(app, { kernel, engine });
 
 // ==================== Standardized Harness Authorization (Layer 2B) ====================
-registerAuthPolicyRoutes(app, { kernel, engine, emitRoomUpdated });
+registerAuthPolicyRoutes(app, { kernel, engine, emitRoomUpdated, isLocalDesktopRequest });
 
 const authorizeWebSocketUpgrade = (
   req: { socket?: { remoteAddress?: string }; headers?: Record<string, string | string[] | undefined> },
@@ -2564,6 +2639,13 @@ let shutdownStarted = false;
 function handleGracefulShutdown(signal: string, exitCode = 0): void {
   if (shutdownStarted) return;
   shutdownStarted = true;
+  for (const w of backendCodeWatchers.splice(0)) {
+    try {
+      w.close();
+    } catch {
+      // ignore
+    }
+  }
   stopPeriodicWhitelistReaper();
   schedulerRunner.stop();
   sopMaintenance.stop();

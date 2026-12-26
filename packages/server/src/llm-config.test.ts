@@ -523,3 +523,29 @@ test("damaged nested module fields are sanitized for boot without throwing, whil
     removeTempDir(dir);
   }
 });
+
+test("normalizePersistedLlmConfig downgrades invalid isolationMode os-user without valid osUser to dir", () => {
+  const norm = normalizePersistedLlmConfig({
+    cliAccounts: {
+      "codex-cli": {
+        accounts: [
+          {
+            id: "acct_bad_os",
+            label: "BadOsUser",
+            isolationMode: "os-user",
+            sandboxConfig: { osUser: "   " },
+          },
+          {
+            id: "acct_valid_os",
+            label: "GoodOsUser",
+            isolationMode: "os-user",
+            sandboxConfig: { osUser: "cli_worker_1" },
+          },
+        ],
+      },
+    },
+  });
+  const accts = norm?.cliAccounts?.["codex-cli"]?.accounts || [];
+  assert.equal(accts.find((a) => a.id === "acct_bad_os")?.isolationMode, undefined);
+  assert.equal(accts.find((a) => a.id === "acct_valid_os")?.isolationMode, "os-user");
+});

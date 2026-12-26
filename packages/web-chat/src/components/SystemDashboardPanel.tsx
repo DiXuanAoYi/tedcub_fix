@@ -10,6 +10,7 @@ import {
   FolderSync,
   GitBranch,
   Layers,
+  Maximize2,
   RefreshCw,
   Search,
   Server,
@@ -78,6 +79,7 @@ export function SystemDashboardPanel({
   onClearTraces,
   onSynced,
   onStartAiGuide,
+  onOpenSopMemoryFullscreen,
 }: {
   open: boolean;
   activeSubTab: DashboardSubTab;
@@ -93,6 +95,7 @@ export function SystemDashboardPanel({
   onClearTraces: () => Promise<void>;
   onSynced: (msg: string, ok: boolean) => void;
   onStartAiGuide?: (prompt: string, title?: string, targetPersonaId?: string | null) => void;
+  onOpenSopMemoryFullscreen?: (tab: "memory" | "topology") => void;
 }) {
   const { language } = useAppPreferences();
   const isZh = language !== "en";
@@ -342,6 +345,24 @@ export function SystemDashboardPanel({
         </div>
 
         <div className="flex items-center gap-1.5">
+          {(activeSubTab === "memory" || activeSubTab === "topology") &&
+            onOpenSopMemoryFullscreen && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenSopMemoryFullscreen(activeSubTab === "topology" ? "topology" : "memory")
+                }
+                title={
+                  isZh
+                    ? "在主舞台全屏展开 SOP 中枢神经系统视图"
+                    : "Open fullscreen SOP Central Nervous System view"
+                }
+                className="inline-flex items-center gap-1 rounded-lg border border-teal-200 bg-teal-50/70 px-2.5 py-1 text-[11px] font-medium text-teal-700 transition hover:bg-teal-100/80"
+              >
+                <Maximize2 className="h-3 w-3" />
+                <span>{isZh ? "全屏展开" : "Fullscreen"}</span>
+              </button>
+            )}
           <a
             href="/api/diagnostics/export"
             download

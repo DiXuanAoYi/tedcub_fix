@@ -23,11 +23,13 @@ import {
 } from "./agy-acp-client.js";
 import { killProcessTree, processGuard, resolvePlatformSpawn } from "./process-guard.js";
 import {
+  HOST_DEFAULT_ACCOUNT_ID,
   buildCliAccountSpawnEnv,
   cliAccountManager,
   computeCliAccountIsolation,
   type CliAccountLaunchContext,
 } from "./cli-account-manager.js";
+import { cleanupContainerBestEffort, wrapCliCommandWithSandbox } from "./cli-sandbox.js";
 import {
   formatInteractivePromptFallbackText,
   interactivePromptSignature,
@@ -693,18 +695,25 @@ export async function runAgyCliTurn(opts: AgyCliRunOptions): Promise<AgyCliRunRe
     };
 
     const detached = process.platform !== "win32";
-    const launch = resolvePlatformSpawn(bin, args);
+    const wrapped = wrapCliCommandWithSandbox({
+      provider: "gemini-cli",
+      accountId: opts.cliAccount?.accountId || HOST_DEFAULT_ACCOUNT_ID,
+      binary: bin,
+      args,
+      extraEnv: { ...(opts.cliAccount?.env || {}), NO_COLOR: "1" },
+      baseEnv: { ...buildCliAccountSpawnEnv(process.env, opts.cliAccount), NO_COLOR: "1" },
+      workspaceCwd: opts.cwd || os.homedir(),
+      sandbox: opts.cliAccount?.sandbox,
+    });
+    const launch = resolvePlatformSpawn(wrapped.command, wrapped.args);
     const child = spawn(launch.command, launch.args, {
-      cwd: opts.cwd || os.homedir(),
+      cwd: wrapped.hostCwd,
       detached,
       shell: launch.shell,
       windowsVerbatimArguments: launch.windowsVerbatimArguments,
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
-      env: {
-        ...buildCliAccountSpawnEnv(process.env, opts.cliAccount),
-        NO_COLOR: "1",
-      },
+      env: wrapped.env,
     });
     child.stdout.on("error", () => {});
     child.stderr.on("error", () => {});
@@ -712,6 +721,7 @@ export async function runAgyCliTurn(opts: AgyCliRunOptions): Promise<AgyCliRunRe
     let cancelKillEscalation: (() => void) | null = null;
     const terminateChildTree = (graceMs = 1500) => {
       cancelKillEscalation?.();
+      cleanupContainerBestEffort(wrapped.cleanupCommand);
       if (child.pid) {
         const res = killProcessTree(child.pid, { graceMs, detached });
         cancelKillEscalation = res.cancelEscalation;

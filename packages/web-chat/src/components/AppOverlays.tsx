@@ -22,6 +22,7 @@ import type { LlmHealthMutationPatch } from "./llm-settings-form";
 import { PersonaProfileModal } from "./PersonaProfileModal";
 import { RoomAuthModal } from "./RoomAuthModal";
 import { SettingsWindow, type SettingsTabId } from "./SettingsWindow";
+import type { SopMemoryStageTab } from "./SopMemoryStage";
 import { SummaryBatonDialog } from "./SummaryBatonDialog";
 
 /**
@@ -63,6 +64,7 @@ export interface AppOverlaysProps {
   reviewRunning: boolean;
   detachForegroundTurnToBackground: () => void;
   setActiveRail: React.Dispatch<React.SetStateAction<RailSectionId>>;
+  setSopMemoryTab?: React.Dispatch<React.SetStateAction<SopMemoryStageTab>>;
   setDraftMode: React.Dispatch<React.SetStateAction<boolean>>;
   setActiveRoomId: React.Dispatch<React.SetStateAction<string>>;
   setDraftNotices: React.Dispatch<React.SetStateAction<string[]>>;
@@ -128,6 +130,7 @@ export function AppOverlays({
   reviewRunning,
   detachForegroundTurnToBackground,
   setActiveRail,
+  setSopMemoryTab,
   setDraftMode,
   setActiveRoomId,
   setDraftNotices,
@@ -311,6 +314,12 @@ export function AppOverlays({
           // SopInspectorDrawer renders quiet inline feedback directly inside SettingsWindow
         }}
         onLoadTabData={handleLoadSettingsTabData}
+        onOpenSopMemoryFullscreen={(tab) => {
+          setShowSettingsWindow(false);
+          setSopMemoryTab?.(tab);
+          setActiveRail("sop-memory");
+          void refreshSopStatus();
+        }}
         appUpdateState={appUpdateState}
         onAppUpdateStateChange={setAppUpdateState}
       />

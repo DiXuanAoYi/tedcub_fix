@@ -12,7 +12,13 @@ import {
   type RawAgyToolCallEvent,
 } from "./gemini-cli.js";
 import { extractRawPathsFromToolInput } from "./agy-acp-client.js";
-import { buildCliAccountSpawnEnv } from "./cli-account-manager.js";
+import { HOST_DEFAULT_ACCOUNT_ID, buildCliAccountSpawnEnv, cliAccountManager } from "./cli-account-manager.js";
+import {
+  CLI_PORTABLE_COMMAND_NAME,
+  checkCliAccountSandbox,
+  cleanupContainerBestEffort,
+  wrapCliCommandWithSandbox,
+} from "./cli-sandbox.js";
 import { ReasoningTagStreamFilter } from "./reasoning-stream-filter.js";
 import { InTurnWatermark } from "./turn-watermark.js";
 import { extractCacheWriteTokens, normalizeCodexUsage } from "./usage-accounting.js";
@@ -89,6 +95,16 @@ const CLI_META_MAP: Record<
   },
 };
 
+export function hasSandboxedCliAccount(provider: ExternalCliPluginId): boolean {
+  return cliAccountManager
+    .getSettings(provider)
+    .accounts.some((a) => a.enabled && Boolean(a.isolationMode && a.isolationMode !== "dir"));
+}
+
+export function isExternalCliRunnable(provider: ExternalCliPluginId): boolean {
+  return Boolean(resolveExternalCliBinary(provider)) || hasSandboxedCliAccount(provider);
+}
+
 /**
  * Lightweight, non-blocking health probe for an external CLI runner when a user enables
  * or selects it. Verifies binary presence and basic executability within 2.5s without
@@ -100,6 +116,41 @@ export async function probeExternalCliHealth(
   const meta = CLI_META_MAP[provider];
   const resolvedPath = resolveExternalCliBinary(provider);
   if (!resolvedPath) {
+    const sandboxAcct = cliAccountManager
+      .getSettings(provider)
+      .accounts.find((a) => a.enabled && a.isolationMode && a.isolationMode !== "dir");
+    if (sandboxAcct?.isolationMode) {
+      const sbCheck = await checkCliAccountSandbox({
+        provider,
+        mode: sandboxAcct.isolationMode,
+        sandboxConfig: sandboxAcct.sandboxConfig,
+        profileDir: cliAccountManager.getProfileDirDisplay(provider, sandboxAcct.id),
+      });
+      if (sbCheck.ready) {
+        return {
+          provider,
+          ok: true,
+          installed: true,
+          binary: meta.binary,
+          resolvedPath: CLI_PORTABLE_COMMAND_NAME[provider],
+          version: sbCheck.summary,
+          installCommand: meta.installCommand,
+          loginCommand: meta.loginCommand,
+        };
+      }
+      return {
+        provider,
+        ok: false,
+        installed: false,
+        binary: meta.binary,
+        resolvedPath: null,
+        reasonCode: "not_installed",
+        warningZh: sbCheck.summary,
+        warningEn: sbCheck.summary,
+        installCommand: meta.installCommand,
+        loginCommand: meta.loginCommand,
+      };
+    }
     const installHintZh = meta.installCommand
       ? `请先安装（\`${meta.installCommand}\`）${meta.loginCommand ? `并执行 \`${meta.loginCommand}\` 登录` : ""}，或点击下方「用 AI 一键配置」。`
       : `请先安装 ${meta.label} 并完成登录，或点击下方「用 AI 一键配置」。`;
@@ -757,7 +808,11 @@ export async function runExternalCliTurn(
 ): Promise<AgyCliRunResult> {
   const startedAt = Date.now();
   const isZh = opts.locale !== "en";
-  const binary = resolveExternalCliBinary(provider);
+  const hasSandboxedRuntime = Boolean(
+    opts.cliAccount?.sandbox && opts.cliAccount.sandbox.isolationMode !== "dir",
+  );
+  const hostBinary = resolveExternalCliBinary(provider);
+  const binary = hostBinary || (hasSandboxedRuntime ? CLI_PORTABLE_COMMAND_NAME[provider] : null);
   const label = CLI_META_MAP[provider].label;
 
   if (!binary) {
@@ -1169,25 +1224,41 @@ export async function runExternalCliTurn(
   );
 
   return await new Promise<AgyCliRunResult>((resolve) => {
-    const launch = resolvePlatformSpawn(binary, args);
+    const rawEnv: NodeJS.ProcessEnv = {
+      ...buildCliAccountSpawnEnv(process.env, opts.cliAccount),
+      ...(provider === "codebuddy-cli" ? { CODEBUDDY_CODE_DISABLE_BACKGROUND_TASKS: "1" } : {}),
+      NO_COLOR: "1",
+      FORCE_COLOR: "0",
+    };
+    const wrapped = wrapCliCommandWithSandbox({
+      provider,
+      accountId: opts.cliAccount?.accountId || HOST_DEFAULT_ACCOUNT_ID,
+      binary,
+      args,
+      extraEnv: {
+        ...(opts.cliAccount?.env || {}),
+        NO_COLOR: "1",
+        FORCE_COLOR: "0",
+      },
+      baseEnv: rawEnv,
+      workspaceCwd: cwd,
+      sandbox: opts.cliAccount?.sandbox,
+    });
+    const launch = resolvePlatformSpawn(wrapped.command, wrapped.args);
     const isPosixDetached = process.platform !== "win32";
     const child = spawn(launch.command, launch.args, {
-      cwd,
+      cwd: wrapped.hostCwd,
       stdio: ["pipe", "pipe", "pipe"],
       detached: isPosixDetached,
       shell: launch.shell,
       windowsVerbatimArguments: launch.windowsVerbatimArguments,
       windowsHide: true,
-      env: {
-        ...buildCliAccountSpawnEnv(process.env, opts.cliAccount),
-        ...(provider === "codebuddy-cli" ? { CODEBUDDY_CODE_DISABLE_BACKGROUND_TASKS: "1" } : {}),
-        NO_COLOR: "1",
-        FORCE_COLOR: "0",
-      },
+      env: wrapped.env,
     });
 
     const cancelEscalations: Array<() => void> = [];
     const terminateChild = (graceMs: number) => {
+      cleanupContainerBestEffort(wrapped.cleanupCommand);
       if (!child.pid) return;
       const handle = killProcessTree(child.pid, {
         graceMs,

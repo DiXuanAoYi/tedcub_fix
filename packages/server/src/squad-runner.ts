@@ -81,14 +81,19 @@ export interface StopSquadOptions {
   locale?: AppLocale;
 }
 
+interface ActiveBackendRunEntry {
+  roomId: string;
+  runId: string;
+  memberIndex: number;
+}
+
 interface ServerSquadController {
   recordKey: string;
   sourceRoomId: string;
   groupRoomId: string;
   subRoomIds: Set<string>;
   flowAbortController: AbortController;
-  activeBackendRoomId: string | null;
-  activeBackendRunId: string | null;
+  activeRuns: Map<string, ActiveBackendRunEntry>;
   stopRequested: boolean;
   stopSource: "group" | "member" | null;
   stoppedRoomId: string | null;
@@ -1055,59 +1060,69 @@ export class SquadPipelineRunner {
     ctrl.stopSource = source;
     ctrl.stoppedRoomId = roomId;
 
-    const backendRoomToAbort = ctrl.activeBackendRoomId;
-    const backendRunToAbort = ctrl.activeBackendRunId;
+    const activeEntries = Array.from(ctrl.activeRuns.values());
+    const uniqueRoomIds = Array.from(new Set(activeEntries.map((e) => e.roomId)));
     const abortReason = options?.reason || `squad_stopped_by_${source}`;
 
     if (!ctrl.flowAbortController.signal.aborted) {
       ctrl.flowAbortController.abort(new Error(abortReason));
     }
 
-    if (backendRoomToAbort) {
-      this.deps.engine.abortRoomTurn(backendRoomToAbort, abortReason, {
+    for (const rid of uniqueRoomIds) {
+      this.deps.engine.abortRoomTurn(rid, abortReason, {
         keepUserMessage: options?.keepUserMessage,
       });
-      const activeRun = this.deps.activeTurnHub.getRunningRun(backendRoomToAbort);
+      const activeRun = this.deps.activeTurnHub.getRunningRun(rid);
       if (activeRun) {
         this.deps.activeTurnHub.abortRun(activeRun.runId, abortReason);
       }
     }
-    if (backendRunToAbort) {
-      this.deps.activeTurnHub.abortRun(backendRunToAbort, abortReason);
+    for (const entry of activeEntries) {
+      this.deps.activeTurnHub.abortRun(entry.runId, abortReason);
     }
 
-    if (options?.wait && backendRoomToAbort) {
-      const settled = await this.deps.activeTurnHub.waitForRoomSettlement(backendRoomToAbort, 4000);
-      if (!settled) {
-        this.deps.activeTurnHub.forceAbortRoom(backendRoomToAbort);
-      }
+    if (options?.wait && uniqueRoomIds.length > 0) {
+      await Promise.all(
+        uniqueRoomIds.map(async (rid) => {
+          const settled = await this.deps.activeTurnHub.waitForRoomSettlement(rid, 4000);
+          if (!settled) {
+            this.deps.activeTurnHub.forceAbortRoom(rid);
+          }
+        }),
+      );
     }
 
     const isEn = (options?.locale || ctrl.locale) === "en";
     const rec = ctrl.record;
-    const runningIdx = rec.members.findIndex((m) => m.status === "running");
+    const runningIndices: number[] = [];
+    for (let idx = 0; idx < rec.members.length; idx += 1) {
+      if (rec.members[idx]?.status === "running") {
+        runningIndices.push(idx);
+        rec.members[idx] = {
+          ...rec.members[idx],
+          status: "paused",
+          liveText: undefined,
+          statusReason: isEn ? "Paused by user" : "已手动停止，可继续或跳过",
+          completedAt: Date.now(),
+        };
+      }
+    }
     const alreadyPausedIdx =
       typeof rec.pausedAtIndex === "number" && rec.pausedAtIndex >= 0
         ? rec.pausedAtIndex
         : rec.members.findIndex((m) => m.status === "paused");
+    const sourceMemberIdx =
+      source === "member" ? runningIndices.find((idx) => rec.members[idx]?.subRoomId === roomId) ?? -1 : -1;
     const pausedIdx =
-      runningIdx >= 0
-        ? runningIdx
-        : alreadyPausedIdx >= 0
-          ? alreadyPausedIdx
-          : rec.phase === "summarizing"
-            ? -1
-            : Math.max(0, rec.members.findIndex((m) => m.status === "pending"));
-
-    if (runningIdx >= 0) {
-      rec.members[runningIdx] = {
-        ...rec.members[runningIdx],
-        status: "paused",
-        liveText: undefined,
-        statusReason: isEn ? "Paused by user" : "已手动停止，可继续或跳过",
-        completedAt: Date.now(),
-      };
-    }
+      sourceMemberIdx >= 0
+        ? sourceMemberIdx
+        : runningIndices.length > 0
+          ? runningIndices[0]
+          : alreadyPausedIdx >= 0
+            ? alreadyPausedIdx
+            : rec.phase === "summarizing"
+              ? -1
+              : Math.max(0, rec.members.findIndex((m) => m.status === "pending"));
     const pausedMember = pausedIdx >= 0 ? rec.members[pausedIdx] : undefined;
     rec.phase = "paused";
     rec.pausedAtIndex = pausedIdx;
@@ -1144,7 +1159,7 @@ export class SquadPipelineRunner {
     return {
       stopped: true,
       groupRoomId: ctrl.groupRoomId,
-      abortedBackendRoomId: backendRoomToAbort,
+      abortedBackendRoomId: uniqueRoomIds[0] ?? null,
       record: rec,
     };
   }
@@ -1677,8 +1692,7 @@ export class SquadPipelineRunner {
         groupRoomId: syncedGroup.id,
         subRoomIds: new Set<string>(),
         flowAbortController,
-        activeBackendRoomId: null,
-        activeBackendRunId: null,
+        activeRuns: new Map<string, ActiveBackendRunEntry>(),
         stopRequested: false,
         stopSource: null,
         stoppedRoomId: null,
@@ -1866,8 +1880,7 @@ export class SquadPipelineRunner {
       groupRoomId: updatedGroupRoom.id,
       subRoomIds: new Set<string>(),
       flowAbortController,
-      activeBackendRoomId: null,
-      activeBackendRunId: null,
+      activeRuns: new Map<string, ActiveBackendRunEntry>(),
       stopRequested: false,
       stopSource: null,
       stoppedRoomId: null,
@@ -1915,21 +1928,23 @@ export class SquadPipelineRunner {
       source: "group" | "member",
       pausedSubRoomId?: string,
     ): SquadDispatchRunRecord => {
-      if (idx >= 0 && record.members[idx] && record.members[idx].status === "running") {
-        record.members[idx] = {
-          ...record.members[idx],
-          status: "paused",
-          liveText: undefined,
-          statusReason:
-            source === "member"
-              ? isEn
-                ? "Paused in member chat for adjustment"
-                : "已在单独会话暂停等待微调"
-              : isEn
-                ? "Paused by user"
-                : "已手动暂停，可继续或跳过",
-          completedAt: Date.now(),
-        };
+      for (let mIdx = 0; mIdx < record.members.length; mIdx += 1) {
+        if (record.members[mIdx]?.status === "running") {
+          record.members[mIdx] = {
+            ...record.members[mIdx],
+            status: "paused",
+            liveText: undefined,
+            statusReason:
+              source === "member"
+                ? isEn
+                  ? "Paused in member chat for adjustment"
+                  : "已在单独会话暂停等待微调"
+                : isEn
+                  ? "Paused by user"
+                  : "已手动暂停，可继续或跳过",
+            completedAt: Date.now(),
+          };
+        }
       }
       const pausedMember = idx >= 0 ? record.members[idx] : undefined;
       record.phase = "paused";
@@ -1974,13 +1989,27 @@ export class SquadPipelineRunner {
         record.pausedSubRoomId = undefined;
         record.pausedMemberName = undefined;
 
+        let waveHaltedBySibling = false;
+        const abortWaveSiblings = (excludeRunId: string | undefined, reason: string) => {
+          waveHaltedBySibling = true;
+          for (const entry of Array.from(ctrl.activeRuns.values())) {
+            if (excludeRunId && entry.runId === excludeRunId) continue;
+            this.deps.engine.abortRoomTurn(entry.roomId, reason);
+            this.deps.activeTurnHub.abortRun(entry.runId, reason);
+          }
+        };
+
         const runOneMemberAt = async (
           i: number,
-        ): Promise<{ halted: boolean; resultRecord?: SquadDispatchRunRecord }> => {
-          if (isStopped()) {
+        ): Promise<{ halted: boolean; isSiblingAbort?: boolean; resultRecord?: SquadDispatchRunRecord }> => {
+          if (isStopped() || waveHaltedBySibling) {
             return {
               halted: true,
-              resultRecord: markPausedAt(i, ctrl.stopSource || "group", ctrl.stoppedRoomId || undefined),
+              isSiblingAbort: waveHaltedBySibling && !isStopped(),
+              resultRecord:
+                waveHaltedBySibling && !isStopped()
+                  ? record
+                  : markPausedAt(i, ctrl.stopSource || "group", ctrl.stoppedRoomId || undefined),
             };
           }
 
@@ -2037,14 +2066,14 @@ export class SquadPipelineRunner {
             record.updatedAt = Date.now();
             this.emitLiveFlow(groupRoom.id, null);
             this.persistAndBroadcast(record);
+            abortWaveSiblings(undefined, "squad_member_blocked");
             return { halted: true, resultRecord: record };
           }
 
           this.bindSubRoom(ctrl, subRoomId);
 
           const stepRunId = createFlowRunId("sq");
-          ctrl.activeBackendRoomId = subRoomId;
-          ctrl.activeBackendRunId = stepRunId;
+          ctrl.activeRuns.set(stepRunId, { roomId: subRoomId, runId: stepRunId, memberIndex: i });
 
           const stepStartedAt = Date.now();
           let liveSteps: ExecutionStep[] = [
@@ -2193,7 +2222,15 @@ export class SquadPipelineRunner {
             activeModel,
             { runId: stepRunId },
           );
-          ctrl.activeBackendRunId = run.runId;
+          const onFlowAbort = () => {
+            this.deps.engine.abortRoomTurn(subRoomId, "squad_flow_aborted");
+            this.deps.activeTurnHub.abortRun(run.runId, "squad_flow_aborted");
+          };
+          if (ctrl.flowAbortController.signal.aborted) {
+            onFlowAbort();
+          } else {
+            ctrl.flowAbortController.signal.addEventListener("abort", onFlowAbort, { once: true });
+          }
 
           try {
             await this.deps.engine.sendMessage(
@@ -2300,15 +2337,29 @@ export class SquadPipelineRunner {
               record.updatedAt = Date.now();
               this.emitLiveFlow(groupRoom.id, null);
               this.persistAndBroadcast(record);
+              abortWaveSiblings(run.runId, "squad_member_error");
               return { halted: true, resultRecord: record };
             }
             stepAborted = true;
           } finally {
+            ctrl.flowAbortController.signal.removeEventListener("abort", onFlowAbort);
             this.deps.activeTurnHub.markRunSettled(run);
-            if (ctrl.activeBackendRunId === run.runId) {
-              ctrl.activeBackendRoomId = null;
-              ctrl.activeBackendRunId = null;
+            ctrl.activeRuns.delete(run.runId);
+          }
+
+          if (waveHaltedBySibling && !isStopped()) {
+            if (record.members[i]?.status === "running") {
+              record.members[i] = {
+                ...record.members[i],
+                status: "paused",
+                liveText: undefined,
+                statusReason: isEn ? "Halted due to sibling step stop" : "同波次其他成员已停机，当前步骤已挂起",
+                completedAt: Date.now(),
+              };
+              record.updatedAt = Date.now();
+              this.persistAndBroadcast(record);
             }
+            return { halted: true, isSiblingAbort: true, resultRecord: record };
           }
 
           if (stepAborted || isStopped() || run.abortController.signal.aborted) {
@@ -2339,6 +2390,7 @@ export class SquadPipelineRunner {
               record.updatedAt = Date.now();
               this.emitLiveFlow(groupRoom.id, null);
               this.persistAndBroadcast(record);
+              abortWaveSiblings(run.runId, "squad_member_aborted");
               return { halted: true, resultRecord: record };
             }
             return {
@@ -2409,6 +2461,7 @@ export class SquadPipelineRunner {
               groupRoomId: groupRoom.id,
               room: groupRoom,
             });
+            abortWaveSiblings(run.runId, "squad_member_failed");
             return { halted: true, resultRecord: record };
           }
 
@@ -2470,6 +2523,7 @@ export class SquadPipelineRunner {
               groupRoomId: groupRoom.id,
               room: groupRoom,
             });
+            abortWaveSiblings(run.runId, "squad_interactive_prompt");
             return { halted: true, resultRecord: record };
           }
 
@@ -2497,6 +2551,7 @@ export class SquadPipelineRunner {
         // Lightweight DAG wave loop: runs independent members concurrently when `dependsOn` is declared,
         // and degrades 100% identically to sequential order when no `dependsOn` is declared.
         while (true) {
+          waveHaltedBySibling = false;
           const wave = resolveReadyMemberWave(record.members, params.startIndex);
           if (wave.length === 0) break;
           if (wave.length === 1) {
@@ -2506,9 +2561,11 @@ export class SquadPipelineRunner {
             }
           } else {
             const outcomes = await Promise.all(wave.map((idx) => runOneMemberAt(idx)));
-            const halted = outcomes.find((o) => o.halted);
-            if (halted) {
-              return halted.resultRecord || record;
+            const primaryHalt =
+              outcomes.find((o) => o.halted && !o.isSiblingAbort) ||
+              outcomes.find((o) => o.halted);
+            if (primaryHalt) {
+              return primaryHalt.resultRecord || record;
             }
           }
         }
@@ -2526,8 +2583,7 @@ export class SquadPipelineRunner {
       // Step 4: Lead Wrap-Up directly in the group room
       if (deliveredItems.length > 0 && !isStopped()) {
         const wrapRunId = createFlowRunId("sqwrap");
-        ctrl.activeBackendRoomId = latestGroup.id;
-        ctrl.activeBackendRunId = wrapRunId;
+        ctrl.activeRuns.set(wrapRunId, { roomId: latestGroup.id, runId: wrapRunId, memberIndex: -1 });
 
         const wrapStartedAt = Date.now();
         const wrapSpeaker = leadPersona || latestGroup.personas[0] || null;
@@ -2633,7 +2689,15 @@ export class SquadPipelineRunner {
           activeModel,
           { runId: wrapRunId },
         );
-        ctrl.activeBackendRunId = wrapRun.runId;
+        const onWrapAbort = () => {
+          this.deps.engine.abortRoomTurn(latestGroup.id, "squad_flow_aborted");
+          this.deps.activeTurnHub.abortRun(wrapRun.runId, "squad_flow_aborted");
+        };
+        if (ctrl.flowAbortController.signal.aborted) {
+          onWrapAbort();
+        } else {
+          ctrl.flowAbortController.signal.addEventListener("abort", onWrapAbort, { once: true });
+        }
 
         try {
           await this.deps.engine.sendMessage(
@@ -2720,9 +2784,9 @@ export class SquadPipelineRunner {
             });
           }
         } finally {
+          ctrl.flowAbortController.signal.removeEventListener("abort", onWrapAbort);
           this.deps.activeTurnHub.markRunSettled(wrapRun);
-          ctrl.activeBackendRoomId = null;
-          ctrl.activeBackendRunId = null;
+          ctrl.activeRuns.delete(wrapRun.runId);
         }
 
         const freshAfterWrap = this.deps.kernel.getRoom(latestGroup.id) || latestGroup;

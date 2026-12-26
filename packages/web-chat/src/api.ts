@@ -1460,7 +1460,48 @@ export interface ArtifactMeta {
   rawUrl: string;
 }
 
-export type { CliProviderAccountsPublicState, CliAccountPublicState, CliRoutingPolicy } from "@chat-sop/provider-plugins";
+export type {
+  CliProviderAccountsPublicState,
+  CliAccountPublicState,
+  CliRoutingPolicy,
+  CliAccountIsolationMode,
+  CliContainerRuntime,
+  CliAccountSandboxConfig,
+  CliAccountSandboxCheckResult,
+  AgyQuotaBucket,
+  AgyQuotaGroup,
+  AgyAccountLiveUsage,
+} from "@chat-sop/provider-plugins";
+
+export interface HotContextData {
+  version: string;
+  updatedAt: string;
+  projects: Array<{
+    id: string;
+    label: string;
+    root: string;
+    topic?: string;
+    partners: string[];
+    keyFiles: string[];
+    hits: number;
+    lastActive: string;
+    pinned?: boolean;
+  }>;
+  scripts: Array<{
+    label: string;
+    path: string;
+    purpose?: string;
+    lastUsed: string;
+    hits: number;
+    inScratch?: boolean;
+  }>;
+  decisions: Array<{
+    decision: string;
+    room: string;
+    partner?: string;
+    timestamp: string;
+  }>;
+}
 
 const cliAccountsUrl = (provider: string, ...rest: string[]) =>
   ["/api/config/llm/cli-accounts", encodeURIComponent(provider), ...rest.map(encodeURIComponent)].join("/");
@@ -1474,12 +1515,31 @@ export const api = {
     jsonFetch<{ ok: boolean; providers: import("@chat-sop/provider-plugins").CliProviderAccountsPublicState[] }>(
       `/api/config/llm/cli-accounts?provider=${encodeURIComponent(provider)}`,
     ),
-  addCliAccount: (provider: string, body: { label?: string }) =>
+  addCliAccount: (
+    provider: string,
+    body: {
+      label?: string;
+      proxyUrl?: string;
+      isolationMode?: import("@chat-sop/provider-plugins").CliAccountIsolationMode;
+      sandboxConfig?: import("@chat-sop/provider-plugins").CliAccountSandboxConfig;
+    },
+  ) =>
     jsonFetch<{ ok: boolean; state: import("@chat-sop/provider-plugins").CliProviderAccountsPublicState }>(
       cliAccountsUrl(provider),
       { method: "POST", body: JSON.stringify(body) },
     ),
-  updateCliAccount: (provider: string, id: string, body: { label?: string; enabled?: boolean; priority?: number }) =>
+  updateCliAccount: (
+    provider: string,
+    id: string,
+    body: {
+      label?: string;
+      enabled?: boolean;
+      priority?: number;
+      proxyUrl?: string | null;
+      isolationMode?: import("@chat-sop/provider-plugins").CliAccountIsolationMode;
+      sandboxConfig?: import("@chat-sop/provider-plugins").CliAccountSandboxConfig | null;
+    },
+  ) =>
     jsonFetch<{ ok: boolean; state: import("@chat-sop/provider-plugins").CliProviderAccountsPublicState }>(
       cliAccountsUrl(provider, id),
       { method: "PUT", body: JSON.stringify(body) },
@@ -1495,11 +1555,48 @@ export const api = {
       { method: "POST" },
     ),
   probeCliAccount: (provider: string, id: string) =>
-    jsonFetch<{ ok: boolean }>(cliAccountsUrl(provider, id, "probe"), { method: "POST" }),
+    jsonFetch<{
+      ok: boolean;
+      probeMode?: string;
+      checkedAt?: string;
+      account?: import("@chat-sop/provider-plugins").CliAccountPublicState;
+      state?: import("@chat-sop/provider-plugins").CliProviderAccountsPublicState;
+    }>(cliAccountsUrl(provider, id, "probe"), { method: "POST" }),
+  liveVerifyAgyCliAccount: (id: string) =>
+    jsonFetch<{
+      ok: boolean;
+      liveChecked: boolean;
+      cached: boolean;
+      cooldownRemainingSec: number;
+      unsupportedReason?: string;
+      usage?: import("@chat-sop/provider-plugins").AgyAccountLiveUsage;
+      account?: import("@chat-sop/provider-plugins").CliAccountPublicState;
+      state?: import("@chat-sop/provider-plugins").CliProviderAccountsPublicState;
+    }>(cliAccountsUrl("gemini-cli", id, "live-verify"), { method: "POST" }),
   resetCliAccountHealth: (provider: string, id: string) =>
     jsonFetch<{ ok: boolean; state: import("@chat-sop/provider-plugins").CliProviderAccountsPublicState }>(
       cliAccountsUrl(provider, id, "reset-health"),
       { method: "POST" },
+    ),
+  testCliAccountProxy: (provider: string, id: string) =>
+    jsonFetch<{
+      ok: boolean;
+      reachable: boolean;
+      latencyMs: number;
+      target: string;
+      error?: string;
+    }>(cliAccountsUrl(provider, id, "test-proxy"), { method: "POST" }),
+  checkCliAccountSandbox: (
+    provider: string,
+    id: string,
+    body?: {
+      isolationMode?: import("@chat-sop/provider-plugins").CliAccountIsolationMode;
+      sandboxConfig?: import("@chat-sop/provider-plugins").CliAccountSandboxConfig;
+    },
+  ) =>
+    jsonFetch<import("@chat-sop/provider-plugins").CliAccountSandboxCheckResult>(
+      cliAccountsUrl(provider, id, "check-sandbox"),
+      { method: "POST", body: JSON.stringify(body ?? {}) },
     ),
   updateCliAccountPolicy: (
     provider: string,
@@ -2567,35 +2664,7 @@ export const api = {
     jsonFetch<{
       path: string;
       defaultWorkDir: string;
-      hotContext: {
-        version: string;
-        updatedAt: string;
-        projects: Array<{
-          id: string;
-          label: string;
-          root: string;
-          topic?: string;
-          partners: string[];
-          keyFiles: string[];
-          hits: number;
-          lastActive: string;
-          pinned?: boolean;
-        }>;
-        scripts: Array<{
-          label: string;
-          path: string;
-          purpose?: string;
-          lastUsed: string;
-          hits: number;
-          inScratch?: boolean;
-        }>;
-        decisions: Array<{
-          decision: string;
-          room: string;
-          partner?: string;
-          timestamp: string;
-        }>;
-      };
+      hotContext: HotContextData;
     }>("/api/hot-context"),
   pinHotProject: (payload: { root: string; label?: string; topic?: string }) =>
     jsonFetch<{ project: unknown; hotContext: unknown }>("/api/hot-context/pin", {

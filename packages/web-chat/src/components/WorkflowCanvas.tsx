@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Bot,
@@ -168,6 +168,13 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
   onCompleteConnect,
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [panning, setPanning] = useState<{
+    startClientX: number;
+    startClientY: number;
+    originX: number;
+    originY: number;
+  } | null>(null);
   const [dragging, setDragging] = useState<{
     nodeId: string;
     startClientX: number;
@@ -175,9 +182,80 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     originX: number;
     originY: number;
   } | null>(null);
+  const [dragPreview, setDragPreview] = useState<{ nodeId: string; x: number; y: number } | null>(
+    null,
+  );
+  const dragPreviewRef = useRef<{ nodeId: string; x: number; y: number } | null>(null);
+  dragPreviewRef.current = dragPreview;
   const [cursorWorld, setCursorWorld] = useState<{ x: number; y: number } | null>(null);
 
-  const nodeMap = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
+  useEffect(() => {
+    if (!dragging || readOnly) return;
+    const handleWindowMove = (ev: PointerEvent) => {
+      const dx = (ev.clientX - dragging.startClientX) / zoom;
+      const dy = (ev.clientY - dragging.startClientY) / zoom;
+      const nextX = Math.max(12, Math.round((dragging.originX + dx) / 8) * 8);
+      const nextY = Math.max(12, Math.round((dragging.originY + dy) / 8) * 8);
+      const next = { nodeId: dragging.nodeId, x: nextX, y: nextY };
+      dragPreviewRef.current = next;
+      setDragPreview(next);
+    };
+    const commitAndEnd = () => {
+      const preview = dragPreviewRef.current;
+      if (
+        preview &&
+        preview.nodeId === dragging.nodeId &&
+        (preview.x !== dragging.originX || preview.y !== dragging.originY)
+      ) {
+        onMoveNode(dragging.nodeId, preview.x, preview.y);
+      }
+      dragPreviewRef.current = null;
+      setDragPreview(null);
+      setDragging(null);
+    };
+    window.addEventListener("pointermove", handleWindowMove);
+    window.addEventListener("pointerup", commitAndEnd);
+    window.addEventListener("pointercancel", commitAndEnd);
+    window.addEventListener("blur", commitAndEnd);
+    return () => {
+      window.removeEventListener("pointermove", handleWindowMove);
+      window.removeEventListener("pointerup", commitAndEnd);
+      window.removeEventListener("pointercancel", commitAndEnd);
+      window.removeEventListener("blur", commitAndEnd);
+    };
+  }, [dragging, onMoveNode, readOnly, zoom]);
+
+  useEffect(() => {
+    if (!panning) return;
+    const handleWindowMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - panning.startClientX;
+      const dy = ev.clientY - panning.startClientY;
+      setPan({
+        x: Math.round(panning.originX + dx),
+        y: Math.round(panning.originY + dy),
+      });
+    };
+    const handleWindowUp = () => setPanning(null);
+    window.addEventListener("pointermove", handleWindowMove);
+    window.addEventListener("pointerup", handleWindowUp);
+    window.addEventListener("pointercancel", handleWindowUp);
+    window.addEventListener("blur", handleWindowUp);
+    return () => {
+      window.removeEventListener("pointermove", handleWindowMove);
+      window.removeEventListener("pointerup", handleWindowUp);
+      window.removeEventListener("pointercancel", handleWindowUp);
+      window.removeEventListener("blur", handleWindowUp);
+    };
+  }, [panning]);
+
+  const effectiveNodes = useMemo(() => {
+    if (!dragPreview) return nodes;
+    return nodes.map((n) =>
+      n.id === dragPreview.nodeId ? { ...n, x: dragPreview.x, y: dragPreview.y } : n,
+    );
+  }, [dragPreview, nodes]);
+
+  const nodeMap = useMemo(() => new Map(effectiveNodes.map((n) => [n.id, n])), [effectiveNodes]);
   const statMap = useMemo(() => new Map((nodeStats || []).map((s) => [s.nodeId, s])), [nodeStats]);
   const flowMap = useMemo(() => new Map((edgeFlow || []).map((f) => [f.edgeId, f.count])), [edgeFlow]);
 
@@ -197,44 +275,54 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
   const canvasSize = useMemo(() => {
     let maxX = 960;
     let maxY = 520;
-    for (const n of nodes) {
+    for (const n of effectiveNodes) {
       maxX = Math.max(maxX, n.x + NODE_WIDTH + 180);
       maxY = Math.max(maxY, n.y + NODE_HEIGHT + 180);
     }
     return { width: maxX, height: maxY };
-  }, [nodes]);
+  }, [effectiveNodes]);
 
   const handlePointerMove = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
-      if (dragging && !readOnly) {
-        const dx = (e.clientX - dragging.startClientX) / zoom;
-        const dy = (e.clientY - dragging.startClientY) / zoom;
-        const nextX = Math.max(12, Math.round((dragging.originX + dx) / 8) * 8);
-        const nextY = Math.max(12, Math.round((dragging.originY + dy) / 8) * 8);
-        onMoveNode(dragging.nodeId, nextX, nextY);
-      }
       if (connectFromId && scrollRef.current) {
         const rect = scrollRef.current.getBoundingClientRect();
-        const wx = (e.clientX - rect.left + scrollRef.current.scrollLeft) / zoom;
-        const wy = (e.clientY - rect.top + scrollRef.current.scrollTop) / zoom;
+        const wx = (e.clientX - rect.left + scrollRef.current.scrollLeft - pan.x) / zoom;
+        const wy = (e.clientY - rect.top + scrollRef.current.scrollTop - pan.y) / zoom;
         setCursorWorld({ x: wx, y: wy });
       }
     },
-    [connectFromId, dragging, onMoveNode, readOnly, zoom],
+    [connectFromId, pan.x, pan.y, zoom],
   );
-
-  const handlePointerUp = useCallback(() => {
-    if (dragging) setDragging(null);
-  }, [dragging]);
 
   const connectSourceNode = connectFromId ? nodeMap.get(connectFromId) || null : null;
 
   return (
     <div
       ref={scrollRef}
+      onMouseDown={(e) => {
+        if (e.button === 1) {
+          e.preventDefault();
+        }
+      }}
+      onAuxClick={(e) => {
+        if (e.button === 1) {
+          e.preventDefault();
+        }
+      }}
+      onPointerDown={(e) => {
+        if (e.button === 1) {
+          e.preventDefault();
+          e.stopPropagation();
+          setDragging(null);
+          setPanning({
+            startClientX: e.clientX,
+            startClientY: e.clientY,
+            originX: pan.x,
+            originY: pan.y,
+          });
+        }
+      }}
       onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerUp}
-      onPointerLeave={handlePointerUp}
       onClick={() => {
         onSelectNode(null);
         onSelectEdge(null);
@@ -243,17 +331,37 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
           setCursorWorld(null);
         }
       }}
-      className="relative h-full w-full overflow-auto bg-[#f8fafc] select-none"
+      className={`tedcub-wf-canvas relative h-full w-full overflow-auto select-none ${
+        panning ? "cursor-grabbing" : ""
+      }`}
       style={{
-        backgroundImage: "radial-gradient(#cbd5e1 1px, transparent 1px)",
+        backgroundPosition: `${pan.x}px ${pan.y}px`,
         backgroundSize: `${Math.max(12, Math.round(20 * zoom))}px ${Math.max(12, Math.round(20 * zoom))}px`,
       }}
     >
+      {(pan.x !== 0 || pan.y !== 0) && (
+        <button
+          type="button"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            setPan({ x: 0, y: 0 });
+          }}
+          className="sticky top-2 left-full z-20 mr-2 float-right inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white/90 px-2.5 py-1 text-[10.5px] font-medium text-slate-600 shadow-xs backdrop-blur-xs hover:bg-white hover:text-slate-900"
+          title={isEn ? "Reset canvas view" : "重置画布视角"}
+        >
+          <span>{isEn ? "Reset view" : "重置视角"}</span>
+          <span className="font-mono text-[10px] text-slate-400">
+            {pan.x >= 0 ? `+${pan.x}` : pan.x},{pan.y >= 0 ? `+${pan.y}` : pan.y}
+          </span>
+        </button>
+      )}
       <div
         className="relative origin-top-left"
         style={{
           width: canvasSize.width * zoom,
           height: canvasSize.height * zoom,
+          transform: `translate3d(${pan.x}px, ${pan.y}px, 0)`,
         }}
       >
         <div
@@ -342,11 +450,12 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                   <path
                     d={d}
                     fill="none"
-                    stroke={stroke}
+                    stroke={selected ? undefined : stroke}
                     strokeWidth={isReplayActive ? 3.5 : selected ? 3 : flowCount > 0 ? 2.5 : 1.75}
                     strokeDasharray={isReplayActive ? "7 5" : undefined}
                     markerEnd={`url(#wf-arrow-${markerKey})`}
                     opacity={isReplayActive || selected || flowCount > 0 ? 1 : 0.72}
+                    className={!isReplayActive && selected ? "tedcub-wf-edge--selected" : undefined}
                     style={
                       isReplayActive
                         ? { animation: "wfDash 0.8s linear infinite" }
@@ -368,8 +477,13 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                         width={Math.max(44, pillText.length * 8 + 16)}
                         height={20}
                         rx={10}
-                        fill={isReplayActive ? "#2563eb" : selected ? "#0f172a" : "#ffffff"}
-                        stroke={isReplayActive ? "#2563eb" : selected ? "#0f172a" : "#cbd5e1"}
+                        className={
+                          isReplayActive
+                            ? "tedcub-wf-pill-bg tedcub-wf-pill-bg--active"
+                            : selected
+                              ? "tedcub-wf-pill-bg tedcub-wf-pill-bg--selected"
+                              : "tedcub-wf-pill-bg"
+                        }
                         strokeWidth={1}
                       />
                       <text
@@ -378,7 +492,11 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                         textAnchor="middle"
                         fontSize={10}
                         fontWeight={600}
-                        fill={isReplayActive || selected ? "#ffffff" : "#334155"}
+                        className={
+                          isReplayActive || selected
+                            ? "tedcub-wf-pill-text tedcub-wf-pill-text--active"
+                            : "tedcub-wf-pill-text"
+                        }
                       >
                         {pillText}
                       </text>
@@ -409,7 +527,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
           </svg>
 
           {/* Nodes Layer */}
-          {nodes.map((node) => {
+          {effectiveNodes.map((node) => {
             const meta = nodeKindMeta(node.kind, isEn);
             const Icon = meta.icon;
             const selected = selectedNodeId === node.id;
@@ -424,7 +542,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                 ? "ring-2 ring-rose-500 border-rose-500 shadow-lg shadow-rose-200/70"
                 : "ring-2 ring-blue-500 border-blue-500 shadow-lg shadow-blue-200/70"
               : selected
-                ? "ring-2 ring-slate-900 border-slate-900 shadow-md"
+                ? "tedcub-wf-node--selected shadow-md"
                 : issueLevel === "error"
                   ? "border-rose-400 ring-1 ring-rose-200"
                   : issueLevel === "warning"
@@ -484,6 +602,9 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                   <button
                     type="button"
                     title={isEn ? "Connect target" : "接入目标"}
+                    onPointerDown={(e) => {
+                      if (e.button === 0) e.stopPropagation();
+                    }}
                     onClick={(e) => {
                       e.stopPropagation();
                       if (connectFromId && connectFromId !== node.id) {
@@ -505,7 +626,9 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                   <button
                     type="button"
                     title={isEn ? "Draw edge from this node" : "从该节点连线"}
-                    onPointerDown={(e) => e.stopPropagation()}
+                    onPointerDown={(e) => {
+                      if (e.button === 0) e.stopPropagation();
+                    }}
                     onClick={(e) => {
                       e.stopPropagation();
                       if (connectFromId === node.id) {

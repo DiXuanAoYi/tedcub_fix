@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { writeJsonAtomic } from "./json-store.js";
 
 export type ArtifactAnnotationKind = "image" | "svg" | "diff" | "video" | "pdf";
 export type ArtifactAnnotationStatus = "open" | "pending_review" | "resolved";
@@ -191,11 +192,7 @@ export class ArtifactAnnotationsStore {
         delete this.data.records[keys[i]];
       }
     }
-    const dir = path.dirname(this.filePath);
-    fs.mkdirSync(dir, { recursive: true });
-    const tmpPath = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(this.data, null, 2), "utf8");
-    fs.renameSync(tmpPath, this.filePath);
+    writeJsonAtomic(this.filePath, this.data);
   }
 
   get(

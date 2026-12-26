@@ -29,6 +29,12 @@ export interface SopHubSnapshot {
  */
 export class SopHubAdapter {
   private hubDir: string | null;
+  private snapshotCache: {
+    hubDir: string;
+    watchedPaths: string[];
+    signature: string;
+    snapshot: SopHubSnapshot;
+  } | null = null;
 
   constructor(hubDir: string | null) {
     this.hubDir = hubDir;
@@ -40,6 +46,24 @@ export class SopHubAdapter {
 
   setHubDir(nextHubDir: string | null): void {
     this.hubDir = nextHubDir;
+    this.snapshotCache = null;
+  }
+
+  invalidateCache(): void {
+    this.snapshotCache = null;
+  }
+
+  private computePathsSignature(paths: string[]): string {
+    const parts: string[] = [];
+    for (const p of paths) {
+      try {
+        const st = fs.statSync(p);
+        parts.push(`${st.mtimeMs}:${st.size}`);
+      } catch {
+        parts.push("missing");
+      }
+    }
+    return parts.join("|");
   }
 
   isConnected(): boolean {
@@ -241,12 +265,29 @@ export class SopHubAdapter {
     }
 
     const wsYamlPath = path.join(this.hubDir, "sop-workspace.yaml");
-    if (!fs.existsSync(wsYamlPath) && fs.existsSync(path.join(this.hubDir, "SOP.md"))) {
-      // SOP.md v0.3.6+ Level-0 standalone SOP.md project support
-      const sopAbs = path.join(this.hubDir, "SOP.md");
-      const trails = this.readTrails(path.join(this.hubDir, "trails.log"));
-      const activeRuns = this.scanRuns(path.join(this.hubDir, "runs"));
+    const sopMdPath = path.join(this.hubDir, "SOP.md");
+    const cached = this.snapshotCache;
+    if (
+      cached &&
+      cached.hubDir === this.hubDir &&
+      this.computePathsSignature(cached.watchedPaths) === cached.signature
+    ) {
       return {
+        ...cached.snapshot,
+        mounts: cached.snapshot.mounts,
+        nodes: cached.snapshot.nodes,
+        trails: cached.snapshot.trails,
+        activeRuns: cached.snapshot.activeRuns,
+      };
+    }
+
+    if (!fs.existsSync(wsYamlPath) && fs.existsSync(sopMdPath)) {
+      // SOP.md v0.3.6+ Level-0 standalone SOP.md project support
+      const trailsPath = path.join(this.hubDir, "trails.log");
+      const runsDir = path.join(this.hubDir, "runs");
+      const trails = this.readTrails(trailsPath);
+      const activeRuns = this.scanRuns(runsDir);
+      const snap: SopHubSnapshot = {
         connected: true,
         hubDir: this.hubDir,
         hubName: `${path.basename(this.hubDir)} (Level-0)`,
@@ -256,15 +297,23 @@ export class SopHubAdapter {
           {
             id: "master/SOP",
             relPath: "SOP.md",
-            absPath: sopAbs,
+            absPath: sopMdPath,
             kind: "master",
-            title: this.extractTitleFromAbs(sopAbs),
+            title: this.extractTitleFromAbs(sopMdPath),
           },
         ],
         trails,
         runsCount: activeRuns.length,
         activeRuns,
       };
+      const watchedPaths = [wsYamlPath, sopMdPath, trailsPath, runsDir];
+      this.snapshotCache = {
+        hubDir: this.hubDir,
+        watchedPaths,
+        signature: this.computePathsSignature(watchedPaths),
+        snapshot: snap,
+      };
+      return { ...snap };
     }
 
     const graph = this.loadMergedWorkspaceGraph(wsYamlPath);
@@ -292,7 +341,7 @@ export class SopHubAdapter {
     }
 
     const hubRoot = path.resolve(this.hubDir);
-    return {
+    const snap: SopHubSnapshot = {
       connected: true,
       hubDir: hubRoot,
       hubName: graph.name || "personal-sop-hub",
@@ -303,6 +352,21 @@ export class SopHubAdapter {
       runsCount: activeRuns.length,
       activeRuns,
     };
+    const watchedPaths = Array.from(
+      new Set([
+        ...graph.hubDirs.map((d) => path.join(d, "sop-workspace.yaml")),
+        ...graph.trailsPaths,
+        ...graph.runsDirs,
+        ...graph.nodes.map((n) => n.absPath).filter((p): p is string => Boolean(p)),
+      ]),
+    );
+    this.snapshotCache = {
+      hubDir: this.hubDir,
+      watchedPaths,
+      signature: this.computePathsSignature(watchedPaths),
+      snapshot: snap,
+    };
+    return { ...snap };
   }
 
   readNode(nodeIdOrRelPath: string, maxChars = 6000): { ok: boolean; path?: string; content: string } {

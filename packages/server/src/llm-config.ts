@@ -1,6 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  normalizeCliAccountProxyUrl,
+  normalizeCliIsolationMode,
+  normalizeCliSandboxConfig,
+} from "@chat-sop/harness-pi";
+import {
   EXTERNAL_CLI_PLUGIN_IDS,
   isApiProtocol,
   isClientCompatibilityProfile,
@@ -118,12 +123,19 @@ function normalizeCliAccountSettings(
           : isDefaultHost
             ? "宿主机默认账号"
             : id;
+      const normProxy = !isDefaultHost ? normalizeCliAccountProxyUrl(item.proxyUrl) : { ok: true as const, value: undefined };
+      const rawMode = !isDefaultHost ? normalizeCliIsolationMode(item.isolationMode) : "dir";
+      const normSb = !isDefaultHost ? normalizeCliSandboxConfig(rawMode, item.sandboxConfig) : { ok: true as const, value: undefined };
+      const mode = normSb.ok ? rawMode : "dir";
       accounts.push({
         id,
         provider,
         label,
         enabled: item.enabled !== false,
         ...(isDefaultHost ? { isDefaultHost: true } : {}),
+        ...(normProxy.ok && normProxy.value ? { proxyUrl: normProxy.value } : {}),
+        ...(mode !== "dir" ? { isolationMode: mode } : {}),
+        ...(mode !== "dir" && normSb.ok && normSb.value ? { sandboxConfig: normSb.value } : {}),
         priority: clampInt(item.priority, 0, 9999, accounts.length),
         createdAt:
           typeof item.createdAt === "string" && item.createdAt.trim()

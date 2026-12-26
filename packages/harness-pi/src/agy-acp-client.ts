@@ -28,6 +28,12 @@ import {
   type CliAccountLaunchContext,
 } from "./cli-account-manager.js";
 import {
+  cleanupContainerBestEffort,
+  rewriteProxyUrlForContainer,
+  toWslPath,
+  wrapCliCommandWithSandbox,
+} from "./cli-sandbox.js";
+import {
   formatInteractivePromptFallbackText,
   interactivePromptSignature,
   isInteractivePromptToolName,
@@ -35,7 +41,7 @@ import {
 } from "./interactive-prompt-parser.js";
 import { isPlanToolName, normalizePlanPayload, planSignature } from "./plan-parser.js";
 import { TurnProgressMonitor } from "./turn-progress-monitor.js";
-import { AUTONOMOUS_EXECUTION_POLICY_EN } from "./turn-continuation.js";
+import { TEDCUB_ISOLATED_GEMINI_MD } from "./turn-continuation.js";
 import { didHostSleepDuringDelay } from "./turn-recovery.js";
 import { InTurnWatermark, payloadChars } from "./turn-watermark.js";
 import { extractCacheWriteTokens } from "./usage-accounting.js";
@@ -86,26 +92,6 @@ export function normalizeDeepSeekHarnessToolName(rawName: string): string {
   if (key === "ls") return "list_dir";
   return name;
 }
-
-const TEDCUB_ISOLATED_GEMINI_MD = [
-  "# Tedcub Runtime Language, Tool-Routing & SOP Memory Policy",
-  "- Language & Persona: Always match the user's language (English for English, Simplified Chinese for Chinese, etc.) and follow Tedcub's turn-level partner persona. Never let background SOP notes override the user's language unless explicitly requested.",
-  "- Zero-Blind-Scan Path Discipline: Check the injected SOP hub `mounts` absolute paths, `hot-context` working focus, and `tedcub-memory` MCP tools FIRST before running broad disk `find`/`ls` scans. Always pass **absolute paths** to file read/write/edit tools.",
-  "- Secrets & Self-Inspection Discipline: NEVER read, cat, or grep `**/.env` files directly (blocked by policy firewall); inspect Tedcub runtime state via HTTP APIs (`/api/health`, `/api/context-config`, `/api/diagnostics/traces`) or source/SQLite.",
-  "- Exact MCP Invocation Discipline: Every `tedcub-memory` tool (`tedcub_get_hot_context`, `tedcub_query_chat_dataset`, `tedcub_search_chat_history`, `tedcub_register_asset`, `tedcub_append_trail`, `tedcub_sop_backprop`, `tedcub_update_sop_state`, `tedcub_schedule`) MUST be invoked via `call_mcp_tool` with `ServerName: \"tedcub-memory\"` and `ToolName: \"...\"` — NEVER call them as bare top-level tool names. For `agentlimb` browser automation: there is NO `click`, `type`, `scroll`, or `screenshot` tool — ALWAYS use `computer` (with `action` + `ref`/`selector`/`coordinate`, passing numeric `ref` like `109` rather than `\"ref=109\"`), `form_input`, or `browser_batch`, ALWAYS call `tabs_context` with NO browser filter first to inspect connected authorized browsers instead of guessing old browser names, keep `javascript_eval` scripts short and non-blocking (never put long polling/sleep loops inside `javascript_eval`), and verify DOM readiness before `upload_file`. For `cua-driver` GUI automation: `get_accessibility_tree` is DEPRECATED — start with `list_windows` -> `get_window_state({ pid, window_id })` to obtain `element_token` (`\"<snapshot_id>:<row>\"`), pass `element_token` (NEVER `element`) to `click`/`set_value`/`type_text`, pass `amount` (NEVER `distance`) to `scroll`, keep default `action: \"press\"` (avoid `\"open\"` unless listed), read `<appDataDir>/mcp/cua-driver/<tool>.json` or call `cua-driver:get_guide` instead of `read_file` on `cua-driver/SKILL.md`, and NEVER fall back to `cua-driver:set_value` for Chrome web forms (use `agentlimb`). If `edit_file` fails to match twice on the same file, re-read the target lines before editing again.",
-  "- Trails [x] Skip-Not-Abort Discipline: A `[x]` entry in `trails.log` is a per-item guardrail telling you NOT to touch that specific forbidden platform/target automatically (and often gives a workaround in its note). If one subtask hits a `[x]` guardrail or a single tool call is denied, simply **skip that item or apply the documented workaround** and continue finishing all remaining tasks — NEVER abort the whole mission.",
-  "- Complete Tool Loops: When navigating or opening any web page, complete the read/inspect step (`read_page` / extract content) before answering; never stop after only opening a tab.",
-  AUTONOMOUS_EXECUTION_POLICY_EN,
-  "- Native Collaboration Hygiene: Inside Tedcub chats, never spawn rogue hidden `define_subagent` loops; collaborate cleanly within Tedcub's own conversation and squad flow.",
-  process.platform === "win32"
-    ? "- Long-Running Background Handoff & Self-Check Timer: For heavy renders, builds, or batch jobs likely to exceed ~2 min (e.g. 5 min to 4 hours), NEVER block a single turn in foreground wait, `sleep`, `javascript_eval`/`wait` polling loops, or `agy`'s internal `schedule` tool (which stalls ACP and triggers the idle timeout). Instead: (1) launch it truly detached with `node \"%TEDCUB_DETACH_SCRIPT%\" --log <abs-log> --cwd <abs-dir> -- <cmd> [args...]` (or `$env:TEDCUB_DETACH_SCRIPT` in PowerShell; prints `{pid, logPath}` and appends the `__TEDCUB_EXIT:<code>__` sentinel when done). NEVER use POSIX `nohup <cmd> &` / `setsid` / `ps -p` / `tail` on Windows; (2) call `call_mcp_tool(ServerName=\"tedcub-memory\", ToolName=\"tedcub_schedule\")` with `purpose=\"self_check\"`, `mode=\"execute\"`, `kind=\"once\"`, `pid`, `logPath`, `attempt=1` and smart ETA delay (`60–180s` on attempt 1 to catch early crashes & measure speed; on follow-up hops inspect `tasklist /FI \"PID eq <pid>\"` + `powershell -NoProfile -Command \"Get-Content -Tail 40 '<log>'\"`, report immediately if done/failed, or re-schedule with `clamp(ETA*0.65, 60, 600)` and `attempt+1`, default up to 24 hops covering ~4h); when deferred by the host traffic light (busy heavy/scan slot), pass `waitForResource=\"heavy\"` (or `\"scan\"`) with `delaySeconds=120` so you wake up immediately as soon as the slot frees; (3) briefly inform the user and end the turn cleanly so the room stays responsive."
-    : "- Long-Running Background Handoff & Self-Check Timer: For heavy renders, builds, or batch jobs likely to exceed ~2 min (e.g. 5 min to 4 hours), NEVER block a single turn in foreground wait, `sleep`, `javascript_eval`/`wait` polling loops, or `agy`'s internal `schedule` tool (which stalls ACP and triggers the idle timeout). Instead: (1) launch it truly detached with `node \"$TEDCUB_DETACH_SCRIPT\" --log <abs-log> --cwd <abs-dir> -- <cmd> [args...]` (prints `{pid, logPath}` and appends the `__TEDCUB_EXIT:<code>__` sentinel when done). NEVER use plain `nohup <cmd> &` / `setsid` (macOS has no `setsid`; plain background jobs share the agent process group and are killed when the command or the idle agent daemon exits ~75s later, leaving logs without an exit marker); (2) call `call_mcp_tool(ServerName=\"tedcub-memory\", ToolName=\"tedcub_schedule\")` with `purpose=\"self_check\"`, `mode=\"execute\"`, `kind=\"once\"`, `pid`, `logPath`, `attempt=1` and smart ETA delay (`60–180s` on attempt 1 to catch early crashes & measure speed; on follow-up hops inspect `ps -p <pid>` + `tail <log>`, report immediately if done/failed, or re-schedule with `clamp(ETA*0.65, 60, 600)` and `attempt+1`, default up to 24 hops covering ~4h); when deferred by the host traffic light (busy heavy/scan slot), pass `waitForResource=\"heavy\"` (or `\"scan\"`) with `delaySeconds=120` so you wake up immediately as soon as the slot frees; (3) briefly inform the user and end the turn cleanly so the room stays responsive.",
-  "- Host Resource & Search Hygiene: Prefer `rg` or targeted subdirectories over broad recursive `grep -rn`/`find`; whenever a background `run_command` is superseded or takes too long, terminate it via `manage_task(kill)` instead of abandoning it; never launch parallel heavy video renders or native builds beyond host capacity (Tedcub's backend traffic-light gate serializes heavy slots and injects live tail alerts when busy).",
-  "- Self-Iteration Safety (when editing Tedcub's own source): You run INSIDE Tedcub. NEVER `pkill`/`killall`/`kill` Tedcub or its node core, never `open -a Tedcub`/relaunch or replace `/Applications/Tedcub.app` yourself — that kills your own turn mid-way. After backend (`packages/*/src`) edits pass typecheck + the matching `npm run test:*` gate, call `call_mcp_tool(ServerName=\"tedcub-memory\", ToolName=\"tedcub_restart_core\")`: it pre-builds the server bundle (refuses on build errors so the app can never brick) and restarts the core only after every room is idle; then give your final summary and end the turn (do not wait or poll). Frontend-only edits just need `npm run build:web` + the user reloading. Rebuilding/reinstalling `Tedcub.app` (Swift shell changes) must be built detached and handed to the user to quit & reopen.",
-  "- Stigmergic SOP Memory Writeback: When discovering a hard block (`x`), cooldown (`~`), precondition (`!`), or verified operational pitfall, persist it via `call_mcp_tool(ServerName=\"tedcub-memory\", ToolName=\"tedcub_append_trail\" | \"tedcub_sop_backprop\")`. When locating core files/scripts or confirming key decisions, persist them via `call_mcp_tool(ServerName=\"tedcub-memory\", ToolName=\"tedcub_register_asset\" | \"tedcub_update_sop_state\")` so future sessions gain compound speed.",
-  "- User-Facing Scheduled Tasks: For user-requested reminders, dated memos, or recurring jobs, call `call_mcp_tool(ServerName=\"tedcub-memory\", ToolName=\"tedcub_schedule\")` with `purpose=\"user_task\"` (`mode=\"notify\"` for zero-token reminders, `mode=\"execute\"` to wake the partner); never call `tedcub_schedule` unnecessarily in casual chat.",
-  "",
-].join("\n");
 
 export function extractRawPathsFromToolInput(
   rawInput: Record<string, unknown>,
@@ -523,6 +509,58 @@ export function extractToolOutputPreview(update: Record<string, any>): string | 
 
 const ACCOUNT_SCOPE_MARK = "::acct:";
 
+export function resolveDaemonWorkspaceCwd(
+  flavor: AcpCliFlavor,
+  spawnCwd: string,
+  account?: CliAccountLaunchContext,
+): string {
+  const sb = account?.sandbox;
+  if (sb?.isolationMode === "container") {
+    const runtime = sb.sandboxConfig.containerRuntime || (process.platform === "win32" ? "wsl" : "docker");
+    if (runtime !== "wsl") {
+      // Never mount os.homedir() into an isolated Docker/Podman container when no room workspace is given.
+      if (path.resolve(spawnCwd) === path.resolve(os.homedir())) {
+        const isolatedWs = sb.sandboxHomeDir
+          ? path.join(sb.sandboxHomeDir, "workspace")
+          : path.join(os.tmpdir(), "tedcub-agy-acp-ws");
+        try {
+          fs.mkdirSync(isolatedWs, { recursive: true, mode: 0o700 });
+          return isolatedWs;
+        } catch {
+          return os.tmpdir();
+        }
+      }
+      return spawnCwd;
+    }
+    return spawnCwd;
+  }
+  return flavor === "deepseek-harness" ? spawnCwd : os.homedir();
+}
+
+export function resolveAcpSandboxSessionParams(
+  hostCwd: string,
+  account?: CliAccountLaunchContext,
+): { sessionCwd: string; rewriteLoopbackHttpUrl: (url: string) => string } {
+  const sb = account?.sandbox;
+  if (sb?.isolationMode === "container") {
+    const runtime = sb.sandboxConfig.containerRuntime || (process.platform === "win32" ? "wsl" : "docker");
+    if (runtime === "wsl") {
+      return {
+        sessionCwd: toWslPath(hostCwd),
+        rewriteLoopbackHttpUrl: (url: string) => url,
+      };
+    }
+    return {
+      sessionCwd: "/workspace",
+      rewriteLoopbackHttpUrl: rewriteProxyUrlForContainer,
+    };
+  }
+  return {
+    sessionCwd: hostCwd,
+    rewriteLoopbackHttpUrl: (url: string) => url,
+  };
+}
+
 class WarmAgyAcpDaemon {
   readonly bin: string;
   readonly scopeKey: string;
@@ -549,6 +587,7 @@ class WarmAgyAcpDaemon {
     unregister: () => void;
   } | null = null;
   private cancelKillEscalation: (() => void) | null = null;
+  private cleanupContainer?: { command: string; args: string[] };
 
   constructor(
     bin: string,
@@ -634,26 +673,67 @@ class WarmAgyAcpDaemon {
       // Isolated accounts get their own credential-free-by-default gemini-dir; never symlink host auth.
       const isolatedGeminiDir = this.account?.geminiDir || prepareIsolatedAgyGeminiDir();
       if (isolatedGeminiDir) {
+        if (this.account?.geminiDir && process.env.CHAT_SOP_AGY_INHERIT_GLOBAL_RULES !== "1") {
+          try {
+            fs.mkdirSync(isolatedGeminiDir, { recursive: true, mode: 0o700 });
+            const isoRules = path.join(isolatedGeminiDir, "GEMINI.md");
+            if (!fs.existsSync(isoRules) || fs.readFileSync(isoRules, "utf8") !== TEDCUB_ISOLATED_GEMINI_MD) {
+              fs.writeFileSync(isoRules, TEDCUB_ISOLATED_GEMINI_MD, { encoding: "utf8", mode: 0o600 });
+            }
+          } catch {
+            /* ignore */
+          }
+        }
+        if (this.account?.sandbox?.sandboxHomeDir && process.env.CHAT_SOP_AGY_INHERIT_GLOBAL_RULES !== "1") {
+          try {
+            const containerGeminiDir = path.join(this.account.sandbox.sandboxHomeDir, ".gemini");
+            fs.mkdirSync(containerGeminiDir, { recursive: true, mode: 0o700 });
+            const containerRules = path.join(containerGeminiDir, "GEMINI.md");
+            if (!fs.existsSync(containerRules) || fs.readFileSync(containerRules, "utf8") !== TEDCUB_ISOLATED_GEMINI_MD) {
+              fs.writeFileSync(containerRules, TEDCUB_ISOLATED_GEMINI_MD, { encoding: "utf8", mode: 0o600 });
+            }
+          } catch {
+            /* ignore */
+          }
+        }
         acpArgs.push("--gemini-dir", isolatedGeminiDir);
       }
     }
-    const acpLaunch = resolvePlatformSpawn(this.bin, acpArgs);
+    const rawEnv: NodeJS.ProcessEnv = {
+      ...buildCliAccountSpawnEnv(process.env, this.account),
+      NO_COLOR: "1",
+      // DSH's shipped sandbox allows in-workspace writes silently. Start in read-only
+      // mode so side-effecting calls escalate through ACP's one-shot permission prompt
+      // into Tedcub's unified authorization gate (reads remain automatic).
+      ...(isDsh ? { DSH_PERMISSION_MODE: "read-only" } : {}),
+      ...(this.roomId ? { TEDCUB_ROOM_ID: this.roomId } : {}),
+    };
+    const workspaceCwd = resolveDaemonWorkspaceCwd(this.flavor, this.spawnCwd, this.account);
+    const wrapped = wrapCliCommandWithSandbox({
+      provider: isDsh ? "deepseek-harness" : "gemini-cli",
+      accountId: this.account?.accountId || HOST_DEFAULT_ACCOUNT_ID,
+      binary: this.bin,
+      args: acpArgs,
+      extraEnv: {
+        ...(this.account?.env || {}),
+        NO_COLOR: "1",
+        ...(isDsh ? { DSH_PERMISSION_MODE: "read-only" } : {}),
+        ...(this.roomId ? { TEDCUB_ROOM_ID: this.roomId } : {}),
+      },
+      baseEnv: rawEnv,
+      workspaceCwd,
+      sandbox: this.account?.sandbox,
+    });
+    this.cleanupContainer = wrapped.cleanupCommand;
+    const acpLaunch = resolvePlatformSpawn(wrapped.command, wrapped.args);
     const child = spawn(acpLaunch.command, acpLaunch.args, {
-      cwd: isDsh ? this.spawnCwd : os.homedir(),
+      cwd: wrapped.hostCwd,
       detached,
       shell: acpLaunch.shell,
       windowsVerbatimArguments: acpLaunch.windowsVerbatimArguments,
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
-      env: {
-        ...buildCliAccountSpawnEnv(process.env, this.account),
-        NO_COLOR: "1",
-        // DSH's shipped sandbox allows in-workspace writes silently. Start in read-only
-        // mode so side-effecting calls escalate through ACP's one-shot permission prompt
-        // into Tedcub's unified authorization gate (reads remain automatic).
-        ...(isDsh ? { DSH_PERMISSION_MODE: "read-only" } : {}),
-        ...(this.roomId ? { TEDCUB_ROOM_ID: this.roomId } : {}),
-      },
+      env: wrapped.env,
     });
     this.child = child;
     this.stdoutBuf = "";
@@ -930,6 +1010,10 @@ class WarmAgyAcpDaemon {
     if (removeFromRegistry && daemonByKey.get(this.scopeKey) === this) {
       daemonByKey.delete(this.scopeKey);
     }
+    if (this.cleanupContainer) {
+      cleanupContainerBestEffort(this.cleanupContainer);
+      this.cleanupContainer = undefined;
+    }
     if (this.child) {
       const c = this.child;
       const pid = c.pid;
@@ -985,10 +1069,14 @@ export function computeAgyDaemonScopeKey(
   spawnCwd?: string,
   account?: CliAccountLaunchContext,
 ): string {
-  // DSH pins its sandbox workspace root to process.cwd() at boot, so a warm daemon
-  // is only reusable for the same physical working directory. agy keeps its legacy key.
+  // DSH pins its sandbox workspace root to process.cwd() at boot, and Docker/Podman
+  // container sandboxes bind-mount `spawnCwd` to `/workspace` at boot, so a warm daemon
+  // is only reusable for the same physical working directory.
+  const isContainerBindMount =
+    account?.sandbox?.isolationMode === "container" &&
+    (account.sandbox.sandboxConfig.containerRuntime || (process.platform === "win32" ? "wsl" : "docker")) !== "wsl";
   const cwdScoped =
-    flavor === "deepseek-harness"
+    flavor === "deepseek-harness" || isContainerBindMount
       ? `${baseScopeKey}::cwd=${path.resolve(spawnCwd || os.homedir()).toLowerCase()}`
       : baseScopeKey;
   // Never share a warm daemon across accounts (prevents cross-account session correlation).
@@ -1575,6 +1663,7 @@ export async function runAgyAcpTurn(
     }
 
     // 1. Open or resume ACP session (append Tedcub local HTTP / bundled stdio MCP servers when provided)
+    const { sessionCwd, rewriteLoopbackHttpUrl } = resolveAcpSandboxSessionParams(cwd, opts.cliAccount);
     const mcpServersPayload = (opts.mcpServers || []).map((srv) =>
       srv.type === "stdio"
         ? {
@@ -1586,7 +1675,7 @@ export async function runAgyAcpTurn(
         : {
             type: "http",
             name: srv.name,
-            url: srv.url,
+            url: rewriteLoopbackHttpUrl(srv.url),
             headers: srv.headers || [],
           },
     );
@@ -1609,7 +1698,7 @@ export async function runAgyAcpTurn(
             "session/resume",
             {
               sessionId: opts.existingSessionId,
-              cwd,
+              cwd: sessionCwd,
               mcpServers: mcpServersPayload,
             },
             20_000,
@@ -1674,7 +1763,7 @@ export async function runAgyAcpTurn(
         daemon.call(
           "session/new",
           {
-            cwd,
+            cwd: sessionCwd,
             mcpServers: mcpServersPayload,
           },
           30_000,

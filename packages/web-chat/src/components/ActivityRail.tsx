@@ -1,5 +1,5 @@
 import React from "react";
-import { Activity, AlarmClock, Gauge, MessageCircle, RefreshCw, Settings, Users } from "lucide-react";
+import { Activity, AlarmClock, Brain, Gauge, MessageCircle, RefreshCw, Settings, Users } from "lucide-react";
 import type { HealthInfo } from "../api";
 import { useAppPreferences } from "../preferences";
 import type { ScheduleIndicatorState } from "../plugins/scheduler";
@@ -206,7 +206,19 @@ export const ActivityRail = React.memo(function ActivityRail({
           <Gauge className="h-[19px] w-[19px]" />
         </button>
 
-        {/* 5. Mission Control (global task orchestration & supervision console) */}
+        {/* 5. Memory & SOP (standalone full-screen Memory/Rules & SOP Topology stage) */}
+        <button
+          type="button"
+          onClick={() => onSelectRail("sop-memory")}
+          title={t("rail.sopMemory")}
+          aria-label={t("rail.sopMemory")}
+          aria-pressed={activeRail === "sop-memory" && !schedulerActive}
+          className={navBtnCls(activeRail === "sop-memory" && !schedulerActive)}
+        >
+          <Brain className="h-[19px] w-[19px]" />
+        </button>
+
+        {/* 6. Mission Control (global task orchestration & supervision console) */}
         <button
           type="button"
           onClick={() => onSelectRail("mission-control")}

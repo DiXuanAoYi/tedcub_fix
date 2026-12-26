@@ -1,4 +1,4 @@
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import type { SopKernel } from "@chat-sop/sop-kernel";
 import {
   baseUrlOriginChanged,
@@ -24,6 +24,7 @@ export interface LlmConfigRouteDeps {
   normalizeEngineMode: (raw: unknown) => EngineMode;
   getActiveTokenOptimizationState: (options?: { syncIfAuto?: boolean }) => unknown;
   detectInstalledExternalClis: () => unknown;
+  isLocalDesktopRequest?: (c: Context) => boolean;
 }
 
 interface ParsedModelConnectionFields {
@@ -87,7 +88,15 @@ export function registerLlmConfigRoutes(app: Hono, deps: LlmConfigRouteDeps): vo
     normalizeEngineMode,
     getActiveTokenOptimizationState,
     detectInstalledExternalClis,
+    isLocalDesktopRequest,
   } = deps;
+
+  const denyIfNotLocal = (c: Context): Response | null => {
+    if (isLocalDesktopRequest && !isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "仅允许本机桌面端修改或探测模型配置" }, 403);
+    }
+    return null;
+  };
 
   app.get("/api/config/llm", async (c) => {
     await engine.refreshOllamaStateIfStale(5_000);
@@ -107,6 +116,8 @@ export function registerLlmConfigRoutes(app: Hono, deps: LlmConfigRouteDeps): vo
   });
 
   app.patch("/api/config/llm/modules/:id", async (c) => {
+    const denied = denyIfNotLocal(c);
+    if (denied) return denied;
     const id = normalizeEngineMode(c.req.param("id"));
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
     const parsedFields = parseModelConnectionFields(body);
@@ -214,6 +225,8 @@ export function registerLlmConfigRoutes(app: Hono, deps: LlmConfigRouteDeps): vo
   });
 
   app.post("/api/config/llm/standalone", async (c) => {
+    const denied = denyIfNotLocal(c);
+    if (denied) return denied;
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
     const res = standaloneProviders.upsert(body);
     if (res.error) return c.json({ ok: false, error: res.error }, 400);
@@ -231,6 +244,8 @@ export function registerLlmConfigRoutes(app: Hono, deps: LlmConfigRouteDeps): vo
   });
 
   app.put("/api/config/llm/standalone/:id", async (c) => {
+    const denied = denyIfNotLocal(c);
+    if (denied) return denied;
     const id = c.req.param("id");
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
     const res = standaloneProviders.upsert({ ...body, id });
@@ -251,6 +266,8 @@ export function registerLlmConfigRoutes(app: Hono, deps: LlmConfigRouteDeps): vo
   });
 
   app.delete("/api/config/llm/standalone/:id", async (c) => {
+    const denied = denyIfNotLocal(c);
+    if (denied) return denied;
     const id = c.req.param("id");
     const res = standaloneProviders.remove(id);
     if (!res.removed) return c.json({ ok: false, error: "Not found" }, 404);
@@ -288,6 +305,8 @@ export function registerLlmConfigRoutes(app: Hono, deps: LlmConfigRouteDeps): vo
   });
 
   app.post("/api/config/llm/standalone/reorder", async (c) => {
+    const denied = denyIfNotLocal(c);
+    if (denied) return denied;
     const body = (await c.req.json().catch(() => ({}))) as { orderedIds?: string[] };
     if (!Array.isArray(body.orderedIds)) return c.json({ ok: false, error: "orderedIds 必须为数组" }, 400);
     standaloneProviders.reorder(body.orderedIds.map(String));
@@ -295,6 +314,8 @@ export function registerLlmConfigRoutes(app: Hono, deps: LlmConfigRouteDeps): vo
   });
 
   app.post("/api/config/llm/standalone/:id/duplicate", (c) => {
+    const denied = denyIfNotLocal(c);
+    if (denied) return denied;
     const copy = standaloneProviders.duplicate(c.req.param("id"));
     if (!copy) return c.json({ ok: false, error: "Not found" }, 404);
     const pub = standaloneProviders.listPublic();
@@ -306,6 +327,8 @@ export function registerLlmConfigRoutes(app: Hono, deps: LlmConfigRouteDeps): vo
   });
 
   app.post("/api/config/llm/standalone/:id/activate", async (c) => {
+    const denied = denyIfNotLocal(c);
+    if (denied) return denied;
     const id = c.req.param("id");
     const body = (await c.req.json().catch(() => ({}))) as { model?: string };
     const target = standaloneProviders.setActive(id);
@@ -324,6 +347,8 @@ export function registerLlmConfigRoutes(app: Hono, deps: LlmConfigRouteDeps): vo
   });
 
   app.put("/api/config/llm/fallback", async (c) => {
+    const denied = denyIfNotLocal(c);
+    if (denied) return denied;
     const body = (await c.req.json().catch(() => ({}))) as { moduleId?: string | null };
     const rawId = body.moduleId;
     const targetId = rawId === null || rawId === "" || rawId === undefined ? null : normalizeEngineMode(rawId);
@@ -357,6 +382,8 @@ export function registerLlmConfigRoutes(app: Hono, deps: LlmConfigRouteDeps): vo
   });
 
   app.post("/api/config/llm/evaluate", async (c) => {
+    const denied = denyIfNotLocal(c);
+    if (denied) return denied;
     const body = (await c.req.json().catch(() => ({}))) as { timeoutMs?: number };
     const timeoutMs =
       typeof body.timeoutMs === "number" && Number.isFinite(body.timeoutMs)
@@ -375,6 +402,8 @@ export function registerLlmConfigRoutes(app: Hono, deps: LlmConfigRouteDeps): vo
   });
 
   app.post("/api/config/llm/models/discover", async (c) => {
+    const denied = denyIfNotLocal(c);
+    if (denied) return denied;
     const rawBody = await c.req.json().catch(() => ({}));
     const body = (
       rawBody && typeof rawBody === "object" && !Array.isArray(rawBody) ? rawBody : {}
@@ -438,6 +467,8 @@ export function registerLlmConfigRoutes(app: Hono, deps: LlmConfigRouteDeps): vo
   });
 
   app.post("/api/config/llm", async (c) => {
+    const denied = denyIfNotLocal(c);
+    if (denied) return denied;
     const rawBody = await c.req.json().catch(() => ({}));
     const body = (
       rawBody && typeof rawBody === "object" && !Array.isArray(rawBody) ? rawBody : {}
@@ -452,6 +483,13 @@ export function registerLlmConfigRoutes(app: Hono, deps: LlmConfigRouteDeps): vo
     if (parsedFields.error) {
       return c.json(
         { ok: false, applied: false, error: parsedFields.error, warning: parsedFields.error, code: "invalid_request" },
+        400,
+      );
+    }
+    const rawAccountId = typeof body.accountId === "string" ? body.accountId.trim() : "";
+    if (rawAccountId && !/^[a-zA-Z0-9._-]{1,64}$/.test(rawAccountId)) {
+      return c.json(
+        { ok: false, applied: false, error: "accountId 格式不合法", warning: "accountId 格式不合法", code: "invalid_request" },
         400,
       );
     }
@@ -481,9 +519,24 @@ export function registerLlmConfigRoutes(app: Hono, deps: LlmConfigRouteDeps): vo
         model: effective.model,
         modules: snapshot,
       });
-      if (roomId && kernel.getRoom(roomId)) {
+      const existingRoom = roomId ? kernel.getRoom(roomId) : null;
+      if (existingRoom) {
+        const nextAccountId =
+          body.accountId === null
+            ? undefined
+            : rawAccountId
+              ? rawAccountId
+              : typeof body.accountId === "string"
+                ? undefined
+                : existingRoom.preferredLlm?.mode === effective.mode
+                  ? existingRoom.preferredLlm?.accountId
+                  : undefined;
         updatedRoom = kernel.updateRoom(roomId, {
-          preferredLlm: { mode: effective.mode, model: effective.model },
+          preferredLlm: {
+            mode: effective.mode,
+            model: effective.model,
+            ...(nextAccountId ? { accountId: nextAccountId } : {}),
+          },
         });
       }
     }

@@ -80,7 +80,16 @@ export function useModelSwitchFeedback(options: UseModelSwitchFeedbackOptions) {
         setRooms((prev) =>
           prev.map((r) =>
             r.id === ev.roomId
-              ? { ...r, preferredLlm: { mode: ev.mode, model: ev.model } }
+              ? {
+                  ...r,
+                  preferredLlm: {
+                    mode: ev.mode,
+                    model: ev.model,
+                    ...(r.preferredLlm?.mode === ev.mode && r.preferredLlm?.accountId
+                      ? { accountId: r.preferredLlm.accountId }
+                      : {}),
+                  },
+                }
               : r,
           ),
         );
