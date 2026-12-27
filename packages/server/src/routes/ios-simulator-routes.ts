@@ -1,8 +1,9 @@
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import type { IosSimulatorPluginManager } from "@chat-sop/harness-pi";
 
 export interface IosSimulatorRouteDeps {
   iosSimulatorPlugin: IosSimulatorPluginManager;
+  isLocalDesktopRequest?: (c: Context) => boolean;
 }
 
 /**
@@ -11,6 +12,7 @@ export interface IosSimulatorRouteDeps {
  */
 export function registerIosSimulatorRoutes(app: Hono, deps: IosSimulatorRouteDeps): void {
   const { iosSimulatorPlugin } = deps;
+  const isLocalDesktopRequest = deps.isLocalDesktopRequest ?? (() => true);
 
   app.get("/api/plugins/ios-simulator/status", async (c) => {
     const probeEnv = c.req.query("probe") === "1";
@@ -19,6 +21,9 @@ export function registerIosSimulatorRoutes(app: Hono, deps: IosSimulatorRouteDep
   });
 
   app.post("/api/plugins/ios-simulator/install", async (c) => {
+    if (!isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "仅允许本机桌面端安装 iOS 模拟器插件" }, 403);
+    }
     const body = (await c.req.json().catch(() => ({}))) as {
       repoUrl?: string;
       enableAfter?: boolean;
@@ -38,6 +43,9 @@ export function registerIosSimulatorRoutes(app: Hono, deps: IosSimulatorRouteDep
   });
 
   app.post("/api/plugins/ios-simulator/toggle", async (c) => {
+    if (!isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "仅允许本机桌面端修改 iOS 模拟器插件开关" }, 403);
+    }
     const body = (await c.req.json().catch(() => ({}))) as {
       enabled?: boolean;
       autoShutdownOnTabClose?: boolean;
@@ -58,11 +66,17 @@ export function registerIosSimulatorRoutes(app: Hono, deps: IosSimulatorRouteDep
   });
 
   app.post("/api/plugins/ios-simulator/uninstall", async (c) => {
+    if (!isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "仅允许本机桌面端卸载 iOS 模拟器插件" }, 403);
+    }
     const status = await iosSimulatorPlugin.uninstall();
     return c.json({ ok: true, status });
   });
 
   app.post("/api/plugins/ios-simulator/start", async (c) => {
+    if (!isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "仅允许本机桌面端启动 iOS 模拟器插件" }, 403);
+    }
     try {
       const info = await iosSimulatorPlugin.ensureRunning();
       iosSimulatorPlugin.markViewerVisible(true);

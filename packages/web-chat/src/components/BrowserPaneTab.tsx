@@ -86,6 +86,7 @@ import {
   type BrowserTabRecord,
   type BrowserTabsState,
 } from "../utils/browser-tabs";
+import { computeNativeViewportVisibility } from "../utils/browser-overlay-state";
 import { BrowserNewTabView } from "./browser/BrowserNewTabView";
 import { BrowserHistoryPopover } from "./browser/BrowserHistoryPopover";
 import {
@@ -1170,29 +1171,33 @@ export function BrowserPaneTab({
     !isNewTabUrl(primaryTab.url) ||
     (splitState.layout !== "none" && Boolean(secondaryTab && !isNewTabUrl(secondaryTab.url)));
 
-  const nativeShouldShow =
-    isNativeEngine &&
-    !occluded &&
-    !paneAnimating &&
-    !modalOpen &&
-    !docHidden &&
-    !sitePopoverOpen &&
-    !historyOpen &&
-    !bookmarksOpen &&
-    !tabManagerOpen &&
-    !tabSearchOpen &&
-    !readerOpen &&
-    !omniboxOpen &&
-    !downloadsOpen &&
-    !zoomPopoverOpen &&
-    !editBookmarkOpen &&
-    !moreMenuOpen &&
-    !extensionsOpen &&
-    !aiReadyInfoOpen &&
-    !bookmarksOverflowOpen &&
-    !annotateOpen &&
-    !contextMenu &&
-    anyVisibleTabNonBlank;
+  const nativeVisibility = computeNativeViewportVisibility({
+    isNativeEngine,
+    occluded,
+    paneAnimating,
+    modalOpen,
+    docHidden,
+    anyVisibleTabNonBlank,
+    overlays: {
+      sitePopover: sitePopoverOpen,
+      history: historyOpen,
+      bookmarks: bookmarksOpen,
+      tabManager: tabManagerOpen,
+      tabSearch: tabSearchOpen,
+      reader: readerOpen,
+      omnibox: omniboxOpen,
+      downloads: downloadsOpen,
+      zoomPopover: zoomPopoverOpen,
+      editBookmark: editBookmarkOpen,
+      moreMenu: moreMenuOpen,
+      extensions: extensionsOpen,
+      aiReadyInfo: aiReadyInfoOpen,
+      bookmarksOverflow: bookmarksOverflowOpen,
+      annotate: annotateOpen,
+      contextMenu: Boolean(contextMenu),
+    },
+  });
+  const nativeShouldShow = nativeVisibility.shouldShow;
 
   const prevNativeShouldShowRef = useRef(false);
   const prevPaneAnimatingRef = useRef(paneAnimating);

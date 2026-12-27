@@ -12,6 +12,13 @@ export const OFFLINE_QUEUE_KEY = "tedcub_offline_send_queue_v1";
 export const OFFLINE_QUEUE_EVENT = "tedcub:offline-queue-updated";
 const MAX_QUEUE_ITEMS = 50;
 
+export function isTransientNetworkError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || "");
+  return /failed to fetch|networkerror|load failed|err_connection|econnrefused|502|503|504|network request failed|abort/i.test(
+    msg,
+  );
+}
+
 export interface OfflineQueuedMessage {
   id: string;
   roomId: string | null;

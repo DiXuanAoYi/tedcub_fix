@@ -1,10 +1,9 @@
-import React, { useContext, useMemo, useState } from "react";
+import React, { useContext, useEffect, useMemo, useState } from "react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import rehypeHighlight from "rehype-highlight";
-import rehypeRaw from "rehype-raw";
-import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import { Check, Copy, ExternalLink, FileImage } from "lucide-react";
+import { ensureHighlightLanguage, highlightCodeSync } from "../utils/lazy-highlight";
+import { getDocRehypePluginsSync, loadDocRehypePlugins } from "../utils/lazy-doc-rehype";
 import { isLikelyLocalFilePath, normalizeArtifactPath } from "../plugins/artifact-extractor";
 import {
   inferCodeBlockFilename,
@@ -96,10 +95,29 @@ function CodeBlock({
 }) {
   const [copied, setCopied] = useState(false);
   const [inlineExpanded, setInlineExpanded] = useState(false);
+  const [hlVersion, setHlVersion] = useState(0);
   const langMatch = /language-([\w-]+)/.exec(className || "");
   const language = langMatch?.[1] || "";
   const plainCode = extractNodePlainText(children);
   const lineCount = plainCode ? plainCode.replace(/\n$/, "").split(/\r?\n/).length : 0;
+
+  const highlightedHtml = useMemo(
+    () => (language ? highlightCodeSync(plainCode, language) : null),
+    [plainCode, language, hlVersion],
+  );
+
+  useEffect(() => {
+    if (!language || highlightedHtml !== null) return;
+    let cancelled = false;
+    void ensureHighlightLanguage(language).then((loaded) => {
+      if (loaded && !cancelled) {
+        setHlVersion((v) => v + 1);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [language, highlightedHtml]);
 
   const collapsePref =
     typeof window !== "undefined"
@@ -303,13 +321,22 @@ function CodeBlock({
             : "overflow-x-auto"
         }`}
       >
-        <code
-          className={`${className || ""} ${
-            softWrap ? "whitespace-pre-wrap break-words [overflow-wrap:anywhere]" : ""
-          }`}
-        >
-          {children}
-        </code>
+        {highlightedHtml !== null ? (
+          <code
+            className={`hljs ${className || ""} ${
+              softWrap ? "whitespace-pre-wrap break-words [overflow-wrap:anywhere]" : ""
+            }`}
+            dangerouslySetInnerHTML={{ __html: highlightedHtml }}
+          />
+        ) : (
+          <code
+            className={`${className || ""} ${
+              softWrap ? "whitespace-pre-wrap break-words [overflow-wrap:anywhere]" : ""
+            }`}
+          >
+            {children}
+          </code>
+        )}
       </pre>
     </div>
   );
@@ -407,7 +434,7 @@ function rehypeStreamTokenFade() {
  * Splits streaming markdown on blank-line block boundaries outside fenced code blocks,
  * keeping loose lists and blockquotes intact so completed blocks stay memoized (O(1) per frame).
  */
-function splitStreamingMarkdownBlocks(markdown: string): string[] {
+export function splitStreamingMarkdownBlocks(markdown: string): string[] {
   if (!markdown) return [];
   if (/^\[[^\]]+\]:\s/m.test(markdown)) return [markdown];
 
@@ -473,7 +500,7 @@ function splitStreamingMarkdownBlocks(markdown: string): string[] {
   return blocks.length > 0 ? blocks : [markdown];
 }
 
-const STATIC_REHYPE_PLUGINS = [[rehypeHighlight, { detect: false, ignoreMissing: true }]] as never;
+const STATIC_REHYPE_PLUGINS = [] as never;
 
 interface MdastNodeLike {
   type: string;
@@ -584,23 +611,7 @@ const PRESERVE_BREAKS_REMARK_PLUGINS = [
   remarkCjkBoldFallback,
   remarkPreserveLineBreaks,
 ] as never;
-const DOC_SANITIZE_SCHEMA = {
-  ...defaultSchema,
-  protocols: {
-    ...defaultSchema.protocols,
-    href: [...(defaultSchema.protocols?.href || []), "file"],
-    src: [...(defaultSchema.protocols?.src || []), "file"],
-  },
-};
-const DOC_REHYPE_PLUGINS = [
-  rehypeRaw,
-  [rehypeSanitize, DOC_SANITIZE_SCHEMA],
-  [rehypeHighlight, { detect: false, ignoreMissing: true }],
-] as never;
-const STREAMING_REHYPE_PLUGINS = [
-  [rehypeHighlight, { detect: false, ignoreMissing: true }],
-  rehypeStreamTokenFade,
-] as never;
+const STREAMING_REHYPE_PLUGINS = [rehypeStreamTokenFade] as never;
 
 function MarkdownTableCell({
   children,
@@ -978,6 +989,7 @@ const MarkdownSegment = React.memo(function MarkdownSegment({
   streaming,
   softWrap,
   allowHtml,
+  docRehypePlugins,
   preserveLineBreaks,
   baseDir,
   onDark,
@@ -987,11 +999,18 @@ const MarkdownSegment = React.memo(function MarkdownSegment({
   streaming: boolean;
   softWrap: boolean;
   allowHtml: boolean;
+  docRehypePlugins: unknown[] | null;
   preserveLineBreaks: boolean;
   baseDir?: string;
   onDark: boolean;
   onOpenArtifact?: (path: string, label?: string) => void;
 }) {
+  const fileRefs = useContext(FileRefsContext);
+  const preparedText = useMemo(() => {
+    const rewritten = onOpenArtifact ? rewriteBareLocalPathsForDisplay(text) : text;
+    return fileRefs ? linkifyMarkdownFileRefs(rewritten, fileRefs) : rewritten;
+  }, [text, Boolean(onOpenArtifact), fileRefs]);
+
   const components = useMemo(
     () => ({
       pre({ children }: { children?: React.ReactNode }) {
@@ -1062,8 +1081,8 @@ const MarkdownSegment = React.memo(function MarkdownSegment({
 
   const rehypePlugins = streaming
     ? STREAMING_REHYPE_PLUGINS
-    : allowHtml
-      ? DOC_REHYPE_PLUGINS
+    : allowHtml && docRehypePlugins
+      ? (docRehypePlugins as never)
       : STATIC_REHYPE_PLUGINS;
 
   return (
@@ -1073,7 +1092,7 @@ const MarkdownSegment = React.memo(function MarkdownSegment({
       urlTransform={safeMarkdownUrlTransform}
       components={components}
     >
-      {text}
+      {preparedText}
     </ReactMarkdown>
   );
 });
@@ -1101,16 +1120,35 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
   fileRefPaths?: string[];
 }) {
   const fileRefs = useMemo(() => buildFileRefs(fileRefPaths), [fileRefPaths]);
-
-  const preparedText = useMemo(() => {
-    const rewritten = onOpenArtifact ? rewriteBareLocalPathsForDisplay(text) : text;
-    return fileRefs ? linkifyMarkdownFileRefs(rewritten, fileRefs) : rewritten;
-  }, [text, Boolean(onOpenArtifact), fileRefs]);
-
-  const blocks = useMemo(
-    () => (streaming ? splitStreamingMarkdownBlocks(preparedText) : [preparedText]),
-    [preparedText, streaming],
+  const [docRehypePlugins, setDocRehypePlugins] = useState<unknown[] | null>(() =>
+    allowHtml ? getDocRehypePluginsSync() : null,
   );
+
+  useEffect(() => {
+    if (!allowHtml) return;
+    const sync = getDocRehypePluginsSync();
+    if (sync) {
+      if (docRehypePlugins !== sync) setDocRehypePlugins(sync);
+      return;
+    }
+    let cancelled = false;
+    void loadDocRehypePlugins()
+      .then((plugins) => {
+        if (!cancelled) setDocRehypePlugins(plugins);
+      })
+      .catch(() => {
+        // Fallback safely to non-HTML static markdown rendering
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [allowHtml, docRehypePlugins]);
+
+  // Split into stable top-level blocks BOTH while streaming and when committed so:
+  // 1. Each SSE token only re-transforms & re-parses the single tail block (O(1) per token instead of O(N²));
+  // 2. Completed blocks keep identical keys `sb_${idx}` & `streaming={false}` across completion (zero re-parse freeze).
+  const blocks = useMemo(() => splitStreamingMarkdownBlocks(text), [text]);
+  const lastBlockIdx = blocks.length - 1;
 
   return (
     <FileRefsContext.Provider value={fileRefs}>
@@ -1121,11 +1159,12 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
       >
         {blocks.map((blockText, idx) => (
           <MarkdownSegment
-            key={streaming ? `sb_${idx}` : "static"}
+            key={`sb_${idx}`}
             text={blockText}
-            streaming={streaming}
+            streaming={streaming && idx === lastBlockIdx}
             softWrap={softWrap}
             allowHtml={allowHtml}
+            docRehypePlugins={allowHtml ? docRehypePlugins : null}
             preserveLineBreaks={preserveLineBreaks}
             baseDir={baseDir}
             onDark={onDark}

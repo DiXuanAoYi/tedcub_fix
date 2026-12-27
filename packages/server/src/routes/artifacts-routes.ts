@@ -39,6 +39,73 @@ export interface ArtifactRouteDeps {
  * Uploads（/api/uploads*）与安全产物预览（/api/artifacts/*：meta / raw / reveal / diff）。
  * 逻辑与原 index.ts 内联实现逐字一致，仅把运行时路径与依赖改为 deps 注入。
  */
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+export interface RoomDeliverableItem {
+  id: string;
+  kind: "asset" | "screenshot" | "code" | "document" | "other";
+  name: string;
+  path: string;
+  exists: boolean;
+  sizeBytes?: number;
+  note?: string;
+}
+
+export function buildDeliverablesHtmlReport(input: {
+  roomName: string;
+  goal?: string;
+  exportedAt: string;
+  deliverables: RoomDeliverableItem[];
+  keyFindings: Array<{ role: string; createdAt: string; text: string }>;
+}): string {
+  const rows = input.deliverables
+    .map(
+      (d) =>
+        `<tr><td><code>${escapeHtml(d.kind)}</code></td><td><strong>${escapeHtml(d.name)}</strong></td><td><code>${escapeHtml(d.path)}</code></td><td>${d.exists ? (typeof d.sizeBytes === "number" ? `${Math.max(1, Math.round(d.sizeBytes / 1024))} KB` : "存在") : "已移动/不存在"}</td></tr>`,
+    )
+    .join("\n");
+  const findings = input.keyFindings
+    .map(
+      (f) =>
+        `<article class="card"><header><strong>${escapeHtml(f.role)}</strong><span>${escapeHtml(f.createdAt)}</span></header><pre>${escapeHtml(f.text)}</pre></article>`,
+    )
+    .join("\n");
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>${escapeHtml(input.roomName)} · Tedcub Deliverables</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; max-width: 960px; margin: 32px auto; padding: 0 20px; color: #0f172a; background: #f8fafc; line-height: 1.6; }
+  h1 { margin: 0 0 8px; font-size: 24px; }
+  .meta { color: #64748b; font-size: 13px; margin-bottom: 24px; }
+  table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 10px; overflow: hidden; box-shadow: 0 1px 3px rgba(15,23,42,.08); margin-bottom: 28px; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid #e2e8f0; font-size: 13px; }
+  th { background: #f1f5f9; font-weight: 600; }
+  .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px 16px; margin-bottom: 14px; }
+  .card header { display: flex; justify-content: space-between; font-size: 12px; color: #475569; margin-bottom: 8px; }
+  pre { white-space: pre-wrap; word-break: break-word; margin: 0; font-family: inherit; font-size: 13.5px; }
+</style>
+</head>
+<body>
+  <h1>${escapeHtml(input.roomName)}</h1>
+  <div class="meta">导出时间：${escapeHtml(input.exportedAt)}${input.goal ? ` · 目标：${escapeHtml(input.goal)}` : ""}</div>
+  <h2>交付产物清单（${input.deliverables.length}）</h2>
+  ${input.deliverables.length ? `<table><thead><tr><th>类型</th><th>名称</th><th>路径</th><th>状态</th></tr></thead><tbody>${rows}</tbody></table>` : `<p class="meta">暂无已登记产物文件。</p>`}
+  <h2>关键过程与结论摘录（${input.keyFindings.length}）</h2>
+  ${findings || `<p class="meta">暂无对话摘录。</p>`}
+</body>
+</html>`;
+}
+
 export function registerArtifactRoutes(app: Hono, deps: ArtifactRouteDeps): void {
   const {
     kernel,
@@ -238,17 +305,30 @@ export function registerArtifactRoutes(app: Hono, deps: ArtifactRouteDeps): void
     }
 
     const policy = engine.authManager.getPolicy();
+    const cfg = kernel.getConfig();
     const allowedRoots = [
-      os.homedir(),
-      defaultDataDir,
+      path.join(defaultDataDir, "uploads"),
+      path.join(defaultDataDir, "temp-workspaces"),
       kernel.getFallbackWorkspaceDir({ ensure: false }),
       prototypeRoot,
       os.tmpdir(),
       "/tmp",
       "/private/tmp",
-      ...(kernel.getConfig().sopHubDir ? [kernel.getConfig().sopHubDir!] : []),
+      ...(cfg.sopHubDir ? [cfg.sopHubDir] : []),
+      ...(cfg.workspaceRootDir ? [cfg.workspaceRootDir] : []),
       ...policy.allowedDirectories,
     ];
+    if (typeof kernel.listRooms === "function") {
+      for (const room of kernel.listRooms()) {
+        if (room.authState?.allowedDirectories) {
+          allowedRoots.push(...room.authState.allowedDirectories);
+        }
+        if (typeof kernel.resolveDefaultWorkDir === "function") {
+          const defDir = kernel.resolveDefaultWorkDir(room.id);
+          if (defDir) allowedRoots.push(defDir);
+        }
+      }
+    }
     const inAllowedRoot = allowedRoots.some((root) => isUnderDir(realPath, root));
     if (!inAllowedRoot && policy.preset !== "full-auto") {
       return {
@@ -830,5 +910,90 @@ export function registerArtifactRoutes(app: Hono, deps: ArtifactRouteDeps): void
     } catch (err) {
       return c.json({ ok: false, error: (err as Error)?.message || "Diff failed" }, 500);
     }
+  });
+
+  // ==================== Deliverables Inbox & Offline HTML Bundle Export (SE-3) ====================
+  const collectRoomDeliverables = (roomId: string) => {
+    const room = kernel.getRoom(roomId);
+    if (!room) return null;
+    const seen = new Set<string>();
+    const deliverables: RoomDeliverableItem[] = [];
+    const assets = Array.isArray(room.assets) ? room.assets : [];
+    for (let i = 0; i < assets.length; i += 1) {
+      const rawPath = String(assets[i]?.location || "").trim();
+      if (!rawPath || seen.has(rawPath) || isSensitiveSecretPath(rawPath)) continue;
+      seen.add(rawPath);
+      const ext = path.extname(rawPath).toLowerCase();
+      let exists = false;
+      let sizeBytes: number | undefined;
+      try {
+        const st = fs.statSync(rawPath);
+        if (st.isFile()) {
+          exists = true;
+          sizeBytes = st.size;
+        }
+      } catch {
+        exists = false;
+      }
+      const kind: RoomDeliverableItem["kind"] = PREVIEW_IMAGE_EXTS.has(ext)
+        ? "screenshot"
+        : ext === ".md" || ext === ".pdf" || ext === ".docx" || ext === ".html"
+          ? "document"
+          : TEXT_EXTS.has(ext)
+            ? "code"
+            : "asset";
+      deliverables.push({
+        id: `dlv_${i + 1}`,
+        kind,
+        name: assets[i]?.label || path.basename(rawPath),
+        path: rawPath,
+        exists,
+        ...(sizeBytes !== undefined ? { sizeBytes } : {}),
+      });
+    }
+    const seg = kernel.getSegmentMessages(roomId);
+    const messages = Array.isArray(seg?.messages) ? seg.messages : [];
+    const keyFindings = messages
+      .filter((m) => m.role === "assistant" && typeof m.content === "string" && m.content.trim().length > 0)
+      .slice(-12)
+      .map((m) => ({
+        role: m.personaName || "Assistant",
+        createdAt: m.createdAt || "",
+        text: m.content.slice(0, 4000),
+      }));
+    return { room, deliverables, keyFindings };
+  };
+
+  app.get("/api/rooms/:id/deliverables", (c) => {
+    const collected = collectRoomDeliverables(c.req.param("id"));
+    if (!collected) return c.json({ error: "房间不存在" }, 404);
+    return c.json({
+      roomId: collected.room.id,
+      roomName: collected.room.name,
+      deliverables: collected.deliverables,
+      findingCount: collected.keyFindings.length,
+    });
+  });
+
+  app.get("/api/rooms/:id/deliverables/export.html", (c) => {
+    const collected = collectRoomDeliverables(c.req.param("id"));
+    if (!collected) return c.json({ error: "房间不存在" }, 404);
+    const html = buildDeliverablesHtmlReport({
+      roomName: collected.room.name || collected.room.id,
+      goal: collected.room.runState?.goal,
+      exportedAt: new Date().toISOString(),
+      deliverables: collected.deliverables,
+      keyFindings: collected.keyFindings,
+    });
+    const safeName = (collected.room.name || collected.room.id).replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, "_").slice(0, 48);
+    return new Response(html, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Disposition": `attachment; filename="${encodeURIComponent(safeName || "tedcub")}-deliverables.html"`,
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+      },
+    });
   });
 }

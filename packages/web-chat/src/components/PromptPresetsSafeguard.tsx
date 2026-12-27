@@ -39,6 +39,7 @@ import {
   inferPromptModelFamily,
   loadPromptGroups,
   loadPromptLanguage,
+  loadPromptPresets,
   PROMPT_MODIFIER_CHIPS,
   resetPromptGroups,
   resetPromptPresets,
@@ -85,8 +86,9 @@ interface PromptOptimizerPopoverProps {
   model?: string | null;
   roomId?: string | null;
   isZh: boolean;
-  presets: PromptPresetItem[];
-  onPresetsChange: (next: PromptPresetItem[]) => void;
+  presets?: PromptPresetItem[];
+  onPresetsChange?: (next: PromptPresetItem[]) => void;
+  defaultOpen?: boolean;
   onApplyOptimized: (optimizedText: string) => void;
   /** 「直接发送」：把最终文本填入输入框后立刻发出（不经过二次确认）。 */
   onSendOptimized?: (optimizedText: string) => void;
@@ -106,13 +108,19 @@ export function PromptOptimizerPopover({
   model,
   roomId,
   isZh,
-  presets,
-  onPresetsChange,
+  presets: externalPresets,
+  onPresetsChange: externalOnPresetsChange,
+  defaultOpen = false,
   onApplyOptimized,
   onSendOptimized,
   onOpenConfigDrawer,
 }: PromptOptimizerPopoverProps) {
-  const [open, setOpen] = useState(false);
+  const [internalPresets, setInternalPresets] = useState<PromptPresetItem[]>(() =>
+    externalPresets ?? loadPromptPresets(),
+  );
+  const presets = externalPresets ?? internalPresets;
+  const onPresetsChange = externalOnPresetsChange ?? setInternalPresets;
+  const [open, setOpen] = useState(defaultOpen);
   const [view, setView] = useState<"optimize" | "presets">("optimize");
   const [promptLang, setPromptLang] = useState<PromptLanguage>(() => loadPromptLanguage());
   const detectedFamily = inferPromptModelFamily(mode, model);
@@ -2928,50 +2936,4 @@ export function SafeguardConfigDrawer({
   );
 }
 
-export function SafeguardStatusPill({
-  activeFamilyLabel = "通用",
-  isScopedActive = true,
-  enabled,
-  riskScore,
-  onClick,
-}: {
-  activeFamilyLabel?: string;
-  isScopedActive?: boolean;
-  enabled: boolean;
-  riskScore: number;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      title={
-        isScopedActive
-          ? `检验：${activeFamilyLabel} 13 维防封安检预警与配置（通用/DeepSeek/Codex/Claude/Gemini/Grok）`
-          : "检验：多模型防封安检 / 支付体检 / 网络环境 / 审计（当前设为仅 Claude 通道生效）"
-      }
-      className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-full border px-2.5 text-[11.5px] font-medium transition ${
-        !isScopedActive
-          ? "border-slate-200 bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-800"
-          : !enabled
-            ? "border-amber-200 bg-amber-50 text-amber-700"
-            : riskScore >= 40
-              ? "border-red-300 bg-red-50 text-red-700"
-              : riskScore > 0
-                ? "border-amber-300 bg-amber-50 text-amber-800"
-                : "border-emerald-200 bg-emerald-50/80 text-emerald-700 hover:bg-emerald-100/70"
-      }`}
-    >
-      {isScopedActive && enabled ? (
-        riskScore >= 40 ? (
-          <ShieldAlert className="h-3.5 w-3.5" />
-        ) : (
-          <ShieldCheck className="h-3.5 w-3.5" />
-        )
-      ) : (
-        <Shield className="h-3.5 w-3.5" />
-      )}
-      <span>{riskScore > 0 ? `检验:${riskScore}` : "检验"}</span>
-    </button>
-  );
-}
+export { SafeguardStatusPill } from "./SafeguardStatusPill";

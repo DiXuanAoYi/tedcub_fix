@@ -1,6 +1,6 @@
 import { RoomCliAccountSelect } from "./RoomCliAccountSelect";
 const EXTERNAL_CLI_MODE_IDS = new Set<string>(["gemini-cli", "claude-cli", "codebuddy-cli", "codex-cli", "opencode-cli", "deepseek-harness"]);
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import {
   ArrowUp,
@@ -23,6 +23,7 @@ import {
   Shield,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Square,
   Upload,
   X,
@@ -50,7 +51,6 @@ import {
 } from "../composer";
 import { useAppPreferences } from "../preferences";
 import { ContextUsagePill } from "./ContextUsagePill";
-import { ContextUsageDrawer } from "./ContextUsageDrawer";
 import {
   buildPastedFileName,
   parseSlashCommand,
@@ -60,7 +60,6 @@ import { requestFileTreeFocus } from "../utils/filetree-bus";
 import { shellBridge, type NativePickedLocalPathItem } from "../shell-bridge";
 import { computeScrollIntoContainerTop } from "../utils/room-status";
 import { PersonaAvatar } from "./PersonaAvatar";
-import { loadPromptPresets, type PromptPresetItem } from "../utils/prompt-presets";
 import {
   appendSafeguardAudit,
   detectSafeguardTargetFamily,
@@ -76,12 +75,20 @@ import {
   type SafeguardConfig,
   type SafeguardScanResult,
 } from "../utils/safeguard-engine";
-import {
-  PromptOptimizerPopover,
-  SafeguardConfigDrawer,
-  SafeguardInterceptModal,
-  SafeguardStatusPill,
-} from "./PromptPresetsSafeguard";
+import { SafeguardStatusPill } from "./SafeguardStatusPill";
+
+const ContextUsageDrawer = lazy(() =>
+  import("./ContextUsageDrawer").then((m) => ({ default: m.ContextUsageDrawer })),
+);
+const PromptOptimizerPopover = lazy(() =>
+  import("./PromptPresetsSafeguard").then((m) => ({ default: m.PromptOptimizerPopover })),
+);
+const SafeguardConfigDrawer = lazy(() =>
+  import("./PromptPresetsSafeguard").then((m) => ({ default: m.SafeguardConfigDrawer })),
+);
+const SafeguardInterceptModal = lazy(() =>
+  import("./PromptPresetsSafeguard").then((m) => ({ default: m.SafeguardInterceptModal })),
+);
 import { RealtimeAsrRecorder, type AsrProviderId } from "../audio/asr-recorder";
 import {
   AUTH_PRESET_OPTIONS,
@@ -277,7 +284,7 @@ export function ChatComposer({
   >([]);
   const [ctxPickerLoading, setCtxPickerLoading] = useState(false);
   const [ctxPickerError, setCtxPickerError] = useState<string | null>(null);
-  const [promptPresets, setPromptPresets] = useState<PromptPresetItem[]>(() => loadPromptPresets());
+  const [optimizerMounted, setOptimizerMounted] = useState(false);
   const [safeguardConfig, setSafeguardConfig] = useState<SafeguardConfig>(() => loadSafeguardConfig());
   const [workspaceRoot, setWorkspaceRoot] = useState<{ name: string; path: string } | null>(null);
   const [safeguardDrawerOpen, setSafeguardDrawerOpen] = useState(false);
@@ -2919,13 +2926,17 @@ ${text}` : text);
               sending={streaming}
               onOpenDetail={() => setUsageDetailOpen(true)}
             />
-            <ContextUsageDrawer
-              open={usageDetailOpen}
-              onClose={() => setUsageDetailOpen(false)}
-              usage={contextUsage}
-              isZh={isZh}
-              sending={streaming}
-            />
+            {usageDetailOpen && (
+              <Suspense fallback={null}>
+                <ContextUsageDrawer
+                  open={usageDetailOpen}
+                  onClose={() => setUsageDetailOpen(false)}
+                  usage={contextUsage}
+                  isZh={isZh}
+                  sending={streaming}
+                />
+              </Suspense>
+            )}
 
             {/* Inline 3-Level Permission Preset Switcher */}
             {health?.auth && onSelectAuthPreset && (
@@ -3271,29 +3282,57 @@ ${text}` : text);
 
           {/* Right: Prompt Optimizer + Safeguard + Voice Mic + Steer Mode + Send / Stop Button */}
           <div className="flex shrink-0 items-center gap-1.5">
-            <PromptOptimizerPopover
-              rawInput={value}
-              mode={effectiveMode}
-              model={activeModelId}
-              roomId={currentRoomId}
-              isZh={isZh}
-              presets={promptPresets}
-              onPresetsChange={setPromptPresets}
-              onApplyOptimized={(optimized) => {
-                if (originalBeforeOptimize === null) setOriginalBeforeOptimize(value);
-                onChange(optimized);
-                textareaRef.current?.focus();
-              }}
-              onSendOptimized={(optimized) => {
-                if (originalBeforeOptimize === null) setOriginalBeforeOptimize(value);
-                onChange(optimized);
-                latestValueRef.current = optimized;
-                window.setTimeout(() => {
-                  void executeComposerSubmitRef.current();
-                }, 30);
-              }}
-              onOpenConfigDrawer={() => setSafeguardDrawerOpen(true)}
-            />
+            {optimizerMounted ? (
+              <Suspense
+                fallback={
+                  <button
+                    type="button"
+                    disabled
+                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 text-[11.5px] font-medium text-slate-600 opacity-70"
+                  >
+                    <Sparkles className="h-3.5 w-3.5 text-blue-500" />
+                    <span>{isZh ? "优化" : "Optimize"}</span>
+                  </button>
+                }
+              >
+                <PromptOptimizerPopover
+                  rawInput={value}
+                  mode={effectiveMode}
+                  model={activeModelId}
+                  roomId={currentRoomId}
+                  isZh={isZh}
+                  defaultOpen
+                  onApplyOptimized={(optimized) => {
+                    if (originalBeforeOptimize === null) setOriginalBeforeOptimize(value);
+                    onChange(optimized);
+                    textareaRef.current?.focus();
+                  }}
+                  onSendOptimized={(optimized) => {
+                    if (originalBeforeOptimize === null) setOriginalBeforeOptimize(value);
+                    onChange(optimized);
+                    latestValueRef.current = optimized;
+                    window.setTimeout(() => {
+                      void executeComposerSubmitRef.current();
+                    }, 30);
+                  }}
+                  onOpenConfigDrawer={() => setSafeguardDrawerOpen(true)}
+                />
+              </Suspense>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setOptimizerMounted(true)}
+                title={
+                  isZh
+                    ? "提示词优化（调用当前通道模型真实改写，可一键还原原文）"
+                    : "Prompt optimizer (rewrites with your current channel model)"
+                }
+                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 text-[11.5px] font-medium text-slate-600 transition hover:border-blue-300 hover:bg-blue-50/70 hover:text-blue-700"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-blue-500" />
+                <span>{isZh ? "优化" : "Optimize"}</span>
+              </button>
+            )}
             <SafeguardStatusPill
               activeFamilyLabel={getSafeguardProviderLabel(
                 detectSafeguardTargetFamily(effectiveMode, activeModelId),
@@ -3446,118 +3485,126 @@ ${text}` : text);
         </div>
       </div>
 
-      <SafeguardInterceptModal
-        scan={pendingSafeguardScan}
-        isZh={isZh}
-        targetFamilyLabel={getSafeguardProviderLabel(
-          detectSafeguardTargetFamily(effectiveMode, activeModelId),
-          isZh,
-        )}
-        onClose={() => setPendingSafeguardScan(null)}
-        onApplySanitized={(cleanText, dropRiskyAtts) => {
-          onChange(cleanText);
-          if (dropRiskyAtts && pendingSafeguardScan?.riskyAttachments.length) {
-            const riskyNames = new Set(pendingSafeguardScan.riskyAttachments.map((a) => a.name));
-            const droppedUploads = attachments
-              .filter((a) => riskyNames.has(a.name))
-              .map(extractUploadStorageName)
-              .filter((n): n is string => Boolean(n));
-            onAttachmentsChange((prev) => prev.filter((a) => !riskyNames.has(a.name)));
-            for (const storageName of droppedUploads) {
-              const usedInQueue = queuedFollowUps.some((item) =>
-                item.attachments.some((qAtt) => extractUploadStorageName(qAtt) === storageName),
-              );
-              if (!usedInQueue) {
-                void api.deleteUpload(storageName).catch(() => {});
+      {pendingSafeguardScan && (
+        <Suspense fallback={null}>
+          <SafeguardInterceptModal
+            scan={pendingSafeguardScan}
+            isZh={isZh}
+            targetFamilyLabel={getSafeguardProviderLabel(
+              detectSafeguardTargetFamily(effectiveMode, activeModelId),
+              isZh,
+            )}
+            onClose={() => setPendingSafeguardScan(null)}
+            onApplySanitized={(cleanText, dropRiskyAtts) => {
+              onChange(cleanText);
+              if (dropRiskyAtts && pendingSafeguardScan?.riskyAttachments.length) {
+                const riskyNames = new Set(pendingSafeguardScan.riskyAttachments.map((a) => a.name));
+                const droppedUploads = attachments
+                  .filter((a) => riskyNames.has(a.name))
+                  .map(extractUploadStorageName)
+                  .filter((n): n is string => Boolean(n));
+                onAttachmentsChange((prev) => prev.filter((a) => !riskyNames.has(a.name)));
+                for (const storageName of droppedUploads) {
+                  const usedInQueue = queuedFollowUps.some((item) =>
+                    item.attachments.some((qAtt) => extractUploadStorageName(qAtt) === storageName),
+                  );
+                  if (!usedInQueue) {
+                    void api.deleteUpload(storageName).catch(() => {});
+                  }
+                }
               }
+              appendSafeguardAudit({
+                model: activeModelId || effectiveMode,
+                score: pendingSafeguardScan?.score ?? 0,
+                decision: "sanitized",
+                hitCount: pendingSafeguardScan?.hits.length ?? 0,
+                summary: "已一键净化脱敏并填入输入框",
+              });
+              setPendingSafeguardScan(null);
+              onNotice?.(isZh ? "已完成脱敏净化与水印清除，核对后即可安全发送" : "Input sanitized — review before sending");
+            }}
+            onForceSend={() => {
+              setPendingSafeguardScan(null);
+              setOriginalBeforeOptimize(null);
+              onSubmit();
+            }}
+            onRerouteNonClaude={
+              onOpenModelSettings
+                ? () => {
+                    appendSafeguardAudit({
+                      model: activeModelId || effectiveMode,
+                      score: pendingSafeguardScan?.score ?? 0,
+                      decision: "rerouted",
+                      hitCount: pendingSafeguardScan?.hits.length ?? 0,
+                      summary: "打开通道设置切换其他模型",
+                    });
+                    setPendingSafeguardScan(null);
+                    setModelPickerOpen(true);
+                  }
+                : undefined
             }
-          }
-          appendSafeguardAudit({
-            model: activeModelId || effectiveMode,
-            score: pendingSafeguardScan?.score ?? 0,
-            decision: "sanitized",
-            hitCount: pendingSafeguardScan?.hits.length ?? 0,
-            summary: "已一键净化脱敏并填入输入框",
-          });
-          setPendingSafeguardScan(null);
-          onNotice?.(isZh ? "已完成脱敏净化与水印清除，核对后即可安全发送" : "Input sanitized — review before sending");
-        }}
-        onForceSend={() => {
-          setPendingSafeguardScan(null);
-          setOriginalBeforeOptimize(null);
-          onSubmit();
-        }}
-        onRerouteNonClaude={
-          onOpenModelSettings
-            ? () => {
-                appendSafeguardAudit({
-                  model: activeModelId || effectiveMode,
-                  score: pendingSafeguardScan?.score ?? 0,
-                  decision: "rerouted",
-                  hitCount: pendingSafeguardScan?.hits.length ?? 0,
-                  summary: "打开通道设置切换其他模型",
-                });
-                setPendingSafeguardScan(null);
-                setModelPickerOpen(true);
-              }
-            : undefined
-        }
-        onAddWhitelist={(word) => {
-          const clean = word.trim();
-          if (!clean) return;
-          const next: SafeguardConfig = {
-            ...safeguardConfig,
-            whitelistWords: Array.from(new Set([...safeguardConfig.whitelistWords, clean])),
-          };
-          setSafeguardConfig(next);
-          saveSafeguardConfig(next);
-          const rescanned = scanClaudeSafeguard({
-            text: latestValueRef.current,
-            attachments: attachments.map((a) => ({ name: a.name, localPath: a.localPath })),
-            config: next,
-            workspaceRoot,
-          });
-          setPendingSafeguardScan(
-            rescanned.hits.length > 0 || rescanned.riskyAttachments.length > 0 ? rescanned : null,
-          );
-          onNotice?.(isZh ? `已将「${clean}」加入技术白名单（核心红线维度仍保持锁死）` : `Whitelisted "${clean}"`);
-        }}
-        onAddWhitelistBatch={(words) => {
-          const cleaned = Array.from(new Set(words.map((w) => w.trim()).filter(Boolean)));
-          if (cleaned.length === 0) return;
-          const next: SafeguardConfig = {
-            ...safeguardConfig,
-            whitelistWords: Array.from(new Set([...safeguardConfig.whitelistWords, ...cleaned])),
-          };
-          setSafeguardConfig(next);
-          saveSafeguardConfig(next);
-          const rescanned = scanClaudeSafeguard({
-            text: latestValueRef.current,
-            attachments: attachments.map((a) => ({ name: a.name, localPath: a.localPath })),
-            config: next,
-            workspaceRoot,
-          });
-          setPendingSafeguardScan(
-            rescanned.hits.length > 0 || rescanned.riskyAttachments.length > 0 ? rescanned : null,
-          );
-          onNotice?.(
-            isZh
-              ? cleaned.length === 1
-                ? `已将「${cleaned[0]}」加入合法技术白名单（核心红线维度仍保持锁死）`
-                : `已将 ${cleaned.length} 项加入合法技术白名单（核心红线维度仍保持锁死）`
-              : `Whitelisted ${cleaned.length} term(s)`,
-          );
-        }}
-      />
+            onAddWhitelist={(word) => {
+              const clean = word.trim();
+              if (!clean) return;
+              const next: SafeguardConfig = {
+                ...safeguardConfig,
+                whitelistWords: Array.from(new Set([...safeguardConfig.whitelistWords, clean])),
+              };
+              setSafeguardConfig(next);
+              saveSafeguardConfig(next);
+              const rescanned = scanClaudeSafeguard({
+                text: latestValueRef.current,
+                attachments: attachments.map((a) => ({ name: a.name, localPath: a.localPath })),
+                config: next,
+                workspaceRoot,
+              });
+              setPendingSafeguardScan(
+                rescanned.hits.length > 0 || rescanned.riskyAttachments.length > 0 ? rescanned : null,
+              );
+              onNotice?.(isZh ? `已将「${clean}」加入技术白名单（核心红线维度仍保持锁死）` : `Whitelisted "${clean}"`);
+            }}
+            onAddWhitelistBatch={(words) => {
+              const cleaned = Array.from(new Set(words.map((w) => w.trim()).filter(Boolean)));
+              if (cleaned.length === 0) return;
+              const next: SafeguardConfig = {
+                ...safeguardConfig,
+                whitelistWords: Array.from(new Set([...safeguardConfig.whitelistWords, ...cleaned])),
+              };
+              setSafeguardConfig(next);
+              saveSafeguardConfig(next);
+              const rescanned = scanClaudeSafeguard({
+                text: latestValueRef.current,
+                attachments: attachments.map((a) => ({ name: a.name, localPath: a.localPath })),
+                config: next,
+                workspaceRoot,
+              });
+              setPendingSafeguardScan(
+                rescanned.hits.length > 0 || rescanned.riskyAttachments.length > 0 ? rescanned : null,
+              );
+              onNotice?.(
+                isZh
+                  ? cleaned.length === 1
+                    ? `已将「${cleaned[0]}」加入合法技术白名单（核心红线维度仍保持锁死）`
+                    : `已将 ${cleaned.length} 项加入合法技术白名单（核心红线维度仍保持锁死）`
+                  : `Whitelisted ${cleaned.length} term(s)`,
+              );
+            }}
+          />
+        </Suspense>
+      )}
 
-      <SafeguardConfigDrawer
-        open={safeguardDrawerOpen}
-        onClose={() => setSafeguardDrawerOpen(false)}
-        isZh={isZh}
-        config={safeguardConfig}
-        onConfigChange={setSafeguardConfig}
-        workspaceRoot={workspaceRoot}
-      />
+      {safeguardDrawerOpen && (
+        <Suspense fallback={null}>
+          <SafeguardConfigDrawer
+            open={safeguardDrawerOpen}
+            onClose={() => setSafeguardDrawerOpen(false)}
+            isZh={isZh}
+            config={safeguardConfig}
+            onConfigChange={setSafeguardConfig}
+            workspaceRoot={workspaceRoot}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

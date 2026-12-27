@@ -58,6 +58,23 @@ export const DEFAULT_DENIED_PATHS = [
   "~/.npmrc",
   "~/.pypirc",
   "~/.git-credentials",
+  "~/.tedcub/cli-accounts",
+  "~/.claude.json",
+  "~/.claude/.credentials.json",
+  "~/.codex/auth.json",
+  "~/.gemini/oauth_creds.json",
+  "~/.config/gh/hosts.yml",
+  "**/tedcub-webhooks.json",
+  "**/tedcub-inbound-triggers.json",
+  "**/tedcub-api-keys.json",
+  "**/web-search-config.json",
+  "**/tedcub-llm-config.json",
+  "**/tedcub-asr-config.json",
+  "**/lan-access.json",
+  "**/plugins/blender-studio/config.json",
+  "**/chat.db",
+  "**/chat.db-wal",
+  "**/chat.db-shm",
   "**/.env",
   "**/.env.*",
   "**/*id_rsa*",
@@ -65,6 +82,67 @@ export const DEFAULT_DENIED_PATHS = [
   "**/*id_ecdsa*",
   "**/*.pem",
 ];
+
+const SENSITIVE_SECRET_BASENAMES = new Set([
+  ".env",
+  ".npmrc",
+  ".netrc",
+  ".pypirc",
+  ".git-credentials",
+  "lan-access.json",
+  "tedcub-llm-config.json",
+  "tedcub-asr-config.json",
+  "tedcub-webhooks.json",
+  "tedcub-inbound-triggers.json",
+  "tedcub-api-keys.json",
+  "web-search-config.json",
+  "chat.db",
+  "chat.db-wal",
+  "chat.db-shm",
+  ".claude.json",
+  "id_rsa",
+  "id_ed25519",
+  "id_ecdsa",
+]);
+
+/**
+ * Unified, cross-platform sensitive secret / credential path classifier shared by
+ * `harness-auth`, `lan-access`, `room-workspace`, and `artifacts-routes`.
+ */
+export function isSensitiveSecretPath(absPath: string): boolean {
+  const norm = String(absPath || "").replace(/\\/g, "/").toLowerCase();
+  if (!norm) return false;
+  const base = norm.slice(norm.lastIndexOf("/") + 1);
+  if (
+    /(?:^|\/)\.(?:ssh|gnupg|aws|kube)(?:\/|$)/.test(norm) ||
+    /(?:^|\/)library\/keychains(?:\/|$)/.test(norm) ||
+    /(?:^|\/)\.tedcub\/cli-accounts(?:\/|$)/.test(norm) ||
+    /(?:^|\/)cli-accounts(?:\/|$)/.test(norm) ||
+    /(?:^|\/)\.claude\/\.credentials\.json$/.test(norm) ||
+    /(?:^|\/)\.codex\/auth\.json$/.test(norm) ||
+    /(?:^|\/)\.gemini\/oauth_creds\.json$/.test(norm) ||
+    /(?:^|\/)\.config\/gh\/hosts\.yml$/.test(norm) ||
+    /(?:^|\/)plugins\/blender-studio\/config\.json$/.test(norm)
+  ) {
+    return true;
+  }
+  if (SENSITIVE_SECRET_BASENAMES.has(base)) {
+    return true;
+  }
+  if (base.startsWith(".env.")) {
+    return true;
+  }
+  if (
+    base.endsWith(".pem") ||
+    base.endsWith(".p12") ||
+    base.endsWith(".key") ||
+    base.endsWith(".keystore") ||
+    base.endsWith(".jks")
+  ) {
+    return true;
+  }
+  return false;
+}
 
 /**
  * High-risk privileged / low-level commands that MUST NEVER auto-allow (even in `full-auto`
@@ -160,9 +238,40 @@ export function expandHomePath(p: string): string {
   return trimmed;
 }
 
+let activeNormalizeCache: Map<string, string> | null = null;
+const HOME_PATTERN_NORM_CACHE = new Map<string, { value: string; expiresAt: number }>();
+const HOME_PATTERN_CACHE_TTL_MS = 2_000;
+
 export function normalizeDirPath(p: string): string {
   const expanded = expandHomePath(p);
   if (!expanded) return "";
+  if (activeNormalizeCache) {
+    const hit = activeNormalizeCache.get(expanded);
+    if (hit !== undefined) return hit;
+  }
+  const isHomePrefixedPattern = p.startsWith("~/") || p.startsWith("~\\");
+  if (isHomePrefixedPattern) {
+    const cached = HOME_PATTERN_NORM_CACHE.get(p);
+    if (cached && cached.expiresAt > Date.now()) {
+      if (activeNormalizeCache) activeNormalizeCache.set(expanded, cached.value);
+      return cached.value;
+    }
+  }
+  const computed = normalizeDirPathUncached(expanded);
+  if (activeNormalizeCache) {
+    activeNormalizeCache.set(expanded, computed);
+  }
+  if (isHomePrefixedPattern) {
+    if (HOME_PATTERN_NORM_CACHE.size > 256) HOME_PATTERN_NORM_CACHE.clear();
+    HOME_PATTERN_NORM_CACHE.set(p, {
+      value: computed,
+      expiresAt: Date.now() + HOME_PATTERN_CACHE_TTL_MS,
+    });
+  }
+  return computed;
+}
+
+function normalizeDirPathUncached(expanded: string): string {
   let current = path.resolve(expanded);
 
   // Resolve existing or dangling symlinks (up to 40 hops) before canonicalizing nearest ancestor,
@@ -1930,6 +2039,14 @@ function detectNonDisposableDeletionInSegment(
         targets: [],
       };
     }
+    const restJoined = tokens.slice(1).join(" ");
+    if (/\b(?:iex|invoke-expression|invoke-command)\b/i.test(restJoined)) {
+      return {
+        rule: "obfuscated-powershell (dynamic-eval)",
+        reason: "PowerShell 动态代码执行（iex / Invoke-Expression / Invoke-Command）需逐次人工二次确认",
+        targets: [],
+      };
+    }
   }
 
   // 6.6 macOS Keychain credential CLI (`security`) — benign verify/find-identity/cms stay auto-allowed
@@ -2354,14 +2471,19 @@ function matchesStructuralHighRiskSegment(segment: string, patternKey: string): 
         arg === "--force" ||
         arg === "--force-with-lease" ||
         arg.startsWith("--force-with-lease=") ||
-        arg === "--force-if-includes"
+        arg === "--force-if-includes" ||
+        arg === "--mirror" ||
+        arg === "--delete" ||
+        arg === "-d" ||
+        arg === "--prune"
       ) {
         return true;
       }
       if (!arg.startsWith("-")) {
         nonFlagCount += 1;
-        // Refspec starting with `+` forces non-fast-forward update (e.g. `git push origin +main`)
-        if (nonFlagCount >= 2 && arg.startsWith("+") && arg.length > 1) {
+        // Refspec starting with `+` forces non-fast-forward update (`git push origin +main`),
+        // and refspec starting with `:` deletes remote ref (`git push origin :main`).
+        if (nonFlagCount >= 2 && (arg.startsWith("+") || arg.startsWith(":")) && arg.length > 1) {
           return true;
         }
       }
@@ -2596,6 +2718,7 @@ const CREDENTIAL_SECRET_PATTERN_RE =
 export function isCredentialSecretPattern(pattern: string): boolean {
   const trimmed = pattern.trim();
   if (!trimmed) return false;
+  if (trimmed === "builtin-credential-secret") return true;
   return CREDENTIAL_SECRET_PATTERN_RE.test(trimmed);
 }
 
@@ -3645,6 +3768,21 @@ export function evaluatePolicy(
   sessionGrants?: Set<string>,
   readOnlyAllowedDirectories?: string[],
 ): PolicyEvaluation {
+  const prevCache = activeNormalizeCache;
+  activeNormalizeCache = new Map<string, string>();
+  try {
+    return evaluatePolicyImpl(policy, input, sessionGrants, readOnlyAllowedDirectories);
+  } finally {
+    activeNormalizeCache = prevCache;
+  }
+}
+
+function evaluatePolicyImpl(
+  policy: HarnessAuthPolicy,
+  input: PermissionCheckInput,
+  sessionGrants?: Set<string>,
+  readOnlyAllowedDirectories?: string[],
+): PolicyEvaluation {
   const capability = input.capability || inferCapabilityFromTool(input.toolName, input.title);
   const normalizedCmd = (input.command || "").trim();
   const remoteAnalysis =
@@ -3788,6 +3926,13 @@ export function evaluatePolicy(
         if (!matchedSensitivePatterns.includes(pat)) {
           matchedSensitivePatterns.push(pat);
         }
+      }
+    }
+    if (pathMatchedPatterns.length === 0 && isSensitiveSecretPath(normalizeDirPath(p))) {
+      const syntheticPat = "builtin-credential-secret";
+      pathMatchedPatterns.push(syntheticPat);
+      if (!matchedSensitivePatterns.includes(syntheticPat)) {
+        matchedSensitivePatterns.push(syntheticPat);
       }
     }
     // A path is only considered temporarily approved if ALL sensitive rules it matched are approved

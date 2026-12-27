@@ -150,11 +150,33 @@ export function registerAuditWebhooksRoutes(app: Hono, deps: AuditWebhooksRouteD
     }
   });
 
+  app.get("/api/webhooks/dead-letters", (c) => {
+    return c.json({ deadLetters: webhookManager.listDeadLetters() });
+  });
+
+  app.post("/api/webhooks/dead-letters/:id/replay", async (c) => {
+    try {
+      const result = await webhookManager.replayDeadLetter(c.req.param("id"));
+      return c.json(result);
+    } catch (err) {
+      const msg = (err as Error).message;
+      return c.json({ error: msg }, msg.includes("不存在") ? 404 : 400);
+    }
+  });
+
+  app.delete("/api/webhooks/dead-letters", (c) => {
+    if (!isLocalDesktopRequest(c)) {
+      return c.json({ error: "仅允许本机桌面端清空死信队列" }, 403);
+    }
+    webhookManager.clearDeadLetters();
+    return c.json({ ok: true });
+  });
+
   // --- Lifecycle Hooks (Local execFile command hooks, desktop-only writes) ---
   app.get("/api/hooks", (c) => {
     return c.json({
       hooks: webhookManager.listHooks(),
-      phases: ["pre_turn", "post_turn", "on_error", "on_abort"],
+      phases: ["pre_turn", "post_turn", "pre_tool", "post_tool", "on_error", "on_abort"],
     });
   });
 

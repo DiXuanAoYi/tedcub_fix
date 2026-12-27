@@ -210,6 +210,7 @@ import {
   HOST_DEFAULT_ACCOUNT_ID,
   cliAccountManager,
 } from "./cli-account-manager.js";
+import { executeWithCliAccountFailover } from "./engine-failover.js";
 import type { AgyCliRunResult } from "./gemini-cli.js";
 import { isExternalCliMode as isExternalCliModeForAccounts } from "@chat-sop/provider-plugins";
 
@@ -3864,7 +3865,17 @@ export class ChatSopEngine {
         },
       };
     }
-    const initialPreset = options?.initialAuthPreset || this.authManager.getPolicy().preset;
+    const globalPreset = this.authManager.getPolicy().preset;
+    const presetRank: Record<"readonly" | "workspace" | "full-auto", number> = {
+      readonly: 0,
+      workspace: 1,
+      "full-auto": 2,
+    };
+    const requestedPreset = options?.initialAuthPreset;
+    const initialPreset =
+      requestedPreset && presetRank[requestedPreset] <= presetRank[globalPreset]
+        ? requestedPreset
+        : globalPreset;
     const { room: createdRoom } = this.kernel.createDirectRoomFromPrompt(
       effectiveSeed,
       options?.locale,
@@ -5359,38 +5370,31 @@ export class ChatSopEngine {
             lease.release();
           }
         };
-        let res = await attempt(turnCliAccountId, sessionIdOverride, promptStr);
-        if (!res.ok && !res.aborted && !turnSignal.aborted && !accountFailoverUsed) {
-          const cls = cliAccountManager.classifyOnly(res.error);
-          if (
-            !turnAnyToolRan &&
-            (cls.kind === "rate_limited" || cls.kind === "auth_expired" || cls.kind === "blocked")
-          ) {
-            const next = cliAccountManager.pickFailoverAccount(provider, turnCliAccountId);
-            if (next) {
-              accountFailoverUsed = true;
-              cliAccountManager.markAutoSwitched(provider);
-              this.kernel.clearSegmentCliSessionId(roomId, context.segmentId);
-              const nextLabel =
-                cliAccountManager.getSettings(provider).accounts.find((a) => a.id === next)?.label || next;
-              onEvent?.({
-                type: "status",
-                text: isZhUi
-                  ? `主账号受限，已安全切换至备用账号「${nextLabel}」并新开干净会话`
-                  : `Primary account limited; safely switched to backup "${nextLabel}" with a fresh session`,
-              });
-              turnCliAccountId = next;
-              const failoverPrompt =
-                sessionIdOverride || promptStr === cliPrompt
-                  ? buildFreshCliPrompt()
-                  : promptStr.startsWith(context.systemPrompt)
-                    ? promptStr
-                    : `${buildFreshCliPrompt()}\n\n${promptStr}`;
-              res = await attempt(next, undefined, failoverPrompt);
-            }
-          }
-        }
-        return res;
+        const failoverRun = await executeWithCliAccountFailover({
+          accountManager: cliAccountManager,
+          provider,
+          initialAccountId: turnCliAccountId,
+          turnSignal,
+          isZhUi,
+          canFailover: () => !accountFailoverUsed && !turnAnyToolRan,
+          onStatus: (text) => onEvent?.({ type: "status", text }),
+          onAccountSwitched: (next) => {
+            this.kernel.clearSegmentCliSessionId(roomId, context.segmentId);
+            turnCliAccountId = next;
+          },
+          buildFailoverPrompt: () =>
+            sessionIdOverride || promptStr === cliPrompt
+              ? buildFreshCliPrompt()
+              : promptStr.startsWith(context.systemPrompt)
+                ? promptStr
+                : `${buildFreshCliPrompt()}\n\n${promptStr}`,
+          buildAbortedResult: (message) => ({ ...accountFailure(message), aborted: true }),
+          attempt,
+          initialSessionIdOverride: sessionIdOverride,
+          initialPrompt: promptStr,
+        });
+        if (failoverRun.failoverUsed) accountFailoverUsed = true;
+        return failoverRun.result;
       };
       const runSelectedCliOnce = async (
         promptStr: string,

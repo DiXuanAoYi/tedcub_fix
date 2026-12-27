@@ -28,12 +28,14 @@ interface BrowserAiControlBannerProps {
 }
 
 function getReasonLabel(
-  reason: "login" | "captcha" | "2fa" | "manual" | "custom",
+  reason: "login" | "captcha" | "2fa" | "payment" | "draft" | "manual" | "custom",
   isEn: boolean,
 ): string {
-  if (reason === "login") return isEn ? "Sign-in required" : "需要登录";
-  if (reason === "captcha") return isEn ? "CAPTCHA check" : "需要验证码";
+  if (reason === "login") return isEn ? "Sign-in required" : "需要人工登录";
+  if (reason === "captcha") return isEn ? "CAPTCHA check" : "需要人工验证";
   if (reason === "2fa") return isEn ? "2FA verification" : "需要二次验证";
+  if (reason === "payment") return isEn ? "Payment confirmation" : "涉及支付/结算，请人工操作";
+  if (reason === "draft") return isEn ? "Draft ready — human trigger" : "AI 草稿已就绪 · 请人工确认提交";
   if (reason === "manual") return isEn ? "Manual step" : "等待人工操作";
   return isEn ? "Action needed" : "需要你协助";
 }
@@ -165,27 +167,57 @@ export function BrowserAiControlBanner({
         />
       ))}
 
-      {/* Active tab handoff request (login / captcha / 2FA) */}
+      {/* Active tab handoff request (login / captcha / 2FA / payment / draft confirmation) */}
       {activeHandoff && (
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-violet-300/80 bg-violet-50 px-2.5 py-1.5 text-[11px] text-violet-950">
+        <div
+          className={
+            activeHandoff.reason === "draft"
+              ? "flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-300/80 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-950"
+              : "flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-violet-300/80 bg-violet-50 px-2.5 py-1.5 text-[11px] text-violet-950"
+          }
+        >
           <div className="flex min-w-0 flex-1 items-start gap-1.5">
-            <Hand className="mt-0.5 h-3.5 w-3.5 shrink-0 text-violet-600" />
+            <Hand
+              className={
+                activeHandoff.reason === "draft"
+                  ? "mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600"
+                  : "mt-0.5 h-3.5 w-3.5 shrink-0 text-violet-600"
+              }
+            />
             <div className="min-w-0 flex-1">
               <div className="font-medium">
                 {getReasonLabel(activeHandoff.reason, isEn)}
                 {activeHandoff.roomName ? ` · ${activeHandoff.roomName}` : ""}
               </div>
-              <div className="text-[10.5px] text-violet-800">{activeHandoff.message}</div>
+              <div
+                className={
+                  activeHandoff.reason === "draft"
+                    ? "text-[10.5px] text-amber-800"
+                    : "text-[10.5px] text-violet-800"
+                }
+              >
+                {activeHandoff.message}
+              </div>
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             <button
               type="button"
               onClick={() => onTabControl(activeTabId, "resume")}
-              className="inline-flex items-center gap-1 rounded bg-violet-600 px-2 py-0.5 text-[10.5px] font-medium text-white hover:bg-violet-700"
+              className={
+                activeHandoff.reason === "draft"
+                  ? "inline-flex items-center gap-1 rounded bg-amber-600 px-2 py-0.5 text-[10.5px] font-medium text-white hover:bg-amber-700"
+                  : "inline-flex items-center gap-1 rounded bg-violet-600 px-2 py-0.5 text-[10.5px] font-medium text-white hover:bg-violet-700"
+              }
             >
               <Play className="h-3 w-3" />
-              {isEn ? "Done, resume AI" : "已完成，继续交给 AI"}
+              {activeHandoff.reason === "draft"
+                ? isEn
+                  ? "Confirmed, resume AI"
+                  : "已核对提交，交还给 AI"
+                : isEn
+                  ? "Done, resume AI"
+                  : "已完成，继续交给 AI"}
             </button>
             {activeHandoff.waiting && (
               <button

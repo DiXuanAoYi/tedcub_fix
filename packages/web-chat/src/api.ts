@@ -1159,43 +1159,65 @@ function buildConcurrencyHeaders(precondition?: ConcurrencyPrecondition): Record
   return {};
 }
 
+const inflightGetRequests = new Map<string, Promise<unknown>>();
+
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  const method = (init?.method || "GET").toUpperCase();
+  const canDedup = method === "GET" && !init?.signal && !init?.body;
+  if (canDedup) {
+    const existing = inflightGetRequests.get(url);
+    if (existing) return existing as Promise<T>;
+  }
+
   const mergedHeaders: HeadersInit = {
     "Content-Type": "application/json",
     ...(init?.headers && !(init.headers instanceof Headers) && !Array.isArray(init.headers)
       ? init.headers
       : {}),
   };
-  const res = await fetch(url, {
-    cache: "no-store",
-    ...init,
-    headers: mergedHeaders,
-  });
-  if (!res.ok) {
-    const errText = await res.text();
-    try {
-      const parsed = JSON.parse(errText) as Record<string, unknown>;
-      if (res.status === 401 && parsed?.lanAuthRequired && typeof window !== "undefined") {
-        window.dispatchEvent(new CustomEvent("tedcub:lan-auth-required"));
+
+  const run = (async (): Promise<T> => {
+    const res = await fetch(url, {
+      cache: "no-store",
+      ...init,
+      headers: mergedHeaders,
+    });
+    if (!res.ok) {
+      const errText = await res.text();
+      try {
+        const parsed = JSON.parse(errText) as Record<string, unknown>;
+        if (res.status === 401 && parsed?.lanAuthRequired && typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("tedcub:lan-auth-required"));
+        }
+        const message =
+          typeof parsed.error === "string" && parsed.error
+            ? parsed.error
+            : errText || `HTTP ${res.status}`;
+        throw new ApiError(message, res.status, {
+          code: typeof parsed.code === "string" ? parsed.code : undefined,
+          currentEtag: typeof parsed.currentEtag === "string" ? parsed.currentEtag : undefined,
+          currentUpdatedAt:
+            typeof parsed.currentUpdatedAt === "string" ? parsed.currentUpdatedAt : undefined,
+          data: parsed,
+        });
+      } catch (e) {
+        if (e instanceof ApiError) throw e;
+        if (e instanceof Error && e.message !== errText) throw e;
+        throw new ApiError(errText || `HTTP ${res.status}`, res.status);
       }
-      const message =
-        typeof parsed.error === "string" && parsed.error
-          ? parsed.error
-          : errText || `HTTP ${res.status}`;
-      throw new ApiError(message, res.status, {
-        code: typeof parsed.code === "string" ? parsed.code : undefined,
-        currentEtag: typeof parsed.currentEtag === "string" ? parsed.currentEtag : undefined,
-        currentUpdatedAt:
-          typeof parsed.currentUpdatedAt === "string" ? parsed.currentUpdatedAt : undefined,
-        data: parsed,
-      });
-    } catch (e) {
-      if (e instanceof ApiError) throw e;
-      if (e instanceof Error && e.message !== errText) throw e;
-      throw new ApiError(errText || `HTTP ${res.status}`, res.status);
+    }
+    return (await res.json()) as T;
+  })();
+
+  if (!canDedup) return run;
+  inflightGetRequests.set(url, run);
+  try {
+    return await run;
+  } finally {
+    if (inflightGetRequests.get(url) === run) {
+      inflightGetRequests.delete(url);
     }
   }
-  return (await res.json()) as T;
 }
 
 async function consumeRawSseStream(
@@ -1664,6 +1686,8 @@ export const api = {
       maxConcurrentPerAccount?: number;
       minSwitchIntervalSec?: number;
       minRequestGapMs?: number;
+      failoverHandoffGapSec?: number;
+      softHourlyLimitPerAccount?: number;
     },
   ) =>
     jsonFetch<{ ok: boolean; state: import("@chat-sop/provider-plugins").CliProviderAccountsPublicState }>(
@@ -3990,6 +4014,25 @@ export const api = {
         body: JSON.stringify(payload || {}),
       },
     ),
+
+  scheduleWorkflow: (
+    id: string,
+    payload: {
+      kind: "once" | "interval" | "cron";
+      cronExpr?: string;
+      intervalSeconds?: number;
+      delaySeconds?: number;
+      title?: string;
+      roomId?: string;
+    },
+  ) =>
+    jsonFetch<{ task: ScheduledTask; room: VirtualRoom }>(
+      `/api/workflows/${encodeURIComponent(id)}/schedule`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    ),
 };
 
 export type WorkflowTemplateCategory =
@@ -4036,7 +4079,13 @@ export type LifecycleEventName =
   | "approval.requested"
   | "template.instantiated";
 
-export type HookPhase = "pre_turn" | "post_turn" | "on_error" | "on_abort";
+export type HookPhase =
+  | "pre_turn"
+  | "post_turn"
+  | "pre_tool"
+  | "post_tool"
+  | "on_error"
+  | "on_abort";
 
 export type UnifiedAuditCategory =
   | "auth"
@@ -4200,6 +4249,43 @@ export interface MissionControlForkedRoom {
   preferredModel: string;
 }
 
+export interface MissionControlBrowserHandoff {
+  tabId: string;
+  roomId?: string;
+  roomName?: string;
+  reason: "login" | "captcha" | "2fa" | "payment" | "draft" | "manual" | "custom";
+  message: string;
+  createdAt: number;
+  waiting: boolean;
+  ageMs: number;
+}
+
+export interface MissionControlBrowserApproval {
+  id: string;
+  tabId?: string;
+  roomId?: string;
+  roomName?: string;
+  action: string;
+  tier: "read" | "interact" | "script";
+  url?: string;
+  summary: string;
+  createdAt: number;
+  expiresAt: number;
+  ageMs: number;
+}
+
+export interface MissionControlCliAccountAlert {
+  provider: string;
+  accountId: string;
+  label: string;
+  healthStatus: string;
+  cooldownRemainingSec: number;
+  hourlyRequests: number;
+  softHourlyLimit: number;
+  overSoftHourlyLimit: boolean;
+  lastErrorMessage?: string | null;
+}
+
 export interface MissionControlSnapshot {
   timestamp: string;
   uptimeMs: number;
@@ -4211,6 +4297,10 @@ export interface MissionControlSnapshot {
     runningCount: number;
     waitingApprovalCount: number;
     pendingApprovalCount: number;
+    browserHandoffCount?: number;
+    browserApprovalCount?: number;
+    cliAccountAlertCount?: number;
+    decisionInboxCount?: number;
     goalActiveCount: number;
     goalPausedCount: number;
     scheduleActiveCount: number;
@@ -4221,6 +4311,10 @@ export interface MissionControlSnapshot {
   };
   activeRuns: MissionControlActiveRun[];
   pendingApprovals: MissionControlPendingApproval[];
+  browserHandoffs?: MissionControlBrowserHandoff[];
+  browserApprovals?: MissionControlBrowserApproval[];
+  browserCoDrivingMode?: "semi-auto" | "full-auto";
+  cliAccountAlerts?: MissionControlCliAccountAlert[];
   goalRooms: MissionControlGoalRoom[];
   scheduleCounts: {
     total: number;

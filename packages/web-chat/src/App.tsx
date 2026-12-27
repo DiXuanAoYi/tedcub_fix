@@ -1,5 +1,5 @@
 import { OPEN_TERMINAL_EVENT } from "./terminal-bus";
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { toast } from "sonner";
 import {
@@ -27,18 +27,12 @@ import {
 } from "./api";
 import { ActivityRail } from "./components/ActivityRail";
 import { AudioPlayerProvider } from "./components/AudioPlayerContext";
-import { BrowserPaneTab } from "./components/BrowserPaneTab";
 import { useGlobalBuiltinBrowserBridge } from "./hooks/useBuiltinBrowserBridge";
 import {
   BROWSER_TABS_STORAGE_KEY,
   deserializeBrowserTabsState,
   isNewTabUrl,
 } from "./utils/browser-tabs";
-import { exportFullSettingsBackup } from "./utils/settings-backup";
-import { GitPaneTab } from "./components/GitPaneTab";
-import { ChatInfoSheet } from "./components/ChatInfoSheet";
-import { TerminalPaneTab } from "./components/TerminalPaneTab";
-import { ContactsSidebar } from "./components/ContactsSidebar";
 import type { LiveReviewState } from "./components/GroupReviewStage";
 import { AppOverlays } from "./components/AppOverlays";
 import { AppLeftColumn } from "./components/AppLeftColumn";
@@ -81,16 +75,14 @@ import { useAuthPresetQuickSelect } from "./hooks/useAuthPresetQuickSelect";
 import { useSegmentCacheOps } from "./hooks/useSegmentCacheOps";
 import { useComposerDraftHelpers } from "./hooks/useComposerDraftHelpers";
 import { useLiveTaskPlanFinalizer } from "./hooks/useLiveTaskPlanFinalizer";
+import { turnStreamStore } from "./stores/turnStreamStore";
 import { useRewindFileAndContinue } from "./hooks/useRewindFileAndContinue";
 import type { RoomLiveTurnSnapshot } from "./hooks/useTurnStopControl";
-import { AppConfirmDialogs } from "./components/AppConfirmDialogs";
-import {
-  CommandPalette,
-  type CommandPaletteAction,
-  type CommandPaletteView,
-  type ShortcutHelpRow,
+import type {
+  CommandPaletteAction,
+  CommandPaletteView,
+  ShortcutHelpRow,
 } from "./components/CommandPalette";
-import { UsageDashboard } from "./components/UsageDashboard";
 import { NetworkStatusBanner } from "./components/NetworkStatusBanner";
 import {
   loadOfflineQueue,
@@ -98,10 +90,25 @@ import {
   removeOfflineMessage,
 } from "./utils/offline-send-queue";
 import { UndoDeleteToast, type UndoDeletePayload } from "./components/UndoDeleteToast";
-import { LanAuthGate } from "./components/LanAuthGate";
-import { MobileNavDrawer } from "./components/MobileNavDrawer";
+import { PaneErrorBoundary } from "./components/PaneErrorBoundary";
 import { PersonaAvatar } from "./components/PersonaAvatar";
 import { ResizableDivider } from "./components/ResizableDivider";
+
+const ContactsSidebar = lazy(() =>
+  import("./components/ContactsSidebar").then((m) => ({ default: m.ContactsSidebar })),
+);
+const AppConfirmDialogs = lazy(() =>
+  import("./components/AppConfirmDialogs").then((m) => ({ default: m.AppConfirmDialogs })),
+);
+const CommandPalette = lazy(() =>
+  import("./components/CommandPalette").then((m) => ({ default: m.CommandPalette })),
+);
+const LanAuthGate = lazy(() =>
+  import("./components/LanAuthGate").then((m) => ({ default: m.LanAuthGate })),
+);
+const MobileNavDrawer = lazy(() =>
+  import("./components/MobileNavDrawer").then((m) => ({ default: m.MobileNavDrawer })),
+);
 import {
   RightPaneHost,
   type RightPaneQuickPanelItem,
@@ -109,10 +116,6 @@ import {
 } from "./components/RightPaneHost";
 import type { LegacySettingsTabId } from "./components/SettingsWindow";
 import { Sidebar } from "./components/Sidebar";
-import {
-  applyHealthMutationPatch as applyHealthMutationPatchToHealth,
-  type LlmHealthMutationPatch,
-} from "./components/llm-settings-form";
 import { shellBridge, type AppUpdateState } from "./shell-bridge";
 import { triggerDevReload } from "./utils/dev-reload";
 import {
@@ -172,7 +175,6 @@ import {
   resumeSquadFlow,
   SQUAD_BOARD_PLUGIN_ID,
   SQUAD_BOARD_TAB_ID,
-  SquadBoardTab,
   stopSquadFlowByRoom,
   type SquadDelegateSpec,
   type SquadDispatchRunRecord,
@@ -186,12 +188,10 @@ import {
   isProgrammaticWaitTask,
   SCHEDULER_PLUGIN_ID,
   SCHEDULER_TAB_ID,
-  SchedulerTab,
 } from "./plugins/scheduler";
 import {
   IOS_SIMULATOR_PLUGIN_ID,
   IOS_SIMULATOR_TAB_ID,
-  IosSimulatorTab,
 } from "./plugins/ios-simulator";
 import {
   DEFAULT_FONT_SCALE,
@@ -199,10 +199,23 @@ import {
   formatFontScalePercent,
   useAppPreferences,
 } from "./preferences";
-import { TokenOptimizationStage } from "./components/TokenOptimizationStage";
-import { MissionControlStage } from "./components/MissionControlStage";
-import { SopMemoryStage, type SopMemoryStageTab } from "./components/SopMemoryStage";
-import { AbCompareModal } from "./components/AbCompareModal";
+import type { SopMemoryStageTab } from "./components/SopMemoryStage";
+
+const TokenOptimizationStage = lazy(() =>
+  import("./components/TokenOptimizationStage").then((m) => ({ default: m.TokenOptimizationStage })),
+);
+const MissionControlStage = lazy(() =>
+  import("./components/MissionControlStage").then((m) => ({ default: m.MissionControlStage })),
+);
+const SopMemoryStage = lazy(() =>
+  import("./components/SopMemoryStage").then((m) => ({ default: m.SopMemoryStage })),
+);
+const UsageDashboard = lazy(() =>
+  import("./components/UsageDashboard").then((m) => ({ default: m.UsageDashboard })),
+);
+const AbCompareModal = lazy(() =>
+  import("./components/AbCompareModal").then((m) => ({ default: m.AbCompareModal })),
+);
 import {
   findDirectRoomForPersona,
   isManagerRoom,
@@ -389,9 +402,14 @@ export default function App() {
   const [unreadRoomStatuses, setUnreadRoomStatuses] = useState<Record<string, UnreadRoomStatus>>(
     () => loadUnreadRoomStatuses(),
   );
-  const [streamingText, setStreamingText] = useState("");
-  const [streamingSteps, setStreamingSteps] = useState<ExecutionStep[]>([]);
-  const [liveTaskPlan, setLiveTaskPlan] = useState<LiveTaskPlanState | null>(null);
+  // High-frequency streaming turn state lives in external `turnStreamStore`
+  // (`useSyncExternalStore`) so 100 tok/s SSE deltas trigger strictly 0 re-renders
+  // of App, AppLeftColumn, AppCenterColumn, AppRightColumn, ChatStage, and ChatComposer.
+  const setStreamingText = turnStreamStore.setStreamingText;
+  const setStreamingSteps = turnStreamStore.setStreamingSteps;
+  const setLiveTaskPlan = turnStreamStore.setLiveTaskPlan;
+  const setStreamingPersona = turnStreamStore.setStreamingPersona;
+  const setStreamingStartedAt = turnStreamStore.setStreamingStartedAt;
   const [liveInteractivePrompt, setLiveInteractivePrompt] = useState<{
     roomId: string;
     prompt: InteractivePromptPayload;
@@ -401,8 +419,6 @@ export default function App() {
   );
   const [pendingApprovals, setPendingApprovals] = useState<PendingApprovalRequest[]>([]);
   const [globalPendingApprovals, setGlobalPendingApprovals] = useState<PendingApprovalRequest[]>([]);
-  const [streamingPersona, setStreamingPersona] = useState<Persona | null>(null);
-  const [streamingStartedAt, setStreamingStartedAt] = useState<number | null>(null);
   const [draftNotices, setDraftNotices] = useState<string[]>([]);
   const pendingRoomNoticesRef = useRef<Record<string, ChatMessage[]>>({});
   const pendingPinByRoomRef = useRef<Record<string, { pinned: boolean; token: number }>>({});
@@ -682,27 +698,30 @@ export default function App() {
   const liveForegroundRef = useRef({
     sending: false,
     reviewRunning: false,
-    streamingText: "",
-    streamingSteps: [] as ExecutionStep[],
     pendingApprovals: [] as PendingApprovalRequest[],
-    streamingPersona: null as Persona | null,
-    streamingStartedAt: null as number | null,
-    liveTaskPlan: null as LiveTaskPlanState | null,
     liveInteractivePrompt: null as { roomId: string; prompt: InteractivePromptPayload } | null,
     liveReview: null as LiveReviewState | null,
+    get streamingText(): string {
+      return turnStreamStore.getText();
+    },
+    get streamingSteps(): ExecutionStep[] {
+      return turnStreamStore.getSteps();
+    },
+    get streamingPersona(): Persona | null {
+      return turnStreamStore.getPersona();
+    },
+    get streamingStartedAt(): number | null {
+      return turnStreamStore.getStartedAt();
+    },
+    get liveTaskPlan(): LiveTaskPlanState | null {
+      return turnStreamStore.getTaskPlan();
+    },
   });
-  liveForegroundRef.current = {
-    sending,
-    reviewRunning,
-    streamingText,
-    streamingSteps,
-    pendingApprovals,
-    streamingPersona,
-    streamingStartedAt,
-    liveTaskPlan,
-    liveInteractivePrompt,
-    liveReview,
-  };
+  liveForegroundRef.current.sending = sending;
+  liveForegroundRef.current.reviewRunning = reviewRunning;
+  liveForegroundRef.current.pendingApprovals = pendingApprovals;
+  liveForegroundRef.current.liveInteractivePrompt = liveInteractivePrompt;
+  liveForegroundRef.current.liveReview = liveReview;
   const liveRoomRunIdsRef = useRef<Record<string, string>>({});
   const notifiedNoticeKeysRef = useRef<Set<string>>(new Set());
   const unreadRoomStatusesRef = useRef<Record<string, UnreadRoomStatus>>(unreadRoomStatuses);
@@ -3960,13 +3979,15 @@ export default function App() {
       keywords: "backup export 备份 导出 配置",
       icon: "💾",
       run: () => {
-        void exportFullSettingsBackup().then((res) => {
-          if (res.ok) {
-            toast.success(uiZh ? `已导出备份：${res.fileName}` : `Exported: ${res.fileName}`);
-          } else {
-            toast.error(uiZh ? `导出失败：${res.error}` : `Export failed: ${res.error}`);
-          }
-        });
+        void import("./utils/settings-backup")
+          .then(({ exportFullSettingsBackup }) => exportFullSettingsBackup())
+          .then((res) => {
+            if (res.ok) {
+              toast.success(uiZh ? `已导出备份：${res.fileName}` : `Exported: ${res.fileName}`);
+            } else {
+              toast.error(uiZh ? `导出失败：${res.error}` : `Export failed: ${res.error}`);
+            }
+          });
       },
     },
     {
@@ -4103,13 +4124,15 @@ export default function App() {
       return <div className="h-full w-full bg-slate-50" />;
     }
     return (
-      <LanAuthGate
-        enabled={lanGate.enabled}
-        pairing={lanGate.pairing}
-        errorMessage={lanGate.errorMessage}
-        onSubmitPasscode={handleSubmitLanPasscode}
-        onRetryStatus={checkLanGate}
-      />
+      <Suspense fallback={<div className="h-full w-full bg-slate-50" />}>
+        <LanAuthGate
+          enabled={lanGate.enabled}
+          pairing={lanGate.pairing}
+          errorMessage={lanGate.errorMessage}
+          onSubmitPasscode={handleSubmitLanPasscode}
+          onRetryStatus={checkLanGate}
+        />
+      </Suspense>
     );
   }
 
@@ -4159,76 +4182,82 @@ export default function App() {
         </div>
 
         {/* Mobile Responsive WeChat-Style Navigation Drawer */}
-        <MobileNavDrawer
-          open={mobileSidebarOpen}
-          widthPx={mobileDrawerWidth}
-          activeRail={activeRail}
-          attentionCount={attentionCount}
-          typingCount={typingRoomIds.length}
-          schedulerEnabled={uiPlugins.scheduler}
-          schedulerActive={
-            activeRail !== "token-opt" &&
-            activeRail !== "sop-memory" &&
-            activeRail !== "mission-control" &&
-            isPreviewOpen &&
-            isSchedulerOpen
-          }
-          scheduleIndicator={scheduleIndicator}
-          hasAppUpdate={hasAppUpdateForBadge}
-          health={health}
-          onClose={() => setMobileSidebarOpen(false)}
-          onSelectRail={(rail) => handleSelectRailStable(rail)}
-          onOpenScheduler={() => {
-            setMobileSidebarOpen(false);
-            handleToggleSchedulerFromRailStable();
-          }}
-          onOpenSettings={() => {
-            setMobileSidebarOpen(false);
-            openSettingsWindow("general");
-          }}
-        >
-          {activeRail === "contacts" ? (
-            <ContactsSidebar
-              personas={personas}
-              rooms={rooms}
-              selectedContact={selectedContact}
-              width={mobileDrawerWidth}
-              hideRightBorder
-              onSelectContact={handleSelectContactFromMobile}
-              onCreatePersona={handleCreateContactPersona}
-              onRequestBatchCleanContacts={handleRequestBatchCleanContactsStable}
-            />
-          ) : (
-            <Sidebar
-              rooms={rooms}
-              activeRoomId={activeRoomId}
-              typingRoomIds={typingRoomIds}
-              roomStatusMap={roomStatusMap}
-              waitingScheduleByRoom={waitingScheduleByRoom}
-              roomResourceActivityByRoom={roomResourceActivityByRoom}
-              activeTurnStartedAtByRoom={projectedLiveTurnStartedAt}
-              draftMode={draftMode}
-              health={health}
-              hasAppUpdate={hasAppUpdateForBadge}
-              width={mobileDrawerWidth}
-              hideRightBorder
-              showBrandAndSettings={false}
-              onStartDraft={() => handleStartDraft()}
-              onSelectRoom={handleSelectRoom}
-              onSelectMessageHit={(roomId, segmentId, messageId) =>
-                void handleJumpToSearchMessage(roomId, segmentId, messageId)
+        {mobileSidebarOpen && (
+          <Suspense fallback={null}>
+            <MobileNavDrawer
+              open={mobileSidebarOpen}
+              widthPx={mobileDrawerWidth}
+              activeRail={activeRail}
+              attentionCount={attentionCount}
+              typingCount={typingRoomIds.length}
+              schedulerEnabled={uiPlugins.scheduler}
+              schedulerActive={
+                activeRail !== "token-opt" &&
+                activeRail !== "sop-memory" &&
+                activeRail !== "mission-control" &&
+                isPreviewOpen &&
+                isSchedulerOpen
               }
-              onTogglePin={handleTogglePin}
-              onRequestDeleteRoom={(r) => setConfirmDeleteRoom(r)}
-              onRequestBatchDeleteRooms={handleRequestBatchDeleteRoomsStable}
-              onRequestBatchCreateGroup={handleRequestBatchCreateGroupStable}
+              scheduleIndicator={scheduleIndicator}
+              hasAppUpdate={hasAppUpdateForBadge}
+              health={health}
+              onClose={() => setMobileSidebarOpen(false)}
+              onSelectRail={(rail) => handleSelectRailStable(rail)}
+              onOpenScheduler={() => {
+                setMobileSidebarOpen(false);
+                handleToggleSchedulerFromRailStable();
+              }}
               onOpenSettings={() => {
                 setMobileSidebarOpen(false);
                 openSettingsWindow("general");
               }}
-            />
-          )}
-        </MobileNavDrawer>
+            >
+              {activeRail === "contacts" ? (
+                <Suspense fallback={<div className="h-full w-full bg-white" />}>
+                  <ContactsSidebar
+                    personas={personas}
+                    rooms={rooms}
+                    selectedContact={selectedContact}
+                    width={mobileDrawerWidth}
+                    hideRightBorder
+                    onSelectContact={handleSelectContactFromMobile}
+                    onCreatePersona={handleCreateContactPersona}
+                    onRequestBatchCleanContacts={handleRequestBatchCleanContactsStable}
+                  />
+                </Suspense>
+              ) : (
+                <Sidebar
+                  rooms={rooms}
+                  activeRoomId={activeRoomId}
+                  typingRoomIds={typingRoomIds}
+                  roomStatusMap={roomStatusMap}
+                  waitingScheduleByRoom={waitingScheduleByRoom}
+                  roomResourceActivityByRoom={roomResourceActivityByRoom}
+                  activeTurnStartedAtByRoom={projectedLiveTurnStartedAt}
+                  draftMode={draftMode}
+                  health={health}
+                  hasAppUpdate={hasAppUpdateForBadge}
+                  width={mobileDrawerWidth}
+                  hideRightBorder
+                  showBrandAndSettings={false}
+                  onStartDraft={() => handleStartDraft()}
+                  onSelectRoom={handleSelectRoom}
+                  onSelectMessageHit={(roomId, segmentId, messageId) =>
+                    void handleJumpToSearchMessage(roomId, segmentId, messageId)
+                  }
+                  onTogglePin={handleTogglePin}
+                  onRequestDeleteRoom={(r) => setConfirmDeleteRoom(r)}
+                  onRequestBatchDeleteRooms={handleRequestBatchDeleteRoomsStable}
+                  onRequestBatchCreateGroup={handleRequestBatchCreateGroupStable}
+                  onOpenSettings={() => {
+                    setMobileSidebarOpen(false);
+                    openSettingsWindow("general");
+                  }}
+                />
+              )}
+            </MobileNavDrawer>
+          </Suspense>
+        )}
 
         {/* Outer Frosted Bezel Frame holding ONE Unified Floating Rounded White Card (Pure-GPU 3-Layer Sliding Blocks) */}
         <main className="tedcub-safe-top flex h-full min-w-0 flex-1 p-0 md:py-2 md:pr-2 md:pl-0">
@@ -4238,85 +4267,92 @@ export default function App() {
           >
             {activeRail === "token-opt" && (
               <div className="absolute inset-0 z-30 flex flex-col overflow-hidden bg-white">
-                <TokenOptimizationStage
-                  health={health}
-                  onToggleMobileSidebar={() => setMobileSidebarOpen(true)}
-                  onConfigUpdated={async () => {
-                    await refreshAll();
-                  }}
-                  onOpenModelSettings={() => openSettingsWindow("model")}
-                  onStartCalibration={handleStartTokenCalibration}
-                />
+                <Suspense fallback={<div className="flex flex-1 items-center justify-center text-xs text-slate-400">Loading...</div>}>
+                  <TokenOptimizationStage
+                    health={health}
+                    onToggleMobileSidebar={() => setMobileSidebarOpen(true)}
+                    onConfigUpdated={async () => {
+                      await refreshAll();
+                    }}
+                    onOpenModelSettings={() => openSettingsWindow("model")}
+                    onStartCalibration={handleStartTokenCalibration}
+                  />
+                </Suspense>
               </div>
             )}
             {activeRail === "sop-memory" && (
               <div className="absolute inset-0 z-30 flex flex-col overflow-hidden bg-white">
-                <SopMemoryStage
-                  activeTab={sopMemoryTab}
-                  onTabChange={setSopMemoryTab}
-                  sopTopologyEnabled={uiPlugins["sop-consolidation"] !== false}
-                  room={selectedRoom}
-                  health={health}
-                  hub={hub}
-                  trails={trails}
-                  onToggleMobileSidebar={() => setMobileSidebarOpen(true)}
-                  onRefreshAll={async () => {
-                    await refreshAll();
-                  }}
-                  onForceRollover={handleForceRollover}
-                  onOpenHubSettings={() => openSettingsWindow("model")}
-                  onStartAiGuide={(prompt, _title, targetPersonaId) => {
-                    setShowSettingsWindow(false);
-                    if (sending || reviewRunning) {
-                      detachForegroundTurnToBackground();
-                    }
-                    setActiveRail("chats");
-                    if (targetPersonaId) {
-                      const targetRoom = rooms.find(
-                        (r) =>
-                          r.kind !== "group" &&
-                          !r.parentGroupId &&
-                          !r.archived &&
-                          !r.deletedAt &&
-                          r.primaryPersonaId === targetPersonaId,
-                      );
-                      if (targetRoom) {
-                        setDraftMode(false);
-                        setActiveRoomId(targetRoom.id);
-                        setPendingRoomAutoSend({ roomId: targetRoom.id, prompt });
-                        return;
+                <Suspense fallback={<div className="flex flex-1 items-center justify-center text-xs text-slate-400">Loading...</div>}>
+                  <SopMemoryStage
+                    activeTab={sopMemoryTab}
+                    onTabChange={setSopMemoryTab}
+                    sopTopologyEnabled={uiPlugins["sop-consolidation"] !== false}
+                    room={selectedRoom}
+                    health={health}
+                    hub={hub}
+                    trails={trails}
+                    onToggleMobileSidebar={() => setMobileSidebarOpen(true)}
+                    onRefreshAll={async () => {
+                      await refreshAll();
+                    }}
+                    onForceRollover={handleForceRollover}
+                    onOpenHubSettings={() => openSettingsWindow("model")}
+                    onStartAiGuide={(prompt, _title, targetPersonaId) => {
+                      setShowSettingsWindow(false);
+                      if (sending || reviewRunning) {
+                        detachForegroundTurnToBackground();
                       }
-                    }
-                    setDraftMode(true);
-                    setActiveRoomId("");
-                    setDraftNotices([]);
-                    setDraftTextForKey("draft", "");
-                    setPendingAiGuidePrompt(prompt);
-                  }}
-                />
+                      setActiveRail("chats");
+                      if (targetPersonaId) {
+                        const targetRoom = rooms.find(
+                          (r) =>
+                            r.kind !== "group" &&
+                            !r.parentGroupId &&
+                            !r.archived &&
+                            !r.deletedAt &&
+                            r.primaryPersonaId === targetPersonaId,
+                        );
+                        if (targetRoom) {
+                          setDraftMode(false);
+                          setActiveRoomId(targetRoom.id);
+                          setPendingRoomAutoSend({ roomId: targetRoom.id, prompt });
+                          return;
+                        }
+                      }
+                      setDraftMode(true);
+                      setActiveRoomId("");
+                      setDraftNotices([]);
+                      setDraftTextForKey("draft", "");
+                      setPendingAiGuidePrompt(prompt);
+                    }}
+                  />
+                </Suspense>
               </div>
             )}
             {activeRail === "mission-control" && (
               <div className="absolute inset-0 z-30 flex flex-col overflow-hidden bg-white">
-                <MissionControlStage
-                  rooms={rooms}
-                  onToggleMobileSidebar={() => setMobileSidebarOpen(true)}
-                  onJumpToRoom={(roomId) => {
-                    setActiveRail("chats");
-                    handleSelectRoom(roomId);
-                  }}
-                  onOpenScheduler={(opts) => {
-                    setActiveRail("chats");
-                    handleOpenScheduler(opts);
-                  }}
-                  onRoomsChanged={async () => {
-                    await refreshAll();
-                  }}
-                />
+                <Suspense fallback={<div className="flex flex-1 items-center justify-center text-xs text-slate-400">Loading...</div>}>
+                  <MissionControlStage
+                    rooms={rooms}
+                    onToggleMobileSidebar={() => setMobileSidebarOpen(true)}
+                    onJumpToRoom={(roomId) => {
+                      setActiveRail("chats");
+                      handleSelectRoom(roomId);
+                    }}
+                    onOpenScheduler={(opts) => {
+                      setActiveRail("chats");
+                      handleOpenScheduler(opts);
+                    }}
+                    onRoomsChanged={async () => {
+                      await refreshAll();
+                    }}
+                  />
+                </Suspense>
               </div>
             )}
             {/* Layer 1: Left Column (pure GPU translate3d, 0 internal reflow) */}
-            <AppLeftColumn
+            <PaneErrorBoundary paneLabel={language === "en" ? "Sidebar" : "左侧边栏"} isEn={language === "en"}>
+              <AppLeftColumn
               hasDesktopLeft={hasDesktopLeft}
               leftSlotStyle={leftSlotStyle}
               isVisualLeftOpen={isVisualLeftOpen}
@@ -4354,9 +4390,11 @@ export default function App() {
               clampLeftWidth={clampLeftWidth}
               leftDefaultWidth={LAYOUT_LIMITS.LEFT_DEFAULT}
             />
+            </PaneErrorBoundary>
 
             {/* Layer 2: Center Column（已外迁至 components/AppCenterColumn，P6-H） */}
-            <AppCenterColumn
+            <PaneErrorBoundary paneLabel={language === "en" ? "Main Stage" : "主工作区"} isEn={language === "en"}>
+              <AppCenterColumn
               acknowledgeRoomUnread={acknowledgeRoomUnread}
               activeInteractivePrompt={activeInteractivePrompt}
               activeRail={activeRail}
@@ -4423,7 +4461,6 @@ export default function App() {
               isSquadBoardOpen={isSquadBoardOpen}
               isVisualRightExpanded={isVisualRightExpanded}
               liveReview={liveReview}
-              liveTaskPlan={liveTaskPlan}
               loadingOlderMessages={loadingOlderMessages}
               messages={messages}
               mobileAlertTone={mobileAlertTone}
@@ -4444,16 +4481,11 @@ export default function App() {
               selectedRoom={selectedRoom}
               sending={sending}
               setConfirmDeleteRoom={setConfirmDeleteRoom}
-              setLiveTaskPlan={setLiveTaskPlan}
               setMobileSidebarOpen={setMobileSidebarOpen}
               setProfilePersona={setProfilePersona}
               setSelectedContact={setSelectedContact}
               setShowRoomAuthModal={setShowRoomAuthModal}
               stopping={stopping}
-              streamingPersona={streamingPersona}
-              streamingStartedAt={streamingStartedAt}
-              streamingSteps={streamingSteps}
-              streamingText={streamingText}
               uiPlugins={uiPlugins}
               unreadEntrySignal={unreadEntrySignal}
               viewingSegmentId={viewingSegmentId}
@@ -4462,6 +4494,7 @@ export default function App() {
               waitingScheduleByRoom={waitingScheduleByRoom}
               upsertFreshRoom={upsertFreshRoom}
             />
+            </PaneErrorBoundary>
 
             {/* Layer 3: Right Column（已外迁至 components/AppRightColumn，P6-G） */}
             <AppRightColumn
@@ -4612,74 +4645,97 @@ export default function App() {
         handleJumpToSegment={handleJumpToSegment}
       />
 
-      <AppConfirmDialogs
-        language={language}
-        resolvedTheme={resolvedTheme}
-        selectedRoom={selectedRoom}
-        applyManagerRank={applyManagerRank}
-        confirmPromoteRoom={confirmPromoteRoom}
-        setConfirmPromoteRoom={setConfirmPromoteRoom}
-        confirmDeleteRoom={confirmDeleteRoom}
-        setConfirmDeleteRoom={setConfirmDeleteRoom}
-        deleteRoomError={deleteRoomError}
-        setDeleteRoomError={setDeleteRoomError}
-        deletingRoom={deletingRoom}
-        handleConfirmDeleteRoom={handleConfirmDeleteRoom}
-        confirmRewind={confirmRewind}
-        setConfirmRewind={setConfirmRewind}
-        rewinding={rewinding}
-        handleRevealRewindFile={handleRevealRewindFile}
-        handleConfirmRewind={handleConfirmRewind}
-        confirmDissolveGroup={confirmDissolveGroup}
-        setConfirmDissolveGroup={setConfirmDissolveGroup}
-        dissolvingGroup={dissolvingGroup}
-        setDissolvingGroup={setDissolvingGroup}
-        handleDissolveGroup={handleDissolveGroup}
-        confirmBatchDeleteRooms={confirmBatchDeleteRooms}
-        setConfirmBatchDeleteRooms={setConfirmBatchDeleteRooms}
-        batchDeletingRooms={batchDeletingRooms}
-        handleConfirmBatchDeleteRooms={handleConfirmBatchDeleteRooms}
-        confirmBatchCreateGroup={confirmBatchCreateGroup}
-        setConfirmBatchCreateGroup={setConfirmBatchCreateGroup}
-        batchGroupNameDraft={batchGroupNameDraft}
-        setBatchGroupNameDraft={setBatchGroupNameDraft}
-        batchCreatingGroup={batchCreatingGroup}
-        handleConfirmBatchCreateGroup={handleConfirmBatchCreateGroup}
-        confirmBatchCleanContacts={confirmBatchCleanContacts}
-        setConfirmBatchCleanContacts={setConfirmBatchCleanContacts}
-        batchCleaningContacts={batchCleaningContacts}
-        handleConfirmBatchCleanContacts={handleConfirmBatchCleanContacts}
-        confirmStopTask={confirmStopTask}
-        setConfirmStopTask={setConfirmStopTask}
-        handleStopGeneration={handleStopGeneration}
-      />
+      {(confirmPromoteRoom ||
+        confirmDeleteRoom ||
+        confirmRewind ||
+        confirmDissolveGroup ||
+        confirmBatchDeleteRooms ||
+        confirmBatchCreateGroup ||
+        confirmBatchCleanContacts ||
+        confirmStopTask) && (
+        <Suspense fallback={null}>
+          <AppConfirmDialogs
+            language={language}
+            resolvedTheme={resolvedTheme}
+            selectedRoom={selectedRoom}
+            applyManagerRank={applyManagerRank}
+            confirmPromoteRoom={confirmPromoteRoom}
+            setConfirmPromoteRoom={setConfirmPromoteRoom}
+            confirmDeleteRoom={confirmDeleteRoom}
+            setConfirmDeleteRoom={setConfirmDeleteRoom}
+            deleteRoomError={deleteRoomError}
+            setDeleteRoomError={setDeleteRoomError}
+            deletingRoom={deletingRoom}
+            handleConfirmDeleteRoom={handleConfirmDeleteRoom}
+            confirmRewind={confirmRewind}
+            setConfirmRewind={setConfirmRewind}
+            rewinding={rewinding}
+            handleRevealRewindFile={handleRevealRewindFile}
+            handleConfirmRewind={handleConfirmRewind}
+            confirmDissolveGroup={confirmDissolveGroup}
+            setConfirmDissolveGroup={setConfirmDissolveGroup}
+            dissolvingGroup={dissolvingGroup}
+            setDissolvingGroup={setDissolvingGroup}
+            handleDissolveGroup={handleDissolveGroup}
+            confirmBatchDeleteRooms={confirmBatchDeleteRooms}
+            setConfirmBatchDeleteRooms={setConfirmBatchDeleteRooms}
+            batchDeletingRooms={batchDeletingRooms}
+            handleConfirmBatchDeleteRooms={handleConfirmBatchDeleteRooms}
+            confirmBatchCreateGroup={confirmBatchCreateGroup}
+            setConfirmBatchCreateGroup={setConfirmBatchCreateGroup}
+            batchGroupNameDraft={batchGroupNameDraft}
+            setBatchGroupNameDraft={setBatchGroupNameDraft}
+            batchCreatingGroup={batchCreatingGroup}
+            handleConfirmBatchCreateGroup={handleConfirmBatchCreateGroup}
+            confirmBatchCleanContacts={confirmBatchCleanContacts}
+            setConfirmBatchCleanContacts={setConfirmBatchCleanContacts}
+            batchCleaningContacts={batchCleaningContacts}
+            handleConfirmBatchCleanContacts={handleConfirmBatchCleanContacts}
+            confirmStopTask={confirmStopTask}
+            setConfirmStopTask={setConfirmStopTask}
+            handleStopGeneration={handleStopGeneration}
+          />
+        </Suspense>
+      )}
 
-      <CommandPalette
-        open={paletteOpen}
-        onClose={() => setPaletteOpen(false)}
-        isZh={uiZh}
-        actions={paletteActions}
-        shortcuts={shortcutRows}
-        initialView={paletteView}
-      />
+      {paletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            open={paletteOpen}
+            onClose={() => setPaletteOpen(false)}
+            isZh={uiZh}
+            actions={paletteActions}
+            shortcuts={shortcutRows}
+            initialView={paletteView}
+          />
+        </Suspense>
+      )}
 
-      <UsageDashboard open={usageDashOpen} onClose={() => setUsageDashOpen(false)} isZh={uiZh} />
+      {usageDashOpen && (
+        <Suspense fallback={null}>
+          <UsageDashboard open={usageDashOpen} onClose={() => setUsageDashOpen(false)} isZh={uiZh} />
+        </Suspense>
+      )}
 
-      <AbCompareModal
-        open={abCompareState.open}
-        room={selectedRoom}
-        targetMessage={abCompareState.message}
-        initialPrompt={abCompareState.initialPrompt}
-        health={health}
-        onClose={() => setAbCompareState((prev) => ({ ...prev, open: false }))}
-        onSelectModelForRoom={handleQuickSelectModel}
-        onForkWithModel={(msg, opts) =>
-          handleForkAtMessage(msg || messages[messages.length - 1] || null, opts.mode, {
-            label: opts.label,
-            preferredLlm: opts.preferredLlm,
-          })
-        }
-      />
+      {abCompareState.open && (
+        <Suspense fallback={null}>
+          <AbCompareModal
+            open={abCompareState.open}
+            room={selectedRoom}
+            targetMessage={abCompareState.message}
+            initialPrompt={abCompareState.initialPrompt}
+            health={health}
+            onClose={() => setAbCompareState((prev) => ({ ...prev, open: false }))}
+            onSelectModelForRoom={handleQuickSelectModel}
+            onForkWithModel={(msg, opts) =>
+              handleForkAtMessage(msg || messages[messages.length - 1] || null, opts.mode, {
+                label: opts.label,
+                preferredLlm: opts.preferredLlm,
+              })
+            }
+          />
+        </Suspense>
+      )}
 
       <NetworkStatusBanner isEn={language === "en"} onFlushQueue={handleFlushOfflineQueue} />
 

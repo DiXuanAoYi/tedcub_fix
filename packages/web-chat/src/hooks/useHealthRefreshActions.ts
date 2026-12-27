@@ -1,7 +1,7 @@
 import { useCallback, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { type TrafficLightSnapshot } from "../../../harness-pi/src/resource-gate";
 import { api, type HealthInfo, type Persona, type SopHubSnapshot, type TrailEntry, type TurnTrace, type VirtualRoom } from "../api";
-import { applyHealthMutationPatch as applyHealthMutationPatchToHealth, type LlmHealthMutationPatch } from "../components/llm-settings-form";
+import { applyHealthMutationPatch as applyHealthMutationPatchToHealth, type LlmHealthMutationPatch } from "../utils/health-mutation";
 
 export interface UseHealthRefreshActionsOptions {
   healthGenerationRef: RefObject<number>;

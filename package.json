@@ -1,8 +1,8 @@
 {
   "name": "tedcub",
-  "version": "1.2.2",
-  "tedcubBuild": "055",
-  "tedcubReleaseNote": "v1.2.2 (build 055)：外接 CLI 多账号防封管理与强隔离升级（单账号独立干净出口代理、OS 多用户及容器/WSL2 隔离、受控人工 agy 登录态与配额探测）；内置浏览器分栏/插件/批注与书签树拖拽全量增强；SOP 神经中枢全景看板；可视化剧本画布中键拖动、暗色主题修复及扩充至 14 套内置模板与 9 套 DAG 剧本；全栈安全鉴权、并行波次取消竞态修复与 SQLite 诊断索引百倍提速",
+  "version": "1.3.0",
+  "tedcubBuild": "056",
+  "tedcubReleaseNote": "v1.3.0 (build 056)：100x 底层存储与渲染架构跃迁（SQLite O(N) 纯 JS 短词索引与 WAL 提速 522×、deepFreeze 不可变零拷贝缓存 listRooms 提速 3,491×、独立 TurnStreamStore 实现流式输出根组件零重渲染、rehype-raw/parse5 文档预览按需拆包瘦身 36.5%）；多账号防封与内置浏览器深度联动（独立代理中继与原地热切换、反回弹故障转移、半自动人机共驾、Browser SOP 录制回放）；入站 Webhook 触发器与全栈局域网/命令防火墙/SSRF/凭证安全加固（112 组 733 项测试全绿）",
   "description": "Tedcub — Bring-Your-Own-AI SOP-native desktop chat OS powered by Pi Agent Core & SOP.md.",
   "license": "MIT",
   "private": true,

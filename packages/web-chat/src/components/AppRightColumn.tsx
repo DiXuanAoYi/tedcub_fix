@@ -1,4 +1,4 @@
-import React from "react";
+import React, { Suspense, lazy } from "react";
 import type {
   ChatAttachment,
   IosSimulatorPluginStatus,
@@ -9,7 +9,7 @@ import type {
 } from "../api";
 import type { UiPluginStateMap } from "../plugins";
 import { extractRoomMediaSequence } from "../plugins/artifact-extractor";
-import { IOS_SIMULATOR_PLUGIN_ID, IOS_SIMULATOR_TAB_ID, IosSimulatorTab } from "../plugins/ios-simulator";
+import { IOS_SIMULATOR_PLUGIN_ID, IOS_SIMULATOR_TAB_ID } from "../plugins/ios-simulator";
 import {
   BUILTIN_BROWSER_PLUGIN_ID,
   BUILTIN_BROWSER_TAB_ID,
@@ -23,16 +23,12 @@ import {
   type RightPaneRecentItem,
   type RightPaneTab,
 } from "../plugins/right-pane-tabs";
-import { SCHEDULER_PLUGIN_ID, SchedulerTab, type ScheduleIndicatorState } from "../plugins/scheduler";
-import { SQUAD_BOARD_PLUGIN_ID, SquadBoardTab, type SquadLiveFlowSnapshot } from "../plugins/squad-board";
+import { SCHEDULER_PLUGIN_ID, type ScheduleIndicatorState } from "../plugins/scheduler";
+import { SQUAD_BOARD_PLUGIN_ID, type SquadLiveFlowSnapshot } from "../plugins/squad-board";
 import { LAYOUT_LIMITS } from "../utils/app-shell-storage";
 import { writeDraftText } from "../utils/composer-drafts";
 import { buildRoomActivityStatusMap, type LiveRoomTurnStatus } from "../utils/room-status";
-import { BrowserPaneTab } from "./BrowserPaneTab";
-import { ChatInfoSheet } from "./ChatInfoSheet";
-import { FileTreePanel, type FileTreeRoundFile } from "./FileTreePanel";
-import { GitPaneTab } from "./GitPaneTab";
-import { MemoryRulesPaneTab } from "./MemoryRulesPaneTab";
+import type { FileTreeRoundFile } from "./FileTreePanel";
 import { PaneErrorBoundary } from "./PaneErrorBoundary";
 import { ResizableDivider } from "./ResizableDivider";
 import {
@@ -40,7 +36,34 @@ import {
   type RightPaneQuickPanelItem,
   type SuggestedArtifactItem,
 } from "./RightPaneHost";
-import { TerminalPaneTab } from "./TerminalPaneTab";
+
+const BrowserPaneTab = lazy(() =>
+  import("./BrowserPaneTab").then((m) => ({ default: m.BrowserPaneTab })),
+);
+const ChatInfoSheet = lazy(() =>
+  import("./ChatInfoSheet").then((m) => ({ default: m.ChatInfoSheet })),
+);
+const FileTreePanel = lazy(() =>
+  import("./FileTreePanel").then((m) => ({ default: m.FileTreePanel })),
+);
+const GitPaneTab = lazy(() =>
+  import("./GitPaneTab").then((m) => ({ default: m.GitPaneTab })),
+);
+const MemoryRulesPaneTab = lazy(() =>
+  import("./MemoryRulesPaneTab").then((m) => ({ default: m.MemoryRulesPaneTab })),
+);
+const TerminalPaneTab = lazy(() =>
+  import("./TerminalPaneTab").then((m) => ({ default: m.TerminalPaneTab })),
+);
+const SquadBoardTab = lazy(() =>
+  import("../plugins/squad-board").then((m) => ({ default: m.SquadBoardTab })),
+);
+const SchedulerTab = lazy(() =>
+  import("../plugins/scheduler").then((m) => ({ default: m.SchedulerTab })),
+);
+const IosSimulatorTab = lazy(() =>
+  import("../plugins/ios-simulator").then((m) => ({ default: m.IosSimulatorTab })),
+);
 
 /**
  * P6-G 第三阶段第三步（展示层外迁 · Layer 3 右栏）：
@@ -126,7 +149,7 @@ export interface AppRightColumnProps {
   handleTogglePersonaContacts: (persona: Persona, nextInContacts: boolean) => Promise<void>;
 }
 
-export function AppRightColumn({
+export const AppRightColumn = React.memo(function AppRightColumn({
   rightPaneMounted,
   rightSlotStyle,
   isVisualRightOpen,
@@ -255,7 +278,15 @@ export function AppRightColumn({
                 resetKey={tab.id}
                 isEn={language === "en"}
               >
-                {node}
+                <Suspense
+                  fallback={
+                    <div className="flex h-full items-center justify-center text-xs text-slate-400">
+                      {language === "en" ? "Loading panel..." : "正在加载面板…"}
+                    </div>
+                  }
+                >
+                  {node}
+                </Suspense>
               </PaneErrorBoundary>
             );
             if (tab.pluginId === BUILTIN_BROWSER_PLUGIN_ID) {
@@ -421,4 +452,4 @@ export function AppRightColumn({
   )}
     </>
   );
-}
+});

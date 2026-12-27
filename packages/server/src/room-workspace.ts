@@ -38,6 +38,15 @@ export interface RoomWorkspaceSnapshot {
 export class RoomWorkspaceStore {
   public readonly filePath: string;
   public readonly tempRootDir: string;
+  private bindingsCache: Record<string, RoomWorkspaceBinding> | null = null;
+  private bindingsCacheMtimeMs = -1;
+  private readonly rulesCache = new Map<
+    string,
+    {
+      expiresAt: number;
+      result: ReturnType<typeof loadProjectRules>;
+    }
+  >();
 
   constructor(private readonly dataDir: string) {
     this.filePath = path.join(dataDir, "tedcub-room-workspaces.json");
@@ -45,13 +54,63 @@ export class RoomWorkspaceStore {
   }
 
   private readAll(): Record<string, RoomWorkspaceBinding> {
+    let mtimeMs = -1;
+    try {
+      mtimeMs = fs.statSync(this.filePath).mtimeMs;
+    } catch {
+      mtimeMs = -1;
+    }
+    if (this.bindingsCache && mtimeMs === this.bindingsCacheMtimeMs) {
+      return this.bindingsCache;
+    }
     const raw = readJsonSafe<unknown>(this.filePath, null);
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
-    return raw as Record<string, RoomWorkspaceBinding>;
+    const parsed =
+      raw && typeof raw === "object" && !Array.isArray(raw)
+        ? (raw as Record<string, RoomWorkspaceBinding>)
+        : {};
+    this.bindingsCache = parsed;
+    this.bindingsCacheMtimeMs = mtimeMs;
+    return parsed;
   }
 
   private writeAll(map: Record<string, RoomWorkspaceBinding>): void {
     writeJsonAtomic(this.filePath, map, { mode: 0o600, trailingNewline: true });
+    this.bindingsCache = { ...map };
+    try {
+      this.bindingsCacheMtimeMs = fs.statSync(this.filePath).mtimeMs;
+    } catch {
+      this.bindingsCacheMtimeMs = -1;
+    }
+  }
+
+  /**
+   * O(1) RAM-cached directory lookup for all bound room workspaces (zero disk scans / zero rules parsing).
+   * Eliminates the 188ms+ per-request N-room `getSnapshot()` storm in `isAllowedWorkspaceDir()`.
+   */
+  getAllBoundDirs(): string[] {
+    const all = this.readAll();
+    const dirs: string[] = [];
+    for (const [roomId, binding] of Object.entries(all)) {
+      if (!binding) continue;
+      if (binding.mode === "project" && binding.projectDir) {
+        dirs.push(path.resolve(binding.projectDir));
+      } else if (binding.mode === "temp") {
+        dirs.push(this.getTempDirForRoom(roomId));
+      }
+    }
+    return dirs;
+  }
+
+  private loadProjectRulesCached(effectiveDir: string): ReturnType<typeof loadProjectRules> {
+    const now = Date.now();
+    const hit = this.rulesCache.get(effectiveDir);
+    if (hit && hit.expiresAt > now) {
+      return hit.result;
+    }
+    const result = loadProjectRules(effectiveDir, { disabled: false });
+    if (this.rulesCache.size > 128) this.rulesCache.clear();
+    this.rulesCache.set(effectiveDir, { expiresAt: now + 5_000, result });
+    return result;
   }
 
   getTempDirForRoom(roomId: string): string {
@@ -203,7 +262,7 @@ export class RoomWorkspaceStore {
     const exists = Boolean(effectiveDir && fs.existsSync(effectiveDir));
     const isGitRepo = Boolean(exists && fs.existsSync(path.join(effectiveDir, ".git")));
     const rulesDisabled = binding?.rulesDisabled === true;
-    const loadedRules = exists ? loadProjectRules(effectiveDir, { disabled: false }) : null;
+    const loadedRules = exists ? this.loadProjectRulesCached(effectiveDir) : null;
     return {
       roomId,
       mode,

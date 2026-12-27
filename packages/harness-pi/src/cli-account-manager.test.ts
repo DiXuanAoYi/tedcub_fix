@@ -102,7 +102,8 @@ test("429 cools down, 401 expires, ban blocks; blocked fails closed", () => {
   const a = mgr.addAccount("claude-cli", { label: "A" });
   mgr.reportOutcome("claude-cli", a.id, false, "429 rate limit");
   assert.throws(() => mgr.assertSchedulable("claude-cli", a.id), (e: unknown) => e instanceof CliAccountError && e.code === "cooling");
-  advance(301_000);
+  // Skewed heavy-tailed backoff perturbs 300s within [0.85x, 1.45x] (~255s..435s).
+  advance(440_000);
   assert.doesNotThrow(() => mgr.assertSchedulable("claude-cli", a.id));
   mgr.reportOutcome("claude-cli", a.id, false, "401 unauthorized");
   assert.throws(() => mgr.assertSchedulable("claude-cli", a.id), (e: unknown) => e instanceof CliAccountError && e.code === "auth_expired");

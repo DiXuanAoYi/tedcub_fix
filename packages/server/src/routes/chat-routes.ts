@@ -19,11 +19,19 @@ export interface ChatRouteDeps {
     run: ActiveTurnRun,
     options?: { emitSnapshotFirst?: boolean; kickoff?: () => void },
   ) => Response | Promise<Response>;
+  isLocalDesktopRequest?: (c: Context) => boolean;
 }
+
+const AUTH_PRESET_RANK: Record<"readonly" | "workspace" | "full-auto", number> = {
+  readonly: 0,
+  workspace: 1,
+  "full-auto": 2,
+};
 
 /** Draft & room streaming chat, stop / rewind / undo rewind */
 export function registerChatRoutes(app: Hono, deps: ChatRouteDeps): void {
   const { kernel, engine, activeTurnHub, squadRunner, streamAttachedRunResponse } = deps;
+  const isLocalDesktopRequest = deps.isLocalDesktopRequest ?? (() => true);
 
 // ==================== Draft Mode & Streaming Chat ====================
 
@@ -64,12 +72,22 @@ app.post("/api/chats/draft/messages/stream", async (c) => {
   const disabledContextPlugins = Array.isArray(body.disabledContextPlugins)
     ? body.disabledContextPlugins.filter((x: unknown): x is string => typeof x === "string")
     : undefined;
-  const initialAuthPreset =
+  const requestedPreset: "readonly" | "workspace" | "full-auto" | undefined =
     body.authPreset === "readonly" ||
     body.authPreset === "workspace" ||
     body.authPreset === "full-auto"
-      ? body.authPreset
+      ? (body.authPreset as "readonly" | "workspace" | "full-auto")
       : undefined;
+  const globalPreset = engine.authManager.getPolicy().preset;
+  let initialAuthPreset: "readonly" | "workspace" | "full-auto" | undefined = requestedPreset;
+  if (requestedPreset) {
+    if (!isLocalDesktopRequest(c) && AUTH_PRESET_RANK[requestedPreset] > AUTH_PRESET_RANK[globalPreset]) {
+      return c.json({ error: "局域网客户端不可提权至高于全局策略的权限预设" }, 403);
+    }
+    if (AUTH_PRESET_RANK[requestedPreset] > AUTH_PRESET_RANK[globalPreset]) {
+      initialAuthPreset = globalPreset;
+    }
+  }
   const rawText = String(body.text || "").trim();
   const text =
     rawText ||
@@ -310,12 +328,22 @@ app.post("/api/rooms/:id/messages/stream", async (c) => {
   const disabledContextPlugins = Array.isArray(body.disabledContextPlugins)
     ? body.disabledContextPlugins.filter((x: unknown): x is string => typeof x === "string")
     : undefined;
-  const initialAuthPreset =
+  const requestedPreset: "readonly" | "workspace" | "full-auto" | undefined =
     body.authPreset === "readonly" ||
     body.authPreset === "workspace" ||
     body.authPreset === "full-auto"
-      ? body.authPreset
+      ? (body.authPreset as "readonly" | "workspace" | "full-auto")
       : undefined;
+  const globalPreset = engine.authManager.getPolicy().preset;
+  let initialAuthPreset: "readonly" | "workspace" | "full-auto" | undefined = requestedPreset;
+  if (requestedPreset) {
+    if (!isLocalDesktopRequest(c) && AUTH_PRESET_RANK[requestedPreset] > AUTH_PRESET_RANK[globalPreset]) {
+      return c.json({ error: "局域网客户端不可提权至高于全局策略的权限预设" }, 403);
+    }
+    if (AUTH_PRESET_RANK[requestedPreset] > AUTH_PRESET_RANK[globalPreset]) {
+      initialAuthPreset = globalPreset;
+    }
+  }
   const activeModel = engine.getRoomActiveModelInfo(roomId).model;
   const run = activeTurnHub.createRun(roomId, text, attachments, activeModel, {
     runId: clientRunId,

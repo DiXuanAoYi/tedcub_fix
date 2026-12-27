@@ -1,12 +1,19 @@
 import type { Hono } from "hono";
 import type { SopKernel } from "@chat-sop/sop-kernel";
-import type { ChatSopEngine, TrafficLightSnapshot } from "@chat-sop/harness-pi";
+import {
+  cliAccountManager,
+  type ChatSopEngine,
+  type TrafficLightSnapshot,
+} from "@chat-sop/harness-pi";
+import { EXTERNAL_CLI_PLUGIN_IDS } from "@chat-sop/provider-plugins";
 import type { ActiveTurnHub } from "../active-turns.js";
+import type { BuiltinBrowserHub } from "../builtin-browser-hub.js";
 
 export interface MissionControlRouteDeps {
   kernel: SopKernel;
   engine: ChatSopEngine;
   activeTurnHub: ActiveTurnHub;
+  builtinBrowserHub?: BuiltinBrowserHub;
   getTrafficLight: () => TrafficLightSnapshot;
   startedAtMs?: number;
 }
@@ -17,7 +24,7 @@ export interface MissionControlRouteDeps {
  * - POST /api/mission-control/abort-all
  */
 export function registerMissionControlRoutes(app: Hono, deps: MissionControlRouteDeps): void {
-  const { kernel, engine, activeTurnHub, getTrafficLight } = deps;
+  const { kernel, engine, activeTurnHub, builtinBrowserHub, getTrafficLight } = deps;
   const startedAtMs = deps.startedAtMs ?? Date.now();
 
   app.get("/api/mission-control/snapshot", (c) => {
@@ -144,6 +151,60 @@ export function registerMissionControlRoutes(app: Hono, deps: MissionControlRout
     const trafficLight = getTrafficLight();
     const llm = engine.getLlmPublicConfig();
 
+    const browserControl = builtinBrowserHub?.getControlSnapshot();
+    const browserHandoffs = (browserControl?.handoffs || []).map((h) => ({
+      ...h,
+      ageMs: Math.max(0, nowMs - h.createdAt),
+    }));
+    const browserApprovals = (browserControl?.approvals || []).map((a) => ({
+      ...a,
+      ageMs: Math.max(0, nowMs - a.createdAt),
+    }));
+
+    const cliAccountAlerts: Array<{
+      provider: string;
+      accountId: string;
+      label: string;
+      healthStatus: string;
+      cooldownRemainingSec: number;
+      hourlyRequests: number;
+      softHourlyLimit: number;
+      overSoftHourlyLimit: boolean;
+      lastErrorMessage?: string | null;
+    }> = [];
+    for (const provider of EXTERNAL_CLI_PLUGIN_IDS) {
+      const pub = cliAccountManager.publicState(provider);
+      const softCap = pub.softHourlyLimitPerAccount ?? 0;
+      for (const acct of pub.accounts) {
+        if (!acct.enabled) continue;
+        const isAlert =
+          acct.healthStatus === "cooling" ||
+          acct.healthStatus === "blocked" ||
+          acct.healthStatus === "auth_expired" ||
+          Boolean(acct.overSoftHourlyLimit);
+        if (!isAlert) continue;
+        cliAccountAlerts.push({
+          provider,
+          accountId: acct.id,
+          label: acct.label,
+          healthStatus: acct.healthStatus,
+          cooldownRemainingSec: acct.cooldownRemainingSec || 0,
+          hourlyRequests: acct.hourlyRequests || 0,
+          softHourlyLimit: softCap,
+          overSoftHourlyLimit: Boolean(acct.overSoftHourlyLimit),
+          lastErrorMessage: acct.lastErrorMessage || null,
+        });
+      }
+    }
+
+    const goalPausedCount = goalRooms.filter((g) => g.status === "paused").length;
+    const decisionInboxCount =
+      pendingApprovals.length +
+      browserHandoffs.length +
+      browserApprovals.length +
+      goalPausedCount +
+      cliAccountAlerts.length;
+
     return c.json({
       timestamp: new Date(nowMs).toISOString(),
       uptimeMs: Math.max(0, nowMs - startedAtMs),
@@ -155,8 +216,12 @@ export function registerMissionControlRoutes(app: Hono, deps: MissionControlRout
         runningCount: activeRuns.length,
         waitingApprovalCount: activeRuns.filter((r) => r.status === "waiting_approval").length,
         pendingApprovalCount: pendingApprovals.length,
+        browserHandoffCount: browserHandoffs.length,
+        browserApprovalCount: browserApprovals.length,
+        cliAccountAlertCount: cliAccountAlerts.length,
+        decisionInboxCount,
         goalActiveCount: goalRooms.filter((g) => g.status === "active" || g.autoContinue).length,
-        goalPausedCount: goalRooms.filter((g) => g.status === "paused").length,
+        goalPausedCount,
         scheduleActiveCount: scheduleCounts.active,
         scheduleErrorCount: scheduleCounts.error,
         scheduleDueSoonCount: scheduleCounts.dueSoon,
@@ -165,6 +230,10 @@ export function registerMissionControlRoutes(app: Hono, deps: MissionControlRout
       },
       activeRuns,
       pendingApprovals,
+      browserHandoffs,
+      browserApprovals,
+      browserCoDrivingMode: browserControl?.coDrivingMode || "semi-auto",
+      cliAccountAlerts,
       goalRooms,
       scheduleCounts,
       scheduledTasks,

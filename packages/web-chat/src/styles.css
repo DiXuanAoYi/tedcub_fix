@@ -1730,7 +1730,30 @@ html[data-theme="dark"] .hljs-section {
 }
 html[data-theme="dark"] .hljs-comment,
 html[data-theme="dark"] .hljs-quote {
-  color: #64748b;
+  color: #94a3b8;
+}
+html[data-theme="dark"] .hljs-variable,
+html[data-theme="dark"] .hljs-params,
+html[data-theme="dark"] .hljs-property {
+  color: #e2e8f0;
+}
+html[data-theme="dark"] .hljs-operator,
+html[data-theme="dark"] .hljs-punctuation {
+  color: #cbd5e1;
+}
+html[data-theme="dark"] .hljs-meta,
+html[data-theme="dark"] .hljs-symbol,
+html[data-theme="dark"] .hljs-regexp {
+  color: #38bdf8;
+}
+
+/* Global accessible keyboard focus rings (never shown on mouse click) */
+:where(button, a, input, select, textarea, [role="tab"], [role="button"], [tabindex]):focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+html[data-theme="dark"] :where(button, a, input, select, textarea, [role="tab"], [role="button"], [tabindex]):focus-visible {
+  outline-color: #60a5fa;
 }
 
 /* Subtle dark overlay scrollbar thumbs (only visible while scrolling) */

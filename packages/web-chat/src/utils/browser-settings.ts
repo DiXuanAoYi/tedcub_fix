@@ -4,6 +4,7 @@ export const BROWSER_SETTINGS_EVENT = "tedcub:browser-settings-changed";
 export type BrowserSearchEngine = "bing" | "google" | "duckduckgo" | "github" | "custom";
 export type BrowserDefaultLayoutMode = "vertical" | "horizontal";
 export type BrowserUserAgentPreset = "default" | "chrome-desktop" | "safari-mobile";
+export type BrowserCoDrivingMode = "semi-auto" | "full-auto";
 
 export interface BuiltinBrowserSettings {
   // Sleep / hibernation policy
@@ -35,6 +36,8 @@ export interface BuiltinBrowserSettings {
   aiExtractMaxChars: number;
   aiBlockedDomains: string[];
   aiUserAgentPreset: BrowserUserAgentPreset;
+  /** Semi-auto co-driving (recommended): AI drafts & highlights high-impact actions; human pulls final trigger. */
+  aiCoDrivingMode: BrowserCoDrivingMode;
 }
 
 export const DEFAULT_BROWSER_SETTINGS: BuiltinBrowserSettings = {
@@ -62,6 +65,7 @@ export const DEFAULT_BROWSER_SETTINGS: BuiltinBrowserSettings = {
   aiExtractMaxChars: 12000,
   aiBlockedDomains: [],
   aiUserAgentPreset: "default",
+  aiCoDrivingMode: "semi-auto",
 };
 
 function clampInt(val: unknown, min: number, max: number, fallback: number): number {
@@ -194,6 +198,7 @@ export function normalizeBrowserSettings(raw: unknown): BuiltinBrowserSettings {
     ),
     aiBlockedDomains: parseDomainList(obj.aiBlockedDomains as string[] | string | undefined),
     aiUserAgentPreset,
+    aiCoDrivingMode: obj.aiCoDrivingMode === "full-auto" ? "full-auto" : "semi-auto",
   };
 }
 

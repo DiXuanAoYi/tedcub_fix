@@ -691,7 +691,7 @@ export class SopKernel {
 
     let appliedToRoom = false;
     if (options?.applyNow && options.roomId) {
-      const room = this.storage.loadRoom(options.roomId);
+      const room = this.storage.loadRoomMutable(options.roomId);
       const activeSeg = room?.segments.find((s) => s.segmentId === room.activeSegmentId);
       if (room && activeSeg) {
         const snap = this.getHotContextPrompt(options.locale ?? "zh-CN");
@@ -1256,23 +1256,32 @@ export class SopKernel {
     const updatedRooms: VirtualRoom[] = [];
     for (const room of this.storage.listRooms()) {
       let changed = false;
-      room.personas = room.personas.map((p) => {
+      const nextPersonas = room.personas.map((p) => {
         if (p.id === personaId) {
           changed = true;
           return { ...updated };
         }
         return p;
       });
-      if (room.kind === "direct" && room.primaryPersonaId === personaId) {
-        room.name = updated.name;
-        room.icon = updated.avatar;
-        room.description = updated.bio || updated.role;
+      const isDirectPrimary = room.kind === "direct" && room.primaryPersonaId === personaId;
+      if (isDirectPrimary) {
         changed = true;
       }
       if (changed) {
-        room.updatedAt = now;
-        this.storage.saveRoom(room);
-        updatedRooms.push(room);
+        const nextRoom: VirtualRoom = {
+          ...room,
+          personas: nextPersonas,
+          ...(isDirectPrimary
+            ? {
+                name: updated.name,
+                icon: updated.avatar,
+                description: updated.bio || updated.role,
+              }
+            : {}),
+          updatedAt: now,
+        };
+        this.storage.saveRoom(nextRoom);
+        updatedRooms.push(nextRoom);
       }
     }
 
@@ -1463,13 +1472,15 @@ export class SopKernel {
       if (this.isSupervisorDirectRoom(existing)) {
         // Supervisor workspaces must stay top-level and NEVER be packed/hidden under a group.
         if (existing.parentGroupId || existing.archived) {
-          existing.parentGroupId = undefined;
-          if (existing.archived) {
-            existing.archived = false;
-            existing.archivedAt = undefined;
-            existing.updatedAt = now;
-          }
-          this.storage.saveRoom(existing);
+          const nextRoom: VirtualRoom = {
+            ...existing,
+            parentGroupId: undefined,
+            ...(existing.archived
+              ? { archived: false, archivedAt: undefined, updatedAt: now }
+              : {}),
+          };
+          this.storage.saveRoom(nextRoom);
+          return nextRoom;
         }
         return existing;
       }
@@ -1484,16 +1495,15 @@ export class SopKernel {
 
         if (shouldRepack) {
           const wasArchived = Boolean(existing.archived);
-          existing.parentGroupId = parentGroupId;
-          if (!options?.repackIfUnsetOnly) {
-            existing.archived = false;
-            existing.archivedAt = undefined;
-          }
-          // Preserve original updatedAt so dissolving/unpacking restores exact chat-list position
-          if (wasArchived && !existing.archived) {
-            existing.updatedAt = now;
-          }
-          this.storage.saveRoom(existing);
+          const nextArchived = !options?.repackIfUnsetOnly ? false : existing.archived;
+          const nextRoom: VirtualRoom = {
+            ...existing,
+            parentGroupId,
+            ...(!options?.repackIfUnsetOnly ? { archived: false, archivedAt: undefined } : {}),
+            ...(wasArchived && !nextArchived ? { updatedAt: now } : {}),
+          };
+          this.storage.saveRoom(nextRoom);
+          return nextRoom;
         }
       }
       return existing;
@@ -1991,13 +2001,14 @@ export class SopKernel {
           this.storage.deleteRoom(r.id);
           this.purgeScheduledTasksForRoom(r.id);
         } else {
-          r.personas = nextMembers;
-          if (r.activePersonaId === personaId) {
-            r.activePersonaId = nextMembers[0].id;
-          }
-          r.description = `${nextMembers.length} 位成员协作群`;
-          r.updatedAt = now;
-          this.storage.saveRoom(r);
+          const nextRoom: VirtualRoom = {
+            ...r,
+            personas: nextMembers,
+            activePersonaId: r.activePersonaId === personaId ? nextMembers[0].id : r.activePersonaId,
+            description: `${nextMembers.length} 位成员协作群`,
+            updatedAt: now,
+          };
+          this.storage.saveRoom(nextRoom);
         }
       }
     }
@@ -2744,8 +2755,7 @@ export class SopKernel {
         cleaned.splice(evictIdx >= 0 ? evictIdx : 0, 1);
       }
       if (cleaned.length !== before) {
-        room.assets = cleaned;
-        this.storage.saveRoom(room);
+        this.storage.saveRoom({ ...room, assets: cleaned });
         roomsCleaned += 1;
         removedAssets += before - cleaned.length;
       }
@@ -3667,7 +3677,7 @@ export class SopKernel {
     // Resolve lightweight parent group SOP anchor if this direct chat is packed in a Semantic Packing Group
     const parentGroupId =
       room.kind === "direct" ? options?.groupContextId || room.parentGroupId : undefined;
-    const parentGroup = parentGroupId ? this.storage.loadRoom(parentGroupId) : null;
+    const parentGroup = parentGroupId ? this.storage.loadRoomMutable(parentGroupId) : null;
     if (parentGroup && parentGroup.kind === "group") {
       parentGroup.updatedAt = now;
       if (substantive && room.latestTopicSummary) {
@@ -4225,7 +4235,7 @@ export class SopKernel {
   ): void {
     const trimmed = baton.trim();
     if (!trimmed) return;
-    const room = this.storage.loadRoom(roomId);
+    const room = this.storage.loadRoomMutable(roomId);
     if (!room) return;
     const seg = room.segments.find((s) => s.segmentId === segmentId);
     if (!seg) return;
@@ -4265,7 +4275,7 @@ export class SopKernel {
    * so the next turn cold-starts a clean session from the exact active window & SOP state.
    */
   clearSegmentCliSessionId(roomId: string, segmentId?: string): void {
-    const room = this.storage.loadRoom(roomId);
+    const room = this.storage.loadRoomMutable(roomId);
     if (!room) return;
     const targetSegId = segmentId || room.activeSegmentId;
     const seg = room.segments.find((s) => s.segmentId === targetSegId);
@@ -4509,9 +4519,8 @@ export class SopKernel {
       });
       let dirty = false;
       let unarchived = false;
+      let nextParentGroupId = room.parentGroupId;
       if (room.archived) {
-        room.archived = false;
-        room.archivedAt = undefined;
         dirty = true;
         unarchived = true;
       }
@@ -4521,43 +4530,47 @@ export class SopKernel {
         !this.isSupervisorDirectRoom(room) &&
         room.parentGroupId !== targetGroupId
       ) {
-        room.parentGroupId = targetGroupId;
+        nextParentGroupId = targetGroupId;
         dirty = true;
       }
+      let nextRoom = room;
       if (dirty) {
-        if (unarchived) {
-          room.updatedAt = new Date().toISOString();
-        }
-        this.storage.saveRoom(room);
+        nextRoom = {
+          ...room,
+          ...(unarchived ? { archived: false, archivedAt: undefined, updatedAt: new Date().toISOString() } : {}),
+          parentGroupId: nextParentGroupId,
+        };
+        this.storage.saveRoom(nextRoom);
       }
-      return { room, rooms: this.storage.listRooms() };
+      return { room: nextRoom, rooms: this.storage.listRooms() };
     }
 
-    const room = this.ensureDirectRoomForPersona(personaId, undefined, { skipRepack: true });
+    const baseRoom = this.ensureDirectRoomForPersona(personaId, undefined, { skipRepack: true });
     let dirty = false;
     let unarchived = false;
-    if (room.archived) {
-      room.archived = false;
-      room.archivedAt = undefined;
+    let nextRoom: VirtualRoom = baseRoom;
+    if (baseRoom.archived) {
       dirty = true;
       unarchived = true;
     }
-    if (room.parentGroupId) {
-      // Surface direct chat cleanly to outer list so user can message them 1-on-1 like WeChat
-      room.parentGroupId = undefined;
+    if (baseRoom.parentGroupId) {
       dirty = true;
     }
-    if (!room.userInitiatedDirect) {
-      room.userInitiatedDirect = true;
+    if (!baseRoom.userInitiatedDirect) {
       dirty = true;
     }
     if (dirty) {
-      if (unarchived) {
-        room.updatedAt = new Date().toISOString();
-      }
-      this.storage.saveRoom(room);
+      nextRoom = {
+        ...baseRoom,
+        ...(unarchived
+          ? { archived: false, archivedAt: undefined, updatedAt: new Date().toISOString() }
+          : {}),
+        parentGroupId: undefined,
+        userInitiatedDirect: true,
+      };
+      this.storage.saveRoom(nextRoom);
     }
-    return { room, rooms: this.storage.listRooms() };
+    return { room: nextRoom, rooms: this.storage.listRooms() };
   }
 
   /**
@@ -5356,7 +5369,7 @@ export class SopKernel {
   }
 
   private requireRoom(roomId: string): VirtualRoom {
-    const room = this.storage.loadRoom(roomId);
+    const room = this.storage.loadRoomMutable(roomId);
     if (!room) throw new Error(`VirtualRoom not found: ${roomId}`);
     return room;
   }

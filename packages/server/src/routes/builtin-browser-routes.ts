@@ -112,12 +112,24 @@ export function registerBuiltinBrowserRoutes(app: Hono, deps: BuiltinBrowserRout
     if (!isLocalDesktopRequest(c)) {
       return c.json({ ok: false, error: "Only desktop localhost can update built-in browser policy" }, 403);
     }
-    const body = (await c.req.json().catch(() => ({}))) as { blockedDomains?: unknown };
-    const list = Array.isArray(body.blockedDomains)
-      ? body.blockedDomains.filter((x): x is string => typeof x === "string")
-      : [];
-    const saved = builtinBrowserHub.setBlockedDomains(list);
-    return c.json({ ok: true, blockedDomains: saved });
+    const body = (await c.req.json().catch(() => ({}))) as {
+      blockedDomains?: unknown;
+      coDrivingMode?: unknown;
+    };
+    const saved = Array.isArray(body.blockedDomains)
+      ? builtinBrowserHub.setBlockedDomains(
+          body.blockedDomains.filter((x): x is string => typeof x === "string"),
+        )
+      : builtinBrowserHub.getBlockedDomains();
+    if (body.coDrivingMode === "semi-auto" || body.coDrivingMode === "full-auto") {
+      builtinBrowserHub.setCoDrivingMode(body.coDrivingMode);
+    }
+    return c.json({
+      ok: true,
+      blockedDomains: saved,
+      coDrivingMode: builtinBrowserHub.getCoDrivingMode(),
+      control: builtinBrowserHub.getControlSnapshot(),
+    });
   });
 
   app.get("/api/builtin-browser/poll", async (c) => {
@@ -125,11 +137,13 @@ export function registerBuiltinBrowserRoutes(app: Hono, deps: BuiltinBrowserRout
       return c.json({ ok: false, error: "Only desktop localhost can poll built-in browser bridge" }, 403);
     }
     const nativeEngine = c.req.query("native") === "1";
+    const domRuntimeRaw = Number(c.req.query("domRuntime"));
     const activeTabId = c.req.query("activeTabId") || null;
     const activeTabUrl = c.req.query("activeTabUrl") || null;
     const tabCountRaw = Number(c.req.query("tabCount"));
     builtinBrowserHub.recordClientHeartbeat({
       nativeEngine,
+      domRuntimeVersion: Number.isFinite(domRuntimeRaw) ? domRuntimeRaw : undefined,
       activeTabId,
       activeTabUrl,
       tabCount: Number.isFinite(tabCountRaw) ? tabCountRaw : undefined,
@@ -421,7 +435,11 @@ export function registerBuiltinBrowserRoutes(app: Hono, deps: BuiltinBrowserRout
       return c.json({ ok: true, profileId, proxyConfigured: false });
     }
     try {
-      const relay = await localProxyRelayManager.ensureRelay(`cli-acct:${provider}:${accountId}`, acct.proxyUrl);
+      const relay = await localProxyRelayManager.ensureRelay(
+        `cli-acct:${provider}:${accountId}`,
+        acct.proxyUrl,
+        { stablePort: true },
+      );
       return c.json({
         ok: true,
         profileId,

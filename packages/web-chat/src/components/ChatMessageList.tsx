@@ -66,6 +66,25 @@ import {
 } from "../utils/chat-time";
 import { useVirtualMessageList } from "../hooks/useVirtualMessageList";
 
+// Single shared ResizeObserver pool across all virtual message slots (avoids 1 observer per DOM node).
+const sharedSlotCallbacks = new WeakMap<Element, (height: number) => void>();
+let sharedSlotResizeObserver: ResizeObserver | null = null;
+
+function getSharedSlotResizeObserver(): ResizeObserver | null {
+  if (typeof ResizeObserver === "undefined") return null;
+  if (!sharedSlotResizeObserver) {
+    sharedSlotResizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const cb = sharedSlotCallbacks.get(entry.target);
+        if (!cb) continue;
+        const h = entry.contentRect?.height || entry.target.getBoundingClientRect().height;
+        if (h > 0) cb(h);
+      }
+    });
+  }
+  return sharedSlotResizeObserver;
+}
+
 const VirtualMessageSlot = React.memo(function VirtualMessageSlot({
   messageId,
   onMeasure,
@@ -79,15 +98,16 @@ const VirtualMessageSlot = React.memo(function VirtualMessageSlot({
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const report = () => {
-      const h = el.getBoundingClientRect().height;
-      if (h > 0) onMeasure(messageId, h);
-    };
-    report();
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(report);
+    const h0 = el.getBoundingClientRect().height;
+    if (h0 > 0) onMeasure(messageId, h0);
+    const ro = getSharedSlotResizeObserver();
+    if (!ro) return;
+    sharedSlotCallbacks.set(el, (h) => onMeasure(messageId, h));
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      sharedSlotCallbacks.delete(el);
+      ro.unobserve(el);
+    };
   }, [messageId, onMeasure]);
   return (
     <div ref={ref} data-virtual-slot={messageId} className="flex flex-col gap-4">

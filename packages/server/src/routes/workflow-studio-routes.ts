@@ -11,6 +11,12 @@ import {
   setConcurrencyHeaders,
 } from "../concurrency.js";
 import {
+  buildBrowserRecorderStartScript,
+  buildBrowserRecorderStopScript,
+  compileRecordedActionsToWorkflow,
+  type RecordedBrowserAction,
+} from "../browser-sop-recorder.js";
+import {
   autoLayoutWorkflow,
   buildKickoffPromptFromWorkflow,
   buildWorkflowReplayReport,
@@ -429,6 +435,146 @@ export function registerWorkflowStudioRoutes(app: Hono, deps: WorkflowStudioRout
         room,
         kickoffPrompt,
         rooms: kernel.listRooms(),
+      },
+      201,
+    );
+  });
+
+  app.get("/api/workflows/:id/schedules", (c) => {
+    const wf = workflowStore.getById(c.req.param("id"));
+    if (!wf) return c.json({ error: "剧本不存在" }, 404);
+    const linked = new Set(wf.linkedRoomIds || []);
+    const all = kernel.listScheduledTasks();
+    const tasks = all.filter(
+      (t) =>
+        linked.has(t.roomId) ||
+        (t.title && t.title.includes(wf.name)) ||
+        (t.prompt && t.prompt.includes(`[workflow:${wf.id}]`)),
+    );
+    return c.json({ tasks });
+  });
+
+  app.post("/api/workflows/:id/schedule", async (c) => {
+    if (!isLocalDesktopRequest(c)) {
+      return c.json({ error: "仅允许本机桌面端为剧本创建定时任务" }, 403);
+    }
+    const wf = workflowStore.getById(c.req.param("id"));
+    if (!wf) return c.json({ error: "剧本不存在" }, 404);
+
+    const body = (await c.req.json().catch(() => ({}))) as {
+      kind?: "once" | "interval" | "cron";
+      cronExpr?: string;
+      intervalSeconds?: number;
+      runAt?: string;
+      delaySeconds?: number;
+      title?: string;
+      roomId?: string;
+    };
+
+    const kind: "once" | "interval" | "cron" =
+      body.kind === "once" || body.kind === "interval" || body.kind === "cron" ? body.kind : "cron";
+
+    let targetRoom = body.roomId ? kernel.getRoom(body.roomId) : undefined;
+    if (!targetRoom) {
+      const personas = buildPersonasFromWorkflow(wf);
+      targetRoom = kernel.createRoom({
+        name: `${wf.name} · 定时巡检`.slice(0, 80),
+        kind: personas.length > 1 ? "group" : "direct",
+        description: wf.description || `由可视化剧本「${wf.name}」自动定时执行`,
+        icon: wf.icon,
+        goal: wf.sopGoal,
+        activeSopName: wf.sopName || "general-semantic-flow.sop",
+        personas,
+        authState: {
+          preset: engine.authManager.getPolicy().preset,
+          autoBindFocusDir: true,
+          updatedAt: new Date().toISOString(),
+        },
+      });
+      emitRoomUpdated(targetRoom);
+      if (!wf.builtin) {
+        try {
+          const nextLinked = Array.from(new Set([...(wf.linkedRoomIds || []), targetRoom.id])).slice(0, 20);
+          workflowStore.update(wf.id, { linkedRoomIds: nextLinked });
+        } catch {
+          // non-fatal
+        }
+      }
+    }
+
+    const kickoffPrompt = `[workflow:${wf.id}]\n${buildKickoffPromptFromWorkflow(wf)}`;
+    try {
+      const task = kernel.createScheduledTask({
+        title: (body.title?.trim() || `定时剧本：${wf.name}`).slice(0, 80),
+        mode: "execute",
+        roomId: targetRoom.id,
+        prompt: kickoffPrompt,
+        kind,
+        cronExpr: kind === "cron" ? (body.cronExpr?.trim() || "0 9 * * *") : undefined,
+        intervalSeconds: kind === "interval" ? (Number(body.intervalSeconds) || 3600) : undefined,
+        runAt: kind === "once" ? body.runAt : undefined,
+        delaySeconds: kind === "once" && !body.runAt ? (Number(body.delaySeconds) || 300) : undefined,
+        createdBy: "user",
+      });
+      auditStore?.record({
+        category: "workflow",
+        action: "workflow.scheduled",
+        outcome: "ok",
+        roomId: targetRoom.id,
+        roomName: targetRoom.name,
+        title: `为剧本创建定时任务：${wf.name}`,
+        detail: `${kind === "cron" ? task.cronExpr : kind === "interval" ? `每 ${task.intervalSeconds}s` : task.nextRunAt || "单次"}`,
+        meta: { workflowId: wf.id, taskId: task.id, kind },
+      });
+    return c.json({ task, room: targetRoom }, 201);
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 400);
+    }
+  });
+
+  // NS-1: Compile recorded browser demonstration actions directly into a Workflow Studio playbook
+  app.post("/api/workflows/from-browser-recording", async (c) => {
+    if (!isLocalDesktopRequest(c)) {
+      return c.json({ error: "仅允许本机桌面端保存录制剧本" }, 403);
+    }
+    const body = (await c.req.json().catch(() => null)) as {
+      name?: string;
+      actions?: RecordedBrowserAction[];
+    } | null;
+    const actions = Array.isArray(body?.actions) ? body!.actions : [];
+    if (actions.length === 0) {
+      return c.json({ error: "录制动作列表为空" }, 400);
+    }
+    const compiled = compileRecordedActionsToWorkflow(String(body?.name || "浏览器录制剧本"), actions);
+    const workflow = workflowStore.create({
+      name: compiled.name,
+      description: compiled.description,
+      category: compiled.category,
+      icon: compiled.icon,
+      tags: compiled.tags,
+      sopName: compiled.sopName,
+      sopGoal: compiled.sopGoal,
+      nodes: compiled.nodes,
+      edges: compiled.edges,
+    });
+    const validation = validateWorkflowGraph(workflow.nodes, workflow.edges);
+    auditStore?.record({
+      category: "workflow",
+      action: "workflow.recorded_from_browser",
+      outcome: "ok",
+      title: `从浏览器示范录制生成剧本：${workflow.name}`,
+      detail: `共 ${actions.length} 步，自动插入 ${compiled.coDrivingGateCount} 个半自动人机共驾确认门禁`,
+      meta: { workflowId: workflow.id, coDrivingGateCount: compiled.coDrivingGateCount },
+    });
+    return c.json(
+      {
+        workflow,
+        validation,
+        coDrivingGateCount: compiled.coDrivingGateCount,
+        recorderScripts: {
+          start: buildBrowserRecorderStartScript(),
+          stop: buildBrowserRecorderStopScript(),
+        },
       },
       201,
     );

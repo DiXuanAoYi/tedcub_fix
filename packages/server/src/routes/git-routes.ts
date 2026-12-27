@@ -12,12 +12,16 @@ import {
 import {
   getGitStatus,
   gitCommit,
+  gitCreateCheckpoint,
+  gitDiffCheckpoint,
   gitDiscardFile,
   gitGetFileDiff,
   gitGetWorktreeDiff,
   gitInitRepo,
+  gitListCheckpoints,
   gitPull,
   gitPush,
+  gitRestoreCheckpoint,
   gitSetRemote,
   gitStageFiles,
   gitSuggestCommitMessage,
@@ -296,5 +300,66 @@ export function registerGitRoutes(app: Hono, deps: GitRouteDeps): void {
       "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src data:;",
     );
     return c.html(res.html);
+  });
+
+  // ==================== NS-2: Time-Travel Checkpoints ====================
+  app.get("/api/git/checkpoints", async (c) => {
+    const dir = (c.req.query("dir") || "").trim();
+    const roomId = (c.req.query("roomId") || "").trim();
+    const target = dir || (roomId ? deps.resolveDefaultWorkDir(roomId) : deps.defaultDir);
+    const guard = checkDirAllowed(target);
+    if (!guard.ok) return c.json({ ok: false, error: guard.error }, guard.status);
+    try {
+      const checkpoints = await gitListCheckpoints(target);
+      return c.json({ ok: true, checkpoints });
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "读取快照失败" }, 400);
+    }
+  });
+
+  app.post("/api/git/checkpoints", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      dir?: string;
+      roomId?: string;
+      label?: string;
+    };
+    const target =
+      (body.dir || "").trim() || (body.roomId ? deps.resolveDefaultWorkDir(body.roomId) : deps.defaultDir);
+    const guard = checkDirAllowed(target);
+    if (!guard.ok) return c.json({ ok: false, error: guard.error }, guard.status);
+    try {
+      const checkpoint = await gitCreateCheckpoint(target, body.label);
+      return c.json({ ok: true, checkpoint }, 201);
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "创建快照失败" }, 400);
+    }
+  });
+
+  app.get("/api/git/checkpoints/:id/diff", async (c) => {
+    const dir = (c.req.query("dir") || "").trim();
+    const roomId = (c.req.query("roomId") || "").trim();
+    const target = dir || (roomId ? deps.resolveDefaultWorkDir(roomId) : deps.defaultDir);
+    const guard = checkDirAllowed(target);
+    if (!guard.ok) return c.json({ ok: false, error: guard.error }, guard.status);
+    try {
+      const res = await gitDiffCheckpoint(target, c.req.param("id"));
+      return c.json({ ok: true, ...res });
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "对比快照失败" }, 400);
+    }
+  });
+
+  app.post("/api/git/checkpoints/:id/restore", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { dir?: string; roomId?: string };
+    const target =
+      (body.dir || "").trim() || (body.roomId ? deps.resolveDefaultWorkDir(body.roomId) : deps.defaultDir);
+    const guard = checkDirAllowed(target);
+    if (!guard.ok) return c.json({ ok: false, error: guard.error }, guard.status);
+    try {
+      const res = await gitRestoreCheckpoint(target, c.req.param("id"));
+      return c.json(res);
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "回溯快照失败" }, 400);
+    }
   });
 }

@@ -550,6 +550,24 @@ export class IosSimulatorPluginManager {
     }
 
     const repoUrl = options?.repoUrl?.trim() || this.state.repoUrl || DEFAULT_IOS_SIMULATOR_REPO_URL;
+    const isOfficialRepo = (() => {
+      try {
+        const u = new URL(repoUrl);
+        if (u.protocol !== "https:" || u.username || u.password) return false;
+        const host = u.hostname.toLowerCase();
+        const pathname = u.pathname.replace(/\/+$/, "").toLowerCase();
+        const defaultUrl = new URL(DEFAULT_IOS_SIMULATOR_REPO_URL);
+        if (host === defaultUrl.hostname.toLowerCase() && pathname === defaultUrl.pathname.replace(/\/+$/, "").toLowerCase()) {
+          return true;
+        }
+        return host === "github.com" && (pathname === "/hooosberg/tedcub" || pathname === "/hooosberg/tedcub.git");
+      } catch {
+        return false;
+      }
+    })();
+    if (!isOfficialRepo) {
+      throw new Error("安全策略拒绝非官方仓库地址：iOS 模拟器插件仅允许从官方仓库安装（禁止执行任意外部仓库构建脚本）。");
+    }
     const enableAfter = options?.enableAfter !== false;
     const updateIfExists = options?.updateIfExists !== false;
 
@@ -593,8 +611,19 @@ export class IosSimulatorPluginManager {
             }
             await execFileAsync(
               "git",
-              ["clone", "--depth", "1", cand.url, this.repoDir],
-              { timeout: 90_000 },
+              [
+                "-c",
+                "protocol.file.allow=never",
+                "-c",
+                "http.followRedirects=false",
+                "clone",
+                "--depth",
+                "1",
+                "--",
+                cand.url,
+                this.repoDir,
+              ],
+              { timeout: 90_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } },
             );
             return true;
           });

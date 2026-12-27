@@ -1,4 +1,4 @@
-import React from "react";
+import React, { Suspense, lazy } from "react";
 import { api } from "../api";
 import type {
   ChatMessage,
@@ -16,14 +16,27 @@ import type { AppUpdateState } from "../shell-bridge";
 import type { UnreadRoomStatus } from "../utils/room-status";
 import { saveUnreadRoomStatuses } from "../utils/room-status";
 import { DRAFT_FALLBACK_KEY } from "../utils/composer-drafts";
-import type { RailSectionId, SettingsSubTabState } from "../workspace-state";
-import { HistorySearchDialog } from "./HistorySearchDialog";
 import type { LlmHealthMutationPatch } from "./llm-settings-form";
-import { PersonaProfileModal } from "./PersonaProfileModal";
-import { RoomAuthModal } from "./RoomAuthModal";
-import { SettingsWindow, type SettingsTabId } from "./SettingsWindow";
+import type { RailSectionId, SettingsSubTabState } from "../workspace-state";
+import type { SettingsTabId } from "./SettingsWindow";
+import { PaneErrorBoundary } from "./PaneErrorBoundary";
 import type { SopMemoryStageTab } from "./SopMemoryStage";
-import { SummaryBatonDialog } from "./SummaryBatonDialog";
+
+const HistorySearchDialog = lazy(() =>
+  import("./HistorySearchDialog").then((m) => ({ default: m.HistorySearchDialog })),
+);
+const PersonaProfileModal = lazy(() =>
+  import("./PersonaProfileModal").then((m) => ({ default: m.PersonaProfileModal })),
+);
+const RoomAuthModal = lazy(() =>
+  import("./RoomAuthModal").then((m) => ({ default: m.RoomAuthModal })),
+);
+const SettingsWindow = lazy(() =>
+  import("./SettingsWindow").then((m) => ({ default: m.SettingsWindow })),
+);
+const SummaryBatonDialog = lazy(() =>
+  import("./SummaryBatonDialog").then((m) => ({ default: m.SummaryBatonDialog })),
+);
 
 /**
  * P6-D 第二阶段：App() 返回树里 5 个全局浮层（Persona 资料卡 / 摘要接力 / 房间鉴权 /
@@ -164,39 +177,54 @@ export function AppOverlays({
   return (
     <>
       {/* WeChat-style Minimal Persona Profile Card */}
-      <PersonaProfileModal
-        open={Boolean(profilePersona)}
-        persona={profilePersona}
-        onOpenChange={(v) => {
-          if (!v) setProfilePersona(null);
-        }}
-        onSendMessage={handleOpenPersonaDirectMessage}
-        onSaveProfile={handleSavePersonaProfile}
-        onToggleContacts={handleTogglePersonaContacts}
-      />
+      {Boolean(profilePersona) && (
+        <Suspense fallback={null}>
+          <PersonaProfileModal
+            open={Boolean(profilePersona)}
+            persona={profilePersona}
+            onOpenChange={(v) => {
+              if (!v) setProfilePersona(null);
+            }}
+            onSendMessage={handleOpenPersonaDirectMessage}
+            onSaveProfile={handleSavePersonaProfile}
+            onToggleContacts={handleTogglePersonaContacts}
+          />
+        </Suspense>
+      )}
 
       {/* Plain-text Summary / Baton Dialog */}
-      <SummaryBatonDialog
-        open={showSummaryBaton}
-        room={selectedRoom}
-        onOpenChange={setShowSummaryBaton}
-        onStartNewChatWithBaton={(plainText) => {
-          handleStartDraft(plainText);
-        }}
-      />
+      {showSummaryBaton && (
+        <Suspense fallback={null}>
+          <SummaryBatonDialog
+            open={showSummaryBaton}
+            room={selectedRoom}
+            onOpenChange={setShowSummaryBaton}
+            onStartNewChatWithBaton={(plainText) => {
+              handleStartDraft(plainText);
+            }}
+          />
+        </Suspense>
+      )}
 
-      <RoomAuthModal
-        open={showRoomAuthModal}
-        room={selectedRoom}
-        allRooms={rooms}
-        onOpenChange={setShowRoomAuthModal}
-        onRoomUpdated={(updatedRoom) => {
-          upsertFreshRoom(updatedRoom);
-        }}
-      />
+      {showRoomAuthModal && (
+        <Suspense fallback={null}>
+          <RoomAuthModal
+            open={showRoomAuthModal}
+            room={selectedRoom}
+            allRooms={rooms}
+            onOpenChange={setShowRoomAuthModal}
+            onRoomUpdated={(updatedRoom) => {
+              upsertFreshRoom(updatedRoom);
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Unified Two-Column Secondary Settings Window */}
-      <SettingsWindow
+      {showSettingsWindow && (
+        <PaneErrorBoundary paneLabel="Settings" resetKey={showSettingsWindow ? settingsTab : "closed"}>
+          <Suspense fallback={null}>
+            <SettingsWindow
         open={showSettingsWindow}
         activeTab={settingsTab}
         subTabs={settingsSubTabs}
@@ -323,15 +351,22 @@ export function AppOverlays({
         appUpdateState={appUpdateState}
         onAppUpdateStateChange={setAppUpdateState}
       />
+          </Suspense>
+        </PaneErrorBoundary>
+      )}
 
       {/* History Search & Segment Bookmarks Dialog (Accessed via `...` -> 查找聊天记录) */}
-      <HistorySearchDialog
-        open={showSearch}
-        onOpenChange={setShowSearch}
-        roomId={selectedRoom?.id || ""}
-        roomLabel={selectedRoom?.name}
-        onJumpToSegment={handleJumpToSegment}
-      />
+      {showSearch && (
+        <Suspense fallback={null}>
+          <HistorySearchDialog
+            open={showSearch}
+            onOpenChange={setShowSearch}
+            roomId={selectedRoom?.id || ""}
+            roomLabel={selectedRoom?.name}
+            onJumpToSegment={handleJumpToSegment}
+          />
+        </Suspense>
+      )}
     </>
   );
 }

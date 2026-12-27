@@ -29,6 +29,10 @@ test("registerGitRoutes registers the full /api/git surface", () => {
     "POST /api/git/gate/cancel",
     "POST /api/git/gate/baseline",
     "GET /api/git/gate/report",
+    "GET /api/git/checkpoints",
+    "POST /api/git/checkpoints",
+    "GET /api/git/checkpoints/:id/diff",
+    "POST /api/git/checkpoints/:id/restore",
   ];
   assert.equal(routes.length, expected.length);
   for (const item of expected) assert.ok(routes.includes(item), `missing route ${item}`);

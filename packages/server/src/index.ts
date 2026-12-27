@@ -48,7 +48,9 @@ import { SquadPipelineRunner } from "./squad-runner.js";
 import {
   isAllowedLocalOrLanOrigin,
   isDirectLoopbackRequest,
+  isLanRouteAllowed,
   isSensitiveSecretPath,
+  isValidLanCsrfOrigin,
   LAN_HTTP_HEADERS_TIMEOUT_MS,
   LAN_HTTP_REQUEST_TIMEOUT_MS,
   LanAccessManager,
@@ -78,6 +80,8 @@ import { registerForkCompareRoutes } from "./routes/fork-compare-routes.js";
 import { registerMissionControlRoutes } from "./routes/mission-control-routes.js";
 import { registerTemplatesRoutes } from "./routes/templates-routes.js";
 import { registerAuditWebhooksRoutes } from "./routes/audit-webhooks-routes.js";
+import { InboundTriggerStore } from "./inbound-triggers.js";
+import { registerInboundTriggerRoutes } from "./routes/inbound-triggers-routes.js";
 import { TemplateStore } from "./template-store.js";
 import { AuditTrailStore, WebhookAndHookManager } from "./audit-webhooks.js";
 import { LocalPluginManager } from "./local-plugin-manager.js";
@@ -454,6 +458,7 @@ const auditStore = new AuditTrailStore(defaultDataDir);
 const usageAlertStore = new UsageAlertStore(defaultDataDir);
 const localPluginManager = new LocalPluginManager(defaultDataDir);
 const workflowStore = new WorkflowStudioStore(defaultDataDir);
+const inboundTriggerStore = new InboundTriggerStore(defaultDataDir);
 const scopedApiKeyManager = new ScopedApiKeyManager(defaultDataDir);
 const webhookManager = new WebhookAndHookManager(
   defaultDataDir,
@@ -804,41 +809,62 @@ function isRequestHttps(c: Context): boolean {
 app.use("/api/*", async (c, next) => {
   const isLoopback = isLocalDesktopRequest(c);
   const reqPath = c.req.path;
+  const method = c.req.method.toUpperCase();
   if (!isLoopback) {
-    if (!lanAccess.getConfig().enabled) {
-      return c.json({ error: "LAN access is disabled" }, 403);
-    }
-    if (
-      reqPath !== "/api/lan/status" &&
-      reqPath !== "/api/lan/login" &&
-      reqPath !== "/api/lan/logout"
-    ) {
-      if (reqPath === "/api/mcp") {
-        return c.json({ error: "MCP endpoint is localhost-only" }, 403);
+    // External HMAC-authenticated inbound webhook endpoint bypasses LAN UI cookie auth;
+    // the route itself enforces `exposeToNetwork`, 256KB body limit, rate limit, HMAC, and replay checks.
+    const isInboundWebhook = method === "POST" && reqPath.startsWith("/api/hooks/in/");
+    if (!isInboundWebhook) {
+      if (!lanAccess.getConfig().enabled) {
+        return c.json({ error: "LAN access is disabled" }, 403);
       }
-      // Scoped OpenAPI v1 endpoints: bypass LAN cookie auth only for public spec
-      // discovery or requests carrying a `tcub_` scoped API token (route verifies
-      // hash, scope, expiry, rate limit, and room allowlist).
-      const isScopedOpenApiBypass =
-        reqPath === "/api/v1/openapi.json" ||
-        (reqPath.startsWith("/api/v1/") &&
-          isScopedApiTokenFormat(
-            extractScopedApiToken({
-              authorization: c.req.header("authorization"),
-              xApiKey: c.req.header("x-tedcub-api-key") || c.req.header("x-api-key"),
-            }),
-          ));
-      if (!isScopedOpenApiBypass) {
-        const ok = lanAccess.isRequestAuthenticated({
-          cookieHeader: c.req.header("cookie"),
-        });
-        if (!ok) {
-          return c.json({ error: "LAN authentication required", lanAuthRequired: true }, 401);
+      if (
+        reqPath !== "/api/lan/status" &&
+        reqPath !== "/api/lan/login" &&
+        reqPath !== "/api/lan/logout"
+      ) {
+        if (reqPath === "/api/mcp") {
+          return c.json({ error: "MCP endpoint is localhost-only" }, 403);
+        }
+        // Scoped OpenAPI v1 endpoints: bypass LAN cookie auth only for public spec
+        // discovery or requests carrying a `tcub_` scoped API token (route verifies
+        // hash, scope, expiry, rate limit, and room allowlist).
+        const isScopedOpenApiBypass =
+          reqPath === "/api/v1/openapi.json" ||
+          (reqPath.startsWith("/api/v1/") &&
+            isScopedApiTokenFormat(
+              extractScopedApiToken({
+                authorization: c.req.header("authorization"),
+                xApiKey: c.req.header("x-tedcub-api-key") || c.req.header("x-api-key"),
+              }),
+            ));
+        if (!isScopedOpenApiBypass) {
+          const ok = lanAccess.isRequestAuthenticated({
+            cookieHeader: c.req.header("cookie"),
+          });
+          if (!ok) {
+            return c.json({ error: "LAN authentication required", lanAuthRequired: true }, 401);
+          }
+          // Block cross-site & same-host cross-port CSRF on mutating LAN-cookie requests.
+          if (method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE") {
+            if (
+              !isValidLanCsrfOrigin({
+                originHeader: c.req.header("origin"),
+                secFetchSiteHeader: c.req.header("sec-fetch-site"),
+                hostHeader: c.req.header("host"),
+              })
+            ) {
+              return c.json({ error: "Cross-origin LAN mutation blocked" }, 403);
+            }
+          }
+          // Centralized default-deny LAN capability policy (fail closed for host-admin routes).
+          if (!isLanRouteAllowed(method, reqPath)) {
+            return c.json({ error: "此管理/宿主操作仅允许在本机桌面端执行" }, 403);
+          }
         }
       }
     }
   }
-  const method = c.req.method.toUpperCase();
   const isMutatingUserApi =
     (method === "POST" || method === "PATCH" || method === "PUT" || method === "DELETE") &&
     reqPath !== "/api/lan/login" &&
@@ -1719,6 +1745,7 @@ registerRoomsRoutes(app, {
   roomDeleteListeners,
   roomMessagesUpdateListeners,
   normalizeEngineMode,
+  isLocalDesktopRequest,
 });
 
 // Squad Pipelines (Backend-Authoritative · Zero-Refresh-Coupling)
@@ -1731,6 +1758,7 @@ registerChatRoutes(app, {
   activeTurnHub,
   squadRunner,
   streamAttachedRunResponse,
+  isLocalDesktopRequest,
 });
 
 // ==================== Diagnostics, Rollover, Personas, Trails, LLM ====================
@@ -1976,7 +2004,7 @@ registerBrowserExtensionsRoutes(app, {
 });
 
 // External On-Demand Plugin: iOS Simulator
-registerIosSimulatorRoutes(app, { iosSimulatorPlugin });
+registerIosSimulatorRoutes(app, { iosSimulatorPlugin, isLocalDesktopRequest });
 
 registerCliAccountsRoutes(app, { llmConfigStore, isLocalDesktopRequest });
 registerLlmConfigRoutes(app, {
@@ -2015,6 +2043,9 @@ app.get("/api/rooms/:id/workspace", (c) => {
 });
 
 app.put("/api/rooms/:id/workspace", async (c) => {
+  if (!isLocalDesktopRequest(c)) {
+    return c.json({ ok: false, error: "仅允许本机桌面端修改工作空间目录" }, 403);
+  }
   const roomId = c.req.param("id");
   const body = (await c.req.json().catch(() => ({}))) as {
     mode?: "auto" | "project" | "temp";
@@ -2056,6 +2087,9 @@ app.put("/api/rooms/:id/workspace", async (c) => {
 });
 
 app.post("/api/rooms/:id/workspace/clear-temp", (c) => {
+  if (!isLocalDesktopRequest(c)) {
+    return c.json({ ok: false, error: "仅允许本机桌面端清理临时工作区" }, 403);
+  }
   const roomId = c.req.param("id");
   const res = roomWorkspaceStore.clearTemp(roomId);
   const autoDir = kernel.resolveDefaultWorkDir(roomId);
@@ -2114,17 +2148,14 @@ const isAllowedWorkspaceDir = (rawDir: string): boolean => {
     ...(cfg.sopHubDir ? [cfg.sopHubDir] : []),
     ...(cfg.workspaceRootDir ? [cfg.workspaceRootDir] : []),
     ...policy.allowedDirectories,
+    ...roomWorkspaceStore.getAllBoundDirs(),
   ];
   for (const room of kernel.listRooms()) {
     if (room.authState?.allowedDirectories) {
       allowedRoots.push(...room.authState.allowedDirectories);
     }
-    try {
-      const snap = roomWorkspaceStore.getSnapshot(room.id, kernel.resolveDefaultWorkDir(room.id));
-      if (snap.effectiveDir) allowedRoots.push(snap.effectiveDir);
-    } catch {
-      // ignore
-    }
+    const defDir = kernel.resolveDefaultWorkDir(room.id);
+    if (defDir) allowedRoots.push(defDir);
   }
   return allowedRoots.some((root) => Boolean(root) && isDirInsideRoot(resolved, root));
 };
@@ -2152,11 +2183,12 @@ registerForkCompareRoutes(app, {
   normalizeEngineMode,
 });
 
-// Mission Control 全局任务控制台（运行队列 / 待审批 / 续跑目标 / 定时任务 / 分支谱系 / 审计）
+// Mission Control 全局任务控制台（运行队列 / 待审批 / 续跑目标 / 定时任务 / 分支谱系 / 审计 / 决策收件箱）
 registerMissionControlRoutes(app, {
   kernel,
   engine,
   activeTurnHub,
+  builtinBrowserHub,
   getTrafficLight: () => resourceGate.getSnapshot(),
   startedAtMs: serverStartedAtMs,
 });
@@ -2179,6 +2211,17 @@ registerAuditWebhooksRoutes(app, {
   auditStore,
   webhookManager,
   isLocalDesktopRequest,
+});
+
+// 入站触发器网关（HMAC-SHA256 签名校验 -> 自动触发房间或可视化剧本）
+registerInboundTriggerRoutes(app, {
+  kernel,
+  engine,
+  triggerStore: inboundTriggerStore,
+  workflowStore,
+  auditStore,
+  isLocalDesktopRequest,
+  emitRoomUpdated,
 });
 
 // 可安装本地插件协议 (Tedcub Plugin Manifest v1)
@@ -2653,6 +2696,7 @@ function handleGracefulShutdown(signal: string, exitCode = 0): void {
   sleepGuard.dispose();
   iosSimulatorPlugin.disposeSync();
   builtinBrowserHub.dispose();
+  auditStore.flush();
   coreCapabilities.dispose();
   const stoppedServices = stopAllManagedServicesSync();
   if (stoppedServices.length > 0) {

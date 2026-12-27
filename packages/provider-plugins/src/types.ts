@@ -261,6 +261,10 @@ export interface CliProviderAccountSettings {
   maxConcurrentPerAccount: number;
   minSwitchIntervalSec: number;
   minRequestGapMs: number;
+  /** Human-grade failover handoff median delay in seconds (0 = disabled, default 20) to break anti-correlated handoff waveforms. */
+  failoverHandoffGapSec?: number;
+  /** Optional soft hourly request cap per account (0 = unlimited). Accounts below cap are preferred on failover. */
+  softHourlyLimitPerAccount?: number;
   accounts: CliAccountConfig[];
 }
 
@@ -286,6 +290,10 @@ export interface CliAccountPublicState extends Omit<CliAccountConfig, "proxyUrl"
   totalRequests?: number;
   totalRateLimits?: number;
   totalAuthFailures?: number;
+  /** Rolling 1-hour request count for soft rhythm awareness. */
+  hourlyRequests?: number;
+  /** True when rolling 1-hour requests reached or exceeded softHourlyLimitPerAccount. */
+  overSoftHourlyLimit?: boolean;
   boundRooms?: Array<{ id: string; title: string }>;
   lastUsedAt: string | null;
   lastErrorMessage: string | null;
@@ -301,6 +309,8 @@ export interface CliProviderAccountsPublicState {
   maxConcurrentPerAccount: number;
   minSwitchIntervalSec: number;
   minRequestGapMs: number;
+  failoverHandoffGapSec?: number;
+  softHourlyLimitPerAccount?: number;
   lastAutoSwitchAt: string | null;
   accounts: CliAccountPublicState[];
 }

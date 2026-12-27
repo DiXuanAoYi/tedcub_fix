@@ -105,6 +105,8 @@ function normalizeCliAccountSettings(
   const maxConcurrentPerAccount = clampInt(raw.maxConcurrentPerAccount, 1, 3, 1);
   const minSwitchIntervalSec = clampInt(raw.minSwitchIntervalSec, 30, 600, 120);
   const minRequestGapMs = clampInt(raw.minRequestGapMs, 0, 10_000, 1500);
+  const failoverHandoffGapSec = clampInt(raw.failoverHandoffGapSec, 0, 180, 20);
+  const softHourlyLimitPerAccount = clampInt(raw.softHourlyLimitPerAccount, 0, 500, 0);
   const accounts: CliAccountConfig[] = [];
   const seen = new Set<string>();
   if (Array.isArray(raw.accounts)) {
@@ -164,6 +166,8 @@ function normalizeCliAccountSettings(
     maxConcurrentPerAccount,
     minSwitchIntervalSec,
     minRequestGapMs,
+    failoverHandoffGapSec,
+    softHourlyLimitPerAccount,
     accounts,
   };
 }

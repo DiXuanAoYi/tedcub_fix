@@ -1,10 +1,14 @@
-import React from "react";
-import { ContactsSidebar } from "./ContactsSidebar";
+import React, { Suspense, lazy } from "react";
+import type { ContactsSidebar as ContactsSidebarType } from "./ContactsSidebar";
 import { Sidebar } from "./Sidebar";
 import { ResizableDivider } from "./ResizableDivider";
 
+const ContactsSidebar = lazy(() =>
+  import("./ContactsSidebar").then((m) => ({ default: m.ContactsSidebar })),
+);
+
 type SidebarProps = React.ComponentProps<typeof Sidebar>;
-type ContactsProps = React.ComponentProps<typeof ContactsSidebar>;
+type ContactsProps = React.ComponentProps<typeof ContactsSidebarType>;
 type DividerProps = React.ComponentProps<typeof ResizableDivider>;
 
 export interface AppLeftColumnProps {
@@ -46,7 +50,7 @@ export interface AppLeftColumnProps {
   leftDefaultWidth: number;
 }
 
-export function AppLeftColumn({
+export const AppLeftColumn = React.memo(function AppLeftColumn({
   hasDesktopLeft,
   leftSlotStyle,
   isVisualLeftOpen,
@@ -99,18 +103,22 @@ export function AppLeftColumn({
         }`}
       >
         <div className="h-full w-full overflow-hidden">
-          <div className={activeRail === "contacts" ? "h-full" : "hidden"}>
-            <ContactsSidebar
-              personas={personas}
-              rooms={rooms}
-              selectedContact={selectedContact}
-              width={effectiveLeftWidth}
-              hideRightBorder
-              onSelectContact={handleSelectContactStable}
-              onCreatePersona={handleCreateContactPersona}
-              onRequestBatchCleanContacts={handleRequestBatchCleanContactsStable}
-            />
-          </div>
+          {activeRail === "contacts" && (
+            <div className="h-full">
+              <Suspense fallback={<div className="h-full w-full bg-white" />}>
+                <ContactsSidebar
+                  personas={personas}
+                  rooms={rooms}
+                  selectedContact={selectedContact}
+                  width={effectiveLeftWidth}
+                  hideRightBorder
+                  onSelectContact={handleSelectContactStable}
+                  onCreatePersona={handleCreateContactPersona}
+                  onRequestBatchCleanContacts={handleRequestBatchCleanContactsStable}
+                />
+              </Suspense>
+            </div>
+          )}
           <div className={activeRail === "chats" ? "h-full" : "hidden"}>
             <Sidebar
               rooms={rooms}
@@ -149,4 +157,4 @@ export function AppLeftColumn({
       )}
     </>
   );
-}
+});

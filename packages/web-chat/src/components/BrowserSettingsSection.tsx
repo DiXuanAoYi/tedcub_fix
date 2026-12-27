@@ -435,6 +435,30 @@ export function BrowserSettingsSection() {
           </label>
         </div>
 
+        <label className="block space-y-1">
+          <span className="text-[11px] font-medium text-slate-700">
+            {isZh ? "人机共驾交互模式" : "Human-AI Co-Driving Mode"}
+          </span>
+          <select
+            value={settings.aiCoDrivingMode}
+            onChange={(e) =>
+              applyPatch({ aiCoDrivingMode: e.target.value === "full-auto" ? "full-auto" : "semi-auto" })
+            }
+            className="w-full rounded-lg border border-slate-200 bg-slate-50/60 px-2.5 py-1.5 text-[11.5px] text-slate-800 outline-none focus:border-slate-400 focus:bg-white"
+          >
+            <option value="semi-auto">
+              {isZh
+                ? "半自动人机共驾（推荐：登录/支付/验证码自动交接，高影响点击与提交降级为草稿高亮待确认）"
+                : "Semi-auto co-driving (Recommended: hand off login/payment/CAPTCHA; draft-highlight high-impact submits)"}
+            </option>
+            <option value="full-auto">
+              {isZh
+                ? "全自动模式（仍强制拦截登录/支付/验证码/2FA，但放行普通提交与点击）"
+                : "Full-auto (still blocks login/payment/CAPTCHA/2FA; allows normal submits & clicks)"}
+            </option>
+          </select>
+        </label>
+
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-medium text-slate-700">

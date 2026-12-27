@@ -1,9 +1,13 @@
+import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import type { CreateTemplateInput, TemplateStore, WorkflowTemplateCategory } from "./template-store.js";
 import type { HookPhase } from "./audit-webhooks.js";
 import { writeJsonAtomic } from "./json-store.js";
+import { assertSafePublicHttpUrl, isPrivateOrReservedIp } from "./ssrf-guard.js";
 
 export const TEDCUB_PLUGIN_MANIFEST_VERSION = 1;
 export const TEDCUB_PLUGIN_MANIFEST_FILES = ["tedcub-plugin.json", "plugin.json"] as const;
@@ -121,7 +125,14 @@ export interface ManifestValidationResult {
 const VALID_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const VALID_VERSION_RE = /^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9._-]+)?$/;
 const VALID_PERMISSIONS = new Set<string>(PLUGIN_PERMISSIONS);
-const VALID_HOOK_PHASES = new Set<HookPhase>(["pre_turn", "post_turn", "on_error", "on_abort"]);
+const VALID_HOOK_PHASES = new Set<HookPhase>([
+  "pre_turn",
+  "post_turn",
+  "pre_tool",
+  "post_tool",
+  "on_error",
+  "on_abort",
+]);
 const VALID_TEMPLATE_CATEGORIES = new Set<string>([
   "engineering",
   "debugging",
@@ -131,6 +142,76 @@ const VALID_TEMPLATE_CATEGORIES = new Set<string>([
   "custom",
 ]);
 const SKIP_COPY_NAMES = new Set([".git", "node_modules", ".DS_Store", "Thumbs.db"]);
+
+export interface PluginPermissionDiff {
+  added: PluginPermission[];
+  removed: PluginPermission[];
+  unchanged: PluginPermission[];
+  escalated: boolean;
+}
+
+const HIGH_RISK_PERMISSIONS = new Set<PluginPermission>([
+  "exec:hook",
+  "mcp:stdio",
+  "mcp:http",
+  "network:outbound",
+  "messages:write",
+  "schedules:write",
+]);
+
+export function computePluginPermissionDiff(
+  previousPermissions: readonly PluginPermission[] = [],
+  nextPermissions: readonly PluginPermission[] = [],
+): PluginPermissionDiff {
+  const prevSet = new Set(previousPermissions);
+  const nextSet = new Set(nextPermissions);
+  const added = nextPermissions.filter((p) => !prevSet.has(p));
+  const removed = previousPermissions.filter((p) => !nextSet.has(p));
+  const unchanged = nextPermissions.filter((p) => prevSet.has(p));
+  const escalated = added.some((p) => HIGH_RISK_PERMISSIONS.has(p));
+  return { added, removed, unchanged, escalated };
+}
+
+const BLOCKED_PLUGIN_GIT_HOSTS = new Set([
+  "localhost",
+  "localhost.localdomain",
+  "ip6-localhost",
+  "ip6-loopback",
+  "metadata.google.internal",
+  "metadata.goog",
+  "metadata",
+  "instance-data",
+]);
+
+export function isAllowedPluginGitUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 500) return false;
+  if (/[\x00-\x1f\s;|&`$<>\\]/.test(trimmed)) return false;
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== "https:") return false;
+    if (!u.hostname || u.username || u.password) return false;
+    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+    if (
+      !host ||
+      BLOCKED_PLUGIN_GIT_HOSTS.has(host) ||
+      host.endsWith(".localhost") ||
+      host.endsWith(".local") ||
+      host.endsWith(".internal") ||
+      host.endsWith(".nip.io") ||
+      host.endsWith(".sslip.io") ||
+      host.endsWith(".xip.io")
+    ) {
+      return false;
+    }
+    if (net.isIP(host) !== 0 && isPrivateOrReservedIp(host)) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export function isPathInsideDir(baseDir: string, targetPath: string): boolean {
   const baseResolved = path.resolve(baseDir);
@@ -897,6 +978,78 @@ export class LocalPluginManager {
     }
 
     return { createdCount: createdIds.length, skippedCount, createdIds };
+  }
+
+  async installFromGitUrl(
+    repoUrl: string,
+    opts?: { enableIfSafe?: boolean; ref?: string },
+  ): Promise<{
+    plugin: InstalledLocalPlugin;
+    warnings: string[];
+    permissionDiff: PluginPermissionDiff;
+    previousVersion?: string;
+  }> {
+    if (!isAllowedPluginGitUrl(repoUrl)) {
+      throw new Error("仅支持公网且不含内嵌凭证的 https:// Git 仓库地址");
+    }
+    // Async DNS resolution guard prevents DNS-rebinding & private-IP domains.
+    await assertSafePublicHttpUrl(repoUrl.trim(), { allowLoopback: false });
+    const stagingDir = fs.mkdtempSync(path.join(os.tmpdir(), "tedcub-plugin-git-"));
+    try {
+      const cloneArgs = [
+        "-c",
+        "protocol.file.allow=never",
+        "-c",
+        "http.followRedirects=false",
+        "clone",
+        "--depth",
+        "1",
+      ];
+      const safeRef = typeof opts?.ref === "string" ? opts.ref.trim() : "";
+      if (safeRef && /^[a-zA-Z0-9._/-]{1,80}$/.test(safeRef) && !safeRef.startsWith("-")) {
+        cloneArgs.push("--branch", safeRef);
+      }
+      cloneArgs.push("--", repoUrl.trim(), stagingDir);
+      await new Promise<void>((resolve, reject) => {
+        execFile(
+          "git",
+          cloneArgs,
+          {
+            timeout: 30_000,
+            maxBuffer: 512 * 1024,
+            env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+          },
+          (err, _out, stderr) => {
+            if (err) reject(new Error(`Git 克隆失败：${(stderr || err.message || "").trim().slice(0, 240)}`));
+            else resolve();
+          },
+        );
+      });
+
+      const validation = this.validateDirectory(stagingDir);
+      if (!validation.ok || !validation.manifest) {
+        throw new Error(`插件清单校验失败：${validation.errors.join("；")}`);
+      }
+      const existing = this.plugins.get(validation.manifest.id);
+      const permissionDiff = computePluginPermissionDiff(
+        existing?.manifest.permissions || [],
+        validation.manifest.permissions || [],
+      );
+      const installed = this.installFromPath(stagingDir, {
+        enableIfSafe: (opts?.enableIfSafe !== false) && !permissionDiff.escalated,
+      });
+      return {
+        ...installed,
+        permissionDiff,
+        ...(existing ? { previousVersion: existing.manifest.version } : {}),
+      };
+    } finally {
+      try {
+        fs.rmSync(stagingDir, { recursive: true, force: true });
+      } catch {
+        // ignore temp cleanup failure
+      }
+    }
   }
 
   getActiveContributions(): LocalPluginContributionSummary {

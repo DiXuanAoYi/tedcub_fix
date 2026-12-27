@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   clearOfflineQueue,
   enqueueOfflineMessage,
+  isTransientNetworkError,
   loadOfflineQueue,
   markOfflineMessageAttempt,
   removeOfflineMessage,
@@ -129,4 +130,12 @@ test("offline-send-queue strips large attachment textExcerpt on storage quota er
   const saved = loadOfflineQueue(tightStorage);
   assert.equal(saved.length, 1);
   assert.equal(saved[0].attachments?.[0]?.textExcerpt, undefined);
+});
+
+test("isTransientNetworkError classifies network/502-504 vs application errors", () => {
+  assert.equal(isTransientNetworkError(new Error("TypeError: Failed to fetch")), true);
+  assert.equal(isTransientNetworkError(new Error("HTTP 503 Service Unavailable")), true);
+  assert.equal(isTransientNetworkError("ECONNREFUSED 127.0.0.1:3789"), true);
+  assert.equal(isTransientNetworkError(new Error("Invalid API key")), false);
+  assert.equal(isTransientNetworkError("HTTP 400 Bad Request"), false);
 });

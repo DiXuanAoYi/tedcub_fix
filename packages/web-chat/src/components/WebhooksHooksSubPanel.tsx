@@ -36,6 +36,8 @@ const EVENT_LABELS: Record<LifecycleEventName, { zh: string; en: string }> = {
 const PHASE_LABELS: Record<HookPhase, { zh: string; en: string }> = {
   pre_turn: { zh: "回合前 (pre_turn)", en: "pre_turn" },
   post_turn: { zh: "回合后 (post_turn)", en: "post_turn" },
+  pre_tool: { zh: "工具前 (pre_tool)", en: "pre_tool" },
+  post_tool: { zh: "工具后 (post_tool)", en: "post_tool" },
   on_error: { zh: "失败时 (on_error)", en: "on_error" },
   on_abort: { zh: "中止时 (on_abort)", en: "on_abort" },
 };

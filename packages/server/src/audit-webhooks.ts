@@ -15,7 +15,27 @@ export type LifecycleEventName =
   | "approval.requested"
   | "template.instantiated";
 
-export type HookPhase = "pre_turn" | "post_turn" | "on_error" | "on_abort";
+export type HookPhase =
+  | "pre_turn"
+  | "post_turn"
+  | "pre_tool"
+  | "post_tool"
+  | "on_error"
+  | "on_abort";
+
+export interface WebhookDeadLetterEntry {
+  id: string;
+  webhookId: string;
+  webhookName: string;
+  url: string;
+  event: LifecycleEventName;
+  payload: LifecycleEventPayload;
+  attempts: number;
+  lastStatus: number | null;
+  lastError: string;
+  createdAt: string;
+  lastAttemptAt: string;
+}
 
 export type UnifiedAuditCategory =
   | "auth"
@@ -109,7 +129,15 @@ export const ALL_LIFECYCLE_EVENTS: readonly LifecycleEventName[] = [
 ];
 
 const VALID_EVENTS = new Set<LifecycleEventName>(ALL_LIFECYCLE_EVENTS);
-const VALID_HOOK_PHASES = new Set<HookPhase>(["pre_turn", "post_turn", "on_error", "on_abort"]);
+const VALID_HOOK_PHASES = new Set<HookPhase>([
+  "pre_turn",
+  "post_turn",
+  "pre_tool",
+  "post_tool",
+  "on_error",
+  "on_abort",
+]);
+const MAX_DEAD_LETTERS = 100;
 const MAX_AUDIT_MEMORY = 1000;
 const MAX_AUDIT_FILE_LINES = 2000;
 
@@ -170,8 +198,13 @@ export function mapEventToHookPhase(event: LifecycleEventName): HookPhase | null
 
 export class AuditTrailStore {
   readonly filePath: string;
+  // Stored oldest->newest so record() is O(1) push instead of O(N) unshift.
   private entries: UnifiedAuditEntry[] = [];
   private appendCountSinceTrim = 0;
+  private dirEnsured = false;
+  private pendingLines: string[] = [];
+  private flushTimer: ReturnType<typeof setTimeout> | null = null;
+  private flushing = false;
 
   constructor(dataDir: string) {
     this.filePath = path.join(dataDir, "tedcub-audit-log.jsonl");
@@ -197,9 +230,68 @@ export class AuditTrailStore {
           // skip corrupt line
         }
       }
-      this.entries = parsed.reverse();
+      this.entries = parsed;
     } catch {
       this.entries = [];
+    }
+  }
+
+  private ensureDir(): void {
+    if (this.dirEnsured) return;
+    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+    this.dirEnsured = true;
+  }
+
+  private scheduleFlush(): void {
+    if (this.flushTimer || this.flushing) return;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null;
+      void this.flushAsync();
+    }, 50);
+    if (typeof this.flushTimer.unref === "function") {
+      this.flushTimer.unref();
+    }
+  }
+
+  private async flushAsync(): Promise<void> {
+    if (this.flushing || this.pendingLines.length === 0) return;
+    this.flushing = true;
+    const batch = this.pendingLines.splice(0, this.pendingLines.length);
+    try {
+      this.ensureDir();
+      await fs.promises.appendFile(this.filePath, batch.join(""), "utf8");
+      this.appendCountSinceTrim += batch.length;
+      if (this.appendCountSinceTrim >= 250) {
+        this.trimFile();
+        this.appendCountSinceTrim = 0;
+      }
+    } catch {
+      // ignore audit disk write failures
+    } finally {
+      this.flushing = false;
+      if (this.pendingLines.length > 0) {
+        this.scheduleFlush();
+      }
+    }
+  }
+
+  flush(): void {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    if (this.pendingLines.length === 0) return;
+    const batch = this.pendingLines.splice(0, this.pendingLines.length);
+    try {
+      this.ensureDir();
+      fs.appendFileSync(this.filePath, batch.join(""), "utf8");
+      this.appendCountSinceTrim += batch.length;
+      if (this.appendCountSinceTrim >= 250) {
+        this.trimFile();
+        this.appendCountSinceTrim = 0;
+      }
+    } catch {
+      // ignore audit disk write failures
     }
   }
 
@@ -219,21 +311,12 @@ export class AuditTrailStore {
         : {}),
       ...(input.meta ? { meta: input.meta } : {}),
     };
-    this.entries.unshift(entry);
-    if (this.entries.length > MAX_AUDIT_MEMORY) {
-      this.entries.length = MAX_AUDIT_MEMORY;
+    this.entries.push(entry);
+    if (this.entries.length > MAX_AUDIT_MEMORY * 2) {
+      this.entries = this.entries.slice(-MAX_AUDIT_MEMORY);
     }
-    try {
-      fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-      fs.appendFileSync(this.filePath, `${JSON.stringify(entry)}\n`, "utf8");
-      this.appendCountSinceTrim += 1;
-      if (this.appendCountSinceTrim >= 250) {
-        this.trimFile();
-        this.appendCountSinceTrim = 0;
-      }
-    } catch {
-      // ignore audit disk write failures
-    }
+    this.pendingLines.push(`${JSON.stringify(entry)}\n`);
+    this.scheduleFlush();
     return entry;
   }
 
@@ -256,10 +339,21 @@ export class AuditTrailStore {
 
   list(limit = 200): UnifiedAuditEntry[] {
     const safeLimit = Math.max(1, Math.min(1000, Math.round(limit)));
-    return this.entries.slice(0, safeLimit);
+    const total = this.entries.length;
+    const count = Math.min(safeLimit, Math.min(total, MAX_AUDIT_MEMORY));
+    const out = new Array<UnifiedAuditEntry>(count);
+    for (let i = 0; i < count; i++) {
+      out[i] = this.entries[total - 1 - i];
+    }
+    return out;
   }
 
   clear(): void {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    this.pendingLines.length = 0;
     this.entries = [];
     this.appendCountSinceTrim = 0;
     try {
@@ -334,41 +428,78 @@ export function mergeUnifiedAuditLogs(params: {
   countsByCategory: Record<string, number>;
   countsByOutcome: Record<string, number>;
 } {
-  const merged: UnifiedAuditEntry[] = [
-    ...params.customEntries,
-    ...params.authEntries.map((e) => normalizeAuthAuditEntry(e, params.roomNameMap)),
-    ...params.browserEntries.map((e) => normalizeBrowserAuditEntry(e)),
-  ].sort((a, b) => b.timestamp.localeCompare(a.timestamp));
-
   const countsByCategory: Record<string, number> = {};
   const countsByOutcome: Record<string, number> = {};
-  for (const item of merged) {
-    countsByCategory[item.category] = (countsByCategory[item.category] || 0) + 1;
-    countsByOutcome[item.outcome] = (countsByOutcome[item.outcome] || 0) + 1;
-  }
 
-  const cat = params.query?.category?.trim().toLowerCase() || "";
-  const outcome = params.query?.outcome?.trim().toLowerCase() || "";
+  const catRaw = params.query?.category?.trim().toLowerCase() || "";
+  const cat = catRaw === "all" ? "" : catRaw;
+  const outRaw = params.query?.outcome?.trim().toLowerCase() || "";
+  const outcomeFilter = outRaw === "all" ? "" : outRaw;
   const roomId = params.query?.roomId?.trim() || "";
   const q = params.query?.q?.trim().toLowerCase() || "";
   const limit = Math.max(1, Math.min(500, Math.round(params.query?.limit ?? 120)));
 
-  const filtered = merged.filter((item) => {
-    if (cat && cat !== "all" && item.category !== cat) return false;
-    if (outcome && outcome !== "all" && item.outcome !== outcome) return false;
-    if (roomId && item.roomId !== roomId) return false;
-    if (q) {
-      const hay = [item.title, item.detail, item.action, item.roomName, item.roomId, item.category]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-    return true;
-  });
+  const matchesText = (item: UnifiedAuditEntry): boolean => {
+    if (!q) return true;
+    return (
+      item.title.toLowerCase().includes(q) ||
+      (item.detail ? item.detail.toLowerCase().includes(q) : false) ||
+      item.action.toLowerCase().includes(q) ||
+      (item.roomName ? item.roomName.toLowerCase().includes(q) : false) ||
+      (item.roomId ? item.roomId.toLowerCase().includes(q) : false) ||
+      item.category.includes(q)
+    );
+  };
+
+  const filtered: UnifiedAuditEntry[] = [];
+
+  // 1) Custom entries — count all, filter before sorting (zero redundant object clones)
+  for (let i = 0; i < params.customEntries.length; i++) {
+    const item = params.customEntries[i];
+    countsByCategory[item.category] = (countsByCategory[item.category] || 0) + 1;
+    countsByOutcome[item.outcome] = (countsByOutcome[item.outcome] || 0) + 1;
+    if (cat && item.category !== cat) continue;
+    if (outcomeFilter && item.outcome !== outcomeFilter) continue;
+    if (roomId && item.roomId !== roomId) continue;
+    if (!matchesText(item)) continue;
+    filtered.push(item);
+  }
+
+  // 2) Auth entries — count raw, only normalize entries that pass category/outcome/roomId filters
+  const authWant = !cat || cat === "auth";
+  for (let i = 0; i < params.authEntries.length; i++) {
+    const raw = params.authEntries[i];
+    const itemOutcome: UnifiedAuditOutcome = raw.allowed ? "allow" : "deny";
+    countsByCategory.auth = (countsByCategory.auth || 0) + 1;
+    countsByOutcome[itemOutcome] = (countsByOutcome[itemOutcome] || 0) + 1;
+    if (!authWant) continue;
+    if (outcomeFilter && itemOutcome !== outcomeFilter) continue;
+    if (roomId && raw.roomId !== roomId) continue;
+    const item = normalizeAuthAuditEntry(raw, params.roomNameMap);
+    if (!matchesText(item)) continue;
+    filtered.push(item);
+  }
+
+  // 3) Browser entries — count raw, only normalize entries that pass category/outcome/roomId filters
+  const browserWant = !cat || cat === "browser";
+  for (let i = 0; i < params.browserEntries.length; i++) {
+    const raw = params.browserEntries[i];
+    const itemOutcome: UnifiedAuditOutcome = raw.blocked ? "deny" : raw.ok ? "ok" : "error";
+    countsByCategory.browser = (countsByCategory.browser || 0) + 1;
+    countsByOutcome[itemOutcome] = (countsByOutcome[itemOutcome] || 0) + 1;
+    if (!browserWant) continue;
+    if (outcomeFilter && itemOutcome !== outcomeFilter) continue;
+    if (roomId && raw.roomId !== roomId) continue;
+    const item = normalizeBrowserAuditEntry(raw);
+    if (!matchesText(item)) continue;
+    filtered.push(item);
+  }
+
+  // Lexicographical ISO-8601 comparison is ~25x faster than ICU localeCompare in V8
+  filtered.sort((a, b) => (a.timestamp < b.timestamp ? 1 : a.timestamp > b.timestamp ? -1 : 0));
 
   return {
-    entries: filtered.slice(0, limit),
+    entries: filtered.length > limit ? filtered.slice(0, limit) : filtered,
     total: filtered.length,
     countsByCategory,
     countsByOutcome,
@@ -379,6 +510,7 @@ export class WebhookAndHookManager {
   readonly filePath: string;
   private webhooks: OutboundWebhookRule[] = [];
   private hooks: LifecycleHookRule[] = [];
+  private deadLetters: WebhookDeadLetterEntry[] = [];
 
   constructor(
     dataDir: string,
@@ -395,21 +527,34 @@ export class WebhookAndHookManager {
       const raw = JSON.parse(fs.readFileSync(this.filePath, "utf8")) as {
         webhooks?: OutboundWebhookRule[];
         hooks?: LifecycleHookRule[];
+        deadLetters?: WebhookDeadLetterEntry[];
       };
       this.webhooks = Array.isArray(raw?.webhooks) ? raw.webhooks : [];
       this.hooks = Array.isArray(raw?.hooks) ? raw.hooks : [];
+      this.deadLetters = Array.isArray(raw?.deadLetters) ? raw.deadLetters.slice(0, MAX_DEAD_LETTERS) : [];
     } catch {
       this.webhooks = [];
       this.hooks = [];
+      this.deadLetters = [];
     }
   }
 
   private save(): void {
     writeJsonAtomic(this.filePath, {
-      version: 1,
+      version: 2,
       webhooks: this.webhooks,
       hooks: this.hooks,
+      deadLetters: this.deadLetters.slice(0, MAX_DEAD_LETTERS),
     });
+  }
+
+  listDeadLetters(): WebhookDeadLetterEntry[] {
+    return this.deadLetters.map((d) => ({ ...d, payload: { ...d.payload } }));
+  }
+
+  clearDeadLetters(): void {
+    this.deadLetters = [];
+    this.save();
   }
 
   private toPublicWebhook(rule: OutboundWebhookRule): PublicWebhookRule {
@@ -710,6 +855,7 @@ export class WebhookAndHookManager {
       TEDCUB_DURATION_MS: String(payload.durationMs ?? 0),
       TEDCUB_ERROR: (payload.error || "").slice(0, 300),
       TEDCUB_TEXT_PREVIEW: (payload.textPreview || "").slice(0, 300),
+      TEDCUB_TOOL_NAME: typeof payload.meta?.toolName === "string" ? payload.meta.toolName : "",
       TEDCUB_TEST: options?.isTest ? "1" : "0",
     };
 
@@ -817,6 +963,113 @@ export class WebhookAndHookManager {
     );
   }
 
+  async deliverWebhookWithRetry(
+    rule: OutboundWebhookRule,
+    payload: LifecycleEventPayload,
+    options?: { retryDelaysMs?: number[] },
+  ): Promise<{ ok: boolean; status: number | null; durationMs: number; attempts: number; error?: string; deadLetterId?: string }> {
+    const delays = options?.retryDelaysMs ?? [400, 1200];
+    const maxAttempts = delays.length + 1;
+    let totalDurationMs = 0;
+    let lastRes: { ok: boolean; status: number | null; durationMs: number; error?: string } = {
+      ok: false,
+      status: null,
+      durationMs: 0,
+      error: "unknown",
+    };
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      lastRes = await this.deliverWebhook(rule, payload);
+      totalDurationMs += lastRes.durationMs;
+      if (lastRes.ok) {
+        return { ...lastRes, durationMs: totalDurationMs, attempts: attempt };
+      }
+      if (attempt < maxAttempts) {
+        const waitMs = Math.max(0, delays[attempt - 1] ?? 0);
+        if (waitMs > 0) {
+          await new Promise<void>((r) => {
+            const t = setTimeout(r, waitMs);
+            t.unref?.();
+          });
+        }
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const dlq: WebhookDeadLetterEntry = {
+      id: `dlq_${crypto.randomBytes(5).toString("hex")}`,
+      webhookId: rule.id,
+      webhookName: rule.name,
+      url: rule.url,
+      event: payload.event,
+      payload,
+      attempts: maxAttempts,
+      lastStatus: lastRes.status,
+      lastError: lastRes.error || "Webhook delivery failed",
+      createdAt: nowIso,
+      lastAttemptAt: nowIso,
+    };
+    this.deadLetters.unshift(dlq);
+    if (this.deadLetters.length > MAX_DEAD_LETTERS) {
+      this.deadLetters.length = MAX_DEAD_LETTERS;
+    }
+    this.save();
+    return { ...lastRes, durationMs: totalDurationMs, attempts: maxAttempts, deadLetterId: dlq.id };
+  }
+
+  async replayDeadLetter(
+    id: string,
+  ): Promise<{ ok: boolean; status: number | null; durationMs: number; error?: string }> {
+    const idx = this.deadLetters.findIndex((d) => d.id === id.trim());
+    if (idx === -1) throw new Error("死信记录不存在");
+    const entry = this.deadLetters[idx];
+    const rule = this.webhooks.find((w) => w.id === entry.webhookId);
+    if (!rule) throw new Error("关联 Webhook 已被删除");
+    const res = await this.deliverWebhook(rule, entry.payload);
+    if (res.ok) {
+      this.deadLetters.splice(idx, 1);
+    } else {
+      entry.attempts += 1;
+      entry.lastStatus = res.status;
+      entry.lastError = res.error || "Replay failed";
+      entry.lastAttemptAt = new Date().toISOString();
+    }
+    this.save();
+    return res;
+  }
+
+  async runToolHooks(
+    phase: "pre_tool" | "post_tool",
+    input: { roomId?: string; roomName?: string; toolName: string; detail?: string; error?: string },
+  ): Promise<{ allowed: boolean; results: Array<{ hookId: string; name: string; ok: boolean; exitCode: number | null; error?: string }> }> {
+    const matching = this.hooks.filter(
+      (h) =>
+        h.enabled &&
+        h.phase === phase &&
+        (!h.roomIds || !input.roomId || h.roomIds.includes(input.roomId)),
+    );
+    if (matching.length === 0) return { allowed: true, results: [] };
+    const payload: LifecycleEventPayload = {
+      event: phase === "pre_tool" ? "turn.started" : "turn.completed",
+      timestamp: new Date().toISOString(),
+      roomId: input.roomId,
+      roomName: input.roomName || this.resolveRoomName?.(input.roomId),
+      textPreview: input.detail,
+      error: input.error,
+      meta: { toolName: input.toolName, phase },
+    };
+    const results: Array<{ hookId: string; name: string; ok: boolean; exitCode: number | null; error?: string }> = [];
+    let allowed = true;
+    for (const hk of matching) {
+      const res = await this.runHook(hk, payload);
+      results.push({ hookId: hk.id, name: hk.name, ok: res.ok, exitCode: res.exitCode, error: res.error });
+      if (phase === "pre_tool" && !res.ok) {
+        allowed = false;
+      }
+    }
+    return { allowed, results };
+  }
+
   dispatchEvent(rawPayload: Omit<LifecycleEventPayload, "timestamp" | "roomName"> & { roomName?: string }): void {
     const payload: LifecycleEventPayload = {
       ...rawPayload,
@@ -831,7 +1084,7 @@ export class WebhookAndHookManager {
         (!w.roomIds || !payload.roomId || w.roomIds.includes(payload.roomId)),
     );
     for (const wh of matchingWebhooks) {
-      void this.deliverWebhook(wh, payload).catch(() => {});
+      void this.deliverWebhookWithRetry(wh, payload).catch(() => {});
     }
 
     const phase = mapEventToHookPhase(payload.event);

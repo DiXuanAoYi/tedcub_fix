@@ -105,7 +105,7 @@ const builtinBrowserTool: HostToolSpec = {
   name: "tedcub_builtin_browser",
   label: "内置浏览器操控",
   description:
-    "Control Tedcub's built-in native browser (isolated WebView2/WKWebView profile with persistent cookies for X/Twitter, GitHub, etc. — zero external Chrome extension required). Actions: status, tabs, open, navigate, close_tab, sleep_tab (light/deep to free memory), wake_tab, back, forward, reload, find_in_page, search_x, extract_content (returns Markdown + [ref=N] interactive elements incl. same-origin iframe/Shadow DOM), eval_js, click (ref/selector/x,y), type (ref/selector, text, submit), hover (ref/selector/x,y), select_option (ref/selector, value/text/index), press_key (key e.g. Enter/Escape/Tab/ArrowDown/Control+a, optional ref/selector), upload_file (ref/selector, filePath or filePaths absolute local paths, max 10MB), scroll (direction/amount/expandMore), wait (ms/selector/text), screenshot (saves PNG and returns path for read_file), get_logs (console errors/warnings + failed HTTP >=400 network requests), cookies_status (cookie counts per domain, never exposes raw values), request_handoff (pause tab & alert user to complete login/captcha/2FA before clicking Resume). Interactions briefly highlight the target element in the page.",
+    "Control Tedcub's built-in native browser (isolated WebView2/WKWebView profile with persistent cookies for X/Twitter, GitHub, etc. — zero external Chrome extension required). Actions: status, tabs, open, navigate, close_tab, sleep_tab (light/deep to free memory), wake_tab, back, forward, reload, find_in_page, search_x, extract_content (returns Markdown + [ref=N] interactive elements incl. same-origin iframe/Shadow DOM), eval_js, click (ref/selector/x,y; in semi-auto co-driving mode high-impact buttons downgrade to draft highlight), type (ref/selector, text, submit; in semi-auto mode submit downgrades to draft-only fill), prepare_draft (fill draft text or highlight target element with custom badge & hand off to human for final confirmation), hover (ref/selector/x,y), select_option (ref/selector, value/text/index), press_key (key e.g. Enter/Escape/Tab/ArrowDown/Control+a, optional ref/selector), upload_file (ref/selector, filePath or filePaths absolute local paths, max 10MB), scroll (direction/amount/expandMore), wait (ms/selector/text), screenshot (saves PNG and returns path for read_file), get_logs (console errors/warnings + failed HTTP >=400 network requests), cookies_status (cookie counts per domain, never exposes raw values), request_handoff (pause tab & alert user to complete login/captcha/2FA/payment/draft before clicking Resume). Interactions briefly highlight the target element in the page.",
   inputSchema: {
     type: "object",
     properties: {
@@ -128,6 +128,7 @@ const builtinBrowserTool: HostToolSpec = {
           "eval_js",
           "click",
           "type",
+          "prepare_draft",
           "hover",
           "select_option",
           "press_key",
@@ -176,6 +177,14 @@ const builtinBrowserTool: HostToolSpec = {
       x: { type: "number", description: "Viewport X coordinate for click/hover" },
       y: { type: "number", description: "Viewport Y coordinate for click/hover" },
       submit: { type: "boolean", description: "Press Enter / submit form after typing" },
+      draftOnly: {
+        type: "boolean",
+        description: "Force draft-only semi-auto behavior (fill/highlight without submitting or clicking high-impact targets)",
+      },
+      badge: {
+        type: "string",
+        description: "Optional highlight badge label for prepare_draft (max 60 chars)",
+      },
       direction: { type: "string", enum: ["down", "up", "top", "bottom"], description: "Scroll direction" },
       amount: { type: "number", description: "Scroll pixel delta (default 800)" },
       scrollRounds: { type: "number", description: "How many scroll+load rounds to run for search_x (default 2, max 6)" },
@@ -185,7 +194,7 @@ const builtinBrowserTool: HostToolSpec = {
       domain: { type: "string", description: "Optional domain filter for cookies_status (e.g. x.com)" },
       reason: {
         type: "string",
-        enum: ["login", "captcha", "2fa", "manual", "custom"],
+        enum: ["login", "captcha", "2fa", "payment", "draft", "manual", "custom"],
         description: "Reason for request_handoff when asking the user to intervene",
       },
       message: {

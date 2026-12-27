@@ -428,10 +428,22 @@ export const MissionControlStage = React.memo(function MissionControlStage({
 
               <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 shadow-xs">
                 <div className="text-[11px] font-medium text-slate-500">
-                  {isEn ? "Pending Approvals" : "待人工审批"}
+                  {isEn ? "Decision Inbox" : "待办决策收件箱"}
                 </div>
-                <div className="mt-1 text-2xl font-bold text-amber-600">
-                  {s?.pendingApprovalCount ?? 0}
+                <div className="mt-1 flex items-baseline gap-1.5">
+                  <span className="text-2xl font-bold text-amber-600">
+                    {s?.decisionInboxCount ?? s?.pendingApprovalCount ?? 0}
+                  </span>
+                  {(s?.browserHandoffCount ?? 0) > 0 && (
+                    <span className="text-[10.5px] font-medium text-violet-600">
+                      {s!.browserHandoffCount} {isEn ? "browser" : "浏览器交接"}
+                    </span>
+                  )}
+                  {(s?.cliAccountAlertCount ?? 0) > 0 && (
+                    <span className="text-[10.5px] font-medium text-rose-600">
+                      {s!.cliAccountAlertCount} {isEn ? "CLI alert" : "账号预警"}
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -475,6 +487,102 @@ export const MissionControlStage = React.memo(function MissionControlStage({
                 </div>
               </div>
             </div>
+
+            {/* Unified Decision Inbox: Browser Handoffs & CLI Multi-Account Alerts */}
+            {((snapshot?.browserHandoffs?.length ?? 0) > 0 ||
+              (snapshot?.cliAccountAlerts?.length ?? 0) > 0) && (
+              <section className="rounded-xl border border-amber-300/80 bg-amber-50/70 shadow-xs">
+                <div className="flex items-center justify-between border-b border-amber-200/80 px-4 py-2.5">
+                  <h2 className="flex items-center gap-1.5 text-[13px] font-semibold text-amber-950">
+                    <ShieldAlert className="h-3.5 w-3.5 text-amber-600" />
+                    <span>
+                      {isEn
+                        ? "Unified Decision Inbox (Browser Co-Driving & CLI Account Pool)"
+                        : "统一决策收件箱（内置浏览器人机共驾 & 多账号风控预警）"}
+                    </span>
+                  </h2>
+                  <span className="rounded bg-amber-200/80 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-900">
+                    {(snapshot?.browserHandoffs?.length ?? 0) + (snapshot?.cliAccountAlerts?.length ?? 0)}
+                  </span>
+                </div>
+                <div className="divide-y divide-amber-200/60">
+                  {(snapshot?.browserHandoffs || []).map((h) => (
+                    <div key={`bh:${h.tabId}`} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-[12px]">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 font-medium text-amber-950">
+                          <span className="rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-semibold text-violet-800">
+                            {h.reason === "draft"
+                              ? isEn ? "Draft Confirm" : "草稿待确认"
+                              : h.reason === "payment"
+                                ? isEn ? "Payment" : "支付边界"
+                                : h.reason === "login"
+                                  ? isEn ? "Login" : "需登录"
+                                  : h.reason.toUpperCase()}
+                          </span>
+                          <span className="truncate">{h.roomName || h.tabId}</span>
+                          <span className="text-[10.5px] text-amber-700/80">
+                            · {formatDuration(h.ageMs)}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 truncate text-[11px] text-amber-900/90">{h.message}</p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {h.roomId && (
+                          <button
+                            type="button"
+                            onClick={() => onJumpToRoom(h.roomId!)}
+                            className="rounded border border-amber-300 bg-white px-2 py-0.5 text-[11px] text-amber-900 hover:bg-amber-100"
+                          >
+                            {isEn ? "Open Room" : "进入房间"}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await fetch("/api/builtin-browser/tab-control", {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({ tabId: h.tabId, action: "resume" }),
+                              });
+                              toast.success(isEn ? "Resumed AI control on tab" : "已交还标签页控制权给 AI");
+                              await loadSnapshot(true);
+                            } catch {
+                              toast.error(isEn ? "Resume failed" : "恢复失败");
+                            }
+                          }}
+                          className="rounded bg-emerald-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-emerald-700"
+                        >
+                          {isEn ? "Done & Resume" : "已完成，继续"}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                  {(snapshot?.cliAccountAlerts || []).map((a) => (
+                    <div key={`cli:${a.provider}:${a.accountId}`} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-[12px]">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 font-medium text-amber-950">
+                          <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-800">
+                            {a.provider}
+                          </span>
+                          <span>{a.label}</span>
+                          <span className="text-[11px] text-amber-800">
+                            {a.healthStatus === "cooling"
+                              ? isEn ? `Cooling ${a.cooldownRemainingSec}s` : `冷却中 ${a.cooldownRemainingSec}s`
+                              : a.overSoftHourlyLimit
+                                ? isEn ? `1h soft cap (${a.hourlyRequests}/${a.softHourlyLimit})` : `近1h达软上限 (${a.hourlyRequests}/${a.softHourlyLimit})`
+                                : a.healthStatus}
+                          </span>
+                        </div>
+                        {a.lastErrorMessage && (
+                          <p className="mt-0.5 truncate text-[11px] text-amber-900/80">{a.lastErrorMessage}</p>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
 
             {/* Active Runs & Pending Approvals */}
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">

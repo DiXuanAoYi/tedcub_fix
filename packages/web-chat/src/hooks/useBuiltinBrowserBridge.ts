@@ -37,7 +37,7 @@ export interface BrowserHandoff {
   tabId: string;
   roomId?: string;
   roomName?: string;
-  reason: "login" | "captcha" | "2fa" | "manual" | "custom";
+  reason: "login" | "captcha" | "2fa" | "payment" | "draft" | "manual" | "custom";
   message: string;
   createdAt: number;
   waiting: boolean;
@@ -62,6 +62,7 @@ export interface BrowserControlSnapshot {
   handoffs: BrowserHandoff[];
   approvals: BrowserApprovalRequest[];
   tabOwners: Record<string, { roomId: string; roomName?: string }>;
+  coDrivingMode?: "semi-auto" | "full-auto";
 }
 
 const EMPTY_CONTROL_SNAPSHOT: BrowserControlSnapshot = {
@@ -70,6 +71,7 @@ const EMPTY_CONTROL_SNAPSHOT: BrowserControlSnapshot = {
   handoffs: [],
   approvals: [],
   tabOwners: {},
+  coDrivingMode: "semi-auto",
 };
 
 let latestControlSnapshot: BrowserControlSnapshot = EMPTY_CONTROL_SNAPSHOT;
@@ -82,6 +84,7 @@ function setLatestControlSnapshot(next: BrowserControlSnapshot | undefined): voi
     handoffs: Array.isArray(next.handoffs) ? next.handoffs : [],
     approvals: Array.isArray(next.approvals) ? next.approvals : [],
     tabOwners: next.tabOwners && typeof next.tabOwners === "object" ? next.tabOwners : {},
+    coDrivingMode: next.coDrivingMode === "full-auto" ? "full-auto" : "semi-auto",
   };
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent(BROWSER_CONTROL_UPDATED_EVENT));
@@ -203,7 +206,10 @@ async function syncBrowserPolicyToServer(settings: BuiltinBrowserSettings): Prom
     await fetch("/api/builtin-browser/policy", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ blockedDomains: settings.aiBlockedDomains }),
+      body: JSON.stringify({
+        blockedDomains: settings.aiBlockedDomains,
+        coDrivingMode: settings.aiCoDrivingMode,
+      }),
     });
   } catch {
     // ignore transient offline state
@@ -712,8 +718,10 @@ export function useGlobalBuiltinBrowserBridge(enabled = true): void {
           const curTabs = getSnapshotTabs();
           const curActiveId = getSnapshotActiveId() || "";
           const curActiveUrl = curTabs.find((t) => t.id === curActiveId)?.url || "";
+          const isNativeNow = getEngineFlag();
           const qs = new URLSearchParams({
-            native: getEngineFlag() ? "1" : "0",
+            native: isNativeNow ? "1" : "0",
+            domRuntime: isNativeNow ? "1" : "0",
             activeTabId: curActiveId,
             activeTabUrl: /^https?:\/\//i.test(curActiveUrl) ? curActiveUrl : "",
             tabCount: String(curTabs.length),

@@ -1,4 +1,4 @@
-import React from "react";
+import React, { Suspense, lazy, useEffect } from "react";
 import type {
   ApprovalDecision,
   ChatAttachment,
@@ -29,9 +29,16 @@ import type {
 } from "../plugins/squad-board";
 import type { RailSectionId, SelectedContactRef } from "../workspace-state";
 import type { UnreadEntrySignal } from "../utils/scroll-anchor";
-import { ChatStage } from "./ChatStage";
-import { ContactDetailStage } from "./ContactDetailStage";
-import { DraftStage } from "./DraftStage";
+
+const ChatStage = lazy(() =>
+  import("./ChatStage").then((m) => ({ default: m.ChatStage })),
+);
+const ContactDetailStage = lazy(() =>
+  import("./ContactDetailStage").then((m) => ({ default: m.ContactDetailStage })),
+);
+const DraftStage = lazy(() =>
+  import("./DraftStage").then((m) => ({ default: m.DraftStage })),
+);
 
 /**
  * P6-H 第四阶段（展示层外迁 · Layer 2 居中列）：
@@ -114,7 +121,6 @@ export interface AppCenterColumnProps {
   isSquadBoardOpen: boolean;
   isVisualRightExpanded: boolean;
   liveReview: LiveReviewState | null;
-  liveTaskPlan: LiveTaskPlanState | null;
   loadingOlderMessages: boolean;
   messages: ChatMessage[];
   mobileAlertTone: "attention" | "typing" | null;
@@ -135,16 +141,11 @@ export interface AppCenterColumnProps {
   selectedRoom: VirtualRoom | null;
   sending: boolean;
   setConfirmDeleteRoom: React.Dispatch<React.SetStateAction<VirtualRoom | null>>;
-  setLiveTaskPlan: React.Dispatch<React.SetStateAction<LiveTaskPlanState | null>>;
   setMobileSidebarOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setProfilePersona: React.Dispatch<React.SetStateAction<Persona | null>>;
   setSelectedContact: React.Dispatch<React.SetStateAction<SelectedContactRef | null>>;
   setShowRoomAuthModal: React.Dispatch<React.SetStateAction<boolean>>;
   stopping: boolean;
-  streamingPersona: Persona | null;
-  streamingStartedAt: number | null;
-  streamingSteps: ExecutionStep[];
-  streamingText: string;
   uiPlugins: UiPluginStateMap;
   unreadEntrySignal: UnreadEntrySignal | null;
   viewingSegmentId: string | null;
@@ -154,7 +155,7 @@ export interface AppCenterColumnProps {
   upsertFreshRoom: (incoming: VirtualRoom) => void;
 }
 
-export function AppCenterColumn({
+export const AppCenterColumn = React.memo(function AppCenterColumn({
   acknowledgeRoomUnread,
   activeInteractivePrompt,
   activeRail,
@@ -221,7 +222,6 @@ export function AppCenterColumn({
   isSquadBoardOpen,
   isVisualRightExpanded,
   liveReview,
-  liveTaskPlan,
   loadingOlderMessages,
   messages,
   mobileAlertTone,
@@ -242,16 +242,11 @@ export function AppCenterColumn({
   selectedRoom,
   sending,
   setConfirmDeleteRoom,
-  setLiveTaskPlan,
   setMobileSidebarOpen,
   setProfilePersona,
   setSelectedContact,
   setShowRoomAuthModal,
   stopping,
-  streamingPersona,
-  streamingStartedAt,
-  streamingSteps,
-  streamingText,
   uiPlugins,
   unreadEntrySignal,
   viewingSegmentId,
@@ -260,6 +255,12 @@ export function AppCenterColumn({
   waitingScheduleByRoom,
   upsertFreshRoom,
 }: AppCenterColumnProps) {
+  useEffect(() => {
+    if (activeRail === "chats") {
+      void import("./ChatStage");
+    }
+  }, [activeRail]);
+
   return (
     <>
       <div
@@ -274,23 +275,25 @@ export function AppCenterColumn({
         }`}
       >
         {activeRail === "contacts" && (
-          <ContactDetailStage
-            selectedContact={selectedContact}
-            personas={personas}
-            rooms={rooms}
-            onSelectContact={(ref) => setSelectedContact(ref)}
-            onMessagePersona={handleOpenPersonaDirectMessage}
-            onOpenRoom={handleOpenContactRoom}
-            onUnfollowPersona={handleUnfollowPersona}
-            onTogglePersonaContacts={handleTogglePersonaContacts}
-            onDeleteGroupRoom={(r) => setConfirmDeleteRoom(r)}
-            onSavePersonaProfile={handleSavePersonaProfile}
-            leftSidebarCollapsed={hasDesktopLeft && isPreviewOpen}
-            onExpandLeftSidebar={handleCollapseRightPane}
-            onToggleMobileSidebar={() => setMobileSidebarOpen(true)}
-            rightPaneOpen={isPreviewOpen}
-            onToggleRightPane={canToggleRightPane ? handleToggleArtifactDrawer : undefined}
-          />
+          <Suspense fallback={<div className="flex h-full flex-1 bg-white" />}>
+            <ContactDetailStage
+              selectedContact={selectedContact}
+              personas={personas}
+              rooms={rooms}
+              onSelectContact={(ref) => setSelectedContact(ref)}
+              onMessagePersona={handleOpenPersonaDirectMessage}
+              onOpenRoom={handleOpenContactRoom}
+              onUnfollowPersona={handleUnfollowPersona}
+              onTogglePersonaContacts={handleTogglePersonaContacts}
+              onDeleteGroupRoom={(r) => setConfirmDeleteRoom(r)}
+              onSavePersonaProfile={handleSavePersonaProfile}
+              leftSidebarCollapsed={hasDesktopLeft && isPreviewOpen}
+              onExpandLeftSidebar={handleCollapseRightPane}
+              onToggleMobileSidebar={() => setMobileSidebarOpen(true)}
+              rightPaneOpen={isPreviewOpen}
+              onToggleRightPane={canToggleRightPane ? handleToggleArtifactDrawer : undefined}
+            />
+          </Suspense>
         )}
         <div
           className={
@@ -301,8 +304,10 @@ export function AppCenterColumn({
         >
           {!draftMode && !selectedRoom && booting ? (
             <div className="flex h-full flex-1 items-center justify-center bg-white" />
-          ) : draftMode || !selectedRoom ? (
-            <DraftStage
+          ) : (
+            <Suspense fallback={<div className="flex h-full flex-1 items-center justify-center bg-white" />}>
+              {draftMode || !selectedRoom ? (
+                <DraftStage
               inputText={inputText}
               attachments={attachments}
               sending={sending}
@@ -363,8 +368,8 @@ export function AppCenterColumn({
               attachments={attachments}
               sending={sending || Boolean(activeSquadLiveFlow)}
               stopping={stopping}
-              streamingText={activeSquadLiveFlow ? activeSquadLiveFlow.liveText : streamingText}
-              streamingSteps={activeSquadLiveFlow ? activeSquadLiveFlow.steps : streamingSteps}
+              streamingText={activeSquadLiveFlow ? activeSquadLiveFlow.liveText : undefined}
+              streamingSteps={activeSquadLiveFlow ? activeSquadLiveFlow.steps : undefined}
               taskPlan={
                 activeSquadLiveFlow
                   ? activeSquadLiveFlow.plan && activeSquadLiveFlow.plan.length > 0
@@ -374,12 +379,8 @@ export function AppCenterColumn({
                         phase: "running" as const,
                       }
                     : null
-                  : liveTaskPlan &&
-                      (!liveTaskPlan.roomId || liveTaskPlan.roomId === selectedRoom.id)
-                    ? liveTaskPlan
-                    : null
+                  : undefined
               }
-              onDismissTaskPlan={() => setLiveTaskPlan(null)}
               interactivePrompt={activeInteractivePrompt}
               onSubmitInteractivePrompt={handleSubmitInteractivePrompt}
               onDismissInteractivePrompt={handleDismissInteractivePrompt}
@@ -405,11 +406,11 @@ export function AppCenterColumn({
                 return merged;
               })()}
               streamingPersona={
-                activeSquadLiveFlow ? activeSquadLiveFlow.speaker : streamingPersona
+                activeSquadLiveFlow ? activeSquadLiveFlow.speaker : undefined
               }
               streamingBadgeText={activeSquadLiveFlow ? activeSquadLiveFlow.badgeText : null}
               streamingStartedAt={
-                activeSquadLiveFlow ? activeSquadLiveFlow.startedAt : streamingStartedAt
+                activeSquadLiveFlow ? activeSquadLiveFlow.startedAt : undefined
               }
               allPersonas={personas}
               allRooms={rooms}
@@ -473,9 +474,11 @@ export function AppCenterColumn({
               onNotice={(msg) => appendSystemNotice(msg, selectedRoom.id)}
               onRoomUpdated={upsertFreshRoom}
             />
+              )}
+            </Suspense>
           )}
         </div>
       </div>
     </>
   );
-}
+});

@@ -622,8 +622,10 @@ export interface ChatDatasetRecord {
   role: "user" | "assistant" | "system";
   personaId?: string;
   personaName?: string;
+  personaAvatar?: string;
   content: string;
   attachments?: ChatAttachment[];
+  meta?: ChatMessage["meta"];
   createdAt: string;
   createdTs: number;
   deletedAt?: string | null;

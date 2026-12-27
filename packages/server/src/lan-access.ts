@@ -5,6 +5,7 @@ import { isIP } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { createAdaptorServer } from "@hono/node-server";
+import { isSensitiveSecretPath as sharedIsSensitiveSecretPath } from "@chat-sop/harness-auth";
 import type { GlobalSleepGuardMode } from "./sleep-guard.js";
 
 export interface LanAccessConfig {
@@ -680,35 +681,141 @@ export function parseCookieHeader(cookieHeader: string | undefined | null): Reco
  * to lower-case before matching.
  */
 export function isSensitiveSecretPath(absPath: string): boolean {
-  const norm = absPath.replace(/\\/g, "/").toLowerCase();
-  const base = norm.slice(norm.lastIndexOf("/") + 1);
+  return sharedIsSensitiveSecretPath(absPath);
+}
+
+const LAN_ALLOWED_EXACT_GET = new Set([
+  "/api/health",
+  "/api/lan/status",
+  "/api/runtime/capabilities",
+  "/api/runtime/traffic-light",
+  "/api/providers",
+  "/api/models",
+  "/api/personas",
+  "/api/skills",
+  "/api/sops",
+  "/api/templates",
+  "/api/workflows",
+  "/api/search/messages",
+  "/api/trails",
+  "/api/browser/proxy",
+  "/api/artifacts/meta",
+  "/api/artifacts/content",
+  "/api/artifacts/raw",
+  "/api/plugins/ios-simulator/status",
+  "/api/plugins/android-emulator/status",
+  "/api/plugins/blender-studio/status",
+]);
+
+const LAN_ALLOWED_EXACT_POST = new Set([
+  "/api/lan/login",
+  "/api/lan/logout",
+  "/api/chats/draft/messages/stream",
+  "/api/prompts/optimize",
+  "/api/prompts/next-steps",
+]);
+
+/**
+ * Centralized default-deny LAN route capability policy for non-loopback requests.
+ * Any route NOT explicitly allowed here fails closed with HTTP 403 for LAN clients,
+ * preventing host-mutating routes (archive, git, setup, plugins, diagnostics, auth,
+ * workspace root binding, terminal, extensions, config) from ever leaking to LAN.
+ */
+export function isLanRouteAllowed(rawMethod: string, rawPath: string): boolean {
+  const method = rawMethod.toUpperCase();
+  const reqPath = rawPath.split("?")[0];
+
+  if (method === "GET" && LAN_ALLOWED_EXACT_GET.has(reqPath)) return true;
+  if (method === "POST" && LAN_ALLOWED_EXACT_POST.has(reqPath)) return true;
+
+  // Scoped OpenAPI v1 routes enforce their own token RBAC & room allowlists.
+  if (reqPath === "/api/v1/openapi.json" || reqPath.startsWith("/api/v1/")) return true;
+  // Inbound webhooks enforce their own HMAC-SHA256 + exposeToNetwork + rate/body limits.
+  if (method === "POST" && reqPath.startsWith("/api/hooks/in/")) return true;
+
+  // Uploads & voice transcription
+  if (reqPath === "/api/uploads" || reqPath.startsWith("/api/uploads/")) {
+    return method === "GET" || method === "POST" || method === "DELETE";
+  }
+  if (reqPath.startsWith("/api/asr/")) {
+    return method === "GET" || method === "POST";
+  }
+
+  // Read-only metadata / usage / schedules / goals / squads / personas
   if (
-    /(?:^|\/)\.(?:ssh|gnupg|aws|kube)(?:\/|$)/.test(norm) ||
-    /(?:^|\/)library\/keychains(?:\/|$)/.test(norm)
+    method === "GET" &&
+    (reqPath.startsWith("/api/personas/") ||
+      reqPath.startsWith("/api/usage") ||
+      reqPath.startsWith("/api/schedules") ||
+      reqPath.startsWith("/api/goals") ||
+      reqPath.startsWith("/api/squads") ||
+      reqPath.startsWith("/api/templates/") ||
+      reqPath.startsWith("/api/workflows/") ||
+      reqPath.startsWith("/api/skills/"))
   ) {
     return true;
   }
+
+  // Chat rooms & messaging (explicitly excluding desktop-only host workspace & room auth mutation)
+  if (reqPath === "/api/rooms" || reqPath.startsWith("/api/rooms/")) {
+    if (
+      /^\/api\/rooms\/[^/]+\/workspace(?:\/|$)/.test(reqPath) &&
+      method !== "GET"
+    ) {
+      return false;
+    }
+    if (/^\/api\/rooms\/[^/]+\/auth(?:\/|$)/.test(reqPath) && method !== "GET") {
+      return false;
+    }
+    return (
+      method === "GET" ||
+      method === "POST" ||
+      method === "PATCH" ||
+      method === "PUT" ||
+      method === "DELETE"
+    );
+  }
+
+  // Fork / A-B compare & room schedules/goals actions
   if (
-    base === ".env" ||
-    base.startsWith(".env.") ||
-    base === ".npmrc" ||
-    base === ".netrc" ||
-    base === ".git-credentials" ||
-    base === "lan-access.json" ||
-    base === "tedcub-llm-config.json" ||
-    base === "tedcub-asr-config.json" ||
-    base === "id_rsa" ||
-    base === "id_ed25519" ||
-    base === "id_ecdsa" ||
-    base.endsWith(".pem") ||
-    base.endsWith(".p12") ||
-    base.endsWith(".key") ||
-    base.endsWith(".keystore") ||
-    base.endsWith(".jks")
+    (reqPath.startsWith("/api/schedules/") ||
+      reqPath.startsWith("/api/goals/") ||
+      reqPath.startsWith("/api/squads/")) &&
+    (method === "POST" || method === "PATCH" || method === "DELETE")
   ) {
     return true;
   }
+
   return false;
+}
+
+/**
+ * Validates Origin / Sec-Fetch-Site headers on mutating LAN-cookie requests to block
+ * cross-site and same-host cross-port CSRF (since SameSite=Lax cookies are shared across ports).
+ */
+export function isValidLanCsrfOrigin(input: {
+  originHeader?: string;
+  secFetchSiteHeader?: string;
+  hostHeader?: string;
+}): boolean {
+  const sfs = (input.secFetchSiteHeader || "").trim().toLowerCase();
+  if (sfs && sfs !== "same-origin" && sfs !== "none") {
+    return false;
+  }
+  const origin = (input.originHeader || "").trim();
+  if (origin) {
+    const host = (input.hostHeader || "").trim().toLowerCase();
+    if (!host) return false;
+    try {
+      const parsed = new URL(origin);
+      if (parsed.host.toLowerCase() !== host) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**

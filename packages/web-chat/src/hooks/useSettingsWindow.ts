@@ -1,11 +1,20 @@
 import { useCallback, useState, type Dispatch, type SetStateAction } from "react";
 import { api, type TurnTrace } from "../api";
-import {
-  normalizeSettingsTab,
-  type LegacySettingsTabId,
-  type SettingsTabId,
-} from "../components/SettingsWindow";
+import type { LegacySettingsTabId, SettingsTabId } from "../components/SettingsWindow";
+import type { DashboardSubTab } from "../components/SystemDashboardPanel";
 import type { SettingsSubTabState } from "../workspace-state";
+
+export function normalizeSettingsTab(tab: LegacySettingsTabId): {
+  tab: SettingsTabId;
+  dashboardSubTab?: DashboardSubTab;
+} {
+  if (tab === "plugins") return { tab: "capabilities" };
+  if (tab === "auth") return { tab: "permissions" };
+  if (tab === "mobile" || tab === "lan") return { tab: "remote" };
+  if (tab === "diag") return { tab: "dashboard", dashboardSubTab: "overview" };
+  if (tab === "sop" || tab === "trails") return { tab: "dashboard", dashboardSubTab: "memory" };
+  return { tab };
+}
 
 export interface UseSettingsWindowOptions {
   initialOpen: boolean;

@@ -622,3 +622,108 @@ export async function gitPush(targetDir: string): Promise<{ ok: boolean; output:
     status: await getGitStatus(dir),
   };
 }
+
+// ==================== NS-2: Time-Travel Workspace Checkpoints ====================
+const CHECKPOINT_REF_PREFIX = "refs/tedcub/checkpoints/";
+const SAFE_CHECKPOINT_ID_RE = /^[a-zA-Z0-9._-]{1,80}$/;
+
+export interface GitCheckpointEntry {
+  id: string;
+  ref: string;
+  hash: string;
+  createdAt: string;
+  label: string;
+}
+
+export async function gitCreateCheckpoint(
+  targetDir: string,
+  label?: string,
+): Promise<GitCheckpointEntry> {
+  const dir = path.resolve(targetDir);
+  const cleanLabel = (label || "checkpoint")
+    .trim()
+    .replace(/[^\w\u4e00-\u9fa5-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 32) || "checkpoint";
+  const ts = Date.now();
+  const id = `cp-${ts}-${cleanLabel.replace(/[^\w-]+/g, "").slice(0, 20) || "snap"}`;
+  const ref = `${CHECKPOINT_REF_PREFIX}${id}`;
+
+  // `git stash create` snapshots tracked dirty state without touching working tree, index, or stash stack.
+  let hash = "";
+  try {
+    const stashRes = await runGit(dir, ["stash", "create", `tedcub:${cleanLabel}`], 15_000);
+    hash = stashRes.stdout.trim();
+  } catch {
+    hash = "";
+  }
+  if (!hash) {
+    const headRes = await runGit(dir, ["rev-parse", "HEAD"], 10_000);
+    hash = headRes.stdout.trim();
+  }
+  if (!hash) throw new Error("当前仓库尚无提交，无法创建快照");
+  await runGit(dir, ["update-ref", ref, hash], 10_000);
+  return {
+    id,
+    ref,
+    hash,
+    createdAt: new Date(ts).toISOString(),
+    label: (label || cleanLabel).trim().slice(0, 80),
+  };
+}
+
+export async function gitListCheckpoints(targetDir: string): Promise<GitCheckpointEntry[]> {
+  const dir = path.resolve(targetDir);
+  const { stdout } = await runGit(
+    dir,
+    ["for-each-ref", "--sort=-committerdate", "--format=%(refname)\t%(objectname:short)\t%(committerdate:iso-strict)\t%(subject)", CHECKPOINT_REF_PREFIX],
+    10_000,
+  );
+  const out: GitCheckpointEntry[] = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const [ref, hash, createdAt, subject] = line.split("\t");
+    if (!ref || !ref.startsWith(CHECKPOINT_REF_PREFIX)) continue;
+    const id = ref.slice(CHECKPOINT_REF_PREFIX.length);
+    out.push({
+      id,
+      ref,
+      hash: hash || "",
+      createdAt: createdAt || "",
+      label: (subject || id).slice(0, 80),
+    });
+  }
+  return out;
+}
+
+export async function gitDiffCheckpoint(targetDir: string, checkpointId: string): Promise<{ diff: string }> {
+  if (!SAFE_CHECKPOINT_ID_RE.test(checkpointId)) {
+    throw new Error("非法的 checkpointId");
+  }
+  const dir = path.resolve(targetDir);
+  const ref = `${CHECKPOINT_REF_PREFIX}${checkpointId}`;
+  const { stdout } = await runGit(dir, ["diff", ref], 15_000);
+  return { diff: stdout.slice(0, 200_000) };
+}
+
+export async function gitRestoreCheckpoint(
+  targetDir: string,
+  checkpointId: string,
+): Promise<{ ok: true; restoredId: string; safetyCheckpoint: GitCheckpointEntry; status: GitStatusSnapshot }> {
+  if (!SAFE_CHECKPOINT_ID_RE.test(checkpointId)) {
+    throw new Error("非法的 checkpointId");
+  }
+  const dir = path.resolve(targetDir);
+  const ref = `${CHECKPOINT_REF_PREFIX}${checkpointId}`;
+  // Verify target ref exists before mutating working tree
+  await runGit(dir, ["rev-parse", "--verify", ref], 10_000);
+  // Always take a pre-restore safety snapshot so time-travel is itself reversible
+  const safetyCheckpoint = await gitCreateCheckpoint(dir, "pre-restore");
+  await runGit(dir, ["checkout", ref, "--", "."], 20_000);
+  return {
+    ok: true,
+    restoredId: checkpointId,
+    safetyCheckpoint,
+    status: await getGitStatus(dir),
+  };
+}

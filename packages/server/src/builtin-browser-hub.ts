@@ -53,7 +53,119 @@ export interface BuiltinBrowserToolContext {
   roomPreset?: string;
 }
 
-export type BuiltinBrowserHandoffReason = "login" | "captcha" | "2fa" | "manual" | "custom";
+export type BuiltinBrowserHandoffReason =
+  | "login"
+  | "captcha"
+  | "2fa"
+  | "payment"
+  | "draft"
+  | "manual"
+  | "custom";
+
+export type BuiltinBrowserCoDrivingMode = "semi-auto" | "full-auto";
+
+export interface HighRiskBoundaryDecision {
+  kind: "allow" | "handoff" | "draft_type" | "draft_highlight";
+  reason?: BuiltinBrowserHandoffReason;
+  message?: string;
+}
+
+const MUTATING_HIGH_RISK_ACTIONS = new Set([
+  "click",
+  "type",
+  "press_key",
+  "upload_file",
+  "select_option",
+]);
+
+const LOGIN_URL_RE = /(?:^|\/|\.)(?:login|signin|sign-in|log-in|oauth2?|authorize|sso|auth)(?:\/|\?|$|\.)|accounts\.google\.com|login\.microsoftonline\.com|github\.com\/login/i;
+const CAPTCHA_URL_RE = /(?:captcha|recaptcha|hcaptcha|turnstile|arkoselabs|cdn-cgi\/challenge|verify-human)/i;
+const TWO_FA_URL_RE = /(?:^|\/|_|-)(?:2fa|mfa|totp|otp|two-factor|second-factor|verify-device|security-check)(?:\/|\?|$|_|-)/i;
+const PAYMENT_URL_RE = /(?:checkout|payment|billing|cashier|pay\.stripe\.com|checkout\.stripe\.com|paypal\.com\/checkout|alipay|wxpay)/i;
+const HIGH_IMPACT_TARGET_RE =
+  /(?:^|[\s"'[\]=._:-])(?:submit|publish|send|post|delete|remove|destroy|confirm|pay|purchase|checkout|place[-_\s]?order|transfer)(?:$|[\s"'[\]=._:-])|(?:发送|发布|提交|删除|注销|确认支付|立即支付|下单|转账|付款)/i;
+
+/**
+ * Pure semi-auto co-driving boundary detector:
+ * 1. High-risk auth / captcha / 2FA / payment pages ALWAYS hand off to the human on mutating actions.
+ * 2. In `semi-auto` mode (or `draftOnly`), form submissions & high-impact click targets downgrade to
+ *    draft-state delivery + element highlight so the human pulls the final trigger.
+ */
+export function detectHighRiskBrowserBoundary(opts: {
+  action: string;
+  url?: string;
+  selector?: string;
+  targetLabel?: string;
+  submit?: boolean;
+  key?: string;
+  coDrivingMode: BuiltinBrowserCoDrivingMode;
+  draftOnly?: boolean;
+}): HighRiskBoundaryDecision {
+  const { action, url = "", selector = "", targetLabel = "", submit, key = "", coDrivingMode, draftOnly } = opts;
+
+  if (MUTATING_HIGH_RISK_ACTIONS.has(action) && url) {
+    if (CAPTCHA_URL_RE.test(url)) {
+      return {
+        kind: "handoff",
+        reason: "captcha",
+        message: "检测到人机验证/验证码页面，已自动交由人工处理，绝不模拟轨迹绕过。",
+      };
+    }
+    if (TWO_FA_URL_RE.test(url)) {
+      return {
+        kind: "handoff",
+        reason: "2fa",
+        message: "检测到二次验证 (2FA/MFA) 边界，已自动交由人工完成验证。",
+      };
+    }
+    if (PAYMENT_URL_RE.test(url)) {
+      return {
+        kind: "handoff",
+        reason: "payment",
+        message: "检测到支付/结算高风控页面，已自动交由人工确认与操作。",
+      };
+    }
+    if (LOGIN_URL_RE.test(url)) {
+      return {
+        kind: "handoff",
+        reason: "login",
+        message: "检测到账号登录/OAuth 授权页面，已自动交由人工在真实浏览器中完成登录。",
+      };
+    }
+  }
+
+  const semiAuto = coDrivingMode === "semi-auto" || Boolean(draftOnly);
+  if (!semiAuto) return { kind: "allow" };
+
+  if (action === "type" && submit) {
+    return {
+      kind: "draft_type",
+      reason: "draft",
+      message: "AI 已将内容作为草稿填入输入框并高亮，未自动提交，请核对后由你手动提交。",
+    };
+  }
+
+  if (action === "click") {
+    const probe = `${selector} ${targetLabel}`.trim();
+    if (probe && HIGH_IMPACT_TARGET_RE.test(probe)) {
+      return {
+        kind: "draft_highlight",
+        reason: "draft",
+        message: `检测到高影响交互目标（${probe.slice(0, 48)}），半自动共驾已高亮目标元素，请人工确认后点击。`,
+      };
+    }
+  }
+
+  if (action === "press_key" && /^(?:Enter|Return)$/i.test(key.trim()) && draftOnly) {
+    return {
+      kind: "handoff",
+      reason: "draft",
+      message: "半自动草稿模式下已拦截自动回车提交，请人工核对后按 Enter 或点击提交。",
+    };
+  }
+
+  return { kind: "allow" };
+}
 
 export interface BuiltinBrowserTabLock {
   tabId: string;
@@ -95,6 +207,7 @@ export interface BuiltinBrowserControlSnapshot {
   handoffs: BuiltinBrowserHandoff[];
   approvals: BuiltinBrowserApprovalRequest[];
   tabOwners: Record<string, { roomId: string; roomName?: string }>;
+  coDrivingMode: BuiltinBrowserCoDrivingMode;
 }
 
 export interface BuiltinBrowserBridgeCommand {
@@ -167,6 +280,7 @@ const TAB_SCOPED_ACTIONS = new Set([
   "close_tab",
   "sleep_tab",
   "wake_tab",
+  "prepare_draft",
 ]);
 
 const ACTION_LABELS_ZH: Record<string, string> = {
@@ -194,6 +308,7 @@ const ACTION_LABELS_ZH: Record<string, string> = {
   sleep_tab: "休眠标签页",
   wake_tab: "唤醒标签页",
   request_handoff: "请求人工接管",
+  prepare_draft: "准备草稿并交由人工确认",
 };
 
 function describeToolAction(action: string, args: Record<string, unknown>): string {
@@ -257,7 +372,16 @@ interface PendingApproval {
 }
 
 function normalizeHandoffReason(raw: unknown): BuiltinBrowserHandoffReason {
-  if (raw === "login" || raw === "captcha" || raw === "2fa" || raw === "manual") return raw;
+  if (
+    raw === "login" ||
+    raw === "captcha" ||
+    raw === "2fa" ||
+    raw === "payment" ||
+    raw === "draft" ||
+    raw === "manual"
+  ) {
+    return raw;
+  }
   return "custom";
 }
 
@@ -306,6 +430,7 @@ export class BuiltinBrowserHub {
   private waiters: PollWaiter[] = [];
   private lastPollAt = 0;
   private nativeEngine = false;
+  private clientDomRuntimeVersion = 0;
   private activeTabId: string | null = null;
   private tabCount = 0;
   private blockedDomains: string[] = [];
@@ -319,14 +444,34 @@ export class BuiltinBrowserHub {
   private handoffWaiters = new Map<string, Array<(decision: "resume" | "cancel") => void>>();
   private pendingApprovals = new Map<string, PendingApproval>();
   private approvalTimeoutMs = DEFAULT_APPROVAL_TIMEOUT_MS;
+  private coDrivingMode: BuiltinBrowserCoDrivingMode = "semi-auto";
+  private auditDirty = false;
+  private auditDirEnsured = false;
+  private auditFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  private auditFlushing = false;
 
-  constructor(opts: { dataDir: string; approvalTimeoutMs?: number }) {
+  constructor(opts: { dataDir: string; approvalTimeoutMs?: number; coDrivingMode?: BuiltinBrowserCoDrivingMode }) {
     this.capturesDir = path.join(opts.dataDir, "captures");
     this.auditFilePath = path.join(opts.dataDir, "builtin-browser-audit.json");
     if (typeof opts.approvalTimeoutMs === "number" && opts.approvalTimeoutMs > 0) {
       this.approvalTimeoutMs = opts.approvalTimeoutMs;
     }
+    if (opts.coDrivingMode === "full-auto" || opts.coDrivingMode === "semi-auto") {
+      this.coDrivingMode = opts.coDrivingMode;
+    }
     this.loadAuditFromDisk();
+  }
+
+  getCoDrivingMode(): BuiltinBrowserCoDrivingMode {
+    return this.coDrivingMode;
+  }
+
+  setCoDrivingMode(mode: BuiltinBrowserCoDrivingMode): void {
+    const next: BuiltinBrowserCoDrivingMode = mode === "full-auto" ? "full-auto" : "semi-auto";
+    if (this.coDrivingMode !== next) {
+      this.coDrivingMode = next;
+      this.notifyStateChanged();
+    }
   }
 
   private loadAuditFromDisk(): void {
@@ -347,12 +492,62 @@ export class BuiltinBrowserHub {
     }
   }
 
-  private saveAuditToDisk(): void {
+  private ensureAuditDir(): void {
+    if (this.auditDirEnsured) return;
+    fs.mkdirSync(path.dirname(this.auditFilePath), { recursive: true });
+    this.auditDirEnsured = true;
+  }
+
+  private scheduleAuditFlush(): void {
+    this.auditDirty = true;
+    if (this.auditFlushTimer || this.auditFlushing) return;
+    this.auditFlushTimer = setTimeout(() => {
+      this.auditFlushTimer = null;
+      void this.flushAuditAsync();
+    }, 100);
+    if (typeof this.auditFlushTimer.unref === "function") {
+      this.auditFlushTimer.unref();
+    }
+  }
+
+  private async flushAuditAsync(): Promise<void> {
+    if (this.auditFlushing || !this.auditDirty) return;
+    this.auditFlushing = true;
+    this.auditDirty = false;
+    const payload = JSON.stringify(this.auditLog);
+    const tmpPath = `${this.auditFilePath}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`;
     try {
-      const dir = path.dirname(this.auditFilePath);
-      fs.mkdirSync(dir, { recursive: true });
+      this.ensureAuditDir();
+      await fs.promises.writeFile(tmpPath, payload, "utf8");
+      await fs.promises.rename(tmpPath, this.auditFilePath);
+    } catch {
+      try {
+        await fs.promises.unlink(tmpPath);
+      } catch {
+        // ignore cleanup error
+      }
+    } finally {
+      this.auditFlushing = false;
+      if (this.auditDirty) {
+        this.scheduleAuditFlush();
+      }
+    }
+  }
+
+  flushAuditToDisk(): void {
+    if (this.auditFlushTimer) {
+      clearTimeout(this.auditFlushTimer);
+      this.auditFlushTimer = null;
+    }
+    this.auditDirty = false;
+    this.saveAuditToDiskSync();
+  }
+
+  private saveAuditToDiskSync(): void {
+    try {
+      this.ensureAuditDir();
       const tmpPath = `${this.auditFilePath}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`;
-      fs.writeFileSync(tmpPath, JSON.stringify(this.auditLog, null, 2), "utf8");
+      fs.writeFileSync(tmpPath, JSON.stringify(this.auditLog), "utf8");
       fs.renameSync(tmpPath, this.auditFilePath);
     } catch {
       // Non-fatal: keep in-memory audit log working even if disk is read-only
@@ -462,6 +657,7 @@ export class BuiltinBrowserHub {
       handoffs: Array.from(this.handoffs.values()).map((h) => ({ ...h })),
       approvals,
       tabOwners: owners,
+      coDrivingMode: this.coDrivingMode,
     };
   }
 
@@ -614,12 +810,16 @@ export class BuiltinBrowserHub {
 
   recordClientHeartbeat(meta: {
     nativeEngine?: boolean;
+    domRuntimeVersion?: number;
     activeTabId?: string | null;
     activeTabUrl?: string | null;
     tabCount?: number;
   }): void {
     this.lastPollAt = Date.now();
     if (typeof meta.nativeEngine === "boolean") this.nativeEngine = meta.nativeEngine;
+    if (typeof meta.domRuntimeVersion === "number" && Number.isFinite(meta.domRuntimeVersion)) {
+      this.clientDomRuntimeVersion = Math.max(0, Math.floor(meta.domRuntimeVersion));
+    }
     if (meta.activeTabId !== undefined) this.activeTabId = meta.activeTabId || null;
     if (meta.activeTabId && meta.activeTabUrl) {
       this.syncTabUrl(meta.activeTabId, meta.activeTabUrl);
@@ -681,7 +881,7 @@ export class BuiltinBrowserHub {
 
   clearAuditLog(): void {
     this.auditLog = [];
-    this.saveAuditToDisk();
+    this.flushAuditToDisk();
   }
 
   private pushAudit(entry: Omit<BuiltinBrowserAuditEntry, "id" | "ts">): void {
@@ -694,7 +894,7 @@ export class BuiltinBrowserHub {
     if (this.auditLog.length > MAX_AUDIT_ENTRIES) {
       this.auditLog.length = MAX_AUDIT_ENTRIES;
     }
-    this.saveAuditToDisk();
+    this.scheduleAuditFlush();
   }
 
   async waitForCommand(timeoutMs = 20_000): Promise<BuiltinBrowserBridgeCommand | null> {
@@ -777,6 +977,14 @@ export class BuiltinBrowserHub {
   }
 
   dispose(): void {
+    if (this.auditFlushTimer) {
+      clearTimeout(this.auditFlushTimer);
+      this.auditFlushTimer = null;
+    }
+    if (this.auditDirty) {
+      this.auditDirty = false;
+      this.saveAuditToDiskSync();
+    }
     for (const w of this.waiters) {
       clearTimeout(w.timer);
       w.resolve(null);
@@ -1021,6 +1229,52 @@ export class BuiltinBrowserHub {
       return { ok, text };
     }
 
+    // 5b) Semi-auto co-driving zero-script pre-check: high-risk auth/captcha/2FA/payment boundaries
+    // (when already known from cached URL) and draftOnly Enter key hand off immediately before locking.
+    // Mutating draft actions (draft_type / draft_highlight) and live DOM URL / target checks run
+    // inside executeToolInner under the per-tab concurrency lock to prevent race conditions and TOCTOU.
+    if (action !== "request_handoff" && action !== "prepare_draft") {
+      const boundary = detectHighRiskBrowserBoundary({
+        action,
+        url: effectiveUrl,
+        selector: typeof args.selector === "string" ? args.selector : undefined,
+        targetLabel: typeof args.targetLabel === "string" ? args.targetLabel : typeof args.label === "string" ? args.label : undefined,
+        submit: Boolean(args.submit),
+        key: typeof args.key === "string" ? args.key : undefined,
+        coDrivingMode: this.coDrivingMode,
+        draftOnly: Boolean(args.draftOnly),
+      });
+      if (boundary.kind === "handoff") {
+        const targetId = resolvedTabId || this.activeTabId || "active";
+        const reason = boundary.reason || "manual";
+        const message = boundary.message || "检测到高风控边界，已交由人工操作。";
+        this.setHandoff({
+          tabId: targetId,
+          roomId: ctx.roomId,
+          roomName: ctx.roomName,
+          reason,
+          message,
+          waiting: false,
+        });
+        this.pushAudit({
+          action,
+          tier,
+          roomId: ctx.roomId,
+          roomName: ctx.roomName,
+          roomPreset,
+          tabId: targetId,
+          url: effectiveUrl,
+          ok: false,
+          blocked: true,
+          summary: `高风控边界自动交接 (${reason})`,
+        });
+        return {
+          ok: false,
+          text: `${message}\n（半自动人机共驾已自动暂停该标签页写入并提醒用户接管，完成后点击「已完成，继续交给 AI」。）`,
+        };
+      }
+    }
+
     // 6) Lightweight approval gate in `workspace` (审批执行) mode for eval_js & submit actions.
     if (isApprovalRequiredAction(action, args, roomPreset)) {
       if (this.isConnected()) {
@@ -1108,6 +1362,83 @@ export class BuiltinBrowserHub {
         this.releaseTabLock(resolvedTabId, lockTokenRoomId);
       }
     }
+  }
+
+  /**
+   * Executes a DOM action script using the pre-registered `window.__tedcubDom` runtime (<200 B payload)
+   * whenever the connected bridge advertises `domRuntimeVersion >= BUILTIN_BROWSER_DOM_RUNTIME_VERSION`.
+   * Self-healing: if a newly navigated page or older desktop binary replies `{ __needRuntime: true }`,
+   * installs `BUILTIN_BROWSER_DOM_RUNTIME_JS` once into that document and retries transparently.
+   */
+  private async execDomActionScript(
+    tabId: string | undefined,
+    buildScript: (usePreloadedRuntime: boolean) => string,
+    timeoutMs: number,
+  ): Promise<{ ok: boolean; data?: unknown; error?: string }> {
+    const usePreloaded = this.clientDomRuntimeVersion >= BUILTIN_BROWSER_DOM_RUNTIME_VERSION;
+    const res = await this.sendCommand("execScript", { tabId, script: buildScript(usePreloaded) }, timeoutMs);
+    if (!usePreloaded || !res.ok) return res;
+    const resultObj = (res.data as { result?: Record<string, unknown> } | undefined)?.result;
+    if (resultObj && resultObj.__needRuntime === true) {
+      const installRes = await this.sendCommand(
+        "execScript",
+        { tabId, script: BUILTIN_BROWSER_DOM_RUNTIME_JS },
+        Math.min(timeoutMs, 10_000),
+      );
+      if (!installRes.ok) {
+        return this.sendCommand("execScript", { tabId, script: buildScript(false) }, timeoutMs);
+      }
+      return this.sendCommand("execScript", { tabId, script: buildScript(true) }, timeoutMs);
+    }
+    return res;
+  }
+
+  private handleDomBoundaryOrDraftResult(
+    tabId: string | undefined,
+    ctx: BuiltinBrowserToolContext,
+    r: {
+      ok?: boolean;
+      message?: string;
+      blockedBoundary?: string;
+      draftBlocked?: boolean;
+      url?: string;
+      label?: string;
+    },
+  ): { ok: boolean; text: string } | null {
+    if (r.url) this.syncTabUrl(tabId, r.url);
+    const targetId = tabId || this.activeTabId || "active";
+    if (r.blockedBoundary) {
+      const reason = normalizeHandoffReason(r.blockedBoundary);
+      const message = r.message || "检测到高风控边界，已交由人工操作。";
+      this.setHandoff({
+        tabId: targetId,
+        roomId: ctx.roomId,
+        roomName: ctx.roomName,
+        reason,
+        message,
+        waiting: false,
+      });
+      return {
+        ok: false,
+        text: `${message}\n（半自动人机共驾已自动暂停该标签页写入并提醒用户接管，完成后点击「已完成，继续交给 AI」。）`,
+      };
+    }
+    if (r.draftBlocked) {
+      const message = r.message || "AI 已高亮建议点击的高影响按钮，请人工确认后点击。";
+      this.setHandoff({
+        tabId: targetId,
+        roomId: ctx.roomId,
+        roomName: ctx.roomName,
+        reason: "draft",
+        message,
+        waiting: false,
+      });
+      return {
+        ok: true,
+        text: `半自动人机共驾：检测到高影响操作目标${r.label ? `（${r.label}）` : ""}，已在页面高亮该元素并挂起等待人工确认点击（未自动点击）。`,
+      };
+    }
+    return null;
   }
 
   private async executeToolInner(
@@ -1409,47 +1740,196 @@ export class BuiltinBrowserHub {
       };
     }
 
-    if (action === "click") {
-      const script = buildClickScript({
-        ref: typeof args.ref === "number" ? args.ref : undefined,
-        selector: typeof args.selector === "string" ? args.selector : undefined,
-        x: typeof args.x === "number" ? args.x : undefined,
-        y: typeof args.y === "number" ? args.y : undefined,
+    if (action === "prepare_draft") {
+      const targetId = tabId || this.activeTabId || "active";
+      const text = typeof args.text === "string" ? args.text : undefined;
+      const badge =
+        typeof args.badge === "string" && args.badge.trim()
+          ? args.badge.trim().slice(0, 60)
+          : text !== undefined
+            ? "AI 草稿已填入 · 请人工确认提交"
+            : "AI 建议操作 · 请人工确认";
+      const res = await this.execDomActionScript(
+        tabId,
+        (usePreloadedRuntime) =>
+          text !== undefined
+            ? buildTypeScript({
+                ref: typeof args.ref === "number" ? args.ref : undefined,
+                selector: typeof args.selector === "string" ? args.selector : undefined,
+                text,
+                submit: false,
+                draftBadge: badge,
+                usePreloadedRuntime,
+              })
+            : buildHighlightOnlyScript({
+                ref: typeof args.ref === "number" ? args.ref : undefined,
+                selector: typeof args.selector === "string" ? args.selector : undefined,
+                x: typeof args.x === "number" ? args.x : undefined,
+                y: typeof args.y === "number" ? args.y : undefined,
+                badge,
+                usePreloadedRuntime,
+              }),
+        15_000,
+      );
+      if (!res.ok) return { ok: false, text: res.error || "准备草稿失败" };
+      const r = ((res.data as { result?: Record<string, unknown> })?.result || {}) as {
+        ok?: boolean;
+        message?: string;
+        blockedBoundary?: string;
+        url?: string;
+      };
+      const guarded = this.handleDomBoundaryOrDraftResult(tabId, ctx, r);
+      if (guarded) return guarded;
+      if (r.ok === false) return { ok: false, text: r.message || "准备草稿失败" };
+      const message =
+        typeof args.message === "string" && args.message.trim()
+          ? args.message.trim().slice(0, 240)
+          : text !== undefined
+            ? "AI 已将草稿填入页面，请人工核对后手动提交。"
+            : "AI 已高亮目标元素，请人工核对后手动点击。";
+      this.setHandoff({
+        tabId: targetId,
+        roomId: ctx.roomId,
+        roomName: ctx.roomName,
+        reason: "draft",
+        message,
+        waiting: false,
       });
-      const res = await this.sendCommand("execScript", { tabId, script }, 15_000);
+      return { ok: true, text: `草稿态已就绪并通知用户确认：${message}` };
+    }
+
+    if (action === "click") {
+      const semiAuto = this.coDrivingMode === "semi-auto" || Boolean(args.draftOnly);
+      const preBoundary = detectHighRiskBrowserBoundary({
+        action,
+        selector: typeof args.selector === "string" ? args.selector : undefined,
+        targetLabel: typeof args.targetLabel === "string" ? args.targetLabel : typeof args.label === "string" ? args.label : undefined,
+        coDrivingMode: this.coDrivingMode,
+        draftOnly: Boolean(args.draftOnly),
+      });
+      if (preBoundary.kind === "draft_highlight") {
+        const targetId = tabId || this.activeTabId || "active";
+        const res = await this.execDomActionScript(
+          tabId,
+          (usePreloadedRuntime) =>
+            buildHighlightOnlyScript({
+              ref: typeof args.ref === "number" ? args.ref : undefined,
+              selector: typeof args.selector === "string" ? args.selector : undefined,
+              x: typeof args.x === "number" ? args.x : undefined,
+              y: typeof args.y === "number" ? args.y : undefined,
+              badge: "AI 建议点击 · 请人工确认",
+              usePreloadedRuntime,
+            }),
+          15_000,
+        );
+        if (!res.ok) return { ok: false, text: res.error || "高亮目标元素失败" };
+        const r = ((res.data as { result?: Record<string, unknown> })?.result || {}) as {
+          ok?: boolean;
+          message?: string;
+          blockedBoundary?: string;
+          url?: string;
+        };
+        const guarded = this.handleDomBoundaryOrDraftResult(tabId, ctx, r);
+        if (guarded) return guarded;
+        if (r.ok === false) return { ok: false, text: r.message || "高亮目标元素失败" };
+        this.setHandoff({
+          tabId: targetId,
+          roomId: ctx.roomId,
+          roomName: ctx.roomName,
+          reason: "draft",
+          message: preBoundary.message || "AI 已高亮建议点击的高影响按钮，请人工确认后点击。",
+          waiting: false,
+        });
+        return {
+          ok: true,
+          text: `半自动人机共驾：检测到高影响操作目标，已在页面高亮该元素并挂起等待人工确认点击（未自动点击）。`,
+        };
+      }
+      const res = await this.execDomActionScript(
+        tabId,
+        (usePreloadedRuntime) =>
+          buildClickScript({
+            ref: typeof args.ref === "number" ? args.ref : undefined,
+            selector: typeof args.selector === "string" ? args.selector : undefined,
+            x: typeof args.x === "number" ? args.x : undefined,
+            y: typeof args.y === "number" ? args.y : undefined,
+            semiAuto,
+            usePreloadedRuntime,
+          }),
+        15_000,
+      );
       if (!res.ok) return { ok: false, text: res.error || "点击失败" };
       const r = ((res.data as { result?: Record<string, unknown> })?.result || {}) as {
         ok?: boolean;
         message?: string;
+        blockedBoundary?: string;
+        draftBlocked?: boolean;
+        url?: string;
+        label?: string;
       };
+      const guarded = this.handleDomBoundaryOrDraftResult(tabId, ctx, r);
+      if (guarded) return guarded;
       return { ok: r.ok !== false, text: r.message || "已执行点击" };
     }
 
     if (action === "type") {
       const text = typeof args.text === "string" ? args.text : "";
-      const script = buildTypeScript({
-        ref: typeof args.ref === "number" ? args.ref : undefined,
-        selector: typeof args.selector === "string" ? args.selector : undefined,
-        text,
-        submit: Boolean(args.submit),
-      });
-      const res = await this.sendCommand("execScript", { tabId, script }, 15_000);
-      if (!res.ok) return { ok: false, text: res.error || "输入失败" };
+      const semiAuto = this.coDrivingMode === "semi-auto" || Boolean(args.draftOnly);
+      const isDraftSubmit = semiAuto && Boolean(args.submit);
+      const res = await this.execDomActionScript(
+        tabId,
+        (usePreloadedRuntime) =>
+          buildTypeScript({
+            ref: typeof args.ref === "number" ? args.ref : undefined,
+            selector: typeof args.selector === "string" ? args.selector : undefined,
+            text,
+            submit: isDraftSubmit ? false : Boolean(args.submit),
+            draftBadge: isDraftSubmit ? "AI 草稿已填入 · 请人工确认提交" : undefined,
+            usePreloadedRuntime,
+          }),
+        15_000,
+      );
+      if (!res.ok) return { ok: false, text: res.error || (isDraftSubmit ? "草稿填入失败" : "输入失败") };
       const r = ((res.data as { result?: Record<string, unknown> })?.result || {}) as {
         ok?: boolean;
         message?: string;
+        blockedBoundary?: string;
+        url?: string;
       };
-      return { ok: r.ok !== false, text: r.message || "已完成输入" };
+      const guarded = this.handleDomBoundaryOrDraftResult(tabId, ctx, r);
+      if (guarded) return guarded;
+      if (r.ok === false) return { ok: false, text: r.message || (isDraftSubmit ? "草稿填入失败" : "输入失败") };
+      if (isDraftSubmit) {
+        const targetId = tabId || this.activeTabId || "active";
+        this.setHandoff({
+          tabId: targetId,
+          roomId: ctx.roomId,
+          roomName: ctx.roomName,
+          reason: "draft",
+          message: "AI 已将内容作为草稿填入输入框并高亮，未自动提交，请核对后由你手动提交。",
+          waiting: false,
+        });
+        return {
+          ok: true,
+          text: `半自动人机共驾：已将 ${text.length} 字符作为草稿填入输入框并高亮提示，未自动提交。请用户在浏览器中核对后手动点击提交。`,
+        };
+      }
+      return { ok: true, text: r.message || "已完成输入" };
     }
 
     if (action === "hover") {
-      const script = buildHoverScript({
-        ref: typeof args.ref === "number" ? args.ref : undefined,
-        selector: typeof args.selector === "string" ? args.selector : undefined,
-        x: typeof args.x === "number" ? args.x : undefined,
-        y: typeof args.y === "number" ? args.y : undefined,
-      });
-      const res = await this.sendCommand("execScript", { tabId, script }, 15_000);
+      const res = await this.execDomActionScript(
+        tabId,
+        (usePreloadedRuntime) =>
+          buildHoverScript({
+            ref: typeof args.ref === "number" ? args.ref : undefined,
+            selector: typeof args.selector === "string" ? args.selector : undefined,
+            x: typeof args.x === "number" ? args.x : undefined,
+            y: typeof args.y === "number" ? args.y : undefined,
+            usePreloadedRuntime,
+          }),
+        15_000,
+      );
       if (!res.ok) return { ok: false, text: res.error || "悬停失败" };
       const r = ((res.data as { result?: Record<string, unknown> })?.result || {}) as {
         ok?: boolean;
@@ -1459,35 +1939,53 @@ export class BuiltinBrowserHub {
     }
 
     if (action === "select_option") {
-      const script = buildSelectOptionScript({
-        ref: typeof args.ref === "number" ? args.ref : undefined,
-        selector: typeof args.selector === "string" ? args.selector : undefined,
-        value: typeof args.value === "string" ? args.value : typeof args.text === "string" ? args.text : undefined,
-        index: typeof args.index === "number" ? args.index : undefined,
-      });
-      const res = await this.sendCommand("execScript", { tabId, script }, 15_000);
+      const res = await this.execDomActionScript(
+        tabId,
+        (usePreloadedRuntime) =>
+          buildSelectOptionScript({
+            ref: typeof args.ref === "number" ? args.ref : undefined,
+            selector: typeof args.selector === "string" ? args.selector : undefined,
+            value: typeof args.value === "string" ? args.value : typeof args.text === "string" ? args.text : undefined,
+            index: typeof args.index === "number" ? args.index : undefined,
+            usePreloadedRuntime,
+          }),
+        15_000,
+      );
       if (!res.ok) return { ok: false, text: res.error || "下拉选择失败" };
       const r = ((res.data as { result?: Record<string, unknown> })?.result || {}) as {
         ok?: boolean;
         message?: string;
+        blockedBoundary?: string;
+        url?: string;
       };
+      const guarded = this.handleDomBoundaryOrDraftResult(tabId, ctx, r);
+      if (guarded) return guarded;
       return { ok: r.ok !== false, text: r.message || "已选择选项" };
     }
 
     if (action === "press_key") {
       const key = typeof args.key === "string" ? args.key.trim() : "";
       if (!key) return { ok: false, text: "press_key 需要提供 key 参数（如 Enter / Escape / Tab / ArrowDown / Control+a）。" };
-      const script = buildPressKeyScript({
-        ref: typeof args.ref === "number" ? args.ref : undefined,
-        selector: typeof args.selector === "string" ? args.selector : undefined,
-        key,
-      });
-      const res = await this.sendCommand("execScript", { tabId, script }, 15_000);
+      const res = await this.execDomActionScript(
+        tabId,
+        (usePreloadedRuntime) =>
+          buildPressKeyScript({
+            ref: typeof args.ref === "number" ? args.ref : undefined,
+            selector: typeof args.selector === "string" ? args.selector : undefined,
+            key,
+            usePreloadedRuntime,
+          }),
+        15_000,
+      );
       if (!res.ok) return { ok: false, text: res.error || "按键失败" };
       const r = ((res.data as { result?: Record<string, unknown> })?.result || {}) as {
         ok?: boolean;
         message?: string;
+        blockedBoundary?: string;
+        url?: string;
       };
+      const guarded = this.handleDomBoundaryOrDraftResult(tabId, ctx, r);
+      if (guarded) return guarded;
       return { ok: r.ok !== false, text: r.message || `已按下 ${key}` };
     }
 
@@ -1534,17 +2032,26 @@ export class BuiltinBrowserHub {
           size: buf.byteLength,
         });
       }
-      const script = buildUploadFileScript({
-        ref: typeof args.ref === "number" ? args.ref : undefined,
-        selector: typeof args.selector === "string" ? args.selector : undefined,
-        files,
-      });
-      const res = await this.sendCommand("execScript", { tabId, script }, 25_000);
+      const res = await this.execDomActionScript(
+        tabId,
+        (usePreloadedRuntime) =>
+          buildUploadFileScript({
+            ref: typeof args.ref === "number" ? args.ref : undefined,
+            selector: typeof args.selector === "string" ? args.selector : undefined,
+            files,
+            usePreloadedRuntime,
+          }),
+        25_000,
+      );
       if (!res.ok) return { ok: false, text: res.error || "文件上传失败" };
       const r = ((res.data as { result?: Record<string, unknown> })?.result || {}) as {
         ok?: boolean;
         message?: string;
+        blockedBoundary?: string;
+        url?: string;
       };
+      const guarded = this.handleDomBoundaryOrDraftResult(tabId, ctx, r);
+      if (guarded) return guarded;
       return { ok: r.ok !== false, text: r.message || "已注入上传文件" };
     }
 
@@ -1861,154 +2368,15 @@ function inferMimeType(filePath: string): string {
   return map[ext] || "application/octet-stream";
 }
 
-const DOM_HELPERS_JS = `
-  function __tcGetHighlightTarget(el) {
-    if (!el || !el.getBoundingClientRect) return null;
-    var r = el.getBoundingClientRect();
-    if (r.width >= 2 && r.height >= 2) return el;
-    try {
-      var doc = el.ownerDocument || document;
-      if (el.id) {
-        var lbl = doc.querySelector('label[for="' + el.id.replace(/"/g, '\\\\"') + '"]');
-        if (lbl) {
-          var lr = lbl.getBoundingClientRect();
-          if (lr.width >= 2 && lr.height >= 2) return lbl;
-        }
-      }
-      var wrapLbl = el.closest ? el.closest('label') : null;
-      if (wrapLbl) {
-        var wr = wrapLbl.getBoundingClientRect();
-        if (wr.width >= 2 && wr.height >= 2) return wrapLbl;
-      }
-      if (el.parentElement) {
-        var pr = el.parentElement.getBoundingClientRect();
-        if (pr.width >= 2 && pr.height >= 2) return el.parentElement;
-      }
-    } catch(_) {}
-    return el;
-  }
-  function __tcComputeTopRect(el) {
-    var target = __tcGetHighlightTarget(el);
-    if (!target || !target.getBoundingClientRect) return null;
-    var r = target.getBoundingClientRect();
-    var left = r.left, top = r.top, win = target.ownerDocument && target.ownerDocument.defaultView;
-    var hops = 0;
-    while (win && win !== window && hops < 8) {
-      hops++;
-      try {
-        var fe = win.frameElement;
-        if (!fe) break;
-        var fr = fe.getBoundingClientRect();
-        left += fr.left + (fe.clientLeft || 0);
-        top += fr.top + (fe.clientTop || 0);
-        win = win.parent;
-      } catch(_) { break; }
-    }
-    return { left: left, top: top, width: Math.max(r.width, 14), height: Math.max(r.height, 14) };
-  }
-  function __tedcubHighlight(el, label, color) {
-    try {
-      if (!document.body) return;
-      var rect = __tcComputeTopRect(el);
-      if (!rect) return;
-      var stroke = color || '#4f46e5';
-      var ov = document.getElementById('__tedcub_ai_hl__');
-      if (!ov) {
-        ov = document.createElement('div');
-        ov.id = '__tedcub_ai_hl__';
-        ov.setAttribute('aria-hidden', 'true');
-        ov.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483647;border-radius:6px;box-sizing:border-box;transition:opacity 0.24s ease-out,transform 0.14s ease-out;opacity:0;';
-        var badge = document.createElement('span');
-        badge.id = '__tedcub_ai_hl_badge__';
-        badge.style.cssText = 'position:absolute;top:-20px;left:-2px;padding:1px 6px;border-radius:4px;font:600 10px/16px system-ui,-apple-system,sans-serif;color:#fff;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,0.22);';
-        ov.appendChild(badge);
-        document.body.appendChild(ov);
-      }
-      var badgeEl = document.getElementById('__tedcub_ai_hl_badge__');
-      var pad = 3;
-      var bLeft = Math.max(0, rect.left - pad);
-      var bTop = Math.max(0, rect.top - pad);
-      ov.style.left = bLeft + 'px';
-      ov.style.top = bTop + 'px';
-      ov.style.width = (rect.width + pad * 2) + 'px';
-      ov.style.height = (rect.height + pad * 2) + 'px';
-      ov.style.border = '2px solid ' + stroke;
-      ov.style.boxShadow = '0 0 0 3px ' + stroke + '33';
-      ov.style.background = stroke + '14';
-      if (badgeEl) {
-        badgeEl.textContent = label || 'AI';
-        badgeEl.style.background = stroke;
-        badgeEl.style.top = bTop < 22 ? 'calc(100% + 4px)' : '-20px';
-      }
-      if (window.__tedcubHlTimer) clearTimeout(window.__tedcubHlTimer);
-      if (window.__tedcubHlFadeTimer) clearTimeout(window.__tedcubHlFadeTimer);
-      ov.style.opacity = '1';
-      ov.style.transform = 'scale(1.015)';
-      setTimeout(function(){ if (ov) ov.style.transform = 'scale(1)'; }, 90);
-      window.__tedcubHlFadeTimer = setTimeout(function(){
-        var node = document.getElementById('__tedcub_ai_hl__');
-        if (node) node.style.opacity = '0';
-      }, 650);
-      window.__tedcubHlTimer = setTimeout(function(){
-        var node = document.getElementById('__tedcub_ai_hl__');
-        if (node && node.parentNode) node.parentNode.removeChild(node);
-      }, 950);
-    } catch(_) {}
-  }
-  function __tcQueryDeep(selector, root, depth) {
-    if (!root || depth > 5) return null;
-    try {
-      var found = root.querySelector ? root.querySelector(selector) : null;
-      if (found) return found;
-    } catch(_) { return null; }
-    var nodes;
-    try { nodes = root.querySelectorAll ? root.querySelectorAll('*') : []; } catch(_) { nodes = []; }
-    for (var i = 0; i < nodes.length; i++) {
-      var n = nodes[i];
-      if (n.shadowRoot) {
-        var sHit = __tcQueryDeep(selector, n.shadowRoot, depth + 1);
-        if (sHit) return sHit;
-      }
-      if (n.tagName === 'IFRAME') {
-        try {
-          var idoc = n.contentDocument;
-          if (idoc) {
-            var fHit = __tcQueryDeep(selector, idoc, depth + 1);
-            if (fHit) return fHit;
-          }
-        } catch(_) {}
-      }
-    }
-    return null;
-  }
-  function __tcPointDeep(x, y) {
-    var doc = document;
-    var cx = x, cy = y;
-    var el = null;
-    for (var hops = 0; hops < 6; hops++) {
-      el = doc.elementFromPoint(cx, cy);
-      if (!el) break;
-      if (el.shadowRoot && typeof el.shadowRoot.elementFromPoint === 'function') {
-        var inner = el.shadowRoot.elementFromPoint(cx, cy);
-        if (inner && inner !== el) { el = inner; continue; }
-      }
-      if (el.tagName === 'IFRAME') {
-        try {
-          var idoc = el.contentDocument;
-          if (idoc) {
-            var fr = el.getBoundingClientRect();
-            cx = cx - fr.left - (el.clientLeft || 0);
-            cy = cy - fr.top - (el.clientTop || 0);
-            doc = idoc;
-            continue;
-          }
-        } catch(_) {}
-      }
-      break;
-    }
-    return el;
-  }
-`;
+const DOM_HELPERS_JS = [
+  `function __tcGetHlTarget(e){if(!e||!e.getBoundingClientRect)return null;var r=e.getBoundingClientRect();if(r.width>=2&&r.height>=2)return e;try{var d=e.ownerDocument||document,l=e.id&&d.querySelector('label[for="'+e.id.replace(/"/g,'\\\\"')+'"]');if(l){var lr=l.getBoundingClientRect();if(lr.width>=2&&lr.height>=2)return l}var w=e.closest&&e.closest('label');if(w){var wr=w.getBoundingClientRect();if(wr.width>=2&&wr.height>=2)return w}if(e.parentElement){var pr=e.parentElement.getBoundingClientRect();if(pr.width>=2&&pr.height>=2)return e.parentElement}}catch(_){}return e}`,
+  `function __tcTopRect(e){var t=__tcGetHlTarget(e);if(!t||!t.getBoundingClientRect)return null;var r=t.getBoundingClientRect(),L=r.left,T=r.top,w=t.ownerDocument&&t.ownerDocument.defaultView,h=0;while(w&&w!==window&&h++<8){try{var f=w.frameElement;if(!f)break;var fr=f.getBoundingClientRect();L+=fr.left+(f.clientLeft||0);T+=fr.top+(f.clientTop||0);w=w.parent}catch(_){break}}return{left:L,top:T,width:Math.max(r.width,14),height:Math.max(r.height,14)}}`,
+  `function __tedcubHighlight(e,lbl,c){try{if(!document.body)return;var r=__tcTopRect(e);if(!r)return;var s=c||'#4f46e5',o=document.getElementById('__tedcub_ai_hl__');if(!o){o=document.createElement('div');o.id='__tedcub_ai_hl__';o.setAttribute('aria-hidden','true');o.style.cssText='position:fixed;pointer-events:none;z-index:2147483647;border-radius:6px;box-sizing:border-box;transition:opacity .24s ease-out,transform .14s ease-out;opacity:0;';var b=document.createElement('span');b.id='__tedcub_ai_hl_badge__';b.style.cssText='position:absolute;top:-20px;left:-2px;padding:1px 6px;border-radius:4px;font:600 10px/16px system-ui,-apple-system,sans-serif;color:#fff;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,.22);';o.appendChild(b);document.body.appendChild(o)}var bg=document.getElementById('__tedcub_ai_hl_badge__'),p=3,bl=Math.max(0,r.left-p),bt=Math.max(0,r.top-p);o.style.left=bl+'px';o.style.top=bt+'px';o.style.width=(r.width+p*2)+'px';o.style.height=(r.height+p*2)+'px';o.style.border='2px solid '+s;o.style.boxShadow='0 0 0 3px '+s+'33';o.style.background=s+'14';if(bg){bg.textContent=lbl||'AI';bg.style.background=s;bg.style.top=bt<22?'calc(100% + 4px)':'-20px'}if(window.__tedcubHlTimer)clearTimeout(window.__tedcubHlTimer);if(window.__tedcubHlFadeTimer)clearTimeout(window.__tedcubHlFadeTimer);o.style.opacity='1';o.style.transform='scale(1.015)';setTimeout(function(){if(o)o.style.transform='scale(1)'},90);window.__tedcubHlFadeTimer=setTimeout(function(){var n=document.getElementById('__tedcub_ai_hl__');if(n)n.style.opacity='0'},650);window.__tedcubHlTimer=setTimeout(function(){var n=document.getElementById('__tedcub_ai_hl__');if(n&&n.parentNode)n.parentNode.removeChild(n)},950)}catch(_){}}`,
+  `function __tcQueryDeep(sel,root,d){if(!root||d>5)return null;try{var f=root.querySelector?root.querySelector(sel):null;if(f)return f}catch(_){return null}var ns;try{ns=root.querySelectorAll?root.querySelectorAll('*'):[]}catch(_){ns=[]}for(var i=0;i<ns.length;i++){var n=ns[i];if(n.shadowRoot){var sh=__tcQueryDeep(sel,n.shadowRoot,d+1);if(sh)return sh}if(n.tagName==='IFRAME'){try{var id=n.contentDocument;if(id){var fh=__tcQueryDeep(sel,id,d+1);if(fh)return fh}}catch(_){}}}return null}`,
+  `function __tcPointDeep(x,y){var d=document,cx=x,cy=y,e=null;for(var h=0;h<6;h++){e=d.elementFromPoint(cx,cy);if(!e)break;if(e.shadowRoot&&typeof e.shadowRoot.elementFromPoint==='function'){var inn=e.shadowRoot.elementFromPoint(cx,cy);if(inn&&inn!==e){e=inn;continue}}if(e.tagName==='IFRAME'){try{var id=e.contentDocument;if(id){var fr=e.getBoundingClientRect();cx-=fr.left+(e.clientLeft||0);cy-=fr.top+(e.clientTop||0);d=id;continue}}catch(_){}}break}return e}`,
+  `function __tcCheckHighRiskUrl(){var u=String((typeof location!=='undefined'&&location&&location.href)||'');if(!u)return null;if(new RegExp(${JSON.stringify(CAPTCHA_URL_RE.source)},'i').test(u))return{reason:'captcha',url:u,message:'检测到人机验证/验证码页面，已自动交由人工处理，绝不模拟轨迹绕过。'};if(new RegExp(${JSON.stringify(TWO_FA_URL_RE.source)},'i').test(u))return{reason:'2fa',url:u,message:'检测到二次验证 (2FA/MFA) 边界，已自动交由人工完成验证。'};if(new RegExp(${JSON.stringify(PAYMENT_URL_RE.source)},'i').test(u))return{reason:'payment',url:u,message:'检测到支付/结算高风控页面，已自动交由人工确认与操作。'};if(new RegExp(${JSON.stringify(LOGIN_URL_RE.source)},'i').test(u))return{reason:'login',url:u,message:'检测到账号登录/OAuth 授权页面，已自动交由人工在真实浏览器中完成登录。'};return null}`,
+  `function __tcResolveTarget(c){var e=null;if(typeof c.ref==='number'){e=(window.__tedcubRefs&&window.__tedcubRefs[c.ref])||null;if(!e)return{err:'找不到 ref='+c.ref+' 对应'+(c.noun||'元素')+'，请先重新调用 extract_content。'}}else if(c.sel){e=__tcQueryDeep(c.sel,document,0);if(!e)return{err:'找不到选择器: '+c.sel}}else if(c.xy&&typeof c.x==='number'&&typeof c.y==='number'){e=__tcPointDeep(c.x,c.y);if(!e)return{err:'坐标 ('+c.x+', '+c.y+') 处无元素。'}}else if(c.fb==='active'){e=document.activeElement;if(!e)return{err:'无可用输入目标。'}}else if(c.fb==='activeOrBody'){e=document.activeElement||document.body;if(!e)return{err:'无可用按键目标。'}}else if(c.fb==='file'){e=__tcQueryDeep('input[type="file"]',document,0);if(!e)return{err:'页面未找到 <input type="file"> 文件上传控件。'}}else{return{err:c.req||'缺少目标定位参数。'}}return{el:e}}`,
+].join(";");
 
 export function buildExtractMarkdownAndRefsScript(maxChars: number, maxRefs = 120): string {
   const safeMaxChars = Math.max(1000, Math.min(40_000, Math.floor(maxChars)));
@@ -2172,112 +2540,151 @@ export function buildExtractMarkdownAndRefsScript(maxChars: number, maxRefs = 12
   })()`;
 }
 
-export function buildClickScript(opts: { ref?: number; selector?: string; x?: number; y?: number }): string {
-  return `(function(){
-    ${DOM_HELPERS_JS}
-    var el = null;
-    if (${typeof opts.ref === "number" ? "true" : "false"}) {
-      el = (window.__tedcubRefs && window.__tedcubRefs[${JSON.stringify(opts.ref ?? -1)}]) || null;
-      if (!el) return { ok: false, message: '找不到 ref=${opts.ref} 对应元素，请先重新调用 extract_content 获取最新 ref。' };
-    } else if (${opts.selector ? "true" : "false"}) {
-      el = __tcQueryDeep(${JSON.stringify(opts.selector || "")}, document, 0);
-      if (!el) return { ok: false, message: '找不到选择器: ' + ${JSON.stringify(opts.selector || "")} };
-    } else if (${typeof opts.x === "number" && typeof opts.y === "number" ? "true" : "false"}) {
-      el = __tcPointDeep(${Number(opts.x) || 0}, ${Number(opts.y) || 0});
-      if (!el) return { ok: false, message: '坐标 (${opts.x}, ${opts.y}) 处无元素。' };
-    } else {
-      return { ok: false, message: 'click 需要提供 ref、selector 或 x+y。' };
-    }
-    try { el.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch(_) {}
-    __tedcubHighlight(el, 'AI · 点击', '#4f46e5');
-    try { el.click(); } catch(e) { return { ok: false, message: '点击异常: ' + (e.message || e) }; }
-    var lbl = (el.innerText || el.getAttribute('aria-label') || el.tagName).replace(/\\s+/g, ' ').trim().slice(0, 60);
-    return { ok: true, message: '已点击 <' + el.tagName.toLowerCase() + '> ' + lbl };
-  })()`;
+export const BUILTIN_BROWSER_DOM_RUNTIME_VERSION = 1;
+
+/**
+ * Versioned, idempotent persistent DOM runtime installed once per document
+ * (via WebView2 `AddScriptToExecuteOnDocumentCreatedAsync`, WKWebView `WKUserScript`,
+ * or lazy one-shot bridge install). Reduces every subsequent DOM action payload from ~7.3 KB to <200 B.
+ */
+export const BUILTIN_BROWSER_DOM_RUNTIME_JS = `(function(){if(window.__tedcubDom&&window.__tedcubDom.v===${BUILTIN_BROWSER_DOM_RUNTIME_VERSION})return{ok:true,v:${BUILTIN_BROWSER_DOM_RUNTIME_VERSION}};${DOM_HELPERS_JS};var __impactRe=new RegExp(${JSON.stringify(HIGH_IMPACT_TARGET_RE.source)},'i');function __u(){return String((typeof location!=='undefined'&&location&&location.href)||'')}function __g(){var h=__tcCheckHighRiskUrl();return h?{ok:false,blockedBoundary:h.reason,url:h.url,message:h.message}:null}function __lbl(e){return(e.innerText||(e.getAttribute&&e.getAttribute('aria-label'))||e.tagName).replace(/\\s+/g,' ').trim().slice(0,60)}var api={v:${BUILTIN_BROWSER_DOM_RUNTIME_VERSION},hl:__tedcubHighlight,qd:__tcQueryDeep,pd:__tcPointDeep,hr:__tcCheckHighRiskUrl,rt:__tcResolveTarget,click:function(o){var g=__g();if(g)return g;var tr=__tcResolveTarget({ref:o.ref,sel:o.sel,xy:true,x:o.x,y:o.y,req:'click 需要提供 ref、selector 或 x+y。'});if(tr.err)return{ok:false,message:tr.err};var el=tr.el;if(o.semiAuto){var t=(el.getAttribute&&(el.getAttribute('type')||'')).toLowerCase();var probe=[el.innerText||'',(el.getAttribute&&el.getAttribute('aria-label'))||'',(el.getAttribute&&el.getAttribute('title'))||'',(el.getAttribute&&el.getAttribute('name'))||'',(el.getAttribute&&el.getAttribute('data-testid'))||'',typeof el.value==='string'?el.value:'',(el.tagName==='BUTTON'||el.tagName==='INPUT')&&t==='submit'?'submit':''].join(' ').replace(/\\s+/g,' ').trim();if(probe&&__impactRe.test(probe)){try{el.scrollIntoView({behavior:'instant',block:'center'})}catch(_){}__tedcubHighlight(el,'AI 建议点击 · 请人工确认','#d97706');var dl=__lbl(el);return{ok:true,draftBlocked:true,label:dl,url:__u(),message:'检测到高影响交互目标（'+dl+'），半自动共驾已高亮目标元素，请人工确认后点击。'}}}try{el.scrollIntoView({behavior:'instant',block:'center'})}catch(_){}__tedcubHighlight(el,'AI · 点击','#4f46e5');try{el.click()}catch(e){return{ok:false,message:'点击异常: '+(e.message||e)}}return{ok:true,url:__u(),message:'已点击 <'+el.tagName.toLowerCase()+'> '+__lbl(el)}},hlOnly:function(o){var g=__g();if(g)return g;var tr=__tcResolveTarget({ref:o.ref,sel:o.sel,xy:true,x:o.x,y:o.y,req:'高亮目标需要提供 ref、selector 或 x+y。'});if(tr.err)return{ok:false,message:tr.err};var el=tr.el;try{el.scrollIntoView({behavior:'instant',block:'center'})}catch(_){}__tedcubHighlight(el,o.badge||'AI 建议点击 · 请人工确认','#d97706');return{ok:true,message:'已高亮待确认 <'+el.tagName.toLowerCase()+'> '+__lbl(el)}},type:function(o){var g=__g();if(g)return g;var tr=__tcResolveTarget({ref:o.ref,sel:o.sel,noun:'输入框',fb:'active'});if(tr.err)return{ok:false,message:tr.err};var el=tr.el;try{el.scrollIntoView({behavior:'instant',block:'center'})}catch(_){}__tedcubHighlight(el,o.badge||'AI · 输入',o.badge?'#d97706':'#0ea5e9');try{el.focus()}catch(_){}var text=String(o.text==null?'':o.text);if('value' in el){var win=(el.ownerDocument&&el.ownerDocument.defaultView)||window;var proto=el.tagName==='TEXTAREA'?win.HTMLTextAreaElement.prototype:win.HTMLInputElement.prototype;var setter=Object.getOwnPropertyDescriptor(proto,'value')?.set;if(setter)setter.call(el,text);else el.value=text;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}))}else if(el.isContentEditable){var doc=el.ownerDocument||document;doc.execCommand('selectAll',false,null);doc.execCommand('insertText',false,text)}else{return{ok:false,message:'目标元素不支持文本输入: <'+el.tagName.toLowerCase()+'>'}}if(o.submit){el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));el.dispatchEvent(new KeyboardEvent('keypress',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));el.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));if(el.form&&typeof el.form.requestSubmit==='function'){try{el.form.requestSubmit()}catch(_){}}}return{ok:true,message:'已输入 '+text.length+' 字符'+(o.submit?' 并提交':'')}},hover:function(o){var tr=__tcResolveTarget({ref:o.ref,sel:o.sel,xy:true,x:o.x,y:o.y,req:'hover 需要提供 ref、selector 或 x+y。'});if(tr.err)return{ok:false,message:tr.err};var el=tr.el;try{el.scrollIntoView({behavior:'instant',block:'center'})}catch(_){}__tedcubHighlight(el,'AI · 悬停','#8b5cf6');var r=el.getBoundingClientRect(),cx=r.left+r.width/2,cy=r.top+r.height/2,win=(el.ownerDocument&&el.ownerDocument.defaultView)||window,mo={bubbles:true,cancelable:true,view:win,clientX:cx,clientY:cy};try{if(typeof win.PointerEvent==='function'){el.dispatchEvent(new win.PointerEvent('pointerover',mo));el.dispatchEvent(new win.PointerEvent('pointerenter',Object.assign({},mo,{bubbles:false})));el.dispatchEvent(new win.PointerEvent('pointermove',mo))}el.dispatchEvent(new win.MouseEvent('mouseover',mo));el.dispatchEvent(new win.MouseEvent('mouseenter',Object.assign({},mo,{bubbles:false})));el.dispatchEvent(new win.MouseEvent('mousemove',mo))}catch(e){return{ok:false,message:'悬停事件异常: '+(e.message||e)}}return{ok:true,message:'已悬停 <'+el.tagName.toLowerCase()+'> '+__lbl(el)}},sel:function(o){var g=__g();if(g)return g;var tr=__tcResolveTarget({ref:o.ref,sel:o.sel,noun:'下拉框',req:'select_option 需要提供 ref 或 selector。'});if(tr.err)return{ok:false,message:tr.err};var el=tr.el;if(el.tagName!=='SELECT')return{ok:false,message:'目标元素不是 <select> 下拉框（实际为 <'+el.tagName.toLowerCase()+'>）。自定义下拉组件请改用 click。'};var optsList=Array.from(el.options||[]);if(optsList.length===0)return{ok:false,message:'下拉框没有可选项。'};var targetOpt=null;if(typeof o.index==='number'){if(o.index>=0&&o.index<optsList.length)targetOpt=optsList[o.index]}else{var want=String(o.value==null?'':o.value).trim(),wl=want.toLowerCase();targetOpt=optsList.find(function(x){return x.value===want})||optsList.find(function(x){return(x.text||'').trim()===want})||optsList.find(function(x){return x.value.toLowerCase()===wl||(x.text||'').trim().toLowerCase()===wl})||null}if(!targetOpt)return{ok:false,message:'未找到匹配选项，可选前几项：'+optsList.slice(0,12).map(function(x){return(x.text||x.value).trim()}).join(' / ')};try{el.scrollIntoView({behavior:'instant',block:'center'})}catch(_){}__tedcubHighlight(el,'AI · 选择','#059669');var win=(el.ownerDocument&&el.ownerDocument.defaultView)||window,setter=Object.getOwnPropertyDescriptor(win.HTMLSelectElement.prototype,'value')?.set;if(setter)setter.call(el,targetOpt.value);else el.value=targetOpt.value;targetOpt.selected=true;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return{ok:true,message:'已选择：'+(targetOpt.text||targetOpt.value).trim()+' (value='+targetOpt.value+')'}},key:function(o){var g=__g();if(g)return g;var tr=__tcResolveTarget({ref:o.ref,sel:o.sel,fb:'activeOrBody'});if(tr.err)return{ok:false,message:tr.err};var el=tr.el;if(typeof o.ref==='number'||o.sel){try{el.focus()}catch(_){}}var rawSpec=String(o.key||''),parts=rawSpec.split('+').map(function(s){return s.trim()}).filter(Boolean),ctrlKey=false,altKey=false,shiftKey=false,metaKey=false,mainKey=parts.length?parts[parts.length-1]:rawSpec;for(var i=0;i<parts.length-1;i++){var m=parts[i].toLowerCase();if(m==='ctrl'||m==='control')ctrlKey=true;else if(m==='alt'||m==='option')altKey=true;else if(m==='shift')shiftKey=true;else if(m==='meta'||m==='cmd'||m==='command'||m==='win')metaKey=true}var km={enter:['Enter','Enter',13],escape:['Escape','Escape',27],esc:['Escape','Escape',27],tab:['Tab','Tab',9],space:[' ','Space',32],backspace:['Backspace','Backspace',8],delete:['Delete','Delete',46],arrowdown:['ArrowDown','ArrowDown',40],arrowup:['ArrowUp','ArrowUp',38],arrowleft:['ArrowLeft','ArrowLeft',37],arrowright:['ArrowRight','ArrowRight',39],home:['Home','Home',36],end:['End','End',35],pageup:['PageUp','PageUp',33],pagedown:['PageDown','PageDown',34]},mp=km[mainKey.toLowerCase()],key=mp?mp[0]:mainKey,code=mp?mp[1]:(mainKey.length===1&&/[a-z]/i.test(mainKey)?'Key'+mainKey.toUpperCase():mainKey),kc=mp?mp[2]:(mainKey.length===1?mainKey.toUpperCase().charCodeAt(0):0);if(el!==document.body&&el!==document.documentElement)__tedcubHighlight(el,'AI · 按键 '+rawSpec,'#d97706');var win=(el.ownerDocument&&el.ownerDocument.defaultView)||window,ei={key:key,code:code,keyCode:kc,which:kc,ctrlKey:ctrlKey,altKey:altKey,shiftKey:shiftKey,metaKey:metaKey,bubbles:true,cancelable:true},nc=el.dispatchEvent(new win.KeyboardEvent('keydown',ei));if(key==='Enter'||(key.length===1&&!ctrlKey&&!altKey&&!metaKey))el.dispatchEvent(new win.KeyboardEvent('keypress',ei));el.dispatchEvent(new win.KeyboardEvent('keyup',ei));if(nc&&key==='Enter'&&!ctrlKey&&!altKey&&!metaKey&&el.tagName==='INPUT'&&el.form&&typeof el.form.requestSubmit==='function'){try{el.form.requestSubmit()}catch(_){}}return{ok:true,message:'已在 <'+el.tagName.toLowerCase()+'> 按下 '+rawSpec}},upload:function(o){var g=__g();if(g)return g;var tr=__tcResolveTarget({ref:o.ref,sel:o.sel,noun:'文件输入框',fb:'file'});if(tr.err)return{ok:false,message:tr.err};var el=tr.el;if(el.tagName==='LABEL'){var doc=el.ownerDocument||document,tid=el.getAttribute('for'),lnk=tid?doc.getElementById(tid):el.querySelector('input[type="file"]');if(lnk)el=lnk}if(el.tagName!=='INPUT'||(el.getAttribute('type')||'').toLowerCase()!=='file')return{ok:false,message:'目标元素不是 <input type="file">（实际为 <'+el.tagName.toLowerCase()+'>）。'};var payload=o.files||[],dt=new DataTransfer();for(var i=0;i<payload.length;i++){var f=payload[i],bin=atob(f.base64),bytes=new Uint8Array(bin.length);for(var j=0;j<bin.length;j++)bytes[j]=bin.charCodeAt(j);dt.items.add(new File([bytes],f.name,{type:f.mimeType||'application/octet-stream'}))}__tedcubHighlight(el,'AI · 上传','#0d9488');el.files=dt.files;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return{ok:true,message:'已向文件输入框注入 '+payload.length+' 个文件：'+payload.map(function(x){return x.name}).join(', ')}}};Object.defineProperty(window,'__tedcubDom',{value:api,configurable:true,enumerable:false,writable:true});return{ok:true,v:${BUILTIN_BROWSER_DOM_RUNTIME_VERSION}}})()`;
+
+function buildPreloadedRuntimeCall(
+  method: "click" | "hlOnly" | "type" | "hover" | "sel" | "key" | "upload",
+  args: Record<string, unknown>,
+): string {
+  const clean: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(args)) {
+    if (v !== undefined) clean[k] = v;
+  }
+  return `(function(){var d=window.__tedcubDom;return d&&d.v===${BUILTIN_BROWSER_DOM_RUNTIME_VERSION}?d.${method}(${JSON.stringify(clean)}):{__needRuntime:true}})()`;
 }
 
-export function buildTypeScript(opts: { ref?: number; selector?: string; text: string; submit?: boolean }): string {
-  return `(function(){
-    ${DOM_HELPERS_JS}
-    var el = null;
-    if (${typeof opts.ref === "number" ? "true" : "false"}) {
-      el = (window.__tedcubRefs && window.__tedcubRefs[${JSON.stringify(opts.ref ?? -1)}]) || null;
-      if (!el) return { ok: false, message: '找不到 ref=${opts.ref} 对应输入框，请先重新调用 extract_content。' };
-    } else if (${opts.selector ? "true" : "false"}) {
-      el = __tcQueryDeep(${JSON.stringify(opts.selector || "")}, document, 0);
-      if (!el) return { ok: false, message: '找不到选择器: ' + ${JSON.stringify(opts.selector || "")} };
-    } else {
-      el = document.activeElement;
-    }
-    if (!el) return { ok: false, message: '无可用输入目标。' };
-    try { el.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch(_) {}
-    __tedcubHighlight(el, 'AI · 输入', '#0ea5e9');
-    try { el.focus(); } catch(_) {}
-    var text = ${JSON.stringify(opts.text)};
-    if ('value' in el) {
-      var win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
-      var proto = el.tagName === 'TEXTAREA' ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
-      var setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-      if (setter) setter.call(el, text); else el.value = text;
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-      el.dispatchEvent(new Event('change', { bubbles: true }));
-    } else if (el.isContentEditable) {
-      var doc = el.ownerDocument || document;
-      doc.execCommand('selectAll', false, null);
-      doc.execCommand('insertText', false, text);
-    } else {
-      return { ok: false, message: '目标元素不支持文本输入: <' + el.tagName.toLowerCase() + '>' };
-    }
-    if (${opts.submit ? "true" : "false"}) {
-      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
-      el.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
-      el.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
-      if (el.form && typeof el.form.requestSubmit === 'function') {
-        try { el.form.requestSubmit(); } catch(_) {}
-      }
-    }
-    return { ok: true, message: '已输入 ' + text.length + ' 字符' + (${opts.submit ? "true" : "false"} ? ' 并提交' : '') };
-  })()`;
+function buildTargetResolverCall(opts: {
+  ref?: number;
+  selector?: string;
+  x?: number;
+  y?: number;
+  xy?: boolean;
+  noun?: string;
+  fb?: "active" | "activeOrBody" | "file";
+  req?: string;
+}): string {
+  const cfg: Record<string, unknown> = {};
+  if (typeof opts.ref === "number") cfg.ref = opts.ref;
+  if (opts.selector) cfg.sel = opts.selector;
+  if (opts.xy && typeof opts.x === "number" && typeof opts.y === "number") {
+    cfg.xy = true;
+    cfg.x = opts.x;
+    cfg.y = opts.y;
+  }
+  if (opts.noun) cfg.noun = opts.noun;
+  if (opts.fb) cfg.fb = opts.fb;
+  if (opts.req) cfg.req = opts.req;
+  return `var __tr=__tcResolveTarget(${JSON.stringify(cfg)});if(__tr.err)return{ok:false,message:__tr.err};var el=__tr.el;`;
 }
 
-export function buildHoverScript(opts: { ref?: number; selector?: string; x?: number; y?: number }): string {
-  return `(function(){
-    ${DOM_HELPERS_JS}
-    var el = null;
-    if (${typeof opts.ref === "number" ? "true" : "false"}) {
-      el = (window.__tedcubRefs && window.__tedcubRefs[${JSON.stringify(opts.ref ?? -1)}]) || null;
-      if (!el) return { ok: false, message: '找不到 ref=${opts.ref} 对应元素，请先重新调用 extract_content。' };
-    } else if (${opts.selector ? "true" : "false"}) {
-      el = __tcQueryDeep(${JSON.stringify(opts.selector || "")}, document, 0);
-      if (!el) return { ok: false, message: '找不到选择器: ' + ${JSON.stringify(opts.selector || "")} };
-    } else if (${typeof opts.x === "number" && typeof opts.y === "number" ? "true" : "false"}) {
-      el = __tcPointDeep(${Number(opts.x) || 0}, ${Number(opts.y) || 0});
-      if (!el) return { ok: false, message: '坐标 (${opts.x}, ${opts.y}) 处无元素。' };
-    } else {
-      return { ok: false, message: 'hover 需要提供 ref、selector 或 x+y。' };
-    }
-    try { el.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch(_) {}
-    __tedcubHighlight(el, 'AI · 悬停', '#8b5cf6');
-    var r = el.getBoundingClientRect();
-    var cx = r.left + r.width / 2;
-    var cy = r.top + r.height / 2;
-    var win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
-    var mouseOpts = { bubbles: true, cancelable: true, view: win, clientX: cx, clientY: cy };
-    try {
-      if (typeof win.PointerEvent === 'function') {
-        el.dispatchEvent(new win.PointerEvent('pointerover', mouseOpts));
-        el.dispatchEvent(new win.PointerEvent('pointerenter', Object.assign({}, mouseOpts, { bubbles: false })));
-        el.dispatchEvent(new win.PointerEvent('pointermove', mouseOpts));
-      }
-      el.dispatchEvent(new win.MouseEvent('mouseover', mouseOpts));
-      el.dispatchEvent(new win.MouseEvent('mouseenter', Object.assign({}, mouseOpts, { bubbles: false })));
-      el.dispatchEvent(new win.MouseEvent('mousemove', mouseOpts));
-    } catch(e) {
-      return { ok: false, message: '悬停事件异常: ' + (e.message || e) };
-    }
-    var lbl = (el.innerText || el.getAttribute('aria-label') || el.tagName).replace(/\\s+/g, ' ').trim().slice(0, 60);
-    return { ok: true, message: '已悬停 <' + el.tagName.toLowerCase() + '> ' + lbl };
-  })()`;
+function wrapDomActionScript(opts: { checkHighRisk?: boolean; body: string }): string {
+  const hrGuard = opts.checkHighRisk
+    ? `var __hr=__tcCheckHighRiskUrl();if(__hr)return{ok:false,blockedBoundary:__hr.reason,url:__hr.url,message:__hr.message};`
+    : "";
+  return `(function(){${DOM_HELPERS_JS};${hrGuard}${opts.body}})()`;
+}
+
+export function buildClickScript(opts: {
+  ref?: number;
+  selector?: string;
+  x?: number;
+  y?: number;
+  semiAuto?: boolean;
+  usePreloadedRuntime?: boolean;
+}): string {
+  if (opts.usePreloadedRuntime) {
+    return buildPreloadedRuntimeCall("click", {
+      ref: opts.ref,
+      sel: opts.selector,
+      x: opts.x,
+      y: opts.y,
+      semiAuto: opts.semiAuto || undefined,
+    });
+  }
+  const semiAutoCheck = opts.semiAuto
+    ? `var __impactRe=new RegExp(${JSON.stringify(HIGH_IMPACT_TARGET_RE.source)},'i');var __t=(el.getAttribute&&(el.getAttribute('type')||'')).toLowerCase();var __probe=[el.innerText||'',(el.getAttribute&&el.getAttribute('aria-label'))||'',(el.getAttribute&&el.getAttribute('title'))||'',(el.getAttribute&&el.getAttribute('name'))||'',(el.getAttribute&&el.getAttribute('data-testid'))||'',typeof el.value==='string'?el.value:'',(el.tagName==='BUTTON'||el.tagName==='INPUT')&&__t==='submit'?'submit':''].join(' ').replace(/\\s+/g,' ').trim();if(__probe&&__impactRe.test(__probe)){try{el.scrollIntoView({behavior:'instant',block:'center'})}catch(_){}__tedcubHighlight(el,'AI 建议点击 · 请人工确认','#d97706');var __dl=(el.innerText||(el.getAttribute&&el.getAttribute('aria-label'))||el.tagName).replace(/\\s+/g,' ').trim().slice(0,60);return{ok:true,draftBlocked: true,label:__dl,url:String((typeof location!=='undefined'&&location&&location.href)||''),message:'检测到高影响交互目标（'+__dl+'），半自动共驾已高亮目标元素，请人工确认后点击。'}}`
+    : "";
+  return wrapDomActionScript({
+    checkHighRisk: true,
+    body: `${buildTargetResolverCall({ ...opts, xy: true, req: "click 需要提供 ref、selector 或 x+y。" })}${semiAutoCheck}try{el.scrollIntoView({behavior:'instant',block:'center'})}catch(_){}__tedcubHighlight(el,'AI · 点击','#4f46e5');try{el.click()}catch(e){return{ok:false,message:'点击异常: '+(e.message||e)}}var lbl=(el.innerText||el.getAttribute('aria-label')||el.tagName).replace(/\\s+/g,' ').trim().slice(0,60);return{ok:true,url:String((typeof location!=='undefined'&&location&&location.href)||''),message:'已点击 <'+el.tagName.toLowerCase()+'> '+lbl}`,
+  });
+}
+
+export function buildHighlightOnlyScript(opts: {
+  ref?: number;
+  selector?: string;
+  x?: number;
+  y?: number;
+  badge?: string;
+  usePreloadedRuntime?: boolean;
+}): string {
+  if (opts.usePreloadedRuntime) {
+    return buildPreloadedRuntimeCall("hlOnly", {
+      ref: opts.ref,
+      sel: opts.selector,
+      x: opts.x,
+      y: opts.y,
+      badge: opts.badge,
+    });
+  }
+  const badge = opts.badge || "AI 建议点击 · 请人工确认";
+  return wrapDomActionScript({
+    checkHighRisk: true,
+    body: `${buildTargetResolverCall({ ...opts, xy: true, req: "高亮目标需要提供 ref、selector 或 x+y。" })}try{el.scrollIntoView({behavior:'instant',block:'center'})}catch(_){}__tedcubHighlight(el,${JSON.stringify(badge)},'#d97706');var lbl=(el.innerText||el.getAttribute('aria-label')||el.tagName).replace(/\\s+/g,' ').trim().slice(0,60);return{ok:true,message:'已高亮待确认 <'+el.tagName.toLowerCase()+'> '+lbl}`,
+  });
+}
+
+export function buildTypeScript(opts: {
+  ref?: number;
+  selector?: string;
+  text: string;
+  submit?: boolean;
+  draftBadge?: string;
+  usePreloadedRuntime?: boolean;
+}): string {
+  if (opts.usePreloadedRuntime) {
+    return buildPreloadedRuntimeCall("type", {
+      ref: opts.ref,
+      sel: opts.selector,
+      text: opts.text,
+      submit: opts.submit || undefined,
+      badge: opts.draftBadge,
+    });
+  }
+  const badge = opts.draftBadge || "AI · 输入";
+  const badgeColor = opts.draftBadge ? "#d97706" : "#0ea5e9";
+  const submitCode = `if (${opts.submit ? "true" : "false"}){el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));el.dispatchEvent(new KeyboardEvent('keypress',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));el.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));if(el.form&&typeof el.form.requestSubmit==='function'){try{el.form.requestSubmit()}catch(_){}}}`;
+  return wrapDomActionScript({
+    checkHighRisk: true,
+    body: `${buildTargetResolverCall({ ref: opts.ref, selector: opts.selector, noun: "输入框", fb: "active" })}try{el.scrollIntoView({behavior:'instant',block:'center'})}catch(_){}__tedcubHighlight(el,${JSON.stringify(badge)},${JSON.stringify(badgeColor)});try{el.focus()}catch(_){}var text=${JSON.stringify(opts.text)};if('value' in el){var win=(el.ownerDocument&&el.ownerDocument.defaultView)||window;var proto=el.tagName==='TEXTAREA'?win.HTMLTextAreaElement.prototype:win.HTMLInputElement.prototype;var setter=Object.getOwnPropertyDescriptor(proto,'value')?.set;if(setter)setter.call(el,text);else el.value=text;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}))}else if(el.isContentEditable){var doc=el.ownerDocument||document;doc.execCommand('selectAll',false,null);doc.execCommand('insertText',false,text)}else{return{ok:false,message:'目标元素不支持文本输入: <'+el.tagName.toLowerCase()+'>'}}${submitCode}return{ok:true,message:'已输入 '+text.length+' 字符'+(${opts.submit ? "true" : "false"}?' 并提交':'')}`,
+  });
+}
+
+export function buildHoverScript(opts: {
+  ref?: number;
+  selector?: string;
+  x?: number;
+  y?: number;
+  usePreloadedRuntime?: boolean;
+}): string {
+  if (opts.usePreloadedRuntime) {
+    return buildPreloadedRuntimeCall("hover", {
+      ref: opts.ref,
+      sel: opts.selector,
+      x: opts.x,
+      y: opts.y,
+    });
+  }
+  return wrapDomActionScript({
+    body: `${buildTargetResolverCall({ ...opts, xy: true, req: "hover 需要提供 ref、selector 或 x+y。" })}try{el.scrollIntoView({behavior:'instant',block:'center'})}catch(_){}__tedcubHighlight(el,'AI · 悬停','#8b5cf6');var r=el.getBoundingClientRect(),cx=r.left+r.width/2,cy=r.top+r.height/2,win=(el.ownerDocument&&el.ownerDocument.defaultView)||window,mo={bubbles:true,cancelable:true,view:win,clientX:cx,clientY:cy};try{if(typeof win.PointerEvent==='function'){el.dispatchEvent(new win.PointerEvent('pointerover',mo));el.dispatchEvent(new win.PointerEvent('pointerenter',Object.assign({},mo,{bubbles:false})));el.dispatchEvent(new win.PointerEvent('pointermove',mo))}el.dispatchEvent(new win.MouseEvent('mouseover',mo));el.dispatchEvent(new win.MouseEvent('mouseenter',Object.assign({},mo,{bubbles:false})));el.dispatchEvent(new win.MouseEvent('mousemove',mo))}catch(e){return{ok:false,message:'悬停事件异常: '+(e.message||e)}}var lbl=(el.innerText||el.getAttribute('aria-label')||el.tagName).replace(/\\s+/g,' ').trim().slice(0,60);return{ok:true,message:'已悬停 <'+el.tagName.toLowerCase()+'> '+lbl}`,
+  });
 }
 
 export function buildSelectOptionScript(opts: {
@@ -2285,158 +2692,61 @@ export function buildSelectOptionScript(opts: {
   selector?: string;
   value?: string;
   index?: number;
+  usePreloadedRuntime?: boolean;
 }): string {
-  return `(function(){
-    ${DOM_HELPERS_JS}
-    var el = null;
-    if (${typeof opts.ref === "number" ? "true" : "false"}) {
-      el = (window.__tedcubRefs && window.__tedcubRefs[${JSON.stringify(opts.ref ?? -1)}]) || null;
-      if (!el) return { ok: false, message: '找不到 ref=${opts.ref} 对应下拉框，请先重新调用 extract_content。' };
-    } else if (${opts.selector ? "true" : "false"}) {
-      el = __tcQueryDeep(${JSON.stringify(opts.selector || "")}, document, 0);
-      if (!el) return { ok: false, message: '找不到选择器: ' + ${JSON.stringify(opts.selector || "")} };
-    } else {
-      return { ok: false, message: 'select_option 需要提供 ref 或 selector。' };
-    }
-    if (el.tagName !== 'SELECT') {
-      return { ok: false, message: '目标元素不是 <select> 下拉框（实际为 <' + el.tagName.toLowerCase() + '>）。自定义下拉组件请改用 click。' };
-    }
-    var optsList = Array.from(el.options || []);
-    if (optsList.length === 0) return { ok: false, message: '下拉框没有可选项。' };
-    var targetOpt = null;
-    if (${typeof opts.index === "number" ? "true" : "false"}) {
-      var idx = ${Number(opts.index) ?? -1};
-      if (idx >= 0 && idx < optsList.length) targetOpt = optsList[idx];
-    } else {
-      var want = ${JSON.stringify(String(opts.value ?? "").trim())};
-      var wantLower = want.toLowerCase();
-      targetOpt = optsList.find(function(o){ return o.value === want; })
-        || optsList.find(function(o){ return (o.text || '').trim() === want; })
-        || optsList.find(function(o){ return o.value.toLowerCase() === wantLower || (o.text || '').trim().toLowerCase() === wantLower; })
-        || null;
-    }
-    if (!targetOpt) {
-      var preview = optsList.slice(0, 12).map(function(o){ return (o.text || o.value).trim(); }).join(' / ');
-      return { ok: false, message: '未找到匹配选项，可选前几项：' + preview };
-    }
-    try { el.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch(_) {}
-    __tedcubHighlight(el, 'AI · 选择', '#059669');
-    var win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
-    var setter = Object.getOwnPropertyDescriptor(win.HTMLSelectElement.prototype, 'value')?.set;
-    if (setter) setter.call(el, targetOpt.value); else el.value = targetOpt.value;
-    targetOpt.selected = true;
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
-    return { ok: true, message: '已选择：' + (targetOpt.text || targetOpt.value).trim() + ' (value=' + targetOpt.value + ')' };
-  })()`;
+  if (opts.usePreloadedRuntime) {
+    return buildPreloadedRuntimeCall("sel", {
+      ref: opts.ref,
+      sel: opts.selector,
+      value: opts.value,
+      index: opts.index,
+    });
+  }
+  const pickCode =
+    typeof opts.index === "number"
+      ? `var idx=${Number(opts.index)};if(idx>=0&&idx<optsList.length)targetOpt=optsList[idx];`
+      : `var want=${JSON.stringify(String(opts.value ?? "").trim())},wl=want.toLowerCase();targetOpt=optsList.find(function(o){return o.value===want})||optsList.find(function(o){return(o.text||'').trim()===want})||optsList.find(function(o){return o.value.toLowerCase()===wl||(o.text||'').trim().toLowerCase()===wl})||null;`;
+  return wrapDomActionScript({
+    checkHighRisk: true,
+    body: `${buildTargetResolverCall({ ref: opts.ref, selector: opts.selector, noun: "下拉框", req: "select_option 需要提供 ref 或 selector。" })}if(el.tagName!=='SELECT')return{ok:false,message:'目标元素不是 <select> 下拉框（实际为 <'+el.tagName.toLowerCase()+'>）。自定义下拉组件请改用 click。'};var optsList=Array.from(el.options||[]);if(optsList.length===0)return{ok:false,message:'下拉框没有可选项。'};var targetOpt=null;${pickCode}if(!targetOpt)return{ok:false,message:'未找到匹配选项，可选前几项：'+optsList.slice(0,12).map(function(o){return(o.text||o.value).trim()}).join(' / ')};try{el.scrollIntoView({behavior:'instant',block:'center'})}catch(_){}__tedcubHighlight(el,'AI · 选择','#059669');var win=(el.ownerDocument&&el.ownerDocument.defaultView)||window,setter=Object.getOwnPropertyDescriptor(win.HTMLSelectElement.prototype,'value')?.set;if(setter)setter.call(el,targetOpt.value);else el.value=targetOpt.value;targetOpt.selected=true;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return{ok:true,message:'已选择：'+(targetOpt.text||targetOpt.value).trim()+' (value='+targetOpt.value+')'}`,
+  });
 }
 
-export function buildPressKeyScript(opts: { ref?: number; selector?: string; key: string }): string {
-  return `(function(){
-    ${DOM_HELPERS_JS}
-    var el = null;
-    if (${typeof opts.ref === "number" ? "true" : "false"}) {
-      el = (window.__tedcubRefs && window.__tedcubRefs[${JSON.stringify(opts.ref ?? -1)}]) || null;
-      if (!el) return { ok: false, message: '找不到 ref=${opts.ref} 对应元素。' };
-      try { el.focus(); } catch(_) {}
-    } else if (${opts.selector ? "true" : "false"}) {
-      el = __tcQueryDeep(${JSON.stringify(opts.selector || "")}, document, 0);
-      if (!el) return { ok: false, message: '找不到选择器: ' + ${JSON.stringify(opts.selector || "")} };
-      try { el.focus(); } catch(_) {}
-    } else {
-      el = document.activeElement || document.body;
-    }
-    if (!el) return { ok: false, message: '无可用按键目标。' };
-    var rawSpec = ${JSON.stringify(opts.key)};
-    var parts = rawSpec.split('+').map(function(s){ return s.trim(); }).filter(Boolean);
-    var ctrlKey = false, altKey = false, shiftKey = false, metaKey = false;
-    var mainKey = parts.length ? parts[parts.length - 1] : rawSpec;
-    for (var i = 0; i < parts.length - 1; i++) {
-      var m = parts[i].toLowerCase();
-      if (m === 'ctrl' || m === 'control') ctrlKey = true;
-      else if (m === 'alt' || m === 'option') altKey = true;
-      else if (m === 'shift') shiftKey = true;
-      else if (m === 'meta' || m === 'cmd' || m === 'command' || m === 'win') metaKey = true;
-    }
-    var keyMap = {
-      enter: ['Enter', 'Enter', 13],
-      escape: ['Escape', 'Escape', 27],
-      esc: ['Escape', 'Escape', 27],
-      tab: ['Tab', 'Tab', 9],
-      space: [' ', 'Space', 32],
-      backspace: ['Backspace', 'Backspace', 8],
-      delete: ['Delete', 'Delete', 46],
-      arrowdown: ['ArrowDown', 'ArrowDown', 40],
-      arrowup: ['ArrowUp', 'ArrowUp', 38],
-      arrowleft: ['ArrowLeft', 'ArrowLeft', 37],
-      arrowright: ['ArrowRight', 'ArrowRight', 39],
-      home: ['Home', 'Home', 36],
-      end: ['End', 'End', 35],
-      pageup: ['PageUp', 'PageUp', 33],
-      pagedown: ['PageDown', 'PageDown', 34]
-    };
-    var mapped = keyMap[mainKey.toLowerCase()];
-    var key = mapped ? mapped[0] : mainKey;
-    var code = mapped ? mapped[1] : (mainKey.length === 1 && /[a-z]/i.test(mainKey) ? 'Key' + mainKey.toUpperCase() : mainKey);
-    var keyCode = mapped ? mapped[2] : (mainKey.length === 1 ? mainKey.toUpperCase().charCodeAt(0) : 0);
-    if (el !== document.body && el !== document.documentElement) {
-      __tedcubHighlight(el, 'AI · 按键 ' + rawSpec, '#d97706');
-    }
-    var win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
-    var evInit = { key: key, code: code, keyCode: keyCode, which: keyCode, ctrlKey: ctrlKey, altKey: altKey, shiftKey: shiftKey, metaKey: metaKey, bubbles: true, cancelable: true };
-    var kd = new win.KeyboardEvent('keydown', evInit);
-    var notCanceled = el.dispatchEvent(kd);
-    if (key === 'Enter' || (key.length === 1 && !ctrlKey && !altKey && !metaKey)) {
-      el.dispatchEvent(new win.KeyboardEvent('keypress', evInit));
-    }
-    el.dispatchEvent(new win.KeyboardEvent('keyup', evInit));
-    if (notCanceled && key === 'Enter' && !ctrlKey && !altKey && !metaKey && el.tagName === 'INPUT' && el.form && typeof el.form.requestSubmit === 'function') {
-      try { el.form.requestSubmit(); } catch(_) {}
-    }
-    return { ok: true, message: '已在 <' + el.tagName.toLowerCase() + '> 按下 ' + rawSpec };
-  })()`;
+export function buildPressKeyScript(opts: {
+  ref?: number;
+  selector?: string;
+  key: string;
+  usePreloadedRuntime?: boolean;
+}): string {
+  if (opts.usePreloadedRuntime) {
+    return buildPreloadedRuntimeCall("key", {
+      ref: opts.ref,
+      sel: opts.selector,
+      key: opts.key,
+    });
+  }
+  const focusCode = typeof opts.ref === "number" || Boolean(opts.selector) ? `try{el.focus()}catch(_){}` : "";
+  return wrapDomActionScript({
+    checkHighRisk: true,
+    body: `${buildTargetResolverCall({ ref: opts.ref, selector: opts.selector, fb: "activeOrBody" })}${focusCode}var rawSpec=${JSON.stringify(opts.key)},parts=rawSpec.split('+').map(function(s){return s.trim()}).filter(Boolean),ctrlKey=false,altKey=false,shiftKey=false,metaKey=false,mainKey=parts.length?parts[parts.length-1]:rawSpec;for(var i=0;i<parts.length-1;i++){var m=parts[i].toLowerCase();if(m==='ctrl'||m==='control')ctrlKey=true;else if(m==='alt'||m==='option')altKey=true;else if(m==='shift')shiftKey=true;else if(m==='meta'||m==='cmd'||m==='command'||m==='win')metaKey=true}var km={enter:['Enter','Enter',13],escape:['Escape','Escape',27],esc:['Escape','Escape',27],tab:['Tab','Tab',9],space:[' ','Space',32],backspace:['Backspace','Backspace',8],delete:['Delete','Delete',46],arrowdown:['ArrowDown','ArrowDown',40],arrowup:['ArrowUp','ArrowUp',38],arrowleft:['ArrowLeft','ArrowLeft',37],arrowright:['ArrowRight','ArrowRight',39],home:['Home','Home',36],end:['End','End',35],pageup:['PageUp','PageUp',33],pagedown:['PageDown','PageDown',34]},mp=km[mainKey.toLowerCase()],key=mp?mp[0]:mainKey,code=mp?mp[1]:(mainKey.length===1&&/[a-z]/i.test(mainKey)?'Key'+mainKey.toUpperCase():mainKey),kc=mp?mp[2]:(mainKey.length===1?mainKey.toUpperCase().charCodeAt(0):0);if(el!==document.body&&el!==document.documentElement)__tedcubHighlight(el,'AI · 按键 '+rawSpec,'#d97706');var win=(el.ownerDocument&&el.ownerDocument.defaultView)||window,ei={key:key,code:code,keyCode:kc,which:kc,ctrlKey:ctrlKey,altKey:altKey,shiftKey:shiftKey,metaKey:metaKey,bubbles:true,cancelable:true},nc=el.dispatchEvent(new win.KeyboardEvent('keydown',ei));if(key==='Enter'||(key.length===1&&!ctrlKey&&!altKey&&!metaKey))el.dispatchEvent(new win.KeyboardEvent('keypress',ei));el.dispatchEvent(new win.KeyboardEvent('keyup',ei));if(nc&&key==='Enter'&&!ctrlKey&&!altKey&&!metaKey&&el.tagName==='INPUT'&&el.form&&typeof el.form.requestSubmit==='function'){try{el.form.requestSubmit()}catch(_){}}return{ok:true,message:'已在 <'+el.tagName.toLowerCase()+'> 按下 '+rawSpec}`,
+  });
 }
 
 export function buildUploadFileScript(opts: {
   ref?: number;
   selector?: string;
   files: Array<{ name: string; mimeType: string; base64: string; size: number }>;
+  usePreloadedRuntime?: boolean;
 }): string {
-  return `(function(){
-    ${DOM_HELPERS_JS}
-    var el = null;
-    if (${typeof opts.ref === "number" ? "true" : "false"}) {
-      el = (window.__tedcubRefs && window.__tedcubRefs[${JSON.stringify(opts.ref ?? -1)}]) || null;
-      if (!el) return { ok: false, message: '找不到 ref=${opts.ref} 对应文件输入框，请先重新调用 extract_content。' };
-    } else if (${opts.selector ? "true" : "false"}) {
-      el = __tcQueryDeep(${JSON.stringify(opts.selector || "")}, document, 0);
-      if (!el) return { ok: false, message: '找不到选择器: ' + ${JSON.stringify(opts.selector || "")} };
-    } else {
-      el = __tcQueryDeep('input[type="file"]', document, 0);
-      if (!el) return { ok: false, message: '页面未找到 <input type="file"> 文件上传控件。' };
-    }
-    if (el.tagName === 'LABEL') {
-      var doc = el.ownerDocument || document;
-      var targetId = el.getAttribute('for');
-      var linked = targetId ? doc.getElementById(targetId) : el.querySelector('input[type="file"]');
-      if (linked) el = linked;
-    }
-    if (el.tagName !== 'INPUT' || (el.getAttribute('type') || '').toLowerCase() !== 'file') {
-      return { ok: false, message: '目标元素不是 <input type="file">（实际为 <' + el.tagName.toLowerCase() + '>）。' };
-    }
-    var payload = ${JSON.stringify(opts.files)};
-    var dt = new DataTransfer();
-    for (var i = 0; i < payload.length; i++) {
-      var f = payload[i];
-      var bin = atob(f.base64);
-      var bytes = new Uint8Array(bin.length);
-      for (var j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j);
-      dt.items.add(new File([bytes], f.name, { type: f.mimeType || 'application/octet-stream' }));
-    }
-    __tedcubHighlight(el, 'AI · 上传', '#0d9488');
-    el.files = dt.files;
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
-    return { ok: true, message: '已向文件输入框注入 ' + payload.length + ' 个文件：' + payload.map(function(x){ return x.name; }).join(', ') };
-  })()`;
+  if (opts.usePreloadedRuntime) {
+    return buildPreloadedRuntimeCall("upload", {
+      ref: opts.ref,
+      sel: opts.selector,
+      files: opts.files,
+    });
+  }
+  return wrapDomActionScript({
+    checkHighRisk: true,
+    body: `${buildTargetResolverCall({ ref: opts.ref, selector: opts.selector, noun: "文件输入框", fb: "file" })}if(el.tagName==='LABEL'){var doc=el.ownerDocument||document,tid=el.getAttribute('for'),lnk=tid?doc.getElementById(tid):el.querySelector('input[type="file"]');if(lnk)el=lnk}if(el.tagName!=='INPUT'||(el.getAttribute('type')||'').toLowerCase()!=='file')return{ok:false,message:'目标元素不是 <input type="file">（实际为 <'+el.tagName.toLowerCase()+'>）。'};var payload=${JSON.stringify(opts.files)},dt=new DataTransfer();for(var i=0;i<payload.length;i++){var f=payload[i],bin=atob(f.base64),bytes=new Uint8Array(bin.length);for(var j=0;j<bin.length;j++)bytes[j]=bin.charCodeAt(j);dt.items.add(new File([bytes],f.name,{type:f.mimeType||'application/octet-stream'}))}__tedcubHighlight(el,'AI · 上传','#0d9488');el.files=dt.files;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return{ok:true,message:'已向文件输入框注入 '+payload.length+' 个文件：'+payload.map(function(x){return x.name}).join(', ')}`,
+  });
 }

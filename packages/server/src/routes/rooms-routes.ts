@@ -1,6 +1,6 @@
 import type { Context, Hono } from "hono";
 import { streamSSE } from "hono/streaming";
-import { normalizeAppLocale, type SopKernel, type VirtualRoom } from "@chat-sop/sop-kernel";
+import { normalizeAppLocale, parseChatSearchQuery, type SopKernel, type VirtualRoom } from "@chat-sop/sop-kernel";
 import {
   clampGoalMaxHops,
   normalizeRoomGoalState,
@@ -42,6 +42,7 @@ export interface RoomsRouteDeps {
   roomDeleteListeners: Set<(roomId: string) => void>;
   roomMessagesUpdateListeners: Set<(ev: { roomId: string; room?: VirtualRoom }) => void>;
   normalizeEngineMode: (raw: unknown) => EngineMode;
+  isLocalDesktopRequest?: (c: Context) => boolean;
 }
 
 /** Room & group lifecycle, turn events stream, members, rollover and search */
@@ -219,15 +220,18 @@ app.get("/api/rooms/turn-events", (c) => {
         }),
       }),
     );
-    enqueue(() =>
-      stream.writeSSE({
-        event: "pending_approvals_snapshot",
-        data: JSON.stringify({
-          type: "pending_approvals_snapshot",
-          pending: engine.authManager.listPending(),
+    const allowApprovalEvents = (deps.isLocalDesktopRequest ?? (() => true))(c);
+    if (allowApprovalEvents) {
+      enqueue(() =>
+        stream.writeSSE({
+          event: "pending_approvals_snapshot",
+          data: JSON.stringify({
+            type: "pending_approvals_snapshot",
+            pending: engine.authManager.listPending(),
+          }),
         }),
-      }),
-    );
+      );
+    }
     enqueue(() =>
       stream.writeSSE({
         event: "traffic_light_updated",
@@ -312,23 +316,25 @@ app.get("/api/rooms/turn-events", (c) => {
         unsubRoomMessagesUpdated = () => {
           roomMessagesUpdateListeners.delete(onRoomMessagesUpdated);
         };
-        unsubAuthEvents = engine.authManager.subscribe((ev) => {
-          if (ev.type === "permission_request") {
-            enqueue(() =>
-              stream.writeSSE({
-                event: "permission_request",
-                data: JSON.stringify(ev),
-              }),
-            );
-          } else if (ev.type === "permission_resolved") {
-            enqueue(() =>
-              stream.writeSSE({
-                event: "permission_resolved",
-                data: JSON.stringify(ev),
-              }),
-            );
-          }
-        });
+        if (allowApprovalEvents) {
+          unsubAuthEvents = engine.authManager.subscribe((ev) => {
+            if (ev.type === "permission_request") {
+              enqueue(() =>
+                stream.writeSSE({
+                  event: "permission_request",
+                  data: JSON.stringify(ev),
+                }),
+              );
+            } else if (ev.type === "permission_resolved") {
+              enqueue(() =>
+                stream.writeSSE({
+                  event: "permission_resolved",
+                  data: JSON.stringify(ev),
+                }),
+              );
+            }
+          });
+        }
         unsubTrafficLight = resourceGate.subscribe((snapshot) => {
           enqueue(() =>
             stream.writeSSE({
@@ -883,13 +889,9 @@ app.get("/api/rooms/:id/search", (c) => {
   const roomId = c.req.param("id");
   const q = c.req.query("q") || "";
   try {
-    const result = kernel.searchGlobalChatHistory(q, {
-      roomId,
-      limitRooms: 1,
-      maxHitsPerRoom: 30,
-    });
+    const parsed = parseChatSearchQuery(q);
     const hits = kernel.searchChatHistory(roomId, q, 30);
-    return c.json({ hits, parsed: result.parsed });
+    return c.json({ hits, parsed });
   } catch (err) {
     return c.json({ error: (err as Error).message }, 404);
   }

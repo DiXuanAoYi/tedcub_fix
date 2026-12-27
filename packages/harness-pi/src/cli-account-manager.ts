@@ -127,11 +127,50 @@ export function classifyCliError(message: string | undefined | null): CliErrorCl
 }
 
 const BACKOFF_STEPS_SEC = [300, 900, 1800, 3600];
+const DEFAULT_FAILOVER_HANDOFF_GAP_SEC = 20;
+const ROLLING_HOUR_MS = 60 * 60 * 1000;
+const ANTI_SNAPBACK_IDLE_GRACE_MS = 60_000;
 
-export function computeCooldownSec(consecutiveFailures: number, retryAfterSec?: number): number {
+/**
+ * Sample a bounded log-normal (heavy-tailed, human-like bursty) duration in ms.
+ * Avoids uniform `Uniform(a, b)` robotic timing signatures while staying strictly bounded.
+ */
+export function sampleLogNormalMs(
+  medianMs: number,
+  sigma: number,
+  minMs: number,
+  maxMs: number,
+  random: () => number = Math.random,
+): number {
+  if (medianMs <= 0 || maxMs <= 0) return 0;
+  const lo = Math.max(0, Math.min(minMs, maxMs));
+  const hi = Math.max(lo, maxMs);
+  const u1 = Math.max(1e-7, Math.min(1 - 1e-7, random()));
+  const u2 = Math.max(1e-7, Math.min(1 - 1e-7, random()));
+  const z = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+  const raw = medianMs * Math.exp(sigma * z);
+  if (!Number.isFinite(raw)) return Math.round(Math.max(lo, Math.min(hi, medianMs)));
+  return Math.round(Math.max(lo, Math.min(hi, raw)));
+}
+
+export function computeCooldownSec(
+  consecutiveFailures: number,
+  retryAfterSec?: number,
+  random?: () => number,
+): number {
   if (retryAfterSec && retryAfterSec > 0) return Math.min(retryAfterSec, 6 * 3600);
   const idx = Math.max(0, Math.min(BACKOFF_STEPS_SEC.length - 1, consecutiveFailures - 1));
-  return BACKOFF_STEPS_SEC[idx];
+  const baseSec = BACKOFF_STEPS_SEC[idx];
+  if (!random) return baseSec;
+  // Skewed heavy-tailed perturbation (~0.85x to 1.45x) so backoff does not tick on fixed 300s/900s boundaries.
+  const sampledMs = sampleLogNormalMs(
+    baseSec * 1000 * 1.05,
+    0.22,
+    Math.round(baseSec * 1000 * 0.85),
+    Math.round(baseSec * 1000 * 1.45),
+    random,
+  );
+  return Math.min(6 * 3600, Math.max(1, Math.round(sampledMs / 1000)));
 }
 
 export function getCliAccountsRoot(): string {
@@ -421,6 +460,7 @@ interface AccountRuntime {
   totalAuthFailures: number;
   lastUsedAt: number;
   lastStartAt: number;
+  recentRequestTimestamps: number[];
   lastErrorMessage: string | null;
   waiters: Array<() => void>;
 }
@@ -446,6 +486,8 @@ export function defaultCliProviderSettings(provider: ExternalCliPluginId): CliPr
     maxConcurrentPerAccount: 1,
     minSwitchIntervalSec: 120,
     minRequestGapMs: 1500,
+    failoverHandoffGapSec: DEFAULT_FAILOVER_HANDOFF_GAP_SEC,
+    softHourlyLimitPerAccount: 0,
     accounts: [
       {
         id: HOST_DEFAULT_ACCOUNT_ID,
@@ -487,6 +529,10 @@ export class CliAccountManager {
   private settings = new Map<ExternalCliPluginId, CliProviderAccountSettings>();
   private runtime = new Map<string, AccountRuntime>();
   private lastAutoSwitchAt = new Map<ExternalCliPluginId, number>();
+  private pendingFailoverReservations = new Map<
+    ExternalCliPluginId,
+    { token: string; nextAccountId: string; reservedAt: number }
+  >();
   private root: string;
   private now: () => number;
   private sleep: (ms: number) => Promise<void>;
@@ -582,12 +628,21 @@ export class CliAccountManager {
         totalAuthFailures: 0,
         lastUsedAt: 0,
         lastStartAt: 0,
+        recentRequestTimestamps: [],
         lastErrorMessage: null,
         waiters: [],
       };
       this.runtime.set(key, r);
     }
     return r;
+  }
+
+  private countRollingHourlyRequests(r: AccountRuntime): number {
+    const cutoff = this.now() - ROLLING_HOUR_MS;
+    if (r.recentRequestTimestamps.length > 0 && r.recentRequestTimestamps[0] < cutoff) {
+      r.recentRequestTimestamps = r.recentRequestTimestamps.filter((ts) => ts >= cutoff);
+    }
+    return r.recentRequestTimestamps.length;
   }
 
   private effectiveStatus(provider: ExternalCliPluginId, accountId: string): CliAccountHealthStatus {
@@ -631,6 +686,12 @@ export class CliAccountManager {
     if (!this.isUsable(provider, primaryId)) return false;
     const last = this.lastAutoSwitchAt.get(provider) || 0;
     if (last && this.now() - last < s.minSwitchIntervalSec * 1000) return false;
+    // Anti-snapback: never rip control away from an active or recently-used backup session mid-burst.
+    const activeRt = this.rt(provider, s.activeAccountId);
+    if (activeRt.activeRequests > 0) return false;
+    if (activeRt.lastUsedAt > 0 && this.now() - activeRt.lastUsedAt < ANTI_SNAPBACK_IDLE_GRACE_MS) {
+      return false;
+    }
     this.onAccountReset?.(provider, s.activeAccountId, { idleOnly: true });
     this.settings.set(provider, { ...s, activeAccountId: primaryId });
     this.lastAutoSwitchAt.set(provider, this.now());
@@ -704,7 +765,10 @@ export class CliAccountManager {
     let reservedStartAt: number | null = null;
     try {
       if (signal?.aborted) throw new CliAccountError("已取消", "aborted");
-      const jitter = Math.floor(this.random() * 400);
+      const jitter =
+        s.minRequestGapMs > 0
+          ? sampleLogNormalMs(280, 0.55, 80, 1400, this.random)
+          : 0;
       const gap = s.minRequestGapMs > 0 ? s.minRequestGapMs + jitter : 0;
       const wait = r.lastStartAt + gap - this.now();
       if (wait > 0) {
@@ -747,6 +811,8 @@ export class CliAccountManager {
       }
       if (signal?.aborted) throw new CliAccountError("已取消", "aborted");
       r.totalRequests += 1;
+      r.recentRequestTimestamps.push(this.now());
+      this.countRollingHourlyRequests(r);
       const acct = s.accounts.find((a) => a.id === accountId);
       const context = ensureCliAccountDirs(provider, accountId, this.root, acct?.proxyUrl, {
         isolationMode: acct?.isolationMode,
@@ -788,14 +854,14 @@ export class CliAccountManager {
       r.consecutiveFailures += 1;
       r.totalRateLimits += 1;
       r.status = "cooling";
-      const durMs = computeCooldownSec(r.consecutiveFailures, cls.retryAfterSec) * 1000;
+      const durMs = computeCooldownSec(r.consecutiveFailures, cls.retryAfterSec, this.random) * 1000;
       r.cooldownStartedAt = this.now();
       r.cooldownUntil = this.now() + durMs;
     } else {
       r.consecutiveFailures += 1;
       if (r.consecutiveFailures >= OTHER_CIRCUIT_BREAKER_THRESHOLD) {
         r.status = "cooling";
-        const durMs = computeCooldownSec(r.consecutiveFailures - OTHER_CIRCUIT_BREAKER_THRESHOLD + 1) * 1000;
+        const durMs = computeCooldownSec(r.consecutiveFailures - OTHER_CIRCUIT_BREAKER_THRESHOLD + 1, undefined, this.random) * 1000;
         r.cooldownStartedAt = this.now();
         r.cooldownUntil = this.now() + durMs;
         queueMicrotask(() => this.onHealthChange?.());
@@ -811,20 +877,146 @@ export class CliAccountManager {
   /**
    * Pick a healthy backup for `auto-failover` (never in sticky mode). Returns null when
    * the policy forbids switching (hysteresis) or no healthy backup exists.
+   * Prefers accounts under their soft hourly limit before falling back to priority order.
    */
   pickFailoverAccount(provider: ExternalCliPluginId, failedAccountId: string): string | null {
     const s = this.getSettings(provider);
     if (s.routingPolicy !== "auto-failover") return null;
+    if (this.pendingFailoverReservations.has(provider)) return null;
     const last = this.lastAutoSwitchAt.get(provider) || 0;
     if (last && this.now() - last < s.minSwitchIntervalSec * 1000) return null;
+    const softCap = s.softHourlyLimitPerAccount ?? 0;
     const candidates = s.accounts
       .filter((a) => a.id !== failedAccountId && a.enabled && this.isUsable(provider, a.id))
-      .sort((a, b) => a.priority - b.priority);
+      .sort((a, b) => {
+        if (softCap > 0) {
+          const aOver = this.countRollingHourlyRequests(this.rt(provider, a.id)) >= softCap ? 1 : 0;
+          const bOver = this.countRollingHourlyRequests(this.rt(provider, b.id)) >= softCap ? 1 : 0;
+          if (aOver !== bOver) return aOver - bOver;
+        }
+        return a.priority - b.priority;
+      });
     return candidates[0]?.id ?? null;
   }
 
-  markAutoSwitched(provider: ExternalCliPluginId): void {
+  /**
+   * Atomically reserve a provider-level failover handoff slot before sleeping for the human handoff gap.
+   * Prevents concurrent rooms from passing debounce simultaneously and triggering a thundering herd.
+   */
+  reserveFailoverAccount(
+    provider: ExternalCliPluginId,
+    failedAccountId: string,
+  ): { accountId: string; token: string } | null {
+    const nextAccountId = this.pickFailoverAccount(provider, failedAccountId);
+    if (!nextAccountId) return null;
+    const token = `${provider}:${this.now()}:${Math.floor(this.random() * 1e9).toString(36)}`;
+    this.pendingFailoverReservations.set(provider, {
+      token,
+      nextAccountId,
+      reservedAt: this.now(),
+    });
+    return { accountId: nextAccountId, token };
+  }
+
+  /** Release an uncommitted failover reservation (e.g. when the handoff sleep is aborted). */
+  cancelFailoverReservation(provider: ExternalCliPluginId, token: string): void {
+    const cur = this.pendingFailoverReservations.get(provider);
+    if (cur && cur.token === token) {
+      this.pendingFailoverReservations.delete(provider);
+    }
+  }
+
+  /**
+   * Commit a reserved failover after the handoff sleep completes.
+   * Re-verifies that the backup account is still enabled and usable before switching.
+   */
+  commitFailoverReservation(
+    provider: ExternalCliPluginId,
+    token: string,
+    nextAccountId: string,
+  ): boolean {
+    const cur = this.pendingFailoverReservations.get(provider);
+    if (cur && cur.token === token) {
+      this.pendingFailoverReservations.delete(provider);
+    }
+    const s = this.getSettings(provider);
+    const acct = s.accounts.find((a) => a.id === nextAccountId);
+    if (!acct || !acct.enabled || !this.isUsable(provider, nextAccountId)) {
+      return false;
+    }
+    this.markAutoSwitched(provider, nextAccountId);
+    return true;
+  }
+
+  /**
+   * Sample a human-grade heavy-tailed failover handoff delay (ms) to break anti-correlated
+   * 0ms machine handoff waveforms between rate-limited account A and backup account B.
+   */
+  computeFailoverHandoffDelayMs(provider: ExternalCliPluginId): number {
+    const s = this.getSettings(provider);
+    const sec = s.failoverHandoffGapSec ?? DEFAULT_FAILOVER_HANDOFF_GAP_SEC;
+    if (sec <= 0) return 0;
+    const medianMs = sec * 1000;
+    return sampleLogNormalMs(
+      medianMs,
+      0.45,
+      Math.round(medianMs * 0.5),
+      Math.min(180_000, Math.round(medianMs * 2.5)),
+      this.random,
+    );
+  }
+
+  /** Abort-safe human handoff pause before activating a backup account on failover. */
+  async waitForFailoverHandoff(
+    provider: ExternalCliPluginId,
+    signal?: AbortSignal,
+    overrideMs?: number,
+  ): Promise<number> {
+    const delayMs = typeof overrideMs === "number" ? Math.max(0, overrideMs) : this.computeFailoverHandoffDelayMs(provider);
+    if (delayMs <= 0) return 0;
+    if (signal?.aborted) throw new CliAccountError("已取消", "aborted");
+    if (!signal) {
+      await this.sleep(delayMs);
+      return delayMs;
+    }
+    await new Promise<void>((resolve, reject) => {
+      let done = false;
+      const onAbort = () => {
+        if (done) return;
+        done = true;
+        reject(new CliAccountError("已取消", "aborted"));
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      void this.sleep(delayMs).then(
+        () => {
+          signal.removeEventListener("abort", onAbort);
+          if (!done) {
+            done = true;
+            resolve();
+          }
+        },
+        (err) => {
+          signal.removeEventListener("abort", onAbort);
+          if (!done) {
+            done = true;
+            reject(err);
+          }
+        },
+      );
+    });
+    return delayMs;
+  }
+
+  /** Record an automatic failover switch and stick activeAccountId to the backup to prevent snapback. */
+  markAutoSwitched(provider: ExternalCliPluginId, nextAccountId?: string): void {
     this.lastAutoSwitchAt.set(provider, this.now());
+    if (nextAccountId) {
+      const s = this.getSettings(provider);
+      if (s.accounts.some((a) => a.id === nextAccountId && a.enabled) && s.activeAccountId !== nextAccountId) {
+        const primaryAccountId = s.primaryAccountId || s.activeAccountId;
+        this.settings.set(provider, { ...s, primaryAccountId, activeAccountId: nextAccountId });
+      }
+    }
   }
 
   resetHealth(provider: ExternalCliPluginId, accountId: string): void {
@@ -909,6 +1101,10 @@ export class CliAccountManager {
       totalRequests: r.totalRequests,
       totalRateLimits: r.totalRateLimits,
       totalAuthFailures: r.totalAuthFailures,
+      hourlyRequests: this.countRollingHourlyRequests(r),
+      overSoftHourlyLimit:
+        (s.softHourlyLimitPerAccount ?? 0) > 0 &&
+        this.countRollingHourlyRequests(r) >= (s.softHourlyLimitPerAccount ?? 0),
       lastUsedAt: r.lastUsedAt ? new Date(r.lastUsedAt).toISOString() : null,
       lastErrorMessage: r.lastErrorMessage,
       loginCommand: buildCliAccountLoginCommand(provider, account.id, this.root, {
@@ -931,6 +1127,8 @@ export class CliAccountManager {
       maxConcurrentPerAccount: s.maxConcurrentPerAccount,
       minSwitchIntervalSec: s.minSwitchIntervalSec,
       minRequestGapMs: s.minRequestGapMs,
+      failoverHandoffGapSec: s.failoverHandoffGapSec ?? DEFAULT_FAILOVER_HANDOFF_GAP_SEC,
+      softHourlyLimitPerAccount: s.softHourlyLimitPerAccount ?? 0,
       lastAutoSwitchAt: last ? new Date(last).toISOString() : null,
       accounts: [...s.accounts]
         .sort((a, b) => a.priority - b.priority)
@@ -1110,7 +1308,14 @@ export class CliAccountManager {
     patch: Partial<
       Pick<
         CliProviderAccountSettings,
-        "routingPolicy" | "maxConcurrentPerAccount" | "minSwitchIntervalSec" | "minRequestGapMs" | "rebalanceToPrimary" | "primaryAccountId"
+        | "routingPolicy"
+        | "maxConcurrentPerAccount"
+        | "minSwitchIntervalSec"
+        | "minRequestGapMs"
+        | "failoverHandoffGapSec"
+        | "softHourlyLimitPerAccount"
+        | "rebalanceToPrimary"
+        | "primaryAccountId"
       >
     >,
   ): CliProviderAccountSettings {
@@ -1129,6 +1334,18 @@ export class CliAccountManager {
       maxConcurrentPerAccount: clamp(patch.maxConcurrentPerAccount, 1, 3, s.maxConcurrentPerAccount),
       minSwitchIntervalSec: clamp(patch.minSwitchIntervalSec, 30, 600, s.minSwitchIntervalSec),
       minRequestGapMs: clamp(patch.minRequestGapMs, 0, 10_000, s.minRequestGapMs),
+      failoverHandoffGapSec: clamp(
+        patch.failoverHandoffGapSec,
+        0,
+        180,
+        s.failoverHandoffGapSec ?? DEFAULT_FAILOVER_HANDOFF_GAP_SEC,
+      ),
+      softHourlyLimitPerAccount: clamp(
+        patch.softHourlyLimitPerAccount,
+        0,
+        500,
+        s.softHourlyLimitPerAccount ?? 0,
+      ),
     };
     this.settings.set(provider, next);
     return next;

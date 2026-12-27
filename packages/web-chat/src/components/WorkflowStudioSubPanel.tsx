@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  AlarmClock,
   AlertTriangle,
   Bot,
   CheckCircle2,
@@ -790,6 +791,37 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
                       </button>
                     </>
                   )}
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!draft) return;
+                      const cronInput = window.prompt(
+                        isEn
+                          ? `Schedule "${draft.name}" — enter 5-field cron expression (e.g. "0 9 * * *" for daily 9:00 AM):`
+                          : `为剧本「${draft.name}」创建定时自动运行任务，请输入 5 段 Cron 表达式（例如每天 09:00 为 "0 9 * * *"）：`,
+                        "0 9 * * *",
+                      );
+                      if (!cronInput || !cronInput.trim()) return;
+                      try {
+                        const res = await api.scheduleWorkflow(draft.id, {
+                          kind: "cron",
+                          cronExpr: cronInput.trim(),
+                        });
+                        toast.success(
+                          isEn
+                            ? `Scheduled playbook "${draft.name}" (${cronInput.trim()})`
+                            : `已为「${draft.name}」创建定时任务（${cronInput.trim()}），下次运行：${res.task.nextRunAt || "即将开始"}`,
+                        );
+                      } catch (err) {
+                        toast.error((err as Error).message || (isEn ? "Schedule failed" : "创建定时任务失败"));
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50/70 px-2.5 py-1 text-[11.5px] font-medium text-indigo-700 hover:bg-indigo-100"
+                    title={isEn ? "Schedule recurring execution of this playbook" : "一键将此剧本绑定为定时自动巡检任务"}
+                  >
+                    <AlarmClock className="h-3.5 w-3.5" />
+                    {isEn ? "Schedule" : "定时运行"}
+                  </button>
                   <button
                     type="button"
                     onClick={handleInstantiate}

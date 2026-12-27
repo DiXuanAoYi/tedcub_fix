@@ -408,8 +408,8 @@ class LocalProxyRelayInstance {
 
   constructor(
     readonly key: string,
-    readonly upstreamUrl: string,
-    readonly upstream: ParsedUpstreamProxy,
+    public upstreamUrl: string,
+    public upstream: ParsedUpstreamProxy,
     private readonly connectTimeoutMs: number,
   ) {
     this.server = http.createServer((req, res) => {
@@ -637,6 +637,12 @@ class LocalProxyRelayInstance {
     }
   }
 
+  updateUpstream(nextUrl: string, nextParsed: ParsedUpstreamProxy): void {
+    this.upstreamUrl = nextUrl;
+    this.upstream = nextParsed;
+    this.lastUsedAt = Date.now();
+  }
+
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
@@ -666,17 +672,26 @@ export class LocalProxyRelayManager {
   async ensureRelay(
     key: string,
     upstreamProxyUrl: string,
-    options?: { connectTimeoutMs?: number },
+    options?: { connectTimeoutMs?: number; stablePort?: boolean },
   ): Promise<LocalProxyRelayHandle> {
     const normalizedKey = key.trim();
     if (!normalizedKey) {
       throw new Error("代理中继 key 不能为空");
     }
-    const parsed = parseUpstreamProxyUrl(upstreamProxyUrl);
+    const trimmedUrl = upstreamProxyUrl.trim();
+    const parsed = parseUpstreamProxyUrl(trimmedUrl);
     const existing = this.relays.get(normalizedKey);
-    if (existing && !existing.closed && existing.upstreamUrl === upstreamProxyUrl.trim()) {
-      existing.lastUsedAt = Date.now();
-      return this.toHandle(existing);
+    if (existing && !existing.closed) {
+      if (existing.upstreamUrl === trimmedUrl) {
+        existing.lastUsedAt = Date.now();
+        return this.toHandle(existing);
+      }
+      // When `stablePort` is enabled (e.g. browser profiles bound to a single UserDataFolder),
+      // hot-swap the upstream proxy target in-place while preserving the exact loopback port.
+      if (options?.stablePort) {
+        existing.updateUpstream(trimmedUrl, parsed);
+        return this.toHandle(existing);
+      }
     }
     if (existing) {
       this.relays.delete(normalizedKey);
@@ -685,7 +700,7 @@ export class LocalProxyRelayManager {
 
     const instance = new LocalProxyRelayInstance(
       normalizedKey,
-      upstreamProxyUrl.trim(),
+      trimmedUrl,
       parsed,
       options?.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS,
     );

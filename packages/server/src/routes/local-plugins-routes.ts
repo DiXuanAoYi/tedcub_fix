@@ -112,6 +112,37 @@ export function registerLocalPluginsRoutes(app: Hono, deps: LocalPluginsRouteDep
     }
   });
 
+  app.post("/api/local-plugins/install-git", async (c) => {
+    if (!isLocalDesktopRequest(c)) {
+      return c.json({ error: "仅允许本机桌面端从 Git 仓库安装插件" }, 403);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as {
+      repoUrl?: string;
+      ref?: string;
+      enableIfSafe?: boolean;
+    };
+    const repoUrl = typeof body.repoUrl === "string" ? body.repoUrl.trim() : "";
+    if (!repoUrl) {
+      return c.json({ error: "请提供 https:// Git 仓库地址" }, 400);
+    }
+    try {
+      const result = await localPluginManager.installFromGitUrl(repoUrl, {
+        ref: typeof body.ref === "string" ? body.ref : undefined,
+        enableIfSafe: body.enableIfSafe !== false,
+      });
+      auditStore?.record({
+        category: "plugin",
+        action: "plugin.installed_git",
+        outcome: "ok",
+        title: `从 Git 安装插件：${result.plugin.manifest.name} (${result.plugin.manifest.version})`,
+        detail: `${repoUrl}${result.permissionDiff.escalated ? " · 检测到权限升级，已默认停用待确认" : ""}`,
+      });
+      return c.json(result, 201);
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 400);
+    }
+  });
+
   app.get("/api/local-plugins/:id", (c) => {
     const plugin = localPluginManager.get(c.req.param("id"));
     if (!plugin) return c.json({ error: "本地插件不存在" }, 404);

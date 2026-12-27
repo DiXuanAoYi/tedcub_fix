@@ -132,16 +132,25 @@ import {
   type ReadingAnchor,
   type UnreadEntrySignal,
 } from "../utils/scroll-anchor";
+import {
+  turnStreamStore,
+  useTurnStreamHasText,
+  useTurnStreamPersona,
+  useTurnStreamStartedAt,
+  useTurnStreamSteps,
+  useTurnStreamTaskPlan,
+  useTurnStreamText,
+} from "../stores/turnStreamStore";
 
 const LiveStreamingReplyBubble = React.memo(function LiveStreamingReplyBubble({
-  streamingText,
+  overrideText,
   sending,
   roomId,
   language,
   enableSquadPlugin,
   onOpenArtifact,
 }: {
-  streamingText: string;
+  overrideText?: string;
   sending: boolean;
   roomId: string;
   language: AppLanguage;
@@ -149,6 +158,8 @@ const LiveStreamingReplyBubble = React.memo(function LiveStreamingReplyBubble({
   onOpenArtifact?: (path: string, label?: string) => void;
   activeArtifactPath?: string | null;
 }) {
+  const storeText = useTurnStreamText();
+  const streamingText = overrideText !== undefined ? overrideText : storeText;
   const smoothStreamingText = useFramePacedText(streamingText, sending, {
     baseCps: 95,
     backlogFactor: 5.0,
@@ -199,6 +210,141 @@ const LiveStreamingReplyBubble = React.memo(function LiveStreamingReplyBubble({
   );
 });
 
+const LiveTurnStreamSection = React.memo(function LiveTurnStreamSection({
+  roomId,
+  isGroup,
+  activePersona,
+  language,
+  sending,
+  enableSquadPlugin,
+  streamingBadgeText,
+  pendingApprovals,
+  overrideStreamingText,
+  overrideStreamingSteps,
+  overrideStreamingPersona,
+  overrideStreamingStartedAt,
+  onResolveApproval,
+  onOpenArtifact,
+}: {
+  roomId: string;
+  isGroup: boolean;
+  activePersona: Persona | undefined;
+  language: AppLanguage;
+  sending: boolean;
+  enableSquadPlugin: boolean;
+  streamingBadgeText: string | null;
+  pendingApprovals: PendingApprovalRequest[];
+  overrideStreamingText?: string;
+  overrideStreamingSteps?: ExecutionStep[];
+  overrideStreamingPersona?: Persona | null;
+  overrideStreamingStartedAt?: number | null;
+  onResolveApproval?: (requestId: string, decision: ApprovalDecision) => Promise<void>;
+  onOpenArtifact?: (path: string, label?: string) => void;
+}) {
+  const storeSteps = useTurnStreamSteps();
+  const storePersona = useTurnStreamPersona();
+  const storeStartedAt = useTurnStreamStartedAt();
+  const storeHasText = useTurnStreamHasText();
+
+  const streamingSteps = overrideStreamingSteps !== undefined ? overrideStreamingSteps : storeSteps;
+  const streamingPersona = overrideStreamingPersona !== undefined ? overrideStreamingPersona : storePersona;
+  const streamingStartedAt = overrideStreamingStartedAt !== undefined ? overrideStreamingStartedAt : storeStartedAt;
+  const hasStartedText =
+    overrideStreamingText !== undefined ? Boolean(overrideStreamingText) : storeHasText;
+
+  const liveSpeaker = streamingPersona || activePersona;
+
+  return (
+    <div data-live-reply-head="true" className="flex w-full min-w-0 gap-2.5">
+      <PersonaAvatar
+        avatar={liveSpeaker?.avatar}
+        name={liveSpeaker?.name}
+        unknown={!isGroup && liveSpeaker?.profileInitialized === false}
+        className="h-8 w-8 rounded-xl shadow-2xs"
+        emojiClassName="text-base"
+      />
+      <div className="flex min-w-0 flex-1 flex-col items-start">
+        {isGroup && liveSpeaker && (
+          <div className="mb-1 flex items-center gap-1.5 px-0.5 text-[11px] font-medium text-slate-500">
+            <span>{liveSpeaker.name}</span>
+            {streamingBadgeText && (
+              <span className="inline-flex items-center rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-600 ring-1 ring-indigo-200/70">
+                {streamingBadgeText}
+              </span>
+            )}
+          </div>
+        )}
+
+        <ExecutionTimeline
+          steps={
+            streamingSteps.length > 0
+              ? streamingSteps
+              : [
+                  {
+                    id: "boot",
+                    kind: "thinking",
+                    title: language === "en" ? "Warming up" : "正在梳理思路",
+                    state: "active",
+                  },
+                ]
+          }
+          live
+          startedAt={streamingStartedAt}
+          hasStartedText={hasStartedText}
+          hasPendingApproval={pendingApprovals.length > 0}
+        />
+
+        {pendingApprovals.length > 0 && onResolveApproval && (
+          <div className="w-full space-y-2">
+            {pendingApprovals.map((req) => (
+              <PermissionPromptCard
+                key={req.requestId}
+                request={req}
+                onResolve={onResolveApproval}
+              />
+            ))}
+          </div>
+        )}
+
+        <LiveStreamingReplyBubble
+          overrideText={overrideStreamingText}
+          sending={sending}
+          roomId={roomId}
+          language={language}
+          enableSquadPlugin={enableSquadPlugin}
+          onOpenArtifact={onOpenArtifact}
+        />
+      </div>
+      <div className="w-8 shrink-0" aria-hidden="true" />
+    </div>
+  );
+});
+
+const LiveTaskPlanSlot = React.memo(function LiveTaskPlanSlot({
+  roomId,
+  overrideTaskPlan,
+  onDismissTaskPlan,
+}: {
+  roomId: string;
+  overrideTaskPlan?: LiveTaskPlanState | null;
+  onDismissTaskPlan?: () => void;
+}) {
+  const storePlan = useTurnStreamTaskPlan();
+  const plan =
+    overrideTaskPlan !== undefined
+      ? overrideTaskPlan
+      : storePlan && (!storePlan.roomId || storePlan.roomId === roomId)
+        ? storePlan
+        : null;
+  if (!plan) return null;
+  return (
+    <TaskPlanTray
+      plan={plan}
+      onDismiss={onDismissTaskPlan ?? (() => turnStreamStore.setLiveTaskPlan(null))}
+    />
+  );
+});
+
 
 const roomScrollStore = createRoomScrollStore(120);
 const EMPTY_PERSONAS: Persona[] = [];
@@ -226,8 +372,8 @@ interface ChatStageProps {
   attachments: ChatAttachment[];
   sending: boolean;
   stopping?: boolean;
-  streamingText: string;
-  streamingSteps: ExecutionStep[];
+  streamingText?: string;
+  streamingSteps?: ExecutionStep[];
   taskPlan?: LiveTaskPlanState | null;
   onDismissTaskPlan?: () => void;
   interactivePrompt?: InteractivePromptPayload | null;
@@ -342,7 +488,7 @@ export function ChatStage({
   stopping = false,
   streamingText,
   streamingSteps,
-  taskPlan = null,
+  taskPlan,
   onDismissTaskPlan,
   interactivePrompt = null,
   onSubmitInteractivePrompt,
@@ -350,7 +496,7 @@ export function ChatStage({
   pendingApprovals = [],
   streamingPersona,
   streamingBadgeText = null,
-  streamingStartedAt = null,
+  streamingStartedAt,
   allPersonas = EMPTY_PERSONAS,
   allRooms = EMPTY_ROOMS,
   runningRoomIds = EMPTY_STRING_LIST,
@@ -1576,12 +1722,30 @@ export function ChatStage({
     messages.length,
     messagesReady,
     sending,
-    streamingSteps.length,
+    streamingSteps?.length,
     streamingText,
     liveReview?.members.map((m) => m.text.length).join(","),
     isViewingHistoricalSegment,
     startSmoothBottomChase,
   ]);
+
+  // Imperatively chase bottom on external TurnStreamStore deltas/steps without re-rendering ChatStage.
+  useEffect(() => {
+    if (!sending || isViewingHistoricalSegment || !messagesReady) return;
+    return turnStreamStore.subscribeStreamActivity(() => {
+      if (
+        pendingPrependAnchorRef.current !== null ||
+        Boolean(highlightedMessageIdRef.current) ||
+        isResizeLockActiveRef.current ||
+        isRoomRestoreLockActiveRef.current
+      ) {
+        return;
+      }
+      if (isNearBottomRef.current || turnHeadCapActiveRef.current) {
+        startSmoothBottomChase();
+      }
+    });
+  }, [sending, isViewingHistoricalSegment, messagesReady, startSmoothBottomChase]);
 
   // Scroll smoothly to a search-targeted message when highlightedMessageId is present in current feed
   useEffect(() => {
@@ -1729,6 +1893,12 @@ export function ChatStage({
   }, [refreshContextUsage, sending, Boolean(streamingText), messages.length, room.activeSegmentId]);
 
   useEffect(() => {
+    return turnStreamStore.subscribeHasText(() => {
+      refreshContextUsage();
+    });
+  }, [refreshContextUsage]);
+
+  useEffect(() => {
     const onRefresh = () => refreshContextUsage();
     window.addEventListener("tedcub:context-usage-refresh", onRefresh);
     window.addEventListener("tedcub:context-compacted", onRefresh);
@@ -1770,6 +1940,14 @@ export function ChatStage({
     });
   }, [usageReport, messages, room.segments, room.activeSegmentId, room.id, room.preferredLlm?.model, health]);
 
+  const pendingAutoSendRef = useRef<string | null>(null);
+  const previousUserMessage = useMemo(() => {
+    for (let i = messages.length - 2; i >= 0; i -= 1) {
+      if (messages[i]?.role === "user") return messages[i].content || "";
+    }
+    return "";
+  }, [messages]);
+
   const handleComposerSend = useCallback(() => {
     releaseRoomRestoreLock();
     turnFirstReplyAnchorIdRef.current = null;
@@ -1797,6 +1975,13 @@ export function ChatStage({
     });
     onBackToLatestSegment();
   }, [room.id, onBackToLatestSegment]);
+
+  useEffect(() => {
+    if (pendingAutoSendRef.current !== null && inputText === pendingAutoSendRef.current) {
+      pendingAutoSendRef.current = null;
+      handleComposerSend();
+    }
+  }, [inputText, handleComposerSend]);
 
   return (
     <div
@@ -2098,21 +2283,14 @@ export function ChatStage({
             sending={sending}
             isEn={language === "en"}
             roomId={room.id}
-            previousUserMessage={
-              messages.length >= 2
-                ? messages
-                    .slice(0, -1)
-                    .reverse()
-                    .find((m) => m.role === "user")?.content || ""
-                : ""
-            }
+            previousUserMessage={previousUserMessage}
             onFillPrompt={(prompt) => {
               onInputChange(prompt);
               requestAnimationFrame(() => composerRef?.current?.focus());
             }}
             onSendPrompt={(prompt) => {
+              pendingAutoSendRef.current = prompt;
               onInputChange(prompt);
-              window.setTimeout(() => handleComposerSend(), 50);
             }}
           />
 
@@ -2244,73 +2422,24 @@ export function ChatStage({
             )}
 
           {/* Live Streaming Single/Host Reply */}
-          {sending && (() => {
-            const liveSpeaker = streamingPersona || activePersona;
-            return (
-              <div data-live-reply-head="true" className="flex w-full min-w-0 gap-2.5">
-                <PersonaAvatar
-                  avatar={liveSpeaker?.avatar}
-                  name={liveSpeaker?.name}
-                  unknown={!isGroup && liveSpeaker?.profileInitialized === false}
-                  className="h-8 w-8 rounded-xl shadow-2xs"
-                  emojiClassName="text-base"
-                />
-                <div className="flex min-w-0 flex-1 flex-col items-start">
-                  {isGroup && liveSpeaker && (
-                    <div className="mb-1 flex items-center gap-1.5 px-0.5 text-[11px] font-medium text-slate-500">
-                      <span>{liveSpeaker.name}</span>
-                      {streamingBadgeText && (
-                        <span className="inline-flex items-center rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-600 ring-1 ring-indigo-200/70">
-                          {streamingBadgeText}
-                        </span>
-                      )}
-                    </div>
-                  )}
-
-                  <ExecutionTimeline
-                    steps={
-                      streamingSteps.length > 0
-                        ? streamingSteps
-                        : [
-                            {
-                              id: "boot",
-                              kind: "thinking",
-                              title: language === "en" ? "Warming up" : "正在梳理思路",
-                              state: "active",
-                            },
-                          ]
-                    }
-                    live
-                    startedAt={streamingStartedAt}
-                    hasStartedText={Boolean(streamingText)}
-                    hasPendingApproval={pendingApprovals.length > 0}
-                  />
-
-                  {pendingApprovals.length > 0 && onResolveApproval && (
-                    <div className="w-full space-y-2">
-                      {pendingApprovals.map((req) => (
-                        <PermissionPromptCard
-                          key={req.requestId}
-                          request={req}
-                          onResolve={onResolveApproval}
-                        />
-                      ))}
-                    </div>
-                  )}
-
-                  <LiveStreamingReplyBubble
-                    streamingText={streamingText}
-                    sending={sending}
-                    roomId={room.id}
-                    language={language}
-                    enableSquadPlugin={Boolean(enableSquadPlugin)}
-                    onOpenArtifact={onOpenArtifact}
-                  />
-                </div>
-                <div className="w-8 shrink-0" aria-hidden="true" />
-              </div>
-            );
-          })()}
+          {sending && (
+            <LiveTurnStreamSection
+              roomId={room.id}
+              isGroup={isGroup}
+              activePersona={activePersona}
+              language={language}
+              sending={sending}
+              enableSquadPlugin={Boolean(enableSquadPlugin)}
+              streamingBadgeText={streamingBadgeText}
+              pendingApprovals={pendingApprovals}
+              overrideStreamingText={streamingText}
+              overrideStreamingSteps={streamingSteps}
+              overrideStreamingPersona={streamingPersona}
+              overrideStreamingStartedAt={streamingStartedAt}
+              onResolveApproval={onResolveApproval}
+              onOpenArtifact={onOpenArtifact}
+            />
+          )}
 
           {/* Live Parallel Cross-Review (`@所有人`) Cards Inline in Group Stream */}
           {liveReview && (
@@ -2511,9 +2640,13 @@ export function ChatStage({
               onSubmit={onSubmitInteractivePrompt}
               onDismiss={onDismissInteractivePrompt}
             />
-          ) : taskPlan && onDismissTaskPlan ? (
-            <TaskPlanTray plan={taskPlan} onDismiss={onDismissTaskPlan} />
-          ) : null}
+          ) : (
+            <LiveTaskPlanSlot
+              roomId={room.id}
+              overrideTaskPlan={taskPlan}
+              onDismissTaskPlan={onDismissTaskPlan}
+            />
+          )}
           <div className="relative z-10">
             <ChatComposer
               value={inputText}

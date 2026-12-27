@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlarmClock,
   BookMarked,
@@ -27,8 +27,11 @@ import type { RoomMediaItem } from "../plugins/artifact-extractor";
 import { useAppPreferences } from "../preferences";
 import { handleFramelessTopbarMouseDown } from "../shell-bridge";
 import { FileFormatIcon } from "../utils/file-link";
-import { ArtifactTabContent } from "./ArtifactPreviewDrawer";
 import { AudioMiniBar } from "./AudioMiniBar";
+
+const ArtifactTabContent = lazy(() =>
+  import("./ArtifactPreviewDrawer").then((m) => ({ default: m.ArtifactTabContent })),
+);
 
 export interface SuggestedArtifactItem {
   path: string;
@@ -571,19 +574,21 @@ export const RightPaneHost = React.memo(function RightPaneHost({
           hibernateHeavyContent ? (
             <div className="min-h-0 flex-1 bg-white" aria-hidden="true" />
           ) : (
-            <ArtifactTabContent
-              key="artifact-preview-host"
-              targetPath={activeTab.targetPath}
-              expanded={expanded}
-              onOpenArtifact={onOpenArtifact}
-              roomMediaItems={roomMediaItems}
-              onNavigateMedia={
-                onReplaceArtifactTab
-                  ? (nextPath, nextLabel) => onReplaceArtifactTab(activeTab.id, nextPath, nextLabel)
-                  : undefined
-              }
-              onCiteMedia={onCiteMedia}
-            />
+            <Suspense fallback={<div className="min-h-0 flex-1 bg-white" aria-hidden="true" />}>
+              <ArtifactTabContent
+                key="artifact-preview-host"
+                targetPath={activeTab.targetPath}
+                expanded={expanded}
+                onOpenArtifact={onOpenArtifact}
+                roomMediaItems={roomMediaItems}
+                onNavigateMedia={
+                  onReplaceArtifactTab
+                    ? (nextPath, nextLabel) => onReplaceArtifactTab(activeTab.id, nextPath, nextLabel)
+                    : undefined
+                }
+                onCiteMedia={onCiteMedia}
+              />
+            </Suspense>
           )
         ) : renderPluginTab ? (
           <React.Fragment key={activeTab.id}>{renderPluginTab(activeTab)}</React.Fragment>

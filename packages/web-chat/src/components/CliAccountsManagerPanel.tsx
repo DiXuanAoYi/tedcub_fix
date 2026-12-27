@@ -398,7 +398,12 @@ export function CliAccountsManagerPanel({ provider, isZh }: { provider: string; 
   const numField = (
     label: string,
     value: number,
-    key: "maxConcurrentPerAccount" | "minSwitchIntervalSec" | "minRequestGapMs",
+    key:
+      | "maxConcurrentPerAccount"
+      | "minSwitchIntervalSec"
+      | "minRequestGapMs"
+      | "failoverHandoffGapSec"
+      | "softHourlyLimitPerAccount",
     min: number,
     max: number,
     step: number,
@@ -576,8 +581,29 @@ export function CliAccountsManagerPanel({ provider, isZh }: { provider: string; 
               {isZh ? "已停用" : "Disabled"}
             </span>
           )}
+          {a.overSoftHourlyLimit && (
+            <span
+              className={`rounded border px-1 text-[9.5px] ${
+                isDark
+                  ? "border-amber-500/40 bg-amber-950/60 text-amber-200"
+                  : "border-amber-300 bg-amber-50 text-amber-800"
+              }`}
+              title={
+                isZh
+                  ? "该账号近 1 小时请求数已达到每小时软上限，故障转移时将优先选择其他更空闲账号"
+                  : "This account reached the rolling 1h soft cap; failover will prefer cooler accounts"
+              }
+            >
+              {isZh ? "近1h已达软上限" : "1h soft cap"}
+            </span>
+          )}
           <span className="ml-auto text-[10px] text-slate-400">
             {isZh ? "并发" : "Running"} {a.activeRequests}
+            {typeof a.hourlyRequests === "number" && (a.hourlyRequests > 0 || (state?.softHourlyLimitPerAccount ?? 0) > 0)
+              ? ` · ${isZh ? "近1h" : "1h"} ${a.hourlyRequests}${
+                  (state?.softHourlyLimitPerAccount ?? 0) > 0 ? `/${state?.softHourlyLimitPerAccount}` : ""
+                }`
+              : ""}
             {typeof a.totalRequests === "number" && a.totalRequests > 0
               ? ` · ${isZh ? "请求" : "Req"} ${a.totalRequests}`
               : ""}
@@ -1241,6 +1267,22 @@ export function CliAccountsManagerPanel({ provider, isZh }: { provider: string; 
                   0,
                   10000,
                   100,
+                )}
+                {numField(
+                  isZh ? "故障换手延迟中位数 s (0-180)" : "Failover handoff median s (0-180)",
+                  state.failoverHandoffGapSec ?? 20,
+                  "failoverHandoffGapSec",
+                  0,
+                  180,
+                  5,
+                )}
+                {numField(
+                  isZh ? "单号每小时软上限 (0=不限)" : "Soft hourly limit / acct (0=off)",
+                  state.softHourlyLimitPerAccount ?? 0,
+                  "softHourlyLimitPerAccount",
+                  0,
+                  500,
+                  10,
                 )}
               </div>
             </>

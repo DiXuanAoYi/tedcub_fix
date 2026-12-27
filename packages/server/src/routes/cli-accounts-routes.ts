@@ -160,6 +160,8 @@ export function registerCliAccountsRoutes(app: Hono, deps: CliAccountsRouteDeps)
       maxConcurrentPerAccount: typeof body.maxConcurrentPerAccount === "number" ? body.maxConcurrentPerAccount : undefined,
       minSwitchIntervalSec: typeof body.minSwitchIntervalSec === "number" ? body.minSwitchIntervalSec : undefined,
       minRequestGapMs: typeof body.minRequestGapMs === "number" ? body.minRequestGapMs : undefined,
+      failoverHandoffGapSec: typeof body.failoverHandoffGapSec === "number" ? body.failoverHandoffGapSec : undefined,
+      softHourlyLimitPerAccount: typeof body.softHourlyLimitPerAccount === "number" ? body.softHourlyLimitPerAccount : undefined,
     });
     persist();
     return c.json({ ok: true, state: attachCachedLiveUsage(cliAccountManager.publicState(provider)) });

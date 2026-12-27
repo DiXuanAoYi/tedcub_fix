@@ -78,6 +78,8 @@ test("registerArtifactRoutes registers the full uploads/artifacts surface", () =
     "GET /api/artifacts/siblings",
     "POST /api/artifacts/reveal",
     "GET /api/artifacts/diff",
+    "GET /api/rooms/:id/deliverables",
+    "GET /api/rooms/:id/deliverables/export.html",
   ];
   assert.equal(routes.length, expected.length);
   for (const item of expected) assert.ok(routes.includes(item), `missing route ${item}`);
