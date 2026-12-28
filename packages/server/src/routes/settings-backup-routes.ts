@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import type { Context, Hono } from "hono";
 import type { SopKernel } from "@chat-sop/sop-kernel";
 import type { ExternalCliPluginId } from "@chat-sop/provider-plugins";
@@ -15,6 +17,7 @@ import type { WebSearchService } from "../web-search-service.js";
 
 export interface SettingsBackupRouteDeps {
   kernel: SopKernel;
+  dataDir?: string;
   llmConfigStore?: LlmConfigStore;
   standaloneProviders: StandaloneProviderManager;
   asrConfigStore: AsrConfigStore;
@@ -25,7 +28,31 @@ export interface SettingsBackupRouteDeps {
 
 /** 设置备份与恢复：/api/settings/backup* */
 export function registerSettingsBackupRoutes(app: Hono, deps: SettingsBackupRouteDeps): void {
-  const { kernel, llmConfigStore, standaloneProviders, asrConfigStore, githubMirrorStore, webSearchService, isLocalDesktopRequest } = deps;
+  const { kernel, dataDir, llmConfigStore, standaloneProviders, asrConfigStore, githubMirrorStore, webSearchService, isLocalDesktopRequest } = deps;
+
+  const uiPrefsPath = dataDir ? path.join(dataDir, "ui-preferences.json") : null;
+  const loadUiPreferences = (): Record<string, unknown> => {
+    if (!uiPrefsPath) return {};
+    try {
+      if (!fs.existsSync(uiPrefsPath)) return {};
+      const parsed = JSON.parse(fs.readFileSync(uiPrefsPath, "utf8"));
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  };
+  const saveUiPreferences = (patch: Record<string, unknown>): Record<string, unknown> => {
+    const merged = { ...loadUiPreferences(), ...patch, updatedAt: new Date().toISOString() };
+    if (uiPrefsPath) {
+      try {
+        fs.mkdirSync(path.dirname(uiPrefsPath), { recursive: true });
+        fs.writeFileSync(uiPrefsPath, JSON.stringify(merged, null, 2), "utf8");
+      } catch {
+        // ignore write failure
+      }
+    }
+    return merged;
+  };
 
   const denyIfNotLocal = (c: Context): Response | null => {
     if (isLocalDesktopRequest && !isLocalDesktopRequest(c)) {
@@ -175,6 +202,10 @@ export function registerSettingsBackupRoutes(app: Hono, deps: SettingsBackupRout
       });
       restored.push(options.includeSecrets ? "增强联网检索设置与密钥" : "增强联网检索设置（API Key 需按需补填）");
     }
+    if (body.uiPreferences && typeof body.uiPreferences === "object" && !Array.isArray(body.uiPreferences)) {
+      saveUiPreferences(body.uiPreferences as Record<string, unknown>);
+      restored.push("统一 UI 偏好与布局配置");
+    }
     return { restored, warnings };
   };
 
@@ -189,6 +220,7 @@ export function registerSettingsBackupRoutes(app: Hono, deps: SettingsBackupRout
       asr: asrConfigStore.getPublic(),
       githubMirrors: githubMirrorStore.load(),
       contextConfig: kernel.getContextConfig(),
+      uiPreferences: loadUiPreferences(),
       ...(webSearchService ? { webSearch: webSearchService.getPublicConfig() } : {}),
     };
     c.header("Content-Disposition", `attachment; filename="tedcub-settings-backup-${Date.now()}.json"`);

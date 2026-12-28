@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import type { Hono } from "hono";
 import {
   formatRoomExportHtml,
@@ -194,13 +195,35 @@ export function registerArchiveRoutes(app: Hono, deps: ArchiveRouteDeps): void {
       return c.json({ error: "Room not found" }, 404);
     }
     const rawFormat = String(c.req.query("format") || "markdown").trim().toLowerCase();
-    const format: RoomExportFormat =
-      rawFormat === "html" ? "html" : rawFormat === "json" ? "json" : "markdown";
+    const format: RoomExportFormat | "bundle" =
+      rawFormat === "bundle" ? "bundle" : rawFormat === "html" ? "html" : rawFormat === "json" ? "json" : "markdown";
     const includeSystem = c.req.query("includeSystem") === "1" || c.req.query("includeSystem") === "true";
     const locale = c.req.query("locale") === "en" ? "en" : "zh-CN";
     const messages = kernel.getRoomMessagesForExport(roomId);
     const stem = sanitizeExportFileName(room.name || room.id);
     const dateTag = new Date().toISOString().slice(0, 10);
+
+    if (format === "bundle") {
+      const payload = {
+        schemaVersion: "tedcub-bundle-v1",
+        exportedAt: new Date().toISOString(),
+        room: {
+          id: room.id,
+          name: room.name,
+          kind: room.kind,
+          preferredLlm: room.preferredLlm,
+        },
+        messages: includeSystem ? messages : messages.filter((m) => m.role !== "system"),
+        markdownReport: formatRoomExportMarkdown(room, messages, { includeSystem, locale }),
+      };
+      const sha256 = crypto.createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+      const fileName = `${stem}-${dateTag}.tedcub.json`;
+      c.header(
+        "Content-Disposition",
+        `attachment; filename="room-bundle.tedcub.json"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+      );
+      return c.json({ ...payload, integrity: { algorithm: "sha256", sha256 } });
+    }
 
     if (format === "json") {
       const fileName = `${stem}-${dateTag}.json`;

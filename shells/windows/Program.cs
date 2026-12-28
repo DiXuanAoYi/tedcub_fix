@@ -352,15 +352,146 @@ window.addEventListener('unhandledrejection', function(e){
   push('error', ['UnhandledPromiseRejection', e.reason && e.reason.message ? e.reason.message : String(e.reason || '')]);
 });
 window.__tedcubLastCtrlClick = null;
-['pointerdown','mousedown','click'].forEach(function(evName){
-  document.addEventListener(evName, function(e){
+var __origOpen = window.open;
+function __tcResolveHttpUrl(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  var s = raw.trim();
+  if (!s || s === '#' || /^javascript:/i.test(s) || /^mailto:/i.test(s) || /^tel:/i.test(s) || /^data:/i.test(s) || /^blob:/i.test(s)) return '';
+  try {
+    var u = new URL(s, location.href);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    if (u.hash && u.origin === location.origin && u.pathname === location.pathname && u.search === location.search) return '';
+    return u.href;
+  } catch(_) { return ''; }
+}
+function __tcHrefFromEl(el) {
+  if (!el || el.nodeType !== 1) return '';
+  var tag = (el.tagName || '').toUpperCase();
+  if (tag === 'A' || tag === 'AREA') {
+    var raw = el.getAttribute && el.getAttribute('href');
+    if (raw) {
+      var u = __tcResolveHttpUrl(raw);
+      if (u) return u;
+    }
+    if (typeof el.href === 'string') {
+      var u2 = __tcResolveHttpUrl(el.href);
+      if (u2) return u2;
+    } else if (el.href && typeof el.href.baseVal === 'string') {
+      var u3 = __tcResolveHttpUrl(el.href.baseVal);
+      if (u3) return u3;
+    }
+  }
+  if (el.getAttribute) {
+    var attrs = ['data-href', 'data-url', 'data-link', 'data-target-url', 'xlink:href'];
+    for (var i = 0; i < attrs.length; i++) {
+      var v = el.getAttribute(attrs[i]);
+      if (v) {
+        var u4 = __tcResolveHttpUrl(v);
+        if (u4) return u4;
+      }
+    }
+  }
+  return '';
+}
+function __tcIsNonLinkControl(el) {
+  if (!el || el.nodeType !== 1) return false;
+  var tag = (el.tagName || '').toUpperCase();
+  if (tag === 'BUTTON' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'OPTION') return true;
+  if (el.isContentEditable) return true;
+  var role = el.getAttribute && (el.getAttribute('role') || '').toLowerCase();
+  if (role === 'button' || role === 'menuitem' || role === 'checkbox' || role === 'switch' || role === 'slider') return true;
+  return false;
+}
+function __tcFindLinkInCard(card) {
+  if (!card || card.nodeType !== 1) return '';
+  try {
+    var r = card.getBoundingClientRect ? card.getBoundingClientRect() : null;
+    if (r && window.innerWidth > 0 && window.innerHeight > 0 && (r.width * r.height) > (window.innerWidth * window.innerHeight * 0.65)) return '';
+    var roots = [card];
+    if (card.shadowRoot) roots.push(card.shadowRoot);
+    for (var ri = 0; ri < roots.length; ri++) {
+      var links = roots[ri].querySelectorAll ? roots[ri].querySelectorAll('a[href]') : [];
+      for (var li = 0; li < links.length && li < 12; li++) {
+        var u = __tcHrefFromEl(links[li]);
+        if (u) return u;
+      }
+    }
+  } catch(_) {}
+  return '';
+}
+function __tcExtractEventLinkUrl(e) {
+  var path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+  if (!path || !path.length) {
+    var cur = e.target;
+    while (cur) { path.push(cur); cur = cur.parentNode || cur.host; }
+  }
+  var hitControlBeforeLink = false;
+  for (var i = 0; i < path.length; i++) {
+    var node = path[i];
+    if (!node || node.nodeType !== 1) continue;
+    var direct = __tcHrefFromEl(node);
+    if (direct) return direct;
+    if (__tcIsNonLinkControl(node)) { hitControlBeforeLink = true; break; }
+  }
+  if (hitControlBeforeLink) return '';
+  if (typeof e.clientX === 'number' && typeof e.clientY === 'number' && typeof document.elementsFromPoint === 'function') {
     try {
-      if (!(e.ctrlKey || e.metaKey)) return;
-      var a = e.target && typeof e.target.closest === 'function' ? e.target.closest('a[href]') : null;
-      window.__tedcubLastCtrlClick = { ts: Date.now(), href: a && a.href ? String(a.href) : '' };
+      var stacked = document.elementsFromPoint(e.clientX, e.clientY) || [];
+      for (var si = 0; si < stacked.length && si < 16; si++) {
+        var su = __tcHrefFromEl(stacked[si]);
+        if (su) return su;
+        var sa = stacked[si] && stacked[si].closest ? stacked[si].closest('a[href]') : null;
+        if (sa) {
+          var sau = __tcHrefFromEl(sa);
+          if (sau) return sau;
+        }
+      }
+    } catch(_) {}
+  }
+  var cardSel = '[data-video-id],[data-vkey],.videoBox,.phimage,.videoblock,.pcVideoListItem,ytd-reel-item-renderer,ytm-shorts-lockup-view-model,ytm-shorts-lockup-view-model-v2,ytd-rich-item-renderer,ytd-compact-video-renderer,ytd-video-renderer,[role=""link""]';
+  for (var ci = 0; ci < path.length && ci < 10; ci++) {
+    var cn = path[ci];
+    if (!cn || cn.nodeType !== 1) continue;
+    var ctag = (cn.tagName || '').toUpperCase();
+    if (ctag === 'BODY' || ctag === 'HTML') break;
+    try {
+      if (typeof cn.matches === 'function' && cn.matches(cardSel)) {
+        var cu = __tcFindLinkInCard(cn);
+        if (cu) return cu;
+      }
+    } catch(_) {}
+  }
+  return '';
+}
+['pointerdown','mousedown'].forEach(function(evName){
+  window.addEventListener(evName, function(e){
+    try {
+      if (!(e.ctrlKey || e.metaKey || e.button === 1)) return;
+      var href = __tcExtractEventLinkUrl(e);
+      window.__tedcubLastCtrlClick = { ts: Date.now(), href: href };
     } catch(_) {}
   }, true);
 });
+function __tcHandleBgOpenClick(e) {
+  try {
+    var isCtrlPrimary = e.type === 'click' && (e.ctrlKey || e.metaKey) && !e.altKey && e.button === 0;
+    var isMiddleClick = e.type === 'auxclick' && e.button === 1;
+    if (!isCtrlPrimary && !isMiddleClick) return;
+    var href = __tcExtractEventLinkUrl(e);
+    window.__tedcubLastCtrlClick = { ts: Date.now(), href: href };
+    if (!href) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+    if (typeof __origOpen === 'function') {
+      __origOpen.call(window, href, '_blank', 'noopener');
+    } else {
+      window.open(href, '_blank', 'noopener');
+    }
+  } catch(_) {}
+}
+window.addEventListener('click', __tcHandleBgOpenClick, true);
+window.addEventListener('auxclick', __tcHandleBgOpenClick, true);
 Object.defineProperty(window, '__tedcubGetLogs', {
   value: function(clear){ var out = buf.slice(); if (clear) buf.length = 0; return out; },
   configurable: true, enumerable: false, writable: false
@@ -384,6 +515,10 @@ Object.defineProperty(window, '__tedcubGetLogs', {
         private Rectangle _lastHostBoundsPx = Rectangle.Empty;
         private Rectangle _lastSecondaryHostBoundsPx = Rectangle.Empty;
         private readonly List<BrowserPaneSyncSlot> _browserPaneSlots = new List<BrowserPaneSyncSlot>();
+        private bool _adblockEnabled = true;
+        private readonly HashSet<string> _adblockDomains = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _adblockAllowSites = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, Dictionary<string, string>> _sitePolicies = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
         private Point _lastWindowScreenOrigin = new Point(int.MinValue, int.MinValue);
         private IntPtr _cachedMonitorHandle = IntPtr.Zero;
         private double _cachedDpiScale = 0;
@@ -1801,6 +1936,23 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                         HandleBrowserCaptureScreenshotAsync(id, tabId);
                         return;
                     }
+                    case "browserPrintToPdf":
+                    {
+                        string tabId = GetStringArg(args, "tabId");
+                        string filePath = GetStringArg(args, "filePath");
+                        HandleBrowserPrintToPdfAsync(id, tabId, filePath);
+                        return;
+                    }
+                    case "browserSetAdblockRules":
+                    {
+                        HandleBrowserSetAdblockRules(id, args);
+                        return;
+                    }
+                    case "browserSetSitePolicies":
+                    {
+                        HandleBrowserSetSitePolicies(id, args);
+                        return;
+                    }
                     case "browserGetLogs":
                     {
                         string tabId = GetStringArg(args, "tabId");
@@ -2342,7 +2494,7 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                     if (IsAllowedBrowserUrl(target))
                     {
                         ev.Handled = true;
-                        bool ctrlDown = (Control.ModifierKeys & Keys.Control) != 0;
+                        bool ctrlDown = (Control.ModifierKeys & Keys.Control) != 0 || (Control.MouseButtons & MouseButtons.Middle) != 0;
                         if (ctrlDown)
                         {
                             Dictionary<string, object> nt = new Dictionary<string, object>();
@@ -2381,6 +2533,103 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                     core.IsDefaultDownloadDialogOpenChanged += delegate
                     {
                         CloseDefaultDownloadDialogSafe(core);
+                    };
+                }
+                catch { }
+                // QW-B1: Audio playing indicator event
+                try
+                {
+                    core.IsDocumentPlayingAudioChanged += delegate
+                    {
+                        try
+                        {
+                            Dictionary<string, object> audioDetail = new Dictionary<string, object>();
+                            audioDetail["type"] = "audio";
+                            audioDetail["tabId"] = tabHost.TabId;
+                            audioDetail["playing"] = core.IsDocumentPlayingAudio;
+                            EmitBrowserEvent(audioDetail);
+                        }
+                        catch { }
+                    };
+                }
+                catch { }
+                // SE-B4: WebView process crash self-healing
+                try
+                {
+                    core.ProcessFailed += delegate(object s, CoreWebView2ProcessFailedEventArgs ev)
+                    {
+                        try
+                        {
+                            Dictionary<string, object> crashDetail = new Dictionary<string, object>();
+                            crashDetail["type"] = "crashed";
+                            crashDetail["tabId"] = tabHost.TabId;
+                            crashDetail["crashKind"] = ev.ProcessFailedKind.ToString();
+                            EmitBrowserEvent(crashDetail);
+                            if (ev.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited ||
+                                ev.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessUnresponsive)
+                            {
+                                try { core.Reload(); } catch { }
+                            }
+                        }
+                        catch { }
+                    };
+                }
+                catch { }
+                // QW-B4: Per-domain permission policies
+                try
+                {
+                    core.PermissionRequested += delegate(object s, CoreWebView2PermissionRequestedEventArgs ev)
+                    {
+                        try
+                        {
+                            string permDomain = ExtractHostSafe(ev.Uri);
+                            if (string.IsNullOrEmpty(permDomain)) return;
+                            Dictionary<string, string> pol;
+                            if (!_sitePolicies.TryGetValue(permDomain, out pol) || pol == null) return;
+                            string permKey = MapPermissionKindKey(ev.PermissionKind);
+                            if (string.IsNullOrEmpty(permKey)) return;
+                            string decision;
+                            if (pol.TryGetValue(permKey, out decision))
+                            {
+                                if (string.Equals(decision, "allow", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    ev.State = CoreWebView2PermissionState.Allow;
+                                }
+                                else if (string.Equals(decision, "deny", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    ev.State = CoreWebView2PermissionState.Deny;
+                                }
+                            }
+                        }
+                        catch { }
+                    };
+                }
+                catch { }
+                // SE-B2: Native ad & tracker blocking via WebResourceRequested
+                try
+                {
+                    core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
+                    core.WebResourceRequested += delegate(object s, CoreWebView2WebResourceRequestedEventArgs ev)
+                    {
+                        try
+                        {
+                            if (!_adblockEnabled || _adblockDomains.Count == 0) return;
+                            string reqUri = ev.Request != null ? (ev.Request.Uri ?? "") : "";
+                            string reqHost = ExtractHostSafe(reqUri);
+                            if (string.IsNullOrEmpty(reqHost) || reqHost == "localhost" || reqHost == "127.0.0.1") return;
+                            string pageHost = ExtractHostSafe(tabHost.LastUrl ?? "");
+                            if (!string.IsNullOrEmpty(pageHost) && HostMatchesHashSet(pageHost, _adblockAllowSites)) return;
+                            if (HostMatchesHashSet(reqHost, _adblockDomains))
+                            {
+                                ev.Response = core.Environment.CreateWebResourceResponse(null, 204, "No Content", "");
+                                Dictionary<string, object> abDetail = new Dictionary<string, object>();
+                                abDetail["type"] = "adblock";
+                                abDetail["tabId"] = tabHost.TabId;
+                                abDetail["domain"] = reqHost;
+                                EmitBrowserEvent(abDetail);
+                            }
+                        }
+                        catch { }
                     };
                 }
                 catch { }
@@ -4854,6 +5103,140 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                 );
             }
             catch { }
+        }
+
+        private static string ExtractHostSafe(string rawUrl)
+        {
+            if (string.IsNullOrWhiteSpace(rawUrl)) return "";
+            try
+            {
+                Uri uri;
+                if (Uri.TryCreate(rawUrl.Trim(), UriKind.Absolute, out uri))
+                {
+                    return (uri.Host ?? "").ToLowerInvariant();
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        private static bool HostMatchesHashSet(string host, HashSet<string> set)
+        {
+            if (string.IsNullOrEmpty(host) || set == null || set.Count == 0) return false;
+            if (set.Contains(host)) return true;
+            int idx = host.IndexOf('.');
+            while (idx >= 0 && idx + 1 < host.Length)
+            {
+                string parent = host.Substring(idx + 1);
+                if (set.Contains(parent)) return true;
+                idx = host.IndexOf('.', idx + 1);
+            }
+            return false;
+        }
+
+        private static string MapPermissionKindKey(CoreWebView2PermissionKind kind)
+        {
+            switch (kind)
+            {
+                case CoreWebView2PermissionKind.Camera: return "camera";
+                case CoreWebView2PermissionKind.Microphone: return "microphone";
+                case CoreWebView2PermissionKind.Geolocation: return "geolocation";
+                case CoreWebView2PermissionKind.Notifications: return "notifications";
+                case CoreWebView2PermissionKind.ClipboardRead: return "clipboard";
+                default: return "";
+            }
+        }
+
+        private void HandleBrowserSetAdblockRules(int id, Dictionary<string, object> args)
+        {
+            try
+            {
+                _adblockEnabled = GetBoolArg(args, "enabled", true);
+                _adblockDomains.Clear();
+                _adblockAllowSites.Clear();
+                object domainsObj;
+                if (args != null && args.TryGetValue("blockDomains", out domainsObj) && domainsObj is System.Collections.IEnumerable)
+                {
+                    foreach (object item in (System.Collections.IEnumerable)domainsObj)
+                    {
+                        string d = item != null ? item.ToString().Trim().ToLowerInvariant() : "";
+                        if (!string.IsNullOrEmpty(d)) _adblockDomains.Add(d);
+                    }
+                }
+                object allowObj;
+                if (args != null && args.TryGetValue("allowSites", out allowObj) && allowObj is System.Collections.IEnumerable)
+                {
+                    foreach (object item in (System.Collections.IEnumerable)allowObj)
+                    {
+                        string d = item != null ? item.ToString().Trim().ToLowerInvariant() : "";
+                        if (!string.IsNullOrEmpty(d)) _adblockAllowSites.Add(d);
+                    }
+                }
+                ResolveBridge(id, true, true);
+            }
+            catch (Exception ex)
+            {
+                ResolveBridge(id, false, ex.Message);
+            }
+        }
+
+        private void HandleBrowserSetSitePolicies(int id, Dictionary<string, object> args)
+        {
+            try
+            {
+                _sitePolicies.Clear();
+                object polObj;
+                if (args != null && args.TryGetValue("policies", out polObj) && polObj is Dictionary<string, object>)
+                {
+                    Dictionary<string, object> map = (Dictionary<string, object>)polObj;
+                    foreach (KeyValuePair<string, object> kv in map)
+                    {
+                        Dictionary<string, object> inner = kv.Value as Dictionary<string, object>;
+                        if (inner == null) continue;
+                        Dictionary<string, string> clean = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                        foreach (KeyValuePair<string, object> pkv in inner)
+                        {
+                            if (pkv.Value != null) clean[pkv.Key] = pkv.Value.ToString();
+                        }
+                        _sitePolicies[kv.Key.Trim().ToLowerInvariant()] = clean;
+                    }
+                }
+                ResolveBridge(id, true, true);
+            }
+            catch (Exception ex)
+            {
+                ResolveBridge(id, false, ex.Message);
+            }
+        }
+
+        private async void HandleBrowserPrintToPdfAsync(int id, string tabId, string requestedPath)
+        {
+            BrowserTabHost host = ResolveBrowserTabForAgent(tabId);
+            if (host == null || host.Core == null)
+            {
+                ResolveBridge(id, false, "No active browser tab");
+                return;
+            }
+            try
+            {
+                string outPath = requestedPath;
+                if (string.IsNullOrWhiteSpace(outPath))
+                {
+                    string dlDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+                    Directory.CreateDirectory(dlDir);
+                    string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+                    outPath = Path.Combine(dlDir, "tedcub-page-" + stamp + ".pdf");
+                }
+                bool ok = await host.Core.PrintToPdfAsync(outPath, null);
+                Dictionary<string, object> res = new Dictionary<string, object>();
+                res["ok"] = ok;
+                res["filePath"] = outPath;
+                ResolveBridge(id, ok, res);
+            }
+            catch (Exception ex)
+            {
+                ResolveBridge(id, false, ex.Message);
+            }
         }
 
         private static bool RevealPathInExplorer(string targetPath)

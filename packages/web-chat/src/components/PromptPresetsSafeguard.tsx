@@ -29,6 +29,7 @@ import {
 import {
   BUILTIN_PROMPT_GROUPS,
   BUILTIN_PROMPT_PRESETS,
+  GENERAL_PROMPT_SUBCATEGORIES,
   buildOptimizedPrompt,
   createPromptGroup,
   createPromptPreset,
@@ -153,6 +154,7 @@ export function PromptOptimizerPopover({
   const [newPresetError, setNewPresetError] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmResetAll, setConfirmResetAll] = useState(false);
+  const [selectedSubcategory, setSelectedSubcategory] = useState<string>("all");
 
   const activeFamilyId = useMemo(() => {
     if (groups.some((g) => g.id === selectedFamily)) return selectedFamily;
@@ -163,6 +165,10 @@ export function PromptOptimizerPopover({
     () => presets.filter((p) => p.family === activeFamilyId),
     [presets, activeFamilyId],
   );
+  const visibleFamilyPresets = useMemo(() => {
+    if (activeFamilyId !== "general" || selectedSubcategory === "all") return familyPresets;
+    return familyPresets.filter((p) => p.subcategory === selectedSubcategory);
+  }, [activeFamilyId, familyPresets, selectedSubcategory]);
   /** 只认“显式选中”的预设：清空或再点一次已选中的预设后为 null，不再自动兜底。 */
   const activePreset = useMemo(
     () => familyPresets.find((p) => p.id === selectedPresetId) || null,
@@ -171,6 +177,7 @@ export function PromptOptimizerPopover({
   /** 预设默认不选中：切换分组只切列表，不自动挑任何预设。 */
   const pickFamily = (family: string) => {
     setSelectedFamily(family);
+    setSelectedSubcategory("all");
     setSelectedPresetId("");
     setConfirmDeleteId(null);
     setConfirmDeleteGroupId(null);
@@ -535,8 +542,46 @@ export function PromptOptimizerPopover({
                   </div>
                 )}
 
+                {activeFamilyId === "general" && familyPresets.length > 0 && (
+                  <div
+                    data-testid="general-subcategory-bar"
+                    className="mb-2 flex flex-wrap items-center gap-1 text-[10.5px]"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSubcategory("all")}
+                      className={`rounded-full px-2 py-0.5 font-medium transition ${
+                        selectedSubcategory === "all"
+                          ? "bg-slate-800 text-white"
+                          : "border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+                      }`}
+                    >
+                      {isZh ? `全部 ${familyPresets.length}` : `All ${familyPresets.length}`}
+                    </button>
+                    {GENERAL_PROMPT_SUBCATEGORIES.map((sub) => {
+                      const count = familyPresets.filter((p) => p.subcategory === sub.id).length;
+                      if (count === 0) return null;
+                      const active = selectedSubcategory === sub.id;
+                      return (
+                        <button
+                          key={sub.id}
+                          type="button"
+                          onClick={() => setSelectedSubcategory(sub.id)}
+                          className={`rounded-full px-2 py-0.5 font-medium transition ${
+                            active
+                              ? "bg-blue-600 text-white"
+                              : "border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+                          }`}
+                        >
+                          {promptLang === "en" ? sub.labelEn : sub.label} {count}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
                 <div className="mb-2 flex flex-wrap gap-1">
-                  {familyPresets.map((p) => {
+                  {visibleFamilyPresets.map((p) => {
                     const active = activePreset?.id === p.id;
                     const pName = getPresetName(p, promptLang);
                     const pBadge = getPresetBadge(p, promptLang);

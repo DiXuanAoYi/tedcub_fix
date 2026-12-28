@@ -646,13 +646,26 @@ function escapeHtml(raw: string): string {
 }
 
 export function bookmarksToHtml(list: BrowserBookmarkRecord[]): string {
-  const items = list
-    .map((b) => {
-      const ts = Math.floor((b.createdAt || Date.now()) / 1000);
-      return `    <DT><A HREF="${escapeHtml(b.url)}" ADD_DATE="${ts}">${escapeHtml(b.title || b.url)}</A>`;
-    })
-    .join("\n");
-  return `<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">\n<TITLE>Tedcub Bookmarks</TITLE>\n<H1>Tedcub Bookmarks</H1>\n<DL><p>\n${items}\n</DL><p>\n`;
+  const byFolder = new Map<string, BrowserBookmarkRecord[]>();
+  for (const b of list) {
+    const folder = (b.folder || DEFAULT_BOOKMARK_FOLDER).trim() || DEFAULT_BOOKMARK_FOLDER;
+    const arr = byFolder.get(folder) ?? [];
+    arr.push(b);
+    byFolder.set(folder, arr);
+  }
+  const sections: string[] = [];
+  for (const [folder, items] of byFolder.entries()) {
+    const links = items
+      .map((b) => {
+        const ts = Math.floor((b.createdAt || Date.now()) / 1000);
+        return `        <DT><A HREF="${escapeHtml(b.url)}" ADD_DATE="${ts}">${escapeHtml(b.title || b.url)}</A>`;
+      })
+      .join("\n");
+    sections.push(
+      `    <DT><H3>${escapeHtml(folder)}</H3>\n    <DL><p>\n${links}\n    </DL><p>`,
+    );
+  }
+  return `<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">\n<TITLE>Tedcub Bookmarks</TITLE>\n<H1>Tedcub Bookmarks</H1>\n<DL><p>\n${sections.join("\n")}\n</DL><p>\n`;
 }
 
 function unescapeHtmlEntities(raw: string): string {

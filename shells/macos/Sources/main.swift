@@ -358,6 +358,8 @@ final class BrowserTabDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WK
            let scheme = targetURL.scheme?.lowercased(),
            (scheme == "http" || scheme == "https") {
             let hasCmd = navigationAction.modifierFlags.contains(.command)
+                || navigationAction.modifierFlags.contains(.control)
+                || !NSEvent.modifierFlags.intersection([.command, .control]).isEmpty
             owner?.emitNativeBrowserNewTab(tabId: tabId, url: targetURL.absoluteString, fromCtrlClick: hasCmd)
         }
         return nil
@@ -2815,6 +2817,126 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         })();
         """
         config.userContentController.addUserScript(WKUserScript(source: consoleHook, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        let ctrlClickHook = #"""
+        (function(){
+          if (window.__tedcubCtrlClickHookInstalled) return;
+          window.__tedcubCtrlClickHookInstalled = true;
+          var __origOpen = window.open;
+          function __tcResolveHttpUrl(raw) {
+            if (!raw || typeof raw !== 'string') return '';
+            var s = raw.trim();
+            if (!s || s === '#' || /^javascript:/i.test(s) || /^mailto:/i.test(s) || /^tel:/i.test(s) || /^data:/i.test(s) || /^blob:/i.test(s)) return '';
+            try {
+              var u = new URL(s, location.href);
+              if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+              if (u.hash && u.origin === location.origin && u.pathname === location.pathname && u.search === location.search) return '';
+              return u.href;
+            } catch(_) { return ''; }
+          }
+          function __tcHrefFromEl(el) {
+            if (!el || el.nodeType !== 1) return '';
+            var tag = (el.tagName || '').toUpperCase();
+            if (tag === 'A' || tag === 'AREA') {
+              var raw = el.getAttribute && el.getAttribute('href');
+              if (raw) { var u = __tcResolveHttpUrl(raw); if (u) return u; }
+              if (typeof el.href === 'string') { var u2 = __tcResolveHttpUrl(el.href); if (u2) return u2; }
+              else if (el.href && typeof el.href.baseVal === 'string') { var u3 = __tcResolveHttpUrl(el.href.baseVal); if (u3) return u3; }
+            }
+            if (el.getAttribute) {
+              var attrs = ['data-href', 'data-url', 'data-link', 'data-target-url', 'xlink:href'];
+              for (var i = 0; i < attrs.length; i++) {
+                var v = el.getAttribute(attrs[i]);
+                if (v) { var u4 = __tcResolveHttpUrl(v); if (u4) return u4; }
+              }
+            }
+            return '';
+          }
+          function __tcIsNonLinkControl(el) {
+            if (!el || el.nodeType !== 1) return false;
+            var tag = (el.tagName || '').toUpperCase();
+            if (tag === 'BUTTON' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'OPTION') return true;
+            if (el.isContentEditable) return true;
+            var role = el.getAttribute && (el.getAttribute('role') || '').toLowerCase();
+            if (role === 'button' || role === 'menuitem' || role === 'checkbox' || role === 'switch' || role === 'slider') return true;
+            return false;
+          }
+          function __tcFindLinkInCard(card) {
+            if (!card || card.nodeType !== 1) return '';
+            try {
+              var r = card.getBoundingClientRect ? card.getBoundingClientRect() : null;
+              if (r && window.innerWidth > 0 && window.innerHeight > 0 && (r.width * r.height) > (window.innerWidth * window.innerHeight * 0.65)) return '';
+              var roots = [card];
+              if (card.shadowRoot) roots.push(card.shadowRoot);
+              for (var ri = 0; ri < roots.length; ri++) {
+                var links = roots[ri].querySelectorAll ? roots[ri].querySelectorAll('a[href]') : [];
+                for (var li = 0; li < links.length && li < 12; li++) {
+                  var u = __tcHrefFromEl(links[li]);
+                  if (u) return u;
+                }
+              }
+            } catch(_) {}
+            return '';
+          }
+          function __tcExtractEventLinkUrl(e) {
+            var path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+            if (!path || !path.length) {
+              var cur = e.target;
+              while (cur) { path.push(cur); cur = cur.parentNode || cur.host; }
+            }
+            var hitControlBeforeLink = false;
+            for (var i = 0; i < path.length; i++) {
+              var node = path[i];
+              if (!node || node.nodeType !== 1) continue;
+              var direct = __tcHrefFromEl(node);
+              if (direct) return direct;
+              if (__tcIsNonLinkControl(node)) { hitControlBeforeLink = true; break; }
+            }
+            if (hitControlBeforeLink) return '';
+            if (typeof e.clientX === 'number' && typeof e.clientY === 'number' && typeof document.elementsFromPoint === 'function') {
+              try {
+                var stacked = document.elementsFromPoint(e.clientX, e.clientY) || [];
+                for (var si = 0; si < stacked.length && si < 16; si++) {
+                  var su = __tcHrefFromEl(stacked[si]);
+                  if (su) return su;
+                  var sa = stacked[si] && stacked[si].closest ? stacked[si].closest('a[href]') : null;
+                  if (sa) { var sau = __tcHrefFromEl(sa); if (sau) return sau; }
+                }
+              } catch(_) {}
+            }
+            var cardSel = '[data-video-id],[data-vkey],.videoBox,.phimage,.videoblock,.pcVideoListItem,ytd-reel-item-renderer,ytm-shorts-lockup-view-model,ytm-shorts-lockup-view-model-v2,ytd-rich-item-renderer,ytd-compact-video-renderer,ytd-video-renderer,[role="link"]';
+            for (var ci = 0; ci < path.length && ci < 10; ci++) {
+              var cn = path[ci];
+              if (!cn || cn.nodeType !== 1) continue;
+              var ctag = (cn.tagName || '').toUpperCase();
+              if (ctag === 'BODY' || ctag === 'HTML') break;
+              try {
+                if (typeof cn.matches === 'function' && cn.matches(cardSel)) {
+                  var cu = __tcFindLinkInCard(cn);
+                  if (cu) return cu;
+                }
+              } catch(_) {}
+            }
+            return '';
+          }
+          function __tcHandleBgOpenClick(e) {
+            try {
+              var isCtrlPrimary = e.type === 'click' && (e.ctrlKey || e.metaKey) && !e.altKey && e.button === 0;
+              var isMiddleClick = e.type === 'auxclick' && e.button === 1;
+              if (!isCtrlPrimary && !isMiddleClick) return;
+              var href = __tcExtractEventLinkUrl(e);
+              if (!href) return;
+              e.preventDefault();
+              e.stopPropagation();
+              if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+              if (typeof __origOpen === 'function') { __origOpen.call(window, href, '_blank', 'noopener'); }
+              else { window.open(href, '_blank', 'noopener'); }
+            } catch(_) {}
+          }
+          window.addEventListener('click', __tcHandleBgOpenClick, true);
+          window.addEventListener('auxclick', __tcHandleBgOpenClick, true);
+        })();
+        """#
+        config.userContentController.addUserScript(WKUserScript(source: ctrlClickHook, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         let domRuntimeHook = #"(function(){if(window.__tedcubDom&&window.__tedcubDom.v===1)return{ok:true,v:1};function __tcGetHlTarget(e){if(!e||!e.getBoundingClientRect)return null;var r=e.getBoundingClientRect();if(r.width>=2&&r.height>=2)return e;try{var d=e.ownerDocument||document,l=e.id&&d.querySelector('label[for="'+e.id.replace(/"/g,'\\"')+'"]');if(l){var lr=l.getBoundingClientRect();if(lr.width>=2&&lr.height>=2)return l}var w=e.closest&&e.closest('label');if(w){var wr=w.getBoundingClientRect();if(wr.width>=2&&wr.height>=2)return w}if(e.parentElement){var pr=e.parentElement.getBoundingClientRect();if(pr.width>=2&&pr.height>=2)return e.parentElement}}catch(_){}return e};function __tcTopRect(e){var t=__tcGetHlTarget(e);if(!t||!t.getBoundingClientRect)return null;var r=t.getBoundingClientRect(),L=r.left,T=r.top,w=t.ownerDocument&&t.ownerDocument.defaultView,h=0;while(w&&w!==window&&h++<8){try{var f=w.frameElement;if(!f)break;var fr=f.getBoundingClientRect();L+=fr.left+(f.clientLeft||0);T+=fr.top+(f.clientTop||0);w=w.parent}catch(_){break}}return{left:L,top:T,width:Math.max(r.width,14),height:Math.max(r.height,14)}};function __tedcubHighlight(e,lbl,c){try{if(!document.body)return;var r=__tcTopRect(e);if(!r)return;var s=c||'#4f46e5',o=document.getElementById('__tedcub_ai_hl__');if(!o){o=document.createElement('div');o.id='__tedcub_ai_hl__';o.setAttribute('aria-hidden','true');o.style.cssText='position:fixed;pointer-events:none;z-index:2147483647;border-radius:6px;box-sizing:border-box;transition:opacity .24s ease-out,transform .14s ease-out;opacity:0;';var b=document.createElement('span');b.id='__tedcub_ai_hl_badge__';b.style.cssText='position:absolute;top:-20px;left:-2px;padding:1px 6px;border-radius:4px;font:600 10px/16px system-ui,-apple-system,sans-serif;color:#fff;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,.22);';o.appendChild(b);document.body.appendChild(o)}var bg=document.getElementById('__tedcub_ai_hl_badge__'),p=3,bl=Math.max(0,r.left-p),bt=Math.max(0,r.top-p);o.style.left=bl+'px';o.style.top=bt+'px';o.style.width=(r.width+p*2)+'px';o.style.height=(r.height+p*2)+'px';o.style.border='2px solid '+s;o.style.boxShadow='0 0 0 3px '+s+'33';o.style.background=s+'14';if(bg){bg.textContent=lbl||'AI';bg.style.background=s;bg.style.top=bt<22?'calc(100% + 4px)':'-20px'}if(window.__tedcubHlTimer)clearTimeout(window.__tedcubHlTimer);if(window.__tedcubHlFadeTimer)clearTimeout(window.__tedcubHlFadeTimer);o.style.opacity='1';o.style.transform='scale(1.015)';setTimeout(function(){if(o)o.style.transform='scale(1)'},90);window.__tedcubHlFadeTimer=setTimeout(function(){var n=document.getElementById('__tedcub_ai_hl__');if(n)n.style.opacity='0'},650);window.__tedcubHlTimer=setTimeout(function(){var n=document.getElementById('__tedcub_ai_hl__');if(n&&n.parentNode)n.parentNode.removeChild(n)},950)}catch(_){}};function __tcQueryDeep(sel,root,d){if(!root||d>5)return null;try{var f=root.querySelector?root.querySelector(sel):null;if(f)return f}catch(_){return null}var ns;try{ns=root.querySelectorAll?root.querySelectorAll('*'):[]}catch(_){ns=[]}for(var i=0;i<ns.length;i++){var n=ns[i];if(n.shadowRoot){var sh=__tcQueryDeep(sel,n.shadowRoot,d+1);if(sh)return sh}if(n.tagName==='IFRAME'){try{var id=n.contentDocument;if(id){var fh=__tcQueryDeep(sel,id,d+1);if(fh)return fh}}catch(_){}}}return null};function __tcPointDeep(x,y){var d=document,cx=x,cy=y,e=null;for(var h=0;h<6;h++){e=d.elementFromPoint(cx,cy);if(!e)break;if(e.shadowRoot&&typeof e.shadowRoot.elementFromPoint==='function'){var inn=e.shadowRoot.elementFromPoint(cx,cy);if(inn&&inn!==e){e=inn;continue}}if(e.tagName==='IFRAME'){try{var id=e.contentDocument;if(id){var fr=e.getBoundingClientRect();cx-=fr.left+(e.clientLeft||0);cy-=fr.top+(e.clientTop||0);d=id;continue}}catch(_){}}break}return e};function __tcCheckHighRiskUrl(){var u=String((typeof location!=='undefined'&&location&&location.href)||'');if(!u)return null;if(new RegExp("(?:captcha|recaptcha|hcaptcha|turnstile|arkoselabs|cdn-cgi\\/challenge|verify-human)",'i').test(u))return{reason:'captcha',url:u,message:'检测到人机验证/验证码页面，已自动交由人工处理，绝不模拟轨迹绕过。'};if(new RegExp("(?:^|\\/|_|-)(?:2fa|mfa|totp|otp|two-factor|second-factor|verify-device|security-check)(?:\\/|\\?|$|_|-)",'i').test(u))return{reason:'2fa',url:u,message:'检测到二次验证 (2FA/MFA) 边界，已自动交由人工完成验证。'};if(new RegExp("(?:checkout|payment|billing|cashier|pay\\.stripe\\.com|checkout\\.stripe\\.com|paypal\\.com\\/checkout|alipay|wxpay)",'i').test(u))return{reason:'payment',url:u,message:'检测到支付/结算高风控页面，已自动交由人工确认与操作。'};if(new RegExp("(?:^|\\/|\\.)(?:login|signin|sign-in|log-in|oauth2?|authorize|sso|auth)(?:\\/|\\?|$|\\.)|accounts\\.google\\.com|login\\.microsoftonline\\.com|github\\.com\\/login",'i').test(u))return{reason:'login',url:u,message:'检测到账号登录/OAuth 授权页面，已自动交由人工在真实浏览器中完成登录。'};return null};function __tcResolveTarget(c){var e=null;if(typeof c.ref==='number'){e=(window.__tedcubRefs&&window.__tedcubRefs[c.ref])||null;if(!e)return{err:'找不到 ref='+c.ref+' 对应'+(c.noun||'元素')+'，请先重新调用 extract_content。'}}else if(c.sel){e=__tcQueryDeep(c.sel,document,0);if(!e)return{err:'找不到选择器: '+c.sel}}else if(c.xy&&typeof c.x==='number'&&typeof c.y==='number'){e=__tcPointDeep(c.x,c.y);if(!e)return{err:'坐标 ('+c.x+', '+c.y+') 处无元素。'}}else if(c.fb==='active'){e=document.activeElement;if(!e)return{err:'无可用输入目标。'}}else if(c.fb==='activeOrBody'){e=document.activeElement||document.body;if(!e)return{err:'无可用按键目标。'}}else if(c.fb==='file'){e=__tcQueryDeep('input[type="file"]',document,0);if(!e)return{err:'页面未找到 <input type="file"> 文件上传控件。'}}else{return{err:c.req||'缺少目标定位参数。'}}return{el:e}};var __impactRe=new RegExp("(?:^|[\\s\"'[\\]=._:-])(?:submit|publish|send|post|delete|remove|destroy|confirm|pay|purchase|checkout|place[-_\\s]?order|transfer)(?:$|[\\s\"'[\\]=._:-])|(?:发送|发布|提交|删除|注销|确认支付|立即支付|下单|转账|付款)",'i');function __u(){return String((typeof location!=='undefined'&&location&&location.href)||'')}function __g(){var h=__tcCheckHighRiskUrl();return h?{ok:false,blockedBoundary:h.reason,url:h.url,message:h.message}:null}function __lbl(e){return(e.innerText||(e.getAttribute&&e.getAttribute('aria-label'))||e.tagName).replace(/\s+/g,' ').trim().slice(0,60)}var api={v:1,hl:__tedcubHighlight,qd:__tcQueryDeep,pd:__tcPointDeep,hr:__tcCheckHighRiskUrl,rt:__tcResolveTarget,click:function(o){var g=__g();if(g)return g;var tr=__tcResolveTarget({ref:o.ref,sel:o.sel,xy:true,x:o.x,y:o.y,req:'click 需要提供 ref、selector 或 x+y。'});if(tr.err)return{ok:false,message:tr.err};var el=tr.el;if(o.semiAuto){var t=(el.getAttribute&&(el.getAttribute('type')||'')).toLowerCase();var probe=[el.innerText||'',(el.getAttribute&&el.getAttribute('aria-label'))||'',(el.getAttribute&&el.getAttribute('title'))||'',(el.getAttribute&&el.getAttribute('name'))||'',(el.getAttribute&&el.getAttribute('data-testid'))||'',typeof el.value==='string'?el.value:'',(el.tagName==='BUTTON'||el.tagName==='INPUT')&&t==='submit'?'submit':''].join(' ').replace(/\s+/g,' ').trim();if(probe&&__impactRe.test(probe)){try{el.scrollIntoView({behavior:'instant',block:'center'})}catch(_){}__tedcubHighlight(el,'AI 建议点击 · 请人工确认','#d97706');var dl=__lbl(el);return{ok:true,draftBlocked:true,label:dl,url:__u(),message:'检测到高影响交互目标（'+dl+'），半自动共驾已高亮目标元素，请人工确认后点击。'}}}try{el.scrollIntoView({behavior:'instant',block:'center'})}catch(_){}__tedcubHighlight(el,'AI · 点击','#4f46e5');try{el.click()}catch(e){return{ok:false,message:'点击异常: '+(e.message||e)}}return{ok:true,url:__u(),message:'已点击 <'+el.tagName.toLowerCase()+'> '+__lbl(el)}},hlOnly:function(o){var g=__g();if(g)return g;var tr=__tcResolveTarget({ref:o.ref,sel:o.sel,xy:true,x:o.x,y:o.y,req:'高亮目标需要提供 ref、selector 或 x+y。'});if(tr.err)return{ok:false,message:tr.err};var el=tr.el;try{el.scrollIntoView({behavior:'instant',block:'center'})}catch(_){}__tedcubHighlight(el,o.badge||'AI 建议点击 · 请人工确认','#d97706');return{ok:true,message:'已高亮待确认 <'+el.tagName.toLowerCase()+'> '+__lbl(el)}},type:function(o){var g=__g();if(g)return g;var tr=__tcResolveTarget({ref:o.ref,sel:o.sel,noun:'输入框',fb:'active'});if(tr.err)return{ok:false,message:tr.err};var el=tr.el;try{el.scrollIntoView({behavior:'instant',block:'center'})}catch(_){}__tedcubHighlight(el,o.badge||'AI · 输入',o.badge?'#d97706':'#0ea5e9');try{el.focus()}catch(_){}var text=String(o.text==null?'':o.text);if('value' in el){var win=(el.ownerDocument&&el.ownerDocument.defaultView)||window;var proto=el.tagName==='TEXTAREA'?win.HTMLTextAreaElement.prototype:win.HTMLInputElement.prototype;var setter=Object.getOwnPropertyDescriptor(proto,'value')?.set;if(setter)setter.call(el,text);else el.value=text;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}))}else if(el.isContentEditable){var doc=el.ownerDocument||document;doc.execCommand('selectAll',false,null);doc.execCommand('insertText',false,text)}else{return{ok:false,message:'目标元素不支持文本输入: <'+el.tagName.toLowerCase()+'>'}}if(o.submit){el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));el.dispatchEvent(new KeyboardEvent('keypress',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));el.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));if(el.form&&typeof el.form.requestSubmit==='function'){try{el.form.requestSubmit()}catch(_){}}}return{ok:true,message:'已输入 '+text.length+' 字符'+(o.submit?' 并提交':'')}},hover:function(o){var tr=__tcResolveTarget({ref:o.ref,sel:o.sel,xy:true,x:o.x,y:o.y,req:'hover 需要提供 ref、selector 或 x+y。'});if(tr.err)return{ok:false,message:tr.err};var el=tr.el;try{el.scrollIntoView({behavior:'instant',block:'center'})}catch(_){}__tedcubHighlight(el,'AI · 悬停','#8b5cf6');var r=el.getBoundingClientRect(),cx=r.left+r.width/2,cy=r.top+r.height/2,win=(el.ownerDocument&&el.ownerDocument.defaultView)||window,mo={bubbles:true,cancelable:true,view:win,clientX:cx,clientY:cy};try{if(typeof win.PointerEvent==='function'){el.dispatchEvent(new win.PointerEvent('pointerover',mo));el.dispatchEvent(new win.PointerEvent('pointerenter',Object.assign({},mo,{bubbles:false})));el.dispatchEvent(new win.PointerEvent('pointermove',mo))}el.dispatchEvent(new win.MouseEvent('mouseover',mo));el.dispatchEvent(new win.MouseEvent('mouseenter',Object.assign({},mo,{bubbles:false})));el.dispatchEvent(new win.MouseEvent('mousemove',mo))}catch(e){return{ok:false,message:'悬停事件异常: '+(e.message||e)}}return{ok:true,message:'已悬停 <'+el.tagName.toLowerCase()+'> '+__lbl(el)}},sel:function(o){var g=__g();if(g)return g;var tr=__tcResolveTarget({ref:o.ref,sel:o.sel,noun:'下拉框',req:'select_option 需要提供 ref 或 selector。'});if(tr.err)return{ok:false,message:tr.err};var el=tr.el;if(el.tagName!=='SELECT')return{ok:false,message:'目标元素不是 <select> 下拉框（实际为 <'+el.tagName.toLowerCase()+'>）。自定义下拉组件请改用 click。'};var optsList=Array.from(el.options||[]);if(optsList.length===0)return{ok:false,message:'下拉框没有可选项。'};var targetOpt=null;if(typeof o.index==='number'){if(o.index>=0&&o.index<optsList.length)targetOpt=optsList[o.index]}else{var want=String(o.value==null?'':o.value).trim(),wl=want.toLowerCase();targetOpt=optsList.find(function(x){return x.value===want})||optsList.find(function(x){return(x.text||'').trim()===want})||optsList.find(function(x){return x.value.toLowerCase()===wl||(x.text||'').trim().toLowerCase()===wl})||null}if(!targetOpt)return{ok:false,message:'未找到匹配选项，可选前几项：'+optsList.slice(0,12).map(function(x){return(x.text||x.value).trim()}).join(' / ')};try{el.scrollIntoView({behavior:'instant',block:'center'})}catch(_){}__tedcubHighlight(el,'AI · 选择','#059669');var win=(el.ownerDocument&&el.ownerDocument.defaultView)||window,setter=Object.getOwnPropertyDescriptor(win.HTMLSelectElement.prototype,'value')?.set;if(setter)setter.call(el,targetOpt.value);else el.value=targetOpt.value;targetOpt.selected=true;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return{ok:true,message:'已选择：'+(targetOpt.text||targetOpt.value).trim()+' (value='+targetOpt.value+')'}},key:function(o){var g=__g();if(g)return g;var tr=__tcResolveTarget({ref:o.ref,sel:o.sel,fb:'activeOrBody'});if(tr.err)return{ok:false,message:tr.err};var el=tr.el;if(typeof o.ref==='number'||o.sel){try{el.focus()}catch(_){}}var rawSpec=String(o.key||''),parts=rawSpec.split('+').map(function(s){return s.trim()}).filter(Boolean),ctrlKey=false,altKey=false,shiftKey=false,metaKey=false,mainKey=parts.length?parts[parts.length-1]:rawSpec;for(var i=0;i<parts.length-1;i++){var m=parts[i].toLowerCase();if(m==='ctrl'||m==='control')ctrlKey=true;else if(m==='alt'||m==='option')altKey=true;else if(m==='shift')shiftKey=true;else if(m==='meta'||m==='cmd'||m==='command'||m==='win')metaKey=true}var km={enter:['Enter','Enter',13],escape:['Escape','Escape',27],esc:['Escape','Escape',27],tab:['Tab','Tab',9],space:[' ','Space',32],backspace:['Backspace','Backspace',8],delete:['Delete','Delete',46],arrowdown:['ArrowDown','ArrowDown',40],arrowup:['ArrowUp','ArrowUp',38],arrowleft:['ArrowLeft','ArrowLeft',37],arrowright:['ArrowRight','ArrowRight',39],home:['Home','Home',36],end:['End','End',35],pageup:['PageUp','PageUp',33],pagedown:['PageDown','PageDown',34]},mp=km[mainKey.toLowerCase()],key=mp?mp[0]:mainKey,code=mp?mp[1]:(mainKey.length===1&&/[a-z]/i.test(mainKey)?'Key'+mainKey.toUpperCase():mainKey),kc=mp?mp[2]:(mainKey.length===1?mainKey.toUpperCase().charCodeAt(0):0);if(el!==document.body&&el!==document.documentElement)__tedcubHighlight(el,'AI · 按键 '+rawSpec,'#d97706');var win=(el.ownerDocument&&el.ownerDocument.defaultView)||window,ei={key:key,code:code,keyCode:kc,which:kc,ctrlKey:ctrlKey,altKey:altKey,shiftKey:shiftKey,metaKey:metaKey,bubbles:true,cancelable:true},nc=el.dispatchEvent(new win.KeyboardEvent('keydown',ei));if(key==='Enter'||(key.length===1&&!ctrlKey&&!altKey&&!metaKey))el.dispatchEvent(new win.KeyboardEvent('keypress',ei));el.dispatchEvent(new win.KeyboardEvent('keyup',ei));if(nc&&key==='Enter'&&!ctrlKey&&!altKey&&!metaKey&&el.tagName==='INPUT'&&el.form&&typeof el.form.requestSubmit==='function'){try{el.form.requestSubmit()}catch(_){}}return{ok:true,message:'已在 <'+el.tagName.toLowerCase()+'> 按下 '+rawSpec}},upload:function(o){var g=__g();if(g)return g;var tr=__tcResolveTarget({ref:o.ref,sel:o.sel,noun:'文件输入框',fb:'file'});if(tr.err)return{ok:false,message:tr.err};var el=tr.el;if(el.tagName==='LABEL'){var doc=el.ownerDocument||document,tid=el.getAttribute('for'),lnk=tid?doc.getElementById(tid):el.querySelector('input[type="file"]');if(lnk)el=lnk}if(el.tagName!=='INPUT'||(el.getAttribute('type')||'').toLowerCase()!=='file')return{ok:false,message:'目标元素不是 <input type="file">（实际为 <'+el.tagName.toLowerCase()+'>）。'};var payload=o.files||[],dt=new DataTransfer();for(var i=0;i<payload.length;i++){var f=payload[i],bin=atob(f.base64),bytes=new Uint8Array(bin.length);for(var j=0;j<bin.length;j++)bytes[j]=bin.charCodeAt(j);dt.items.add(new File([bytes],f.name,{type:f.mimeType||'application/octet-stream'}))}__tedcubHighlight(el,'AI · 上传','#0d9488');el.files=dt.files;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return{ok:true,message:'已向文件输入框注入 '+payload.length+' 个文件：'+payload.map(function(x){return x.name}).join(', ')}}};Object.defineProperty(window,'__tedcubDom',{value:api,configurable:true,enumerable:false,writable:true});return{ok:true,v:1}})()"#
         config.userContentController.addUserScript(WKUserScript(source: domRuntimeHook, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let bv = BrowserTabWebView(frame: .zero, configuration: config)

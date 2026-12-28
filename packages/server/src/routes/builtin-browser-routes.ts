@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -10,6 +11,12 @@ import {
 } from "@chat-sop/harness-pi";
 import { EXTERNAL_CLI_PLUGIN_IDS, isExternalCliMode, type ExternalCliPluginId } from "@chat-sop/provider-plugins";
 import type { BuiltinBrowserHub } from "../builtin-browser-hub.js";
+import {
+  buildSelfHealingResolveScript,
+  evaluateSelfHealCandidates,
+  type DomHealCandidate,
+  type MultiAnchorDescriptor,
+} from "../browser-sop-healer.js";
 import type { WebSearchService } from "../web-search-service.js";
 
 export type BrowserProfileDriver = "native-webview" | "isolated-chrome" | "external-cdp";
@@ -30,6 +37,67 @@ export interface BuiltinBrowserRouteDeps {
   builtinBrowserHub: BuiltinBrowserHub;
   webSearchService: WebSearchService;
   isLocalDesktopRequest: (c: Context) => boolean;
+}
+
+/**
+ * Strictly validates a URL before launching it in the OS default external browser.
+ * Only `http:` and `https:` URLs without control characters are allowed.
+ */
+export function validateExternalBrowserUrl(
+  rawUrl: unknown,
+): { ok: true; url: string } | { ok: false; error: string } {
+  if (typeof rawUrl !== "string") {
+    return { ok: false, error: "Missing url" };
+  }
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return { ok: false, error: "URL cannot be empty" };
+  }
+  if (trimmed.length > 4096) {
+    return { ok: false, error: "URL exceeds maximum allowed length (4096)" };
+  }
+  if (/[\u0000-\u001f\u007f]/.test(trimmed)) {
+    return { ok: false, error: "URL contains invalid control characters" };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, error: "Invalid URL format" };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return {
+      ok: false,
+      error: `Only http:// and https:// URLs can be opened externally (got ${parsed.protocol})`,
+    };
+  }
+  return { ok: true, url: parsed.toString() };
+}
+
+function launchExternalBrowserUrl(url: string): void {
+  if (process.platform === "win32") {
+    // rundll32 url.dll,FileProtocolHandler passes the URL as a single argv without cmd.exe metacharacter expansion.
+    const child = spawn("rundll32.exe", ["url.dll,FileProtocolHandler", url], {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    child.unref();
+    return;
+  }
+  if (process.platform === "darwin") {
+    const child = spawn("open", [url], {
+      detached: true,
+      stdio: "ignore",
+    });
+    child.unref();
+    return;
+  }
+  const child = spawn("xdg-open", [url], {
+    detached: true,
+    stdio: "ignore",
+  });
+  child.unref();
 }
 
 /**
@@ -178,6 +246,50 @@ export function registerBuiltinBrowserRoutes(app: Hono, deps: BuiltinBrowserRout
       error: typeof body.error === "string" ? body.error : undefined,
     });
     return c.json({ ok: matched });
+  });
+
+  app.post("/api/builtin-browser/open-external", async (c) => {
+    if (!isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "Only desktop localhost can open external browser" }, 403);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as { url?: unknown };
+    const validated = validateExternalBrowserUrl(body.url);
+    if (!validated.ok) {
+      return c.json({ ok: false, error: validated.error }, 400);
+    }
+    try {
+      launchExternalBrowserUrl(validated.url);
+      return c.json({ ok: true, url: validated.url });
+    } catch (err) {
+      return c.json(
+        { ok: false, error: err instanceof Error ? err.message : "Failed to launch external browser" },
+        500,
+      );
+    }
+  });
+
+  // NS-2: Self-Healing Browser SOP endpoints
+  app.post("/api/builtin-browser/sop/heal-script", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { anchor?: MultiAnchorDescriptor } | null;
+    if (!body?.anchor || typeof body.anchor.primaryCss !== "string") {
+      return c.json({ ok: false, error: "anchor.primaryCss is required" }, 400);
+    }
+    return c.json({
+      ok: true,
+      script: buildSelfHealingResolveScript(body.anchor),
+    });
+  });
+
+  app.post("/api/builtin-browser/sop/evaluate-heal", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as {
+      anchor?: MultiAnchorDescriptor;
+      candidates?: DomHealCandidate[];
+    } | null;
+    if (!body?.anchor || !Array.isArray(body.candidates)) {
+      return c.json({ ok: false, error: "anchor and candidates[] are required" }, 400);
+    }
+    const result = evaluateSelfHealCandidates(body.anchor, body.candidates);
+    return c.json({ ok: true, result });
   });
 
   app.post("/api/builtin-browser/save-screenshot", async (c) => {

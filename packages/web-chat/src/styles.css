@@ -2749,8 +2749,13 @@ html[data-theme="dark"] .tedcub-memory-textarea:focus {
   box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.2);
 }
 
-/* JumpRail scrollable tick track (hide native scrollbar while keeping smooth wheel/scrollIntoView) */
+/* JumpRail scrollable tick track: hard-clamp overflow and hide native scrollbar so ticks never spill past controls */
 .jump-rail-track {
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  max-height: min(280px, 48vh) !important;
+  min-height: 0;
+  contain: layout paint;
   scrollbar-width: none;
   -ms-overflow-style: none;
 }

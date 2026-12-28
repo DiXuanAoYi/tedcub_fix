@@ -409,7 +409,7 @@ export const JumpRail = React.memo(function JumpRail({
           if (!dragging && !collapsed) scheduleHoverClose();
         }}
       >
-        <div className="relative flex flex-col items-center gap-1 rounded-full bg-white/80 px-1 py-1.5 shadow-2xs backdrop-blur-xs ring-1 ring-slate-200/80 select-none">
+        <div className="relative flex max-h-[calc(100vh-140px)] flex-col items-center gap-1 rounded-full bg-white/80 px-1 py-1.5 shadow-2xs backdrop-blur-xs ring-1 ring-slate-200/80 select-none">
           <button
             type="button"
             onPointerDown={(e) => e.stopPropagation()}
@@ -469,6 +469,11 @@ export const JumpRail = React.memo(function JumpRail({
               <div
                 ref={trackRef}
                 data-no-scrollbar="true"
+                style={{
+                  maxHeight: "min(280px, 48vh)",
+                  overflowY: "auto",
+                  overflowX: "hidden",
+                }}
                 onWheel={(e) => {
                   e.stopPropagation();
                 }}
@@ -476,7 +481,7 @@ export const JumpRail = React.memo(function JumpRail({
                   setDragging(true);
                   scrubFromClientY(e.clientY);
                 }}
-                className={`jump-rail-track flex max-h-[280px] w-full cursor-ns-resize flex-col items-end gap-1 overflow-y-auto overscroll-contain px-0.5 py-1 ${
+                className={`jump-rail-track flex min-h-0 max-h-[280px] w-full cursor-ns-resize flex-col items-end gap-1 overflow-x-hidden overflow-y-auto overscroll-contain px-0.5 py-1 ${
                   turns.length > 18 ? "justify-start" : "justify-between"
                 }`}
               >
@@ -524,9 +529,9 @@ export const JumpRail = React.memo(function JumpRail({
                 })}
               </div>
 
-              <div className="h-px w-3 bg-slate-200/80" />
+              <div className="h-px w-3 shrink-0 bg-slate-200/80" />
 
-              <div className="flex flex-col items-center gap-0.5">
+              <div className="flex shrink-0 flex-col items-center gap-0.5">
                 <button
                   type="button"
                   onPointerDown={(e) => e.stopPropagation()}

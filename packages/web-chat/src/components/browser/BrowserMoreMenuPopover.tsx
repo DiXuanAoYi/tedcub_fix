@@ -12,6 +12,7 @@ import {
   Loader2,
   Moon,
   MoreHorizontal,
+  MousePointerClick,
   Puzzle,
   Quote,
   Rows2,
@@ -99,15 +100,25 @@ export interface BrowserMoreMenuPopoverProps {
   onSummarizePage: () => void;
   onOpenReader: () => void;
   onAnnotatePage: () => void;
+  onPickElement: () => void;
   onSendDebugPack: () => void;
   onTriggerSitePrompt: (text: string) => void;
   onSetSplitLayout: (layout: BrowserSplitLayout) => void;
   onOpenExtensions: () => void;
   onSleepAllBackground: () => void;
   onOpenDevTools: () => void;
+  onOpenExternalBrowser: () => void;
   onToggleUseProxy: () => void;
   onOpenBookmarks: () => void;
   onOpenSettings: () => void;
+  onOpenCommandPalette?: () => void;
+  onOpenPowerStudio?: (tab?: string) => void;
+  onToggleBilingualTranslate?: () => void;
+  onTriggerVideoPip?: () => void;
+  onExportMarkdown?: () => void;
+  onExportPdf?: () => void;
+  onSaveReadLater?: () => void;
+  adblockBlockedCount?: number;
 }
 
 export function BrowserMoreMenuPopover({
@@ -134,15 +145,25 @@ export function BrowserMoreMenuPopover({
   onSummarizePage,
   onOpenReader,
   onAnnotatePage,
+  onPickElement,
   onSendDebugPack,
   onTriggerSitePrompt,
   onSetSplitLayout,
   onOpenExtensions,
   onSleepAllBackground,
   onOpenDevTools,
+  onOpenExternalBrowser,
   onToggleUseProxy,
   onOpenBookmarks,
   onOpenSettings,
+  onOpenCommandPalette,
+  onOpenPowerStudio,
+  onToggleBilingualTranslate,
+  onTriggerVideoPip,
+  onExportMarkdown,
+  onExportPdf,
+  onSaveReadLater,
+  adblockBlockedCount = 0,
 }: BrowserMoreMenuPopoverProps) {
   const [quickOpen, setQuickOpen] = useState(false);
   const [quickQuery, setQuickQuery] = useState("");
@@ -348,6 +369,35 @@ export function BrowserMoreMenuPopover({
                   ? isEn
                     ? "Requires native desktop engine"
                     : "需桌面原生内核"
+                  : isEn
+                    ? "Pick any element on page, add comment and send to chat"
+                    : "在页面上点选任意元素，写评论并添加到对话"
+              }
+              onClick={() => {
+                onClose();
+                onPickElement();
+              }}
+              className={itemCls}
+            >
+              <span className="flex items-center gap-2">
+                <MousePointerClick className="h-3.5 w-3.5 text-indigo-500" />
+                <span>{isEn ? "Select Element" : "选择元素"}</span>
+              </span>
+              {!isNativeEngine && (
+                <span className="text-[9.5px] text-slate-400">
+                  {isEn ? "Native" : "原生"}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              disabled={!isNativeEngine || isBlankTab || busyAction !== null}
+              title={
+                !isNativeEngine
+                  ? isEn
+                    ? "Requires native desktop engine"
+                    : "需桌面原生内核"
                   : undefined
               }
               onClick={() => {
@@ -529,18 +579,19 @@ export function BrowserMoreMenuPopover({
             )}
 
             {!isBlankTab && (
-              <a
-                href={url}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={onClose}
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenExternalBrowser();
+                }}
                 className={itemCls}
               >
                 <span className="flex items-center gap-2">
                   <ExternalLink className="h-3.5 w-3.5 text-slate-400" />
-                  <span>{isEn ? "Open in External Window" : "新窗口打开"}</span>
+                  <span>{isEn ? "Open in External Browser" : "在外部浏览器打开"}</span>
                 </span>
-              </a>
+              </button>
             )}
 
             {!isNativeEngine && (
@@ -608,6 +659,125 @@ export function BrowserMoreMenuPopover({
                 <span>{isEn ? "Built-in Browser Settings" : "内置浏览器设置"}</span>
               </span>
             </button>
+
+            {onOpenPowerStudio && (
+              <>
+                <div
+                  className={`my-1.5 border-t ${incognito ? "border-slate-700" : "border-slate-100"}`}
+                />
+                <div className={groupLabelCls}>
+                  {isEn ? "100x Power Suite" : "超级增强套件 (100x)"}
+                </div>
+                {onOpenCommandPalette && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenCommandPalette();
+                    }}
+                    className={itemCls}
+                  >
+                    <span className="flex items-center gap-2">
+                      <Search className="h-3.5 w-3.5 text-blue-500" />
+                      <span>{isEn ? "Command Palette (Ctrl+Shift+K)" : "命令面板 (Ctrl+Shift+K)"}</span>
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenPowerStudio("adblock");
+                  }}
+                  className={itemCls}
+                >
+                  <span className="flex items-center gap-2">
+                    <Sparkles className="h-3.5 w-3.5 text-violet-500" />
+                    <span>{isEn ? "Power Studio (Adblock / Script / Net / MCP)" : "超级工作台（拦截 / 脚本 / 抓包 / MCP）"}</span>
+                  </span>
+                  {adblockBlockedCount > 0 && (
+                    <span className="rounded-full bg-emerald-500/15 px-1.5 text-[10px] text-emerald-500">
+                      {adblockBlockedCount}
+                    </span>
+                  )}
+                </button>
+                {!isBlankTab && onToggleBilingualTranslate && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onToggleBilingualTranslate();
+                    }}
+                    className={itemCls}
+                  >
+                    <span className="flex items-center gap-2">
+                      <BookOpen className="h-3.5 w-3.5 text-sky-500" />
+                      <span>{isEn ? "Bilingual Immersive Translate" : "沉浸式双语对照翻译"}</span>
+                    </span>
+                  </button>
+                )}
+                {!isBlankTab && onTriggerVideoPip && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onTriggerVideoPip();
+                    }}
+                    className={itemCls}
+                  >
+                    <span className="flex items-center gap-2">
+                      <Camera className="h-3.5 w-3.5 text-indigo-500" />
+                      <span>{isEn ? "Video PiP & Subtitles" : "视频画中画 (PiP) 与字幕提取"}</span>
+                    </span>
+                  </button>
+                )}
+                {!isBlankTab && onExportMarkdown && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onExportMarkdown();
+                    }}
+                    className={itemCls}
+                  >
+                    <span className="flex items-center gap-2">
+                      <FileText className="h-3.5 w-3.5 text-emerald-500" />
+                      <span>{isEn ? "Export Page to Markdown (.md)" : "导出当前页为 Markdown (.md)"}</span>
+                    </span>
+                  </button>
+                )}
+                {!isBlankTab && onExportPdf && isNativeEngine && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onExportPdf();
+                    }}
+                    className={itemCls}
+                  >
+                    <span className="flex items-center gap-2">
+                      <FileText className="h-3.5 w-3.5 text-rose-500" />
+                      <span>{isEn ? "Export Page to PDF" : "导出当前页为 PDF"}</span>
+                    </span>
+                  </button>
+                )}
+                {!isBlankTab && onSaveReadLater && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onSaveReadLater();
+                    }}
+                    className={itemCls}
+                  >
+                    <span className="flex items-center gap-2">
+                      <Bookmark className="h-3.5 w-3.5 text-amber-500" />
+                      <span>{isEn ? "Save Offline Snapshot (Read-Later)" : "永久离线保存到稍后读知识库"}</span>
+                    </span>
+                  </button>
+                )}
+              </>
+            )}
           </div>
         </div>
         </div>

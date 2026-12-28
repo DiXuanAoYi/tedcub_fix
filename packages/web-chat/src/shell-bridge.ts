@@ -251,7 +251,17 @@ export interface NativeBrowserStartDownloadPayload {
 }
 
 export interface NativeBrowserEventDetail {
-  type: "state" | "new-tab" | "error" | "cite-selection" | "download" | "focus" | "zoom-shortcut";
+  type:
+    | "state"
+    | "new-tab"
+    | "error"
+    | "cite-selection"
+    | "download"
+    | "focus"
+    | "zoom-shortcut"
+    | "audio"
+    | "crashed"
+    | "adblock";
   tabId: string;
   url?: string;
   title?: string;
@@ -263,6 +273,9 @@ export interface NativeBrowserEventDetail {
   fromCtrlClick?: boolean;
   delta?: "in" | "out" | "reset";
   download?: NativeBrowserDownloadRecord;
+  playing?: boolean;
+  domain?: string;
+  crashKind?: string;
 }
 
 export interface DesktopShellBridge {
@@ -342,6 +355,9 @@ export interface DesktopShellBridge {
   }): Promise<{ ok: boolean; extension?: NativeBrowserExtensionInfo; error?: string }>;
   browserSetExtensionEnabled?(payload: { id: string; enabled: boolean }): Promise<boolean>;
   browserRemoveExtension?(payload: { id: string }): Promise<boolean>;
+  browserPrintToPdf?(payload: { tabId?: string; filePath?: string }): Promise<{ ok: boolean; filePath?: string; error?: string }>;
+  browserSetAdblockRules?(payload: { enabled: boolean; blockDomains: string[]; allowSites: string[] }): Promise<boolean>;
+  browserSetSitePolicies?(payload: { policies: Record<string, Record<string, unknown>> }): Promise<boolean>;
 }
 
 declare global {
@@ -934,6 +950,36 @@ export const shellBridge: DesktopShellBridge = {
     if (!window.TedcubNativeShell?.browserRemoveExtension) return false;
     try {
       return Boolean(await window.TedcubNativeShell.browserRemoveExtension(payload));
+    } catch {
+      return false;
+    }
+  },
+
+  async browserPrintToPdf(payload: { tabId?: string; filePath?: string }): Promise<{ ok: boolean; filePath?: string; error?: string }> {
+    if (!window.TedcubNativeShell?.browserPrintToPdf) {
+      return { ok: false, error: "Native PDF export is only available in the desktop shell" };
+    }
+    try {
+      const res = await window.TedcubNativeShell.browserPrintToPdf(payload);
+      return res && typeof res === "object" ? res : { ok: Boolean(res) };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  },
+
+  async browserSetAdblockRules(payload: { enabled: boolean; blockDomains: string[]; allowSites: string[] }): Promise<boolean> {
+    if (!window.TedcubNativeShell?.browserSetAdblockRules) return false;
+    try {
+      return Boolean(await window.TedcubNativeShell.browserSetAdblockRules(payload));
+    } catch {
+      return false;
+    }
+  },
+
+  async browserSetSitePolicies(payload: { policies: Record<string, Record<string, unknown>> }): Promise<boolean> {
+    if (!window.TedcubNativeShell?.browserSetSitePolicies) return false;
+    try {
+      return Boolean(await window.TedcubNativeShell.browserSetSitePolicies(payload));
     } catch {
       return false;
     }

@@ -85,7 +85,14 @@ import { registerInboundTriggerRoutes } from "./routes/inbound-triggers-routes.j
 import { TemplateStore } from "./template-store.js";
 import { AuditTrailStore, WebhookAndHookManager } from "./audit-webhooks.js";
 import { LocalPluginManager } from "./local-plugin-manager.js";
+import { LocalPluginRuntime } from "./local-plugin-runtime.js";
 import { registerLocalPluginsRoutes } from "./routes/local-plugins-routes.js";
+import { registerTraceRoutes } from "./routes/trace-routes.js";
+import { registerUniversalGatewayRoutes } from "./routes/universal-gateway-routes.js";
+import { EvalWorkbenchStore } from "./eval-workbench.js";
+import { registerEvalRoutes } from "./routes/eval-routes.js";
+import { registerHubRoutes } from "./routes/hub-routes.js";
+import { registerSyncRoutes } from "./routes/sync-routes.js";
 import { WorkflowStudioStore } from "./workflow-studio-store.js";
 import { registerWorkflowStudioRoutes } from "./routes/workflow-studio-routes.js";
 import {
@@ -103,7 +110,7 @@ import { registerSquadsRoutes } from "./routes/squads-routes.js";
 import { registerIosSimulatorRoutes } from "./routes/ios-simulator-routes.js";
 import { registerLlmConfigRoutes } from "./routes/llm-config-routes.js";
 import { registerCliAccountsRoutes } from "./routes/cli-accounts-routes.js";
-import { cliAccountManager } from "@chat-sop/harness-pi";
+import { cliAccountManager, TurnTraceStore } from "@chat-sop/harness-pi";
 import { registerSettingsBackupRoutes } from "./routes/settings-backup-routes.js";
 import { registerContextRoutes } from "./routes/context-routes.js";
 import { registerContextUsageRoutes } from "./routes/context-usage-routes.js";
@@ -124,7 +131,13 @@ import { registerLanRoutes } from "./routes/lan-routes.js";
 import { registerCapabilitiesRoutes } from "./routes/capabilities-routes.js";
 import { registerBuiltinBrowserRoutes } from "./routes/builtin-browser-routes.js";
 import { registerBrowserExtensionsRoutes } from "./routes/browser-extensions-routes.js";
+import { registerBrowserExpansionRoutes } from "./routes/browser-expansion-routes.js";
 import { BrowserExtensionsManager } from "./browser-extensions.js";
+import { BrowserAdblockStore } from "./browser-adblock.js";
+import { BrowserUserscriptsStore } from "./browser-userscripts.js";
+import { BrowserPageWatchStore } from "./browser-page-watch.js";
+import { BrowserArchiveStore } from "./browser-archive-store.js";
+import { BrowserNetworkMockStore } from "./browser-network-mock.js";
 import { BuiltinBrowserHub } from "./builtin-browser-hub.js";
 import { WebSearchService } from "./web-search-service.js";
 import { registerSetupRoutes } from "./routes/setup-routes.js";
@@ -457,6 +470,9 @@ const templateStore = new TemplateStore(defaultDataDir);
 const auditStore = new AuditTrailStore(defaultDataDir);
 const usageAlertStore = new UsageAlertStore(defaultDataDir);
 const localPluginManager = new LocalPluginManager(defaultDataDir);
+const localPluginRuntime = new LocalPluginRuntime(localPluginManager);
+const turnTraceStore = new TurnTraceStore(40);
+const evalWorkbenchStore = new EvalWorkbenchStore(defaultDataDir);
 const workflowStore = new WorkflowStudioStore(defaultDataDir);
 const inboundTriggerStore = new InboundTriggerStore(defaultDataDir);
 const scopedApiKeyManager = new ScopedApiKeyManager(defaultDataDir);
@@ -470,6 +486,10 @@ const activeTurnHub = new ActiveTurnHub({
   onRunBound: (run) => {
     inflightTurnHooks.onRunBound?.(run);
     if (run.roomId) {
+      void localPluginRuntime.dispatchEventHooks("turn_start", {
+        roomId: run.roomId,
+        runId: run.runId,
+      });
       webhookManager.dispatchEvent({
         event: "turn.started",
         roomId: run.roomId,
@@ -1991,10 +2011,25 @@ registerCapabilitiesRoutes(app, {
 });
 
 const browserExtensionsManager = new BrowserExtensionsManager(defaultDataDir);
+const browserAdblockStore = new BrowserAdblockStore(defaultDataDir);
+const browserUserscriptsStore = new BrowserUserscriptsStore(defaultDataDir);
+const browserPageWatchStore = new BrowserPageWatchStore(defaultDataDir);
+const browserArchiveStore = new BrowserArchiveStore(defaultDataDir);
+const browserNetworkMockStore = new BrowserNetworkMockStore(defaultDataDir);
 
 registerBuiltinBrowserRoutes(app, {
   builtinBrowserHub,
   webSearchService,
+  isLocalDesktopRequest,
+});
+
+registerBrowserExpansionRoutes(app, {
+  builtinBrowserHub,
+  adblockStore: browserAdblockStore,
+  userscriptsStore: browserUserscriptsStore,
+  pageWatchStore: browserPageWatchStore,
+  archiveStore: browserArchiveStore,
+  networkMockStore: browserNetworkMockStore,
   isLocalDesktopRequest,
 });
 
@@ -2227,8 +2262,39 @@ registerInboundTriggerRoutes(app, {
 // 可安装本地插件协议 (Tedcub Plugin Manifest v1)
 registerLocalPluginsRoutes(app, {
   localPluginManager,
+  localPluginRuntime,
   templateStore,
   auditStore,
+  isLocalDesktopRequest,
+});
+
+// 100x Expansion Routes: Turn Trace / Universal Gateway / Eval Lab / Tedcub Hub / E2EE Sync
+registerTraceRoutes(app, {
+  kernel,
+  turnTraceStore,
+  emitRoomUpdated,
+});
+registerUniversalGatewayRoutes(app, {
+  kernel,
+  engine,
+  scopedApiKeyManager,
+  isLocalDesktopRequest,
+  getClientIp: (c) => getRemoteAddressFromContext(c),
+});
+registerEvalRoutes(app, {
+  evalStore: evalWorkbenchStore,
+  kernel,
+  engine,
+  isLocalDesktopRequest,
+});
+registerHubRoutes(app, {
+  templateStore,
+  workflowStore,
+  isLocalDesktopRequest,
+});
+registerSyncRoutes(app, {
+  kernel,
+  dataDir: defaultDataDir,
   isLocalDesktopRequest,
 });
 
@@ -2352,6 +2418,7 @@ ${m.content}
 // Portable Settings Backup Export / Restore (sanitized by default)
 registerSettingsBackupRoutes(app, {
   kernel,
+  dataDir: defaultDataDir,
   llmConfigStore,
   standaloneProviders,
   asrConfigStore,

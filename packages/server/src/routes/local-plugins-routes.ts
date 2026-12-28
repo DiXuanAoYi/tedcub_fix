@@ -1,6 +1,7 @@
 import type { Context, Hono } from "hono";
 import type { AuditTrailStore } from "../audit-webhooks.js";
 import type { TemplateStore } from "../template-store.js";
+import type { LocalPluginRuntime } from "../local-plugin-runtime.js";
 import {
   getPluginManifestSchemaV1,
   validatePluginManifest,
@@ -9,6 +10,7 @@ import {
 
 export interface LocalPluginsRouteDeps {
   localPluginManager: LocalPluginManager;
+  localPluginRuntime?: LocalPluginRuntime;
   templateStore: TemplateStore;
   auditStore?: AuditTrailStore;
   isLocalDesktopRequest: (c: Context) => boolean;
@@ -28,7 +30,40 @@ export interface LocalPluginsRouteDeps {
  * - DELETE /api/local-plugins/:id
  */
 export function registerLocalPluginsRoutes(app: Hono, deps: LocalPluginsRouteDeps): void {
-  const { localPluginManager, templateStore, auditStore, isLocalDesktopRequest } = deps;
+  const { localPluginManager, localPluginRuntime, templateStore, auditStore, isLocalDesktopRequest } = deps;
+
+  app.get("/api/local-plugins/runtime-status", (c) => {
+    c.header("Cache-Control", "no-store");
+    if (!localPluginRuntime) {
+      return c.json({
+        activeSkillCount: 0,
+        activeHookCount: 0,
+        activeMcpCount: 0,
+        skillPromptBytes: 0,
+        recentHookRuns: [],
+      });
+    }
+    return c.json(localPluginRuntime.getRuntimeSnapshot());
+  });
+
+  app.post("/api/local-plugins/dispatch-hook", async (c) => {
+    if (!isLocalDesktopRequest(c)) {
+      return c.json({ error: "仅允许本机桌面端触发插件 Hook 测试" }, 403);
+    }
+    if (!localPluginRuntime) {
+      return c.json({ ok: false, error: "Plugin runtime unavailable" }, 503);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as {
+      event?: string;
+      payload?: Record<string, unknown>;
+    };
+    const event = typeof body.event === "string" ? body.event.trim() : "";
+    if (!event) {
+      return c.json({ ok: false, error: "event is required" }, 400);
+    }
+    const results = await localPluginRuntime.dispatchEventHooks(event, body.payload || {});
+    return c.json({ ok: true, event, results });
+  });
 
   app.get("/api/local-plugins", (c) => {
     c.header("Cache-Control", "no-store");

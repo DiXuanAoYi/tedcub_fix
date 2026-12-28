@@ -22,7 +22,10 @@ export type BrowserOverlayId =
   | "aiReadyInfo"
   | "bookmarksOverflow"
   | "annotate"
-  | "contextMenu";
+  | "elementPickerModal"
+  | "contextMenu"
+  | "commandPalette"
+  | "powerStudio";
 
 export type BrowserOverlayFlags = Record<BrowserOverlayId, boolean>;
 
@@ -66,7 +69,10 @@ export const ALL_BROWSER_OVERLAY_IDS: readonly BrowserOverlayId[] = [
   "aiReadyInfo",
   "bookmarksOverflow",
   "annotate",
+  "elementPickerModal",
   "contextMenu",
+  "commandPalette",
+  "powerStudio",
 ] as const;
 
 /**

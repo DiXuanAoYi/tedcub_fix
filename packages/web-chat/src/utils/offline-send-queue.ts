@@ -160,6 +160,22 @@ export function removeOfflineMessage(id: string, storage: Storage | null = getSt
   }
 }
 
+export function moveOfflineMessage(
+  id: string,
+  direction: "up" | "down",
+  storage: Storage | null = getStorage(),
+): void {
+  const current = loadOfflineQueue(storage);
+  const idx = current.findIndex((item) => item.id === id);
+  if (idx < 0) return;
+  const targetIdx = direction === "up" ? idx - 1 : idx + 1;
+  if (targetIdx < 0 || targetIdx >= current.length) return;
+  const next = [...current];
+  const [item] = next.splice(idx, 1);
+  next.splice(targetIdx, 0, item);
+  persistQueue(next, storage);
+}
+
 export function markOfflineMessageAttempt(
   id: string,
   lastError?: string,

@@ -18,10 +18,27 @@ export const BUILTIN_PROMPT_GROUPS: readonly PromptPresetGroup[] = [
   { id: "gemini", label: "Gemini", builtin: true },
 ];
 
+export interface PromptSubcategory {
+  id: string;
+  label: string;
+  labelEn: string;
+}
+
+/** 「通用」分组下的二级子分类（仅在选中「通用」时展示筛选胶囊）。 */
+export const GENERAL_PROMPT_SUBCATEGORIES: readonly PromptSubcategory[] = [
+  { id: "ui-ux", label: "UI/UX 设计", labelEn: "UI/UX Design" },
+  { id: "planning", label: "规划与对齐", labelEn: "Planning" },
+  { id: "engineering", label: "编码与工程", labelEn: "Engineering" },
+  { id: "review-release", label: "审查与发版", labelEn: "Review & Release" },
+  { id: "writing-thinking", label: "写作与思考", labelEn: "Writing & Thinking" },
+];
+
 export interface PromptPresetItem {
   id: string;
   /** 所属分组 id：内置模型族（general/deepseek/codex/claude/gemini）或用户自建分组。 */
   family: string;
+  /** 可选二级子分类 id（例如通用分组下的 ui-ux / planning / engineering / review-release / writing-thinking）。 */
+  subcategory?: string;
   /** 默认中文名称 */
   name: string;
   /** 英文名称（可选；未填时回退 name） */
@@ -90,6 +107,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
   {
     id: "gen_concise_direct",
     family: "general",
+    subcategory: "engineering",
     name: "精炼直给",
     nameEn: "Concise & Direct",
     badge: "默认",
@@ -104,6 +122,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
   {
     id: "gen_poteto_100x",
     family: "general",
+    subcategory: "engineering",
     name: "土豆姐·100倍突破",
     nameEn: "100x Breakthrough",
     badge: "热门",
@@ -117,6 +136,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
   {
     id: "gen_poteto_no_prose",
     family: "general",
+    subcategory: "writing-thinking",
     name: "土豆姐·去小作文",
     nameEn: "No Prose Bloat",
     builtin: true,
@@ -128,6 +148,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
   {
     id: "gen_grill_deep_think",
     family: "general",
+    subcategory: "planning",
     name: "先别答·深度反问",
     nameEn: "Grill First · Deep Think",
     badge: "热门",
@@ -143,6 +164,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
   {
     id: "gen_adversarial_edge",
     family: "general",
+    subcategory: "review-release",
     name: "对抗式找茬·边界盲区",
     nameEn: "Adversarial Edge Audit",
     badge: "X 热门",
@@ -158,6 +180,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
   {
     id: "gen_exact_vocab",
     family: "general",
+    subcategory: "planning",
     name: "精确工程词·做深不做大",
     nameEn: "Exact Vocab & Sharpen",
     badge: "进阶",
@@ -173,6 +196,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
   {
     id: "gen_harness_token_opt",
     family: "general",
+    subcategory: "engineering",
     name: "Harness 降本不降智",
     nameEn: "Harness Cost Optimization",
     badge: "Cursor",
@@ -188,6 +212,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
   {
     id: "gen_humanize_no_adverb",
     family: "general",
+    subcategory: "writing-thinking",
     name: "去 AI 味·禁状语白描",
     nameEn: "De-AI · Plain Verbs",
     badge: "写作",
@@ -203,6 +228,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
   {
     id: "gen_zpd_growth",
     family: "general",
+    subcategory: "writing-thinking",
     name: "最近发展区·破认知盲区",
     nameEn: "ZPD · Stretch Thinking",
     badge: "思考",
@@ -218,6 +244,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
   {
     id: "gen_karpathy_surgical",
     family: "general",
+    subcategory: "engineering",
     name: "Karpathy·外科手术",
     nameEn: "Karpathy Surgical",
     badge: "GitHub",
@@ -231,6 +258,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
   {
     id: "claude_eng_compliance",
     family: "general",
+    subcategory: "engineering",
     name: "工程合规",
     nameEn: "Engineering Compliance",
     badge: "稳态",
@@ -246,6 +274,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
   {
     id: "claude_plan_first",
     family: "general",
+    subcategory: "planning",
     name: "先方案后编码",
     nameEn: "Plan Before Coding",
     hint: "已从 Claude Code 挪至通用，动文件前先对齐范围与验证计划",
@@ -259,6 +288,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
   {
     id: "claude_diff_audit",
     family: "general",
+    subcategory: "review-release",
     name: "审慎 Diff 审查",
     nameEn: "Cautious Diff Review",
     hint: "已从 Claude Code 挪至通用，专注真实缺陷与回归风险",
@@ -272,6 +302,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
   {
     id: "gen_tdd_red_green",
     family: "general",
+    subcategory: "engineering",
     name: "TDD 测试驱动",
     nameEn: "TDD Red-Green-Refactor",
     badge: "新增",
@@ -287,6 +318,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
   {
     id: "gen_structured_dev",
     family: "general",
+    subcategory: "engineering",
     name: "结构化开发",
     nameEn: "Structured Engineering",
     builtin: true,
@@ -296,8 +328,73 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
       "Work in an engineering cadence: outline the plan, scope, and acceptance criteria in 5 lines or fewer, then deliver in blocks: Changes → Key Code / Commands → Verification Results. Cite exact file paths, produce ready-to-apply edits, and avoid placeholders or 'same for the rest'.",
   },
   {
+    id: "gen_ui_obsidian_pro",
+    family: "general",
+    subcategory: "ui-ux",
+    name: "钛金极客·Obsidian Pro",
+    nameEn: "Obsidian Pro Titanium",
+    badge: "UI/UX",
+    badgeEn: "UI/UX",
+    hint: "殿堂级母带控制台质感：#050507 黑曜石 + 阳极氧化拉丝炭黑 + 琥珀金×冰川蓝双校准色",
+    hintEn: "Mastering-grade hardware dark UI: #050507 obsidian + anodized brushed charcoal + amber & glacier dual calibration",
+    builtin: true,
+    template:
+      "采用殿堂级「钛金 · Obsidian Pro」极客硬件美学设计界面，克制、冷峻、极度高级：\n1、基底与材质：纯黑曜石基底 `#050507`，上层使用微拉丝阳极氧化炭黑面板（`#13151B` → `#0A0B0F` 纵深渐变 + 极细横向金属拉丝纹），面板顶部用 `1px` 刀锋高光反射（`linear-gradient(90deg, transparent, rgba(255,255,255,0.45), transparent)`）与内凹仪表面板景深替代厚重阴影。\n2、双校准色纪律：严格克制用色——仅以「琥珀金 `#F5A623`」（声学增益、能量、核心激活态）与「冰川蓝 `#38BDF8`」（数字信号、相位曲线、精密遥测）作为双校准色，零廉价霓虹泛光与多余渐变。\n3、精密仪表与排版：关键指标优先用高精 SVG 刻度表盘/示波曲线呈现；核心数值采用铂银渐变大字 + 等宽 `tabular-nums` 对齐，微标签全大写宽字距（`0.14em+`）。\n4、交互与光学：控件具备 CNC 金属阻尼反馈与清晰边框提亮，严格保证 WCAG AA 级对比度与键盘焦点可见。",
+    templateEn:
+      "Design the interface with a mastering-grade 'Obsidian Pro Titanium' hardware aesthetic—restrained, crisp, and museum-grade:\n1. Base & Materiality: Pure obsidian void `#050507` with micro-brushed anodized charcoal panels (`#13151B` → `#0A0B0F`), `1px` razor-thin specular top highlights, and recessed instrument-panel depth instead of heavy drop shadows.\n2. Dual Calibration Accents: Strictly restrain color to Amber Gold (`#F5A623` for acoustic gain, energy, primary active state) and Glacier Blue (`#38BDF8` for digital signals, phase curves, telemetry)—zero cheesy neon bloom.\n3. Precision Instrumentation & Typography: Render key metrics with crisp vector gauges/oscilloscopes, platinum-silver tabular-nums hero numerals, and wide-tracked uppercase micro-labels (`0.14em+`).\n4. Tactile Optics: CNC-machined hover/active feedback with crisp border highlights, WCAG AA contrast, and clear keyboard focus states.",
+  },
+  {
+    id: "gen_ui_apple_liquid_glass",
+    family: "general",
+    subcategory: "ui-ux",
+    name: "苹果设计·Apple HIG & Liquid Glass",
+    nameEn: "Apple HIG & Liquid Glass",
+    badge: "UI/UX",
+    badgeEn: "UI/UX",
+    hint: "对标 macOS / iOS 26：空间毛玻璃折射、同心圆角、大留白与物理弹簧微交互",
+    hintEn: "Inspired by macOS / iOS 26: spatial glass refraction, concentric radii, generous whitespace, spring physics",
+    builtin: true,
+    template:
+      "严格遵循 Apple Human Interface Guidelines 与 Liquid Glass 空间美学构建界面：\n1、通透与景深：利用多层半透明毛玻璃（`backdrop-filter: blur(28px) saturate(180%)` + 极细高光描边 + 柔和环境阴影）营造真实光学折射与前后景深，杜绝脏灰浑浊的半透明叠层。\n2、排印与同心圆角：以内容为主角、界面退居幕后；采用大尺度呼吸感留白、精确 4px/8px 栅格与清晰字号阶梯（大标题紧字距 + 正文舒适行高），容器圆角遵循内外同心圆法则（外圆角 = 内圆角 + 间距）。\n3、物理弹簧交互：展开、切换、悬浮与开关均采用自然弹簧物理曲线（spring damping），拒绝生硬线性跳变；保证完整亮/暗模式自适配与足够的点击/触控热区。\n4、克制减法：删掉一切解释性废话文案与多余装饰图标，让层级、留白与直接操作本身说话。",
+    templateEn:
+      "Build the interface strictly following Apple Human Interface Guidelines and the Liquid Glass spatial aesthetic:\n1. Translucency & Depth: Use multi-layered frosted glass (`backdrop-filter: blur(28px) saturate(180%)`, crisp specular borders, and soft ambient shadows) for authentic optical depth—never muddy gray overlays.\n2. Typography & Concentric Radii: Keep content first and chrome recessive; use generous whitespace, strict 4px/8px rhythm, tight display tracking, and concentric corner radii (outer radius = inner radius + padding).\n3. Spring Physics: Drive toggles, segmented controls, and transitions with natural spring curves; support full light/dark adaptation and accessible hit targets.\n4. Ruthless Restraint: Remove redundant helper prose and decorative badges—let hierarchy and direct manipulation speak.",
+  },
+  {
+    id: "gen_ui_linear_precision",
+    family: "general",
+    subcategory: "ui-ux",
+    name: "精密暗黑·Linear / Raycast",
+    nameEn: "Linear / Raycast Precision Dark",
+    badge: "UI/UX",
+    badgeEn: "UI/UX",
+    hint: "高密度 SaaS / 开发者工具标杆：#09090B 画布、1px 极细描边、顶部微光与键盘流",
+    hintEn: "High-density SaaS & dev-tool craft: #09090B canvas, 1px hairline borders, subtle top glow, keyboard-first",
+    builtin: true,
+    template:
+      "参考 Linear 与 Raycast 的设计工程水准打造高密度暗黑 SaaS 界面：\n1、色彩与边界：深邃炭黑画布（`#09090B` / `#111114`），用极细 `1px` 低对比度边框（`border-white/10`）与微弱顶部径向内发光勾勒组件轮廓，不用厚重投影。\n2、排版与密度：使用 Inter / Geist 风格无衬线字体，标题紧凑、次级信息压暗至中性灰，核心状态与数据一眼扫清；兼顾高信息密度与呼吸感。\n3、键盘流优先：核心操作提供 `Cmd/Ctrl+K` 命令面板、清晰快捷键提示与瞬时悬停反馈，整体呈现“工具顺手、零延迟”的精密工程感。",
+    templateEn:
+      "Craft a high-density dark-mode SaaS interface inspired by Linear and Raycast design engineering:\n1. Surfaces & Hairlines: Deep charcoal canvas (`#09090B` / `#111114`), razor-thin `1px` `border-white/10` strokes, and subtle radial top inner glows instead of heavy drop shadows.\n2. Typography & Density: Clean Inter/Geist grotesque hierarchy with tight headings, muted zinc secondary metadata, and scannable status indicators.\n3. Keyboard-First Flow: Surface `Cmd/Ctrl+K` command bars, crisp kbd hints, and instantaneous hover/selection states for a zero-latency feel.",
+  },
+  {
+    id: "gen_ui_neo_industrial",
+    family: "general",
+    subcategory: "ui-ux",
+    name: "现代工业器物·Neo-Industrial",
+    nameEn: "Neo-Industrial Hardware",
+    badge: "UI/UX",
+    badgeEn: "UI/UX",
+    hint: "对标 OP-XY / Leica / Nothing：CNC 阳极氧化铝白 + 嵌入 OLED 微屏 + 国际橙 #FF4D00",
+    hintEn: "Inspired by OP-XY, Leica & Nothing: CNC anodized aluminum, flush OLED micro-screen, international orange #FF4D00",
+    builtin: true,
+    template:
+      "采用现代精密工业硬件美学（对标 Teenage Engineering OP-XY / Leica / Nothing）设计界面，拒绝复古粗黑框与廉价拟物：\n1、CNC 现代机壳：阳极氧化哑光铝白或钛灰机身（`#FAFAFA` → `#F1F1ED` 微渐变），搭配 `1px` 极细边框、顶部内高光与柔和漫反射阴影。\n2、嵌入式 OLED 微屏：关键数据与实时状态置于深黑内凹玻璃微屏（`#121317` → `#0A0B0E`）中，配等宽 `tabular-nums` 大读数与动态频谱/波形。\n3、国际橙单点校准：全界面仅使用 1 个高辨识度国际橙（`#FF4D00`）作为核心触发器与状态 LED；其余按钮采用微圆角悬浮键帽 + 微型指示灯 + 清晰按压反馈。",
+    templateEn:
+      "Design the interface with a modern neo-industrial hardware aesthetic (inspired by Teenage Engineering OP-XY, Leica, and Nothing)—no clunky retro thick borders:\n1. CNC Satin Chassis: Anodized matte aluminum-white or titanium-gray surfaces (`#FAFAFA` → `#F1F1ED`) with `1px` hairlines, crisp top inner highlights, and soft diffuse elevation.\n2. Flush OLED Micro-Screen: House primary telemetry in a recessed deep-black glass display (`#121317` → `#0A0B0E`) with tabular-nums readouts and minimal live waveforms.\n3. Single International Orange Accent: Reserve `#FF4D00` strictly for primary triggers and active LEDs; style secondary controls as modern sculpted keycaps with micro status dots and crisp press physics.",
+  },
+  {
     id: "gen_visual_create",
     family: "general",
+    subcategory: "ui-ux",
     name: "视觉/创作",
     nameEn: "Visual & Creative",
     builtin: true,
@@ -309,6 +406,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
   {
     id: "gen_plan_tradeoff",
     family: "general",
+    subcategory: "planning",
     name: "先复述对齐·方案先行",
     nameEn: "Restate & Trade-offs",
     builtin: true,
@@ -320,6 +418,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
   {
     id: "gen_research_verify",
     family: "general",
+    subcategory: "writing-thinking",
     name: "调研核实·多源交叉",
     nameEn: "Cross-Verified Research",
     builtin: true,
@@ -331,6 +430,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
   {
     id: "gen_stress_bug_hunt",
     family: "general",
+    subcategory: "review-release",
     name: "全方位压测与对抗排查",
     nameEn: "Stress Test & Bug Hunt",
     badge: "压测",
@@ -346,6 +446,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
   {
     id: "gen_long_horizon_ralph",
     family: "general",
+    subcategory: "review-release",
     name: "长程测试·无人值守跑批",
     nameEn: "Long-Horizon Overnight Run",
     badge: "长程",
@@ -361,6 +462,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
   {
     id: "gen_10x_expansion",
     family: "general",
+    subcategory: "planning",
     name: "10x 功能扩展与升维",
     nameEn: "10x Feature Expansion",
     badge: "扩展",
@@ -376,6 +478,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
   {
     id: "gen_upstream_align",
     family: "general",
+    subcategory: "review-release",
     name: "上下游对齐·择优合入",
     nameEn: "Upstream Selective Align",
     badge: "GitHub",
@@ -391,6 +494,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
   {
     id: "gen_pre_release_blast_radius",
     family: "general",
+    subcategory: "review-release",
     name: "发版风险·爆炸半径审计（模板A）",
     nameEn: "Release Audit: Blast Radius (A)",
     badge: "发版",
@@ -406,6 +510,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
   {
     id: "gen_pre_release_load_gate",
     family: "general",
+    subcategory: "review-release",
     name: "零扣费压测·门槛设计（模板B）",
     nameEn: "Zero-Cost Load Gate (B)",
     badge: "发版",
@@ -421,6 +526,7 @@ export const BUILTIN_PROMPT_PRESETS: readonly PromptPresetItem[] = [
   {
     id: "gen_pre_release_go_nogo",
     family: "general",
+    subcategory: "review-release",
     name: "发版 Go/No-Go 综合验真（模板C）",
     nameEn: "Release Go/No-Go Check (C)",
     badge: "发版",
@@ -661,7 +767,7 @@ const PROMPT_LANG_STORAGE_KEY = "tedcub_prompt_lang_v1";
 /** 内置预设/分组的修订号：升级后仅做增量合并（补新内置、清已废弃内置），不动用户自定义内容。 */
 const PRESETS_REV_KEY = "tedcub_prompt_presets_rev";
 const GROUPS_REV_KEY = "tedcub_prompt_groups_rev";
-const CURRENT_BUILTIN_REV = 6;
+const CURRENT_BUILTIN_REV = 7;
 
 export function inferPromptModelFamily(mode?: string | null, model?: string | null): PromptModelFamily {
   const m = `${mode || ""} ${model || ""}`.toLowerCase();

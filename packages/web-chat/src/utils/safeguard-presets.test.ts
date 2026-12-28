@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   BUILTIN_PROMPT_GROUPS,
   BUILTIN_PROMPT_PRESETS,
+  GENERAL_PROMPT_SUBCATEGORIES,
   buildOptimizedPrompt,
   createPromptGroup,
   createPromptPreset,
@@ -33,9 +34,15 @@ import {
   shouldRunSafeguard,
 } from "./safeguard-engine.js";
 
-test("BUILTIN_PROMPT_PRESETS contains all 41 bilingual presets across general + 4 model families", () => {
-  assert.equal(BUILTIN_PROMPT_PRESETS.length, 41);
-  assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "general").length, 25);
+test("BUILTIN_PROMPT_PRESETS contains all 45 bilingual presets across general + 4 model families", () => {
+  assert.equal(BUILTIN_PROMPT_PRESETS.length, 45);
+  const generalPresets = BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "general");
+  assert.equal(generalPresets.length, 29);
+  const validSubIds = new Set(GENERAL_PROMPT_SUBCATEGORIES.map((s) => s.id));
+  for (const gp of generalPresets) {
+    assert.ok(gp.subcategory && validSubIds.has(gp.subcategory), `general preset ${gp.id} missing valid subcategory`);
+  }
+  assert.equal(generalPresets.filter((p) => p.subcategory === "ui-ux").length, 5);
   assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "deepseek").length, 4);
   assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "codex").length, 3);
   assert.equal(BUILTIN_PROMPT_PRESETS.filter((p) => p.family === "claude").length, 5);

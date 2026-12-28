@@ -103,6 +103,9 @@ const AppConfirmDialogs = lazy(() =>
 const CommandPalette = lazy(() =>
   import("./components/CommandPalette").then((m) => ({ default: m.CommandPalette })),
 );
+const ExpansionCenterModal = lazy(() =>
+  import("./components/ExpansionCenterModal").then((m) => ({ default: m.ExpansionCenterModal })),
+);
 const LanAuthGate = lazy(() =>
   import("./components/LanAuthGate").then((m) => ({ default: m.LanAuthGate })),
 );
@@ -3608,6 +3611,7 @@ export default function App() {
   /* ---------------- Command Palette (Ctrl/⌘+K) + Shortcut Cheat Sheet ---------------- */
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteView, setPaletteView] = useState<CommandPaletteView>("actions");
+  const [expansionModal, setExpansionModal] = useState<{ open: boolean; tab: "hub" | "trace" | "eval" | "gateway" | "sync" | "search" }>({ open: false, tab: "hub" });
   // Always-on AI built-in browser bridge (stays connected even when right pane is collapsed).
   useGlobalBuiltinBrowserBridge(true);
   const [usageDashOpen, setUsageDashOpen] = useState(false);
@@ -3657,6 +3661,16 @@ export default function App() {
 
   useEffect(() => {
     const onPaletteKey = (e: KeyboardEvent) => {
+      if (e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        const editable = (e.target as HTMLElement | null)?.isContentEditable;
+        if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT" && !editable) {
+          e.preventDefault();
+          setPaletteView("shortcuts");
+          setPaletteOpen(true);
+          return;
+        }
+      }
       const mod = e.metaKey || e.ctrlKey;
       if (!mod || e.altKey) return;
       if (e.key === "k" || e.key === "K") {
@@ -3694,6 +3708,49 @@ export default function App() {
 
   const uiZh = language === "zh-CN";
   const paletteActions: CommandPaletteAction[] = [
+    // 100x 扩展中心
+    {
+      id: "exp-hub",
+      group: uiZh ? "100x 扩展中心" : "100x Expansion",
+      title: uiZh ? "Tedcub Hub 生态市场（.tedcub 软件包）" : "Tedcub Hub (.tedcub Bundles)",
+      icon: "📦",
+      run: () => setExpansionModal({ open: true, tab: "hub" }),
+    },
+    {
+      id: "exp-trace",
+      group: uiZh ? "100x 扩展中心" : "100x Expansion",
+      title: uiZh ? "Turn Trace 火焰图 & 时光机分叉" : "Turn Trace Flamegraph & Time-Travel Fork",
+      icon: "🔥",
+      run: () => setExpansionModal({ open: true, tab: "trace" }),
+    },
+    {
+      id: "exp-eval",
+      group: uiZh ? "100x 扩展中心" : "100x Expansion",
+      title: uiZh ? "自治评测工场（Eval Lab）" : "Autonomous Eval Lab",
+      icon: "🧪",
+      run: () => setExpansionModal({ open: true, tab: "eval" }),
+    },
+    {
+      id: "exp-gateway",
+      group: uiZh ? "100x 扩展中心" : "100x Expansion",
+      title: uiZh ? "统一本地 AI 网关（OpenAI / Anthropic）" : "Universal Local AI Gateway",
+      icon: "🌐",
+      run: () => setExpansionModal({ open: true, tab: "gateway" }),
+    },
+    {
+      id: "exp-sync",
+      group: uiZh ? "100x 扩展中心" : "100x Expansion",
+      title: uiZh ? "E2EE 端到端加密多机同步" : "E2EE Multi-Machine Sync",
+      icon: "🔐",
+      run: () => setExpansionModal({ open: true, tab: "sync" }),
+    },
+    {
+      id: "exp-search",
+      group: uiZh ? "100x 扩展中心" : "100x Expansion",
+      title: uiZh ? "结构化高级检索（from:/has:artifact/after:）" : "Structured Power Search",
+      icon: "🔎",
+      run: () => setExpansionModal({ open: true, tab: "search" }),
+    },
     // 导航
     {
       id: "nav-new-chat",
@@ -4707,6 +4764,21 @@ export default function App() {
             actions={paletteActions}
             shortcuts={shortcutRows}
             initialView={paletteView}
+          />
+        </Suspense>
+      )}
+
+      {expansionModal.open && (
+        <Suspense fallback={null}>
+          <ExpansionCenterModal
+            open={expansionModal.open}
+            initialTab={expansionModal.tab}
+            activeRoomId={selectedRoom?.id ?? null}
+            isEn={!uiZh}
+            onClose={() => setExpansionModal((prev) => ({ ...prev, open: false }))}
+            onSelectRoom={(rid) => {
+              setActiveRoomId(rid);
+            }}
           />
         </Suspense>
       )}

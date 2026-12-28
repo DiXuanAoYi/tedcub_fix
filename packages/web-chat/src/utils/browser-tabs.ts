@@ -10,6 +10,26 @@ export const MAX_WARM_IFRAME_TABS = 4;
 export type BrowserTabSleepLevel = "awake" | "light" | "deep";
 export type BrowserSplitLayout = "none" | "horizontal" | "vertical";
 export type BrowserFocusedPane = "primary" | "secondary";
+export type BrowserTabGroupColor = "slate" | "blue" | "emerald" | "amber" | "rose" | "violet" | "cyan";
+
+export interface BrowserTabGroupRecord {
+  id: string;
+  title: string;
+  color: BrowserTabGroupColor;
+  collapsed?: boolean;
+  createdAt: number;
+}
+
+export interface BrowserSpaceRecord {
+  id: string;
+  name: string;
+  icon?: string;
+  tabs: Array<{ url: string; title: string; pinned?: boolean; groupId?: string | null }>;
+  groups: BrowserTabGroupRecord[];
+  updatedAt: number;
+}
+
+export const BROWSER_SPACES_STORAGE_KEY = "tedcub.builtinBrowser.spaces.v1";
 
 export interface BrowserSplitViewState {
   layout: BrowserSplitLayout;
@@ -28,6 +48,8 @@ export interface BrowserTabRecord {
   incognito?: boolean;
   pinned?: boolean;
   muted?: boolean;
+  isPlayingAudio?: boolean;
+  groupId?: string | null;
   profile?: "default" | "work" | "personal" | "test";
   canGoBack?: boolean;
   canGoForward?: boolean;
@@ -50,6 +72,7 @@ export interface BrowserTabsState {
   tabs: BrowserTabRecord[];
   activeTabId: string;
   recentlyClosed: ClosedBrowserTabEntry[];
+  groups?: BrowserTabGroupRecord[];
 }
 
 export interface OpenBrowserTabOptions {
@@ -1239,5 +1262,170 @@ export function reconcileSplitAfterTabChange(
     primaryTabId: nextPrimary,
     secondaryTabId: nextSecondary,
     focusedPane: prevSplit.focusedPane,
+  };
+}
+
+export function setTabAudioPlaying(
+  state: BrowserTabsState,
+  tabId: string,
+  playing: boolean,
+): BrowserTabsState {
+  const target = state.tabs.find((t) => t.id === tabId);
+  if (!target || Boolean(target.isPlayingAudio) === playing) return state;
+  return {
+    ...state,
+    tabs: state.tabs.map((t) => (t.id === tabId ? { ...t, isPlayingAudio: playing } : t)),
+  };
+}
+
+export function createBrowserTabGroup(
+  state: BrowserTabsState,
+  tabIds: string[],
+  title: string,
+  color: BrowserTabGroupColor = "blue",
+): { state: BrowserTabsState; groupId: string } {
+  const groupId = `tgrp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const cleanTitle = (title || "").trim() || "Group";
+  const group: BrowserTabGroupRecord = {
+    id: groupId,
+    title: cleanTitle,
+    color,
+    collapsed: false,
+    createdAt: Date.now(),
+  };
+  const idSet = new Set(tabIds);
+  return {
+    groupId,
+    state: {
+      ...state,
+      groups: [...(state.groups ?? []), group],
+      tabs: state.tabs.map((t) => (idSet.has(t.id) ? { ...t, groupId } : t)),
+    },
+  };
+}
+
+export function updateBrowserTabGroup(
+  state: BrowserTabsState,
+  groupId: string,
+  patch: Partial<Pick<BrowserTabGroupRecord, "title" | "color" | "collapsed">>,
+): BrowserTabsState {
+  const groups = state.groups ?? [];
+  if (!groups.some((g) => g.id === groupId)) return state;
+  return {
+    ...state,
+    groups: groups.map((g) => (g.id === groupId ? { ...g, ...patch } : g)),
+  };
+}
+
+export function ungroupBrowserTabGroup(
+  state: BrowserTabsState,
+  groupId: string,
+): BrowserTabsState {
+  return {
+    ...state,
+    groups: (state.groups ?? []).filter((g) => g.id !== groupId),
+    tabs: state.tabs.map((t) => (t.groupId === groupId ? { ...t, groupId: null } : t)),
+  };
+}
+
+export function assignTabsToGroup(
+  state: BrowserTabsState,
+  tabIds: string[],
+  groupId: string | null,
+): BrowserTabsState {
+  const idSet = new Set(tabIds);
+  return {
+    ...state,
+    tabs: state.tabs.map((t) => (idSet.has(t.id) ? { ...t, groupId } : t)),
+  };
+}
+
+export function batchCloseBrowserTabs(
+  state: BrowserTabsState,
+  tabIds: string[],
+  isEn = false,
+): { state: BrowserTabsState; closedCount: number } {
+  const idSet = new Set(tabIds);
+  let next = state;
+  let closedCount = 0;
+  for (const tab of state.tabs) {
+    if (!idSet.has(tab.id)) continue;
+    const res = closeBrowserTab(next, tab.id, isEn);
+    if (res.closedTab) closedCount += 1;
+    next = res.state;
+  }
+  return { state: next, closedCount };
+}
+
+export function batchSleepBrowserTabs(
+  state: BrowserTabsState,
+  tabIds: string[],
+  now = Date.now(),
+): BrowserTabsState {
+  const idSet = new Set(tabIds);
+  return {
+    ...state,
+    tabs: state.tabs.map((t) =>
+      idSet.has(t.id) && t.id !== state.activeTabId && !isNewTabUrl(t.url)
+        ? { ...t, sleepLevel: "light", sleptAt: now }
+        : t,
+    ),
+  };
+}
+
+export function loadBrowserSpaces(): BrowserSpaceRecord[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(BROWSER_SPACES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as BrowserSpaceRecord[]).slice(0, 24) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveBrowserSpaces(spaces: BrowserSpaceRecord[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(BROWSER_SPACES_STORAGE_KEY, JSON.stringify(spaces.slice(0, 24)));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function createBrowserSpaceSnapshot(
+  name: string,
+  state: BrowserTabsState,
+  icon = "🗂️",
+): BrowserSpaceRecord {
+  return {
+    id: `space-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    name: (name || "").trim() || "Workspace",
+    icon,
+    tabs: state.tabs
+      .filter((t) => !t.incognito && !isNewTabUrl(t.url))
+      .map((t) => ({ url: t.url, title: t.title, pinned: t.pinned, groupId: t.groupId ?? null })),
+    groups: (state.groups ?? []).map((g) => ({ ...g })),
+    updatedAt: Date.now(),
+  };
+}
+
+export function restoreBrowserSpaceToState(
+  space: BrowserSpaceRecord,
+  isEn = false,
+): BrowserTabsState {
+  if (!space.tabs.length) {
+    return createInitialBrowserTabsState(undefined, isEn);
+  }
+  const tabs: BrowserTabRecord[] = space.tabs.map((item) => ({
+    ...createBrowserTabRecord(item.url, { pinned: item.pinned, title: item.title }, isEn),
+    groupId: item.groupId ?? null,
+  }));
+  return {
+    tabs: sortTabsPinnedFirst(tabs),
+    activeTabId: tabs[0].id,
+    recentlyClosed: [],
+    groups: space.groups.map((g) => ({ ...g })),
   };
 }

@@ -47,3 +47,4 @@ export * from "./reasoning-stream-filter.js";
 export * from "./context-window.js";
 export * from "./external-cli-models.js";
 export * from "./next-step-suggestions.js";
+export * from "./turn-trace.js";

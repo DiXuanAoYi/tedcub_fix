@@ -1677,6 +1677,14 @@ export const api = {
     }>(`/api/browser/profiles/${encodeURIComponent(profileId)}/prepare-relay`, {
       method: "POST",
     }),
+  openBuiltinBrowserExternal: (url: string) =>
+    jsonFetch<{ ok: boolean; url?: string; error?: string }>(
+      "/api/builtin-browser/open-external",
+      {
+        method: "POST",
+        body: JSON.stringify({ url }),
+      },
+    ),
   updateCliAccountPolicy: (
     provider: string,
     body: {

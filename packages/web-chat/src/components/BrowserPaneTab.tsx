@@ -72,13 +72,19 @@ import {
   selectTabsToAutoSleep,
   serializeBrowserTabsState,
   setBrowserTabLoading,
+  batchCloseBrowserTabs,
+  batchSleepBrowserTabs,
+  createBrowserTabGroup,
+  restoreBrowserSpaceToState,
   setDomainZoom,
+  setTabAudioPlaying,
   shouldKeepIframeTabWarm,
   sleepBrowserTab,
   stepBrowserTabHistory,
   stripTrackingParams,
   toggleMuteBrowserTab,
   togglePinBrowserTab,
+  ungroupBrowserTabGroup,
   wakeBrowserTab,
   type BrowserFocusedPane,
   type BrowserSplitLayout,
@@ -154,6 +160,22 @@ import {
   BrowserAnnotateModal,
   type BrowserDomProbeResult,
 } from "./browser/BrowserAnnotateModal";
+import { BrowserElementPickerModal } from "./browser/BrowserElementPickerModal";
+import { BrowserPowerOverlays } from "./browser/BrowserPowerOverlays";
+import {
+  getExtendedNativeBridge,
+  useBrowserPowerActions,
+  withBridgeTimeout,
+} from "../hooks/browser/useBrowserPowerActions";
+import type { PowerStudioTabId } from "./browser/BrowserPowerStudioModal";
+import {
+  POLL_ELEMENT_PICKER_SCRIPT,
+  START_ELEMENT_PICKER_SCRIPT,
+  STOP_ELEMENT_PICKER_SCRIPT,
+  formatPickedElementForChat,
+  parseElementPickerPollResult,
+  type PickedDomElement,
+} from "../utils/browser-element-picker";
 import {
   BROWSER_TABS_UPDATED_EVENT,
   respondBrowserApproval,
@@ -179,52 +201,12 @@ import { BrowserTabContextMenu } from "./browser/BrowserTabContextMenu";
 const BROWSER_LAYOUT_STORAGE_KEY = "tedcub.builtinBrowser.layout.v1";
 const BROWSER_VTAB_COLLAPSED_KEY = "tedcub.builtinBrowser.vtabCollapsed.v1";
 
-interface ExtendedNativeBrowserBridge {
-  browserSyncState?: (payload: SyncPayloadWithPanes) => Promise<boolean>;
-  browserSetTabMuted?: (payload: { tabId: string; muted: boolean }) => Promise<boolean>;
-  browserSetTabZoom?: (payload: { tabId: string; zoomFactor: number }) => Promise<boolean>;
-  browserControlDownload?: (payload: {
-    id: string;
-    action: NativeBrowserDownloadAction | "keep" | "discard";
-  }) => Promise<boolean>;
-}
-
 type ExtendedBrowserEventDetail =
   | NativeBrowserEventDetail
   | { type: "focus"; tabId: string }
   | { type: "zoom-shortcut"; tabId: string; delta: "in" | "out" | "reset" }
   | { type: "reopen-closed-tab"; tabId: string }
   | { type: "new-tab"; tabId: string; url?: string; fromCtrlClick?: boolean };
-
-function withBridgeTimeout<T>(promise: Promise<T> | undefined, ms: number): Promise<T | null> {
-  if (!promise) return Promise.resolve(null);
-  return new Promise<T | null>((resolve) => {
-    const timer = window.setTimeout(() => resolve(null), ms);
-    promise
-      .then((res) => {
-        window.clearTimeout(timer);
-        resolve(res);
-      })
-      .catch(() => {
-        window.clearTimeout(timer);
-        resolve(null);
-      });
-  });
-}
-
-function getExtendedNativeBridge(): ExtendedNativeBrowserBridge {
-  const sb = shellBridge as unknown as ExtendedNativeBrowserBridge;
-  const raw =
-    typeof window !== "undefined"
-      ? (window as unknown as { TedcubNativeShell?: ExtendedNativeBrowserBridge }).TedcubNativeShell
-      : undefined;
-  return {
-    browserSyncState: sb.browserSyncState?.bind(shellBridge) ?? raw?.browserSyncState?.bind(raw),
-    browserSetTabMuted: sb.browserSetTabMuted ?? raw?.browserSetTabMuted,
-    browserSetTabZoom: sb.browserSetTabZoom ?? raw?.browserSetTabZoom,
-    browserControlDownload: sb.browserControlDownload?.bind(shellBridge),
-  };
-}
 
 export interface BrowserPaneTabProps {
   initialUrl?: string;
@@ -328,6 +310,8 @@ export function BrowserPaneTab({
   const [annotateError, setAnnotateError] = useState<string | null>(null);
   const [annotateScreenshot, setAnnotateScreenshot] = useState<string | null>(null);
   const [annotateDomProbe, setAnnotateDomProbe] = useState<BrowserDomProbeResult | null>(null);
+  const [elementPickerActive, setElementPickerActive] = useState(false);
+  const [pickedElement, setPickedElement] = useState<PickedDomElement | null>(null);
   const [editBookmarkHoldOpen, setEditBookmarkHoldOpen] = useState(false);
   const [busyAction, setBusyAction] = useState<"cite" | "shot" | "sum" | "annotate" | "debug" | null>(null);
   const [actionToast, setActionToast] = useState<{ text: string; tone: "ok" | "error" | "info" } | null>(null);
@@ -567,6 +551,15 @@ export function BrowserPaneTab({
     },
     [],
   );
+
+  const powerActions = useBrowserPowerActions({
+    isEn,
+    isNativeEngine,
+    tabs: state.tabs,
+    activeTab,
+    onSelectTab: (tid) => setState((prev) => selectBrowserTab(prev, tid)),
+    onToast: showActionToast,
+  });
 
   const syncNativeTabMuted = useCallback(
     async (tabId: string, muted: boolean) => {
@@ -1100,6 +1093,18 @@ export function BrowserPaneTab({
         });
         return;
       }
+      if (detail.type === "audio") {
+        setState((prev) => setTabAudioPlaying(prev, detail.tabId, Boolean(detail.playing)));
+        return;
+      }
+      if (detail.type === "adblock") {
+        powerActions.setAdblockBlockedCount((c) => c + 1);
+        return;
+      }
+      if (detail.type === "crashed") {
+        showActionToast(isEn ? "Tab crashed — auto-recovering..." : "标签页内核异常，已自动重载恢复");
+        return;
+      }
       if (detail.type === "new-tab") {
         const fromCtrlClick = Boolean((detail as { fromCtrlClick?: boolean }).fromCtrlClick);
         const ctrlBg = browserSettingsRef.current.ctrlClickOpenInBackground;
@@ -1194,7 +1199,10 @@ export function BrowserPaneTab({
       aiReadyInfo: aiReadyInfoOpen,
       bookmarksOverflow: bookmarksOverflowOpen,
       annotate: annotateOpen,
+      elementPickerModal: Boolean(pickedElement),
       contextMenu: Boolean(contextMenu),
+      commandPalette: powerActions.commandPaletteOpen,
+      powerStudio: powerActions.powerStudioOpen,
     },
   });
   const nativeShouldShow = nativeVisibility.shouldShow;
@@ -2373,6 +2381,176 @@ export function BrowserPaneTab({
     }
   }, [isNativeEngine, isEn, activeTab, ensureNativeTab, tabSnapshots, showActionToast]);
 
+  const handleStopElementPicker = useCallback(
+    async (silent = false) => {
+      setElementPickerActive(false);
+      if (isNativeEngine && !isNewTabUrl(activeTab.url)) {
+        try {
+          await withBridgeTimeout(
+            shellBridge.browserExecScript?.({
+              tabId: activeTab.id,
+              script: STOP_ELEMENT_PICKER_SCRIPT,
+            }),
+            1500,
+          );
+        } catch {
+          // ignore cleanup failure if tab closed or navigated
+        }
+      }
+      if (!silent) {
+        showActionToast(
+          isEn ? "Element selection cancelled" : "已退出元素选择模式",
+          "info",
+          2400,
+        );
+      }
+    },
+    [activeTab.id, activeTab.url, isEn, isNativeEngine, showActionToast],
+  );
+
+  const handleStartElementPicker = useCallback(async () => {
+    if (!isNativeEngine || isNewTabUrl(activeTab.url)) {
+      showActionToast(
+        isEn
+          ? "Element picker requires native desktop engine on an open page"
+          : "选择元素需在桌面原生内核下打开网页后使用",
+        "error",
+      );
+      return;
+    }
+    setMoreMenuOpen(false);
+    setEditBookmarkOpen(false);
+    setBookmarksOverflowOpen(false);
+    setPickedElement(null);
+    try {
+      await new Promise((r) => window.setTimeout(r, 120));
+      if (!ensuredNativeTabsRef.current.has(activeTab.id)) {
+        await withBridgeTimeout(ensureNativeTab(activeTab), 3000);
+      }
+      const res = await withBridgeTimeout(
+        shellBridge.browserExecScript?.({
+          tabId: activeTab.id,
+          script: START_ELEMENT_PICKER_SCRIPT,
+        }),
+        2500,
+      );
+      if (!res) {
+        showActionToast(
+          isEn
+            ? "Failed to activate element picker on this page"
+            : "当前页面无法启用元素选择，请确认页面已加载完成",
+          "error",
+        );
+        return;
+      }
+      setElementPickerActive(true);
+      showActionToast(
+        isEn
+          ? "Hover and click any element on the page (Esc to cancel)"
+          : "请在网页上移动鼠标并点击任意元素（按 Esc 取消）",
+        "info",
+        3600,
+      );
+    } catch {
+      showActionToast(
+        isEn ? "Failed to start element picker" : "启动元素选择失败",
+        "error",
+      );
+    }
+  }, [activeTab, ensureNativeTab, isEn, isNativeEngine, showActionToast]);
+
+  useEffect(() => {
+    if (!elementPickerActive || !isNativeEngine) return;
+    let cancelled = false;
+    const tabId = activeTab.id;
+    const timer = window.setInterval(() => {
+      if (cancelled) return;
+      void (async () => {
+        try {
+          const res = await withBridgeTimeout(
+            shellBridge.browserExecScript?.({
+              tabId,
+              script: POLL_ELEMENT_PICKER_SCRIPT,
+            }),
+            1200,
+          );
+          if (cancelled || !res) return;
+          const polled = parseElementPickerPollResult(res);
+          if (polled.status === "picked" && polled.element) {
+            setElementPickerActive(false);
+            setPickedElement(polled.element);
+          } else if (polled.status === "cancelled") {
+            setElementPickerActive(false);
+            showActionToast(
+              isEn ? "Element selection cancelled" : "已取消元素选择",
+              "info",
+              2200,
+            );
+          }
+        } catch {
+          // ignore transient poll errors while navigating
+        }
+      })();
+    }, 260);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [elementPickerActive, isNativeEngine, activeTab.id, isEn, showActionToast]);
+
+  // Exit picker mode if user switches tabs
+  useEffect(() => {
+    if (elementPickerActive) {
+      setElementPickerActive(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab.id]);
+
+  const handleAddPickedElementToChat = useCallback(
+    (element: PickedDomElement, comment: string) => {
+      const formatted = formatPickedElementForChat(element, comment, isEn);
+      setPickedElement(null);
+      dispatchToPartnerOrToast(
+        { text: formatted },
+        isEn
+          ? "Selected element & comment added to chat input"
+          : "已将选中元素与评论添加到对话输入框",
+      );
+    },
+    [dispatchToPartnerOrToast, isEn],
+  );
+
+  const handleOpenExternalBrowser = useCallback(async () => {
+    const targetUrl = (activeTab.url || "").trim();
+    if (!targetUrl || isNewTabUrl(targetUrl)) {
+      showActionToast(
+        isEn ? "Open a web page first" : "请先打开一个网页",
+        "info",
+        2400,
+      );
+      return;
+    }
+    try {
+      const res = await api.openBuiltinBrowserExternal(targetUrl);
+      if (res?.ok) {
+        showActionToast(
+          isEn ? "Opened in system default browser" : "已在外部默认浏览器打开",
+          "ok",
+          2800,
+        );
+        return;
+      }
+    } catch {
+      // Fallback to window.open in non-desktop web mode
+    }
+    window.open(targetUrl, "_blank", "noopener,noreferrer");
+    showActionToast(
+      isEn ? "Opened in new browser window" : "已在新浏览器窗口打开",
+      "info",
+      2800,
+    );
+  }, [activeTab.url, isEn, showActionToast]);
+
   const handleSendDebugPack = useCallback(async () => {
     if (isNewTabUrl(activeTab.url)) {
       showActionToast(
@@ -3035,6 +3213,9 @@ export function BrowserPaneTab({
     if (annotateOpen) {
       return isEn ? "Paused while Annotation Studio is open" : "视觉标注工作室打开期间已暂停显示原生视图";
     }
+    if (pickedElement) {
+      return isEn ? "Paused while commenting on selected element" : "正在为选中元素添加评论";
+    }
     if (contextMenu) {
       return isEn ? "Paused while tab menu is open" : "标签菜单打开期间已暂停显示原生视图";
     }
@@ -3061,6 +3242,7 @@ export function BrowserPaneTab({
     aiReadyInfoOpen,
     bookmarksOverflowOpen,
     annotateOpen,
+    pickedElement,
     contextMenu,
     modalOpen,
     paneAnimating,
@@ -4030,6 +4212,7 @@ export function BrowserPaneTab({
           onSummarizePage={() => void handleSummarizePageWithExcerpt()}
           onOpenReader={() => void handleOpenReader()}
           onAnnotatePage={() => void handleAnnotatePage()}
+          onPickElement={() => void handleStartElementPicker()}
           onSendDebugPack={() => void handleSendDebugPack()}
           onTriggerSitePrompt={(text) =>
             dispatchToPartnerOrToast(
@@ -4043,6 +4226,7 @@ export function BrowserPaneTab({
           onOpenDevTools={() =>
             void shellBridge.browserAction?.({ tabId: activeTab.id, action: "devtools" })
           }
+          onOpenExternalBrowser={() => void handleOpenExternalBrowser()}
           onToggleUseProxy={() => setUseProxy((v) => !v)}
           onOpenBookmarks={() => setBookmarksOpen(true)}
           onOpenSettings={() =>
@@ -4050,8 +4234,21 @@ export function BrowserPaneTab({
               new CustomEvent("tedcub:open-settings", { detail: { tab: "browser" } }),
             )
           }
+          onOpenCommandPalette={() => powerActions.setCommandPaletteOpen(true)}
+          onOpenPowerStudio={(t) => powerActions.openPowerStudio((t as PowerStudioTabId) || "adblock")}
+          onToggleBilingualTranslate={() => void powerActions.handleToggleBilingualTranslate()}
+          onTriggerVideoPip={() => void powerActions.handleTriggerVideoPip()}
+          onExportMarkdown={() => void powerActions.handleExportMarkdown()}
+          onExportPdf={() => void powerActions.handleExportPdf()}
+          onSaveReadLater={() => void powerActions.handleSaveReadLater()}
+          adblockBlockedCount={powerActions.adblockBlockedCount}
         />
       </div>
+      {activeTab.isLoading && (
+        <div className="h-[2px] w-full overflow-hidden bg-blue-500/15">
+          <div className="h-full w-2/5 animate-pulse rounded-r-full bg-blue-500" />
+        </div>
+      )}
 
       <BrowserBookmarksBar
         isEn={isEn}
@@ -4451,6 +4648,29 @@ export function BrowserPaneTab({
         </div>
       )}
 
+      {elementPickerActive && (
+        <div
+          role="status"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-indigo-500/30 bg-indigo-500/10 px-3 py-1.5 text-[11.5px] text-[var(--text-primary)]"
+        >
+          <span className="flex min-w-0 items-center gap-1.5 truncate">
+            <span className="inline-block h-2 w-2 shrink-0 animate-pulse rounded-full bg-indigo-500" />
+            <span className="truncate font-medium">
+              {isEn
+                ? "Element Picker Active — hover and click any element on the page (press Esc to cancel)"
+                : "元素选择中 — 请在网页上悬停并点击要选中的元素（按 Esc 取消）"}
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={() => void handleStopElementPicker()}
+            className="shrink-0 rounded-md border border-indigo-500/40 bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-primary)] transition hover:bg-indigo-500/15"
+          >
+            {isEn ? "Exit Picker" : "退出选择"}
+          </button>
+        </div>
+      )}
+
       {contextMenu && contextMenuTab && (
         <BrowserTabContextMenu
           x={contextMenu.x}
@@ -4489,6 +4709,47 @@ export function BrowserPaneTab({
           onCloseTab={handleCloseTab}
         />
       )}
+      <BrowserElementPickerModal
+        open={Boolean(pickedElement)}
+        isEn={isEn}
+        element={pickedElement}
+        onClose={() => setPickedElement(null)}
+        onRepick={() => {
+          setPickedElement(null);
+          void handleStartElementPicker();
+        }}
+        onAddToChat={handleAddPickedElementToChat}
+      />
+      <BrowserPowerOverlays
+        isEn={isEn}
+        tabs={state.tabs}
+        activeTab={activeTab}
+        groups={state.groups ?? []}
+        bookmarks={bookmarks}
+        history={historyEntries}
+        commandPaletteOpen={powerActions.commandPaletteOpen}
+        powerStudioOpen={powerActions.powerStudioOpen}
+        powerStudioTab={powerActions.powerStudioTab}
+        onCloseCommandPalette={() => powerActions.setCommandPaletteOpen(false)}
+        onClosePowerStudio={() => powerActions.setPowerStudioOpen(false)}
+        onOpenPowerStudio={(t) => powerActions.openPowerStudio(t || "adblock")}
+        onSelectTab={(tid) => setState((prev) => selectBrowserTab(prev, tid))}
+        onOpenUrl={(u, bg) => handleOpenNewTab(u, { background: bg })}
+        onNewTab={() => handleOpenNewTab()}
+        onExecInTab={powerActions.execInTab}
+        onSendToAi={onCiteToPartner ? (text) => onCiteToPartner({ text }) : undefined}
+        onExportMarkdown={() => void powerActions.handleExportMarkdown()}
+        onExportPdf={() => void powerActions.handleExportPdf()}
+        onToggleBilingualTranslate={() => void powerActions.handleToggleBilingualTranslate()}
+        onTriggerVideoPip={() => void powerActions.handleTriggerVideoPip()}
+        onSaveReadLater={() => void powerActions.handleSaveReadLater()}
+        onCreateGroup={(ids, title, color) => setState((prev) => createBrowserTabGroup(prev, ids, title, color).state)}
+        onUngroup={(gid) => setState((prev) => ungroupBrowserTabGroup(prev, gid))}
+        onRestoreSpace={(sp) => setState(restoreBrowserSpaceToState(sp, isEn))}
+        onBatchSleep={(ids) => setState((prev) => batchSleepBrowserTabs(prev, ids))}
+        onBatchClose={(ids) => setState((prev) => batchCloseBrowserTabs(prev, ids, isEn).state)}
+        onNotify={showActionToast}
+      />
     </div>
   );
 }

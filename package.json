@@ -1,6 +1,6 @@
 {
   "name": "tedcub",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "tedcubBuild": "056",
   "tedcubReleaseNote": "v1.3.0 (build 056)：100x 底层存储与渲染架构跃迁（SQLite O(N) 纯 JS 短词索引与 WAL 提速 522×、deepFreeze 不可变零拷贝缓存 listRooms 提速 3,491×、独立 TurnStreamStore 实现流式输出根组件零重渲染、rehype-raw/parse5 文档预览按需拆包瘦身 36.5%）；多账号防封与内置浏览器深度联动（独立代理中继与原地热切换、反回弹故障转移、半自动人机共驾、Browser SOP 录制回放）；入站 Webhook 触发器与全栈局域网/命令防火墙/SSRF/凭证安全加固（112 组 733 项测试全绿）",
   "description": "Tedcub — Bring-Your-Own-AI SOP-native desktop chat OS powered by Pi Agent Core & SOP.md.",
@@ -36,7 +36,10 @@
     "desktop:windows": "powershell -NoProfile -ExecutionPolicy Bypass -File shells/windows/build-app.ps1 -Launch",
     "deploy:win-local": "powershell -NoProfile -ExecutionPolicy Bypass -File shells/windows/hot-deploy.ps1",
     "package:windows:zip": "powershell -NoProfile -ExecutionPolicy Bypass -File shells/windows/build-zip.ps1",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "verify:gate": "node scripts/verify-agent-gates.mjs",
+    "verify:gate:full": "node scripts/verify-agent-gates.mjs --full",
+    "verify:ui": "node scripts/verify-ui-e2e.mjs"
   },
   "dependencies": {
     "@earendil-works/pi-agent-core": "1.10.0",

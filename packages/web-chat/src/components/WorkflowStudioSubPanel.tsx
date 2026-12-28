@@ -23,6 +23,8 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  Undo2,
+  Redo2,
   Wrench,
   X,
   Zap,
@@ -122,6 +124,8 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
 
   // Local editable draft
   const [draft, setDraft] = useState<WorkflowPlaybook | null>(null);
+  const [undoPast, setUndoPast] = useState<WorkflowPlaybook[]>([]);
+  const [undoFuture, setUndoFuture] = useState<WorkflowPlaybook[]>([]);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [validation, setValidation] = useState<WorkflowValidationResult | null>(null);
@@ -296,10 +300,60 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
   const mutateDraft = useCallback((updater: (prev: WorkflowPlaybook) => WorkflowPlaybook) => {
     setDraft((prev) => {
       if (!prev) return prev;
+      setUndoPast((hist) => [...hist.slice(-39), structuredClone(prev)]);
+      setUndoFuture([]);
       return updater(prev);
     });
     setDirty(true);
   }, []);
+
+  const handleUndo = useCallback(() => {
+    setUndoPast((hist) => {
+      if (hist.length === 0) return hist;
+      const previous = hist[hist.length - 1];
+      setDraft((cur) => {
+        if (cur) setUndoFuture((fut) => [structuredClone(cur), ...fut.slice(0, 39)]);
+        return previous;
+      });
+      setDirty(true);
+      return hist.slice(0, -1);
+    });
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    setUndoFuture((fut) => {
+      if (fut.length === 0) return fut;
+      const next = fut[0];
+      setDraft((cur) => {
+        if (cur) setUndoPast((hist) => [...hist.slice(-39), structuredClone(cur)]);
+        return next;
+      });
+      setDirty(true);
+      return fut.slice(1);
+    });
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod || e.altKey) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key.toLowerCase() === "z" && !e.shiftKey) {
+        if (undoPast.length > 0) {
+          e.preventDefault();
+          handleUndo();
+        }
+      } else if ((e.key.toLowerCase() === "z" && e.shiftKey) || e.key.toLowerCase() === "y") {
+        if (undoFuture.length > 0) {
+          e.preventDefault();
+          handleRedo();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [handleRedo, handleUndo, undoFuture.length, undoPast.length]);
 
   const handleSave = async () => {
     if (!draft) return;
@@ -879,6 +933,26 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
               )}
             </div>
             <div className="flex items-center gap-1">
+              <button
+                type="button"
+                disabled={undoPast.length === 0}
+                onClick={handleUndo}
+                title={isEn ? "Undo (Ctrl+Z)" : "撤销 (Ctrl+Z)"}
+                className="rounded border px-1.5 py-1 disabled:opacity-35"
+                style={{ borderColor: "var(--border-subtle)", color: "var(--text-primary)" }}
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={undoFuture.length === 0}
+                onClick={handleRedo}
+                title={isEn ? "Redo (Ctrl+Shift+Z)" : "重做 (Ctrl+Shift+Z)"}
+                className="mr-1 rounded border px-1.5 py-1 disabled:opacity-35"
+                style={{ borderColor: "var(--border-subtle)", color: "var(--text-primary)" }}
+              >
+                <Redo2 className="h-3.5 w-3.5" />
+              </button>
               <button
                 type="button"
                 onClick={() => setZoom((z) => Math.max(0.55, Math.round((z - 0.1) * 100) / 100))}

@@ -5,6 +5,17 @@ export type BrowserSearchEngine = "bing" | "google" | "duckduckgo" | "github" | 
 export type BrowserDefaultLayoutMode = "vertical" | "horizontal";
 export type BrowserUserAgentPreset = "default" | "chrome-desktop" | "safari-mobile";
 export type BrowserCoDrivingMode = "semi-auto" | "full-auto";
+export type BrowserPermissionDecision = "ask" | "allow" | "deny";
+
+export interface BrowserSitePolicy {
+  camera?: BrowserPermissionDecision;
+  microphone?: BrowserPermissionDecision;
+  geolocation?: BrowserPermissionDecision;
+  notifications?: BrowserPermissionDecision;
+  clipboard?: BrowserPermissionDecision;
+  adblockAllow?: boolean;
+  translateTargetLang?: string;
+}
 
 export interface BuiltinBrowserSettings {
   // Sleep / hibernation policy
@@ -38,6 +49,12 @@ export interface BuiltinBrowserSettings {
   aiUserAgentPreset: BrowserUserAgentPreset;
   /** Semi-auto co-driving (recommended): AI drafts & highlights high-impact actions; human pulls final trigger. */
   aiCoDrivingMode: BrowserCoDrivingMode;
+
+  // 100x Expansion: Adblock, Selection Toolbar, Bilingual Translation & Per-Domain Site Policies
+  adblockEnabled: boolean;
+  selectionToolbarEnabled: boolean;
+  bilingualTranslateTargetLang: string;
+  sitePolicies: Record<string, BrowserSitePolicy>;
 }
 
 export const DEFAULT_BROWSER_SETTINGS: BuiltinBrowserSettings = {
@@ -66,6 +83,11 @@ export const DEFAULT_BROWSER_SETTINGS: BuiltinBrowserSettings = {
   aiBlockedDomains: [],
   aiUserAgentPreset: "default",
   aiCoDrivingMode: "semi-auto",
+
+  adblockEnabled: true,
+  selectionToolbarEnabled: true,
+  bilingualTranslateTargetLang: "zh-CN",
+  sitePolicies: {},
 };
 
 function clampInt(val: unknown, min: number, max: number, fallback: number): number {
@@ -199,7 +221,78 @@ export function normalizeBrowserSettings(raw: unknown): BuiltinBrowserSettings {
     aiBlockedDomains: parseDomainList(obj.aiBlockedDomains as string[] | string | undefined),
     aiUserAgentPreset,
     aiCoDrivingMode: obj.aiCoDrivingMode === "full-auto" ? "full-auto" : "semi-auto",
+
+    adblockEnabled:
+      typeof obj.adblockEnabled === "boolean"
+        ? obj.adblockEnabled
+        : DEFAULT_BROWSER_SETTINGS.adblockEnabled,
+    selectionToolbarEnabled:
+      typeof obj.selectionToolbarEnabled === "boolean"
+        ? obj.selectionToolbarEnabled
+        : DEFAULT_BROWSER_SETTINGS.selectionToolbarEnabled,
+    bilingualTranslateTargetLang:
+      typeof obj.bilingualTranslateTargetLang === "string" && obj.bilingualTranslateTargetLang.trim()
+        ? obj.bilingualTranslateTargetLang.trim()
+        : DEFAULT_BROWSER_SETTINGS.bilingualTranslateTargetLang,
+    sitePolicies: normalizeSitePolicies(obj.sitePolicies),
   };
+}
+
+function normalizePermissionDecision(v: unknown): BrowserPermissionDecision | undefined {
+  return v === "allow" || v === "deny" || v === "ask" ? v : undefined;
+}
+
+export function normalizeSitePolicies(raw: unknown): Record<string, BrowserSitePolicy> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, BrowserSitePolicy> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const domain = normalizeDomainToken(k);
+    if (!domain || !v || typeof v !== "object") continue;
+    const p = v as Record<string, unknown>;
+    const clean: BrowserSitePolicy = {};
+    const cam = normalizePermissionDecision(p.camera);
+    const mic = normalizePermissionDecision(p.microphone);
+    const geo = normalizePermissionDecision(p.geolocation);
+    const notif = normalizePermissionDecision(p.notifications);
+    const clip = normalizePermissionDecision(p.clipboard);
+    if (cam) clean.camera = cam;
+    if (mic) clean.microphone = mic;
+    if (geo) clean.geolocation = geo;
+    if (notif) clean.notifications = notif;
+    if (clip) clean.clipboard = clip;
+    if (typeof p.adblockAllow === "boolean") clean.adblockAllow = p.adblockAllow;
+    if (typeof p.translateTargetLang === "string" && p.translateTargetLang.trim()) {
+      clean.translateTargetLang = p.translateTargetLang.trim();
+    }
+    if (Object.keys(clean).length > 0) out[domain] = clean;
+  }
+  return out;
+}
+
+export function getBrowserSitePolicy(
+  settings: BuiltinBrowserSettings,
+  urlOrDomain: string | null | undefined,
+): BrowserSitePolicy {
+  if (!urlOrDomain) return {};
+  const domain = normalizeDomainToken(urlOrDomain);
+  return (domain && settings.sitePolicies[domain]) || {};
+}
+
+export function updateBrowserSitePolicy(
+  urlOrDomain: string,
+  patch: Partial<BrowserSitePolicy>,
+): BuiltinBrowserSettings {
+  const domain = normalizeDomainToken(urlOrDomain);
+  const current = loadBrowserSettings();
+  if (!domain) return current;
+  const merged: BrowserSitePolicy = { ...(current.sitePolicies[domain] ?? {}), ...patch };
+  return saveBrowserSettings({
+    ...current,
+    sitePolicies: {
+      ...current.sitePolicies,
+      [domain]: merged,
+    },
+  });
 }
 
 export function loadBrowserSettings(): BuiltinBrowserSettings {

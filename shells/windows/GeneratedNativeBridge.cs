@@ -88,6 +88,9 @@ namespace TedcubWindowsShell
       browserInstallExtension: (payload) => invoke('browserInstallExtension', payload || {}),
       browserSetExtensionEnabled: (payload) => invoke('browserSetExtensionEnabled', payload || {}),
       browserRemoveExtension: (payload) => invoke('browserRemoveExtension', payload || {}),
+      browserPrintToPdf: (payload) => invoke('browserPrintToPdf', payload || {}),
+      browserSetAdblockRules: (payload) => invoke('browserSetAdblockRules', payload || {}),
+      browserSetSitePolicies: (payload) => invoke('browserSetSitePolicies', payload || {}),
     };
     window.__tedcubNativeBridgeInstalled = true;
     const isLocalFileDropTarget = (ev) => {

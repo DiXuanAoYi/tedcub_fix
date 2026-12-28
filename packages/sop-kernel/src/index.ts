@@ -1,5 +1,6 @@
 export * from "./types.js";
 export * from "./search.js";
+export * from "./search-filter.js";
 export * from "./avatars.js";
 export * from "./persona-init.js";
 export * from "./storage.js";

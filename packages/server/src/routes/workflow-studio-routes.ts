@@ -16,6 +16,7 @@ import {
   compileRecordedActionsToWorkflow,
   type RecordedBrowserAction,
 } from "../browser-sop-recorder.js";
+import { WorkflowDebugger } from "../workflow-debugger.js";
 import {
   autoLayoutWorkflow,
   buildKickoffPromptFromWorkflow,
@@ -110,6 +111,7 @@ export function registerWorkflowStudioRoutes(app: Hono, deps: WorkflowStudioRout
     isLocalDesktopRequest,
     emitRoomUpdated,
   } = deps;
+  const workflowDebugger = new WorkflowDebugger();
 
   app.get("/api/workflows", (c) => {
     c.header("Cache-Control", "no-store");
@@ -578,5 +580,83 @@ export function registerWorkflowStudioRoutes(app: Hono, deps: WorkflowStudioRout
       },
       201,
     );
+  });
+
+  // SE-2: Interactive Node-Level Workflow Debugger routes
+  app.post("/api/workflows/:id/debug/start", async (c) => {
+    const id = c.req.param("id");
+    const wf = workflowStore.getById(id);
+    if (!wf) return c.json({ error: "工作流剧本不存在" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      breakpoints?: string[];
+      mockInputs?: Record<string, unknown>;
+    };
+    const session = workflowDebugger.startSession(wf, {
+      breakpoints: Array.isArray(body.breakpoints) ? body.breakpoints.map(String) : undefined,
+      mockInputs: body.mockInputs && typeof body.mockInputs === "object" ? body.mockInputs : undefined,
+    });
+    return c.json({ session }, 201);
+  });
+
+  app.get("/api/workflows/debug/:sessionId", (c) => {
+    const session = workflowDebugger.getSession(c.req.param("sessionId"));
+    if (!session) return c.json({ error: "调试会话不存在" }, 404);
+    return c.json({ session });
+  });
+
+  app.post("/api/workflows/debug/:sessionId/step", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      approve?: boolean;
+      overrideInput?: unknown;
+      simulateFailure?: string;
+    };
+    try {
+      const session = workflowDebugger.stepNext(c.req.param("sessionId"), body);
+      return c.json({ session });
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 404);
+    }
+  });
+
+  app.post("/api/workflows/debug/:sessionId/resume-from", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      nodeId?: string;
+      overrideInput?: unknown;
+    };
+    if (!body.nodeId) return c.json({ error: "nodeId is required" }, 400);
+    try {
+      const session = workflowDebugger.resumeFromNode(c.req.param("sessionId"), body.nodeId, body.overrideInput);
+      return c.json({ session });
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 404);
+    }
+  });
+
+  app.post("/api/workflows/debug/:sessionId/breakpoint", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      nodeId?: string;
+      enabled?: boolean;
+    };
+    if (!body.nodeId) return c.json({ error: "nodeId is required" }, 400);
+    try {
+      const session = workflowDebugger.toggleBreakpoint(c.req.param("sessionId"), body.nodeId, body.enabled);
+      return c.json({ session });
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 404);
+    }
+  });
+
+  app.post("/api/workflows/debug/:sessionId/mock", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      nodeId?: string;
+      payload?: unknown;
+    };
+    if (!body.nodeId) return c.json({ error: "nodeId is required" }, 400);
+    try {
+      const session = workflowDebugger.injectMockInput(c.req.param("sessionId"), body.nodeId, body.payload);
+      return c.json({ session });
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 404);
+    }
   });
 }
