@@ -33,12 +33,31 @@
 
 ---
 
-## 本分支核心增强（`v1.0.0` – `v1.4.0`）
+## 本分支核心增强与完整演进（`v0.1.38` – `v1.4.0`）
 
-- **内置原生浏览器 100x 全栈增强（`v1.1.0` – `v1.4.0`）**：支持多标签页与分屏、收藏栏/文件夹拖拽分组、网页视觉标注工作室、**选择元素（评论并直接发送到对话）**、全局 `Ctrl/Cmd+点击` 后台开页、**广告拦截（Adblock）**、**油猴脚本（Userscripts）**、**页面变更监控**、**SQLite FTS5 网页离线归档**、**网络 Mock**、**MCP 2.0 协议服务**、命令面板与 Power Studio。
-- **外接 CLI 多账号防封与独立浏览器隔离（`v1.2.2` – `v1.3.0`）**：按账号独立 `0o700` 隔离目录、粘性主账号与防抖故障转移（绝不提取/重放 Token）、每个账号绑定独立浏览器 Profile 工作区、本地代理中继与出口 IP 健康检查、支持可选 OS 用户/容器/WSL2 强隔离。
-- **100x 底层性能、流式渲染与安全加固（`v1.3.0`）**：SQLite FTS5 trigram 检索与房间列表缓存、`TurnStreamStore`（`useSyncExternalStore`）消除高频流式输出时的根组件重渲染、Markdown/HTML 动态拆包减重、入站 Webhook 以及全自动安全/主题对比度/浮窗门禁校验。
-- **平台 100x 扩展与 UI/UX 设计提示词（`v1.4.0`）**：新增 `packages/cli` 与 TS/Python SDK、E2EE 端到端同步、Eval 评测台、Universal Gateway、TurnTrace、预算策略、Workflow 调试器、`.tedcub` 一键打包；**【优化】→【通用】** 新增 4 套双语 UI/UX 设计提示词（钛金极客 Obsidian Pro、苹果 Liquid Glass、Linear/Raycast、现代工业器物）与二级分类筛选胶囊栏，并修复右侧刻度线（JumpRail）溢出问题。
+自 `v0.1.37` 从上游 [hooosberg/tedcub](https://github.com/hooosberg/tedcub) 分叉以来，本分支已完成 **10+ 个大版本迭代**，涵盖从多模型网关、实时语音、安全检验、原生多标签浏览器到 100x 平台化扩展的完整演进：
+
+- **`v0.1.38 – v0.1.40`｜多实例 API、实时语音（ASR）、Linux 打包与 DeepSeek Harness**：
+  - 多实例独立模型 API 管理与主从式设置界面；中途 Steer 连续性（目标/计划检查点与续跑守卫）；**腾讯 / 讯飞 / 豆包实时语音输入（ASR）**；设置全局搜索。
+  - 新增 **macOS Universal DMG** 与 **Linux x64 便携包**自动化发版流水线；新增 **DeepSeek Harness ACP** 运行器与 8 路外接 CLI 自动探测。
+- **`v0.1.41 – v0.1.42`｜v8 全面进化、提示词优化与 12 维安全检验**：
+  - `128K–1M` 大上下文分段、轻量无状态子代理、项目规则自动加载、右侧工作区文件树、**Diff 多行批注**、**右侧刻度线（JumpRail）**、上下文感知下一步建议、Memory & Rules 面板与用量成本仪表盘。
+  - 上线 **【优化】提示词真实改写 + 预设分组 CRUD** 与 **Claude 12 维安全检验（Safeguard）**；输入框全面增强（用量胶囊、图片粘贴、排队追问、斜杠命令、`@` 文件/上下文补全、命令面板）；完成安全/沙箱/运行时与桌面壳全面加固。
+- **`v1.0.0 – v1.1.0`｜正式版与多标签原生内置浏览器**：
+  - 正式版发布；上线**多标签页原生内置浏览器**（Windows WebView2 / macOS WKWebView）、Cookie 导入导出与零扣费压测（`load-bench`）回归门槛。
+- **`v1.2.0 – v1.2.1`｜视觉标注工作室、Blender AI Studio 与浏览器 10x**：
+  - 全功能**网页/图片/SVG/Diff 视觉标注工作室**（直接选中 DOM 元素、所有标注支持移动/拉伸/旋转与一键清空）。
+  - 内置 **Blender AI Studio**（无头 `bpy` + 实时桥接 + 3D API 槽位）。
+  - 内置浏览器 10x 升级：分屏视图、书签栏与嵌套文件夹拖拽分组、多平台扩展安装、按域名缩放记忆、下载确认接管、`Ctrl+Shift+T` 恢复关闭标签页、`/goal` 长程目标锚点。
+- **`v1.2.2`｜外接 CLI 多账号防封、SOP 神经中枢与可视化剧本**：
+  - 外接 CLI 多账号 `0o700` 隔离目录、粘性路由与退避防封调度、非劫持 `CuaControlBus`；选择性合入上游 `v0.1.44–v0.1.48`（含 SOP 拓扑审计与神经中枢看板）；升级可视化剧本（Workflow Studio）与模板库。
+- **`v1.3.0`｜100x 存储与流式渲染、独立浏览器账号隔离与安全加固**：
+  - SQLite FTS5 trigram 检索 + 房间列表缓存、`TurnStreamStore`（`useSyncExternalStore`）消除高频流式根组件重渲染、Markdown/HTML 动态拆包。
+  - 多账号独立浏览器 Profile 工作区、本地代理中继与出口 IP 健康探测、隔离 OAuth 登录、入站 Webhook 与全自动安全/主题对比度/浮窗门禁。
+- **`v1.4.0`｜内置浏览器 100x、平台 100x 与 UI/UX 设计提示词**：
+  - 内置浏览器 100x 全栈 14 项扩展（Adblock、油猴脚本、页面变更监控、SQLite FTS5 离线归档、网络 Mock、MCP 2.0 服务、选择元素评论/入对话、全局 `Ctrl/Cmd+点击` 后台开页、命令面板、Power Studio）。
+  - 平台 100x 扩展：`packages/cli`、`packages/sdk`（TS & Python）、E2EE 同步、Eval 评测台、Universal Gateway、TurnTrace、预算策略、Workflow 调试器、`.tedcub` 一键打包。
+  - **【优化】→【通用】** 新增 4 套双语 UI/UX 设计提示词（钛金极客 Obsidian Pro、苹果 Liquid Glass、Linear/Raycast、现代工业器物）与二级分类筛选胶囊栏，并修复 JumpRail 溢出问题。
 
 ---
 
