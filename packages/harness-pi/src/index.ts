@@ -54,3 +54,8 @@ export * from "./context-window.js";
 export * from "./external-cli-models.js";
 export * from "./next-step-suggestions.js";
 export * from "./turn-trace.js";
+export * from "./sidecar-budget.js";
+export * from "./protected-paths.js";
+export * from "./guardian-engine.js";
+export * from "./frustration-breaker.js";
+export * from "./code-graph.js";

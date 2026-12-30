@@ -95,6 +95,11 @@ import { registerForkCompareRoutes } from "./routes/fork-compare-routes.js";
 import { registerMissionControlRoutes } from "./routes/mission-control-routes.js";
 import { registerTemplatesRoutes } from "./routes/templates-routes.js";
 import { registerAuditWebhooksRoutes } from "./routes/audit-webhooks-routes.js";
+import {
+  createAgentOsRuntime,
+  registerAgentOsRoutes,
+  resolveHubTrailsPath,
+} from "./routes/agent-os-routes.js";
 import { InboundTriggerStore } from "./inbound-triggers.js";
 import { registerInboundTriggerRoutes } from "./routes/inbound-triggers-routes.js";
 import { TemplateStore } from "./template-store.js";
@@ -2591,6 +2596,14 @@ registerAuditWebhooksRoutes(app, {
   auditStore,
   webhookManager,
   isLocalDesktopRequest,
+});
+
+// Agent OS 100X 核心路由（Guardian / Vault / Sidecar 微预算 / DreamEngine / KAIROS / Frustration / Worktree / LSP+）
+const agentOsRuntime = createAgentOsRuntime(defaultDataDir);
+registerAgentOsRoutes(app, {
+  runtime: agentOsRuntime,
+  getDefaultTrailsPath: () => resolveHubTrailsPath(kernel.getConfig().sopHubDir),
+  getDefaultWorkspaceRoot: () => process.cwd(),
 });
 
 // 入站触发器网关（HMAC-SHA256 签名校验 -> 自动触发房间或可视化剧本）

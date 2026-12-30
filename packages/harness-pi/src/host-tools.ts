@@ -1,5 +1,11 @@
 import type { SopKernel } from "@chat-sop/sop-kernel";
 import { tedcubGoalHostTool } from "./goal-plugin.js";
+import {
+  getCodeDiagnostics,
+  getCodeOutline,
+  getCodeReferences,
+  getCodeSymbolCard,
+} from "./code-graph.js";
 
 /**
  * Tedcub Host Tool Registry — single source of truth for tools whose capability lives in the
@@ -369,6 +375,130 @@ const visualReviewTool: HostToolSpec = {
   execute: async (ctx, args) => ctx.runtimeHost!.visualReview!.execute(args),
 };
 
+const codeOutlineTool: HostToolSpec = {
+  name: "code_outline",
+  label: "代码符号骨架 (LSP+)",
+  description:
+    "Return the AST symbol skeleton (classes, interfaces, functions, methods, exported constants + line ranges) of a source file without reading the entire file. Strictly 0-Token local analysis.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      file: { type: "string", description: "Absolute or workspace-relative file path" },
+    },
+    required: ["file"],
+  },
+  minProfile: "work",
+  isAvailable: () => true,
+  unavailableText: "语义代码图谱引擎不可用。",
+  execute: async (_ctx, args) => {
+    const file = String(args.file || "").trim();
+    if (!file) return { ok: false, text: "缺少必填参数 file" };
+    const res = getCodeOutline(file);
+    return { ok: true, text: JSON.stringify(res, null, 2) };
+  },
+};
+
+const codeDiagnosticsTool: HostToolSpec = {
+  name: "code_diagnostics",
+  label: "增量语义诊断 (LSP+)",
+  description:
+    "Run millisecond syntactic & semantic TypeScript diagnostics on specific touched files instead of running full tsc. Strictly 0-Token.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      paths: {
+        type: "array",
+        items: { type: "string" },
+        description: "List of file paths to diagnose",
+      },
+      workspaceRoot: { type: "string", description: "Optional workspace root directory" },
+    },
+    required: ["paths"],
+  },
+  minProfile: "work",
+  isAvailable: () => true,
+  unavailableText: "语义代码图谱引擎不可用。",
+  execute: async (_ctx, args) => {
+    const paths = Array.isArray(args.paths) ? args.paths.map(String).filter(Boolean) : [];
+    if (paths.length === 0) return { ok: false, text: "缺少必填参数 paths" };
+    const res = getCodeDiagnostics({
+      paths,
+      workspaceRoot: typeof args.workspaceRoot === "string" ? args.workspaceRoot : undefined,
+    });
+    return { ok: true, text: JSON.stringify({ count: res.length, diagnostics: res }, null, 2) };
+  },
+};
+
+const codeReferencesTool: HostToolSpec = {
+  name: "code_references",
+  label: "跨文件调用链 (LSP+)",
+  description:
+    "Find cross-file callers and references for the symbol at a given 1-indexed file line and column. Strictly 0-Token.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      file: { type: "string", description: "File path" },
+      line: { type: "number", description: "1-indexed line number" },
+      column: { type: "number", description: "Optional 1-indexed column number" },
+      workspaceRoot: { type: "string", description: "Optional workspace root directory" },
+      limit: { type: "number", description: "Max references to return (default 30)" },
+    },
+    required: ["file", "line"],
+  },
+  minProfile: "work",
+  isAvailable: () => true,
+  unavailableText: "语义代码图谱引擎不可用。",
+  execute: async (_ctx, args) => {
+    const file = String(args.file || "").trim();
+    const line = Number(args.line);
+    if (!file || !Number.isFinite(line)) return { ok: false, text: "缺少有效参数 file / line" };
+    const res = getCodeReferences({
+      filePath: file,
+      line,
+      column: typeof args.column === "number" ? args.column : undefined,
+      workspaceRoot: typeof args.workspaceRoot === "string" ? args.workspaceRoot : undefined,
+      limit: typeof args.limit === "number" ? args.limit : undefined,
+    });
+    return { ok: true, text: JSON.stringify({ count: res.length, references: res }, null, 2) };
+  },
+};
+
+const codeSymbolCardTool: HostToolSpec = {
+  name: "code_symbol_card",
+  label: "一跳语义名片 (LSP+)",
+  description:
+    "One-hop compound semantic lookup: returns signature, definition snippet, callers grouped by directory, and file diagnostics in a single tool call (cuts 4-round exploration to 1 round). Strictly 0-Token.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      file: { type: "string", description: "File path" },
+      symbolOrLine: {
+        description: "Symbol name (string) or 1-indexed line number (number)",
+      },
+      workspaceRoot: { type: "string", description: "Optional workspace root directory" },
+      callerLimit: { type: "number", description: "Max callers to include (default 25)" },
+    },
+    required: ["file", "symbolOrLine"],
+  },
+  minProfile: "work",
+  isAvailable: () => true,
+  unavailableText: "语义代码图谱引擎不可用。",
+  execute: async (_ctx, args) => {
+    const file = String(args.file || "").trim();
+    const sym = args.symbolOrLine;
+    if (!file || (typeof sym !== "string" && typeof sym !== "number")) {
+      return { ok: false, text: "缺少有效参数 file / symbolOrLine" };
+    }
+    const res = getCodeSymbolCard({
+      filePath: file,
+      symbolOrLine: sym,
+      workspaceRoot: typeof args.workspaceRoot === "string" ? args.workspaceRoot : undefined,
+      callerLimit: typeof args.callerLimit === "number" ? args.callerLimit : undefined,
+    });
+    return { ok: true, text: JSON.stringify(res, null, 2) };
+  },
+};
+
 export const HOST_TOOLS: readonly HostToolSpec[] = [
   restartCoreTool,
   tedcubGoalHostTool,
@@ -376,6 +506,10 @@ export const HOST_TOOLS: readonly HostToolSpec[] = [
   webSearchTool,
   blenderStudioTool,
   visualReviewTool,
+  codeSymbolCardTool,
+  codeReferencesTool,
+  codeDiagnosticsTool,
+  codeOutlineTool,
 ];
 
 const PROFILE_RANK = { chat: 0, work: 1, full: 2 } as const;

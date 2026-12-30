@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import { defaultProtectedHostVault } from "@chat-sop/harness-pi";
 import { computeLineDiff, type DiffLineItem } from "./diagnostics-export.js";
 
 const execFileAsync = promisify(execFile);
@@ -38,7 +39,9 @@ const SENSITIVE_FILE_RE =
 export function isSensitiveGitPath(filePath: string): boolean {
   const norm = filePath.replace(/\\/g, "/").trim();
   if (/\.env\.example$/i.test(norm) || /\.env\.sample$/i.test(norm)) return false;
-  return SENSITIVE_FILE_RE.test(norm);
+  if (SENSITIVE_FILE_RE.test(norm)) return true;
+  const vaultCheck = defaultProtectedHostVault.checkPath(norm, "read");
+  return !vaultCheck.allowed && (vaultCheck.domain === "secrets_keys" || vaultCheck.domain === "package_creds" || vaultCheck.domain === "shell_git_ssh");
 }
 
 async function runGit(cwd: string, args: string[], timeoutMs = 25_000): Promise<{ stdout: string; stderr: string }> {

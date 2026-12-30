@@ -20,6 +20,7 @@ import { api, type HealthInfo, type VirtualRoom } from "../api";
 import { useAppPreferences } from "../preferences";
 import { MacOsPermissionsSection } from "./MacOsPermissionsSection";
 import { PersonaAvatar } from "./PersonaAvatar";
+import { AgentOsGovernanceCard } from "./AgentOsGovernanceCard";
 
 interface ManagerGovernanceItem {
   roomId: string;
@@ -623,6 +624,7 @@ export function PermissionsSettingsPanel({
           </div>
         )}
       </section>
+      <AgentOsGovernanceCard isZh={isZh} />
     </div>
   );
 }
