@@ -160,6 +160,12 @@ export const BrowserSessionStudioPanel: React.FC<BrowserSessionStudioPanelProps>
   const [cdpCustomPort, setCdpCustomPort] = useState("9222");
   const [cdpDomainFilter, setCdpDomainFilter] = useState(currentHost);
   const [cdpProbing, setCdpProbing] = useState(false);
+  const [cdpProbeStatus, setCdpProbeStatus] = useState<{
+    checkedAt: string;
+    scannedPorts: number[];
+    found: number;
+    error?: string;
+  } | null>(null);
   const [privacyGuard, setPrivacyGuard] = useState<PrivacyGuardConfigDto>({
     enabled: true,
     blockAiPlaintextCookies: true,
@@ -474,21 +480,43 @@ export const BrowserSessionStudioPanel: React.FC<BrowserSessionStudioPanelProps>
 
   const handleProbeCdp = async () => {
     setCdpProbing(true);
+    const custom = Number(cdpCustomPort);
+    const ports = [9222, 9223, 9224, 9229];
+    if (Number.isInteger(custom) && custom >= 1024 && custom <= 65535 && !ports.includes(custom)) {
+      ports.unshift(custom);
+    }
+    const checkedAt = new Date().toLocaleTimeString();
     try {
-      const custom = Number(cdpCustomPort);
-      const ports = [9222, 9223, 9224, 9229];
-      if (Number.isInteger(custom) && custom >= 1024 && custom <= 65535 && !ports.includes(custom)) {
-        ports.unshift(custom);
-      }
       const res = await browserSessionApi.probeExternalCdp(ports);
-      setCdpBrowsers(res.browsers || []);
-      if ((res.browsers || []).length === 0) {
+      const foundList = res.browsers || [];
+      setCdpBrowsers(foundList);
+      setCdpProbeStatus({
+        checkedAt,
+        scannedPorts: ports,
+        found: foundList.length,
+      });
+      if (foundList.length === 0) {
         onNotify?.(
           isEn
-            ? "No Chrome/Edge CDP debug endpoint detected on localhost."
-            : "未探测到开启调试端口的本机 Chrome/Edge 实例，可按下方命令启动后重试。",
+            ? `No Chrome/Edge CDP debug endpoint detected on ports ${ports.join(", ")}.`
+            : `已探测端口 ${ports.join(" / ")}，未发现开启调试端口的本机 Chrome/Edge，请先按下方命令启动后重试。`,
+        );
+      } else {
+        onNotify?.(
+          isEn
+            ? `Detected ${foundList.length} local CDP browser instance(s).`
+            : `已探测到 ${foundList.length} 个本机浏览器调试实例，可点击「一键同步」。`,
         );
       }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setCdpProbeStatus({
+        checkedAt,
+        scannedPorts: ports,
+        found: 0,
+        error: msg,
+      });
+      onNotify?.(isEn ? `Probe failed: ${msg}` : `探测失败：${msg}`);
     } finally {
       setCdpProbing(false);
     }
@@ -1337,6 +1365,30 @@ export const BrowserSessionStudioPanel: React.FC<BrowserSessionStudioPanelProps>
                 className="rounded border border-[var(--tc-border)] bg-[var(--tc-surface-muted)] px-2 py-1 font-mono text-[10.5px]"
               />
             </div>
+
+            {cdpProbeStatus && (
+              <div
+                className={`rounded-md border px-2.5 py-1.5 text-[10px] leading-relaxed ${
+                  cdpProbeStatus.error
+                    ? "border-rose-500/35 bg-rose-500/10 text-rose-500"
+                    : cdpProbeStatus.found > 0
+                      ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-500"
+                      : "border-amber-500/35 bg-amber-500/10 text-amber-500"
+                }`}
+              >
+                {cdpProbeStatus.error
+                  ? isEn
+                    ? `[${cdpProbeStatus.checkedAt}] Probe failed: ${cdpProbeStatus.error}`
+                    : `[${cdpProbeStatus.checkedAt}] 探测失败：${cdpProbeStatus.error}`
+                  : cdpProbeStatus.found > 0
+                    ? isEn
+                      ? `[${cdpProbeStatus.checkedAt}] Found ${cdpProbeStatus.found} browser(s) on ports ${cdpProbeStatus.scannedPorts.join(", ")}.`
+                      : `[${cdpProbeStatus.checkedAt}] 已探测到 ${cdpProbeStatus.found} 个本机浏览器实例（扫描端口：${cdpProbeStatus.scannedPorts.join(" / ")}）。`
+                    : isEn
+                      ? `[${cdpProbeStatus.checkedAt}] Scanned ports ${cdpProbeStatus.scannedPorts.join(", ")} — no Chrome/Edge with --remote-debugging-port found. Launch one using the command below and probe again.`
+                      : `[${cdpProbeStatus.checkedAt}] 已扫描本机端口 ${cdpProbeStatus.scannedPorts.join(" / ")}，未发现开启调试端口的 Chrome / Edge。请先用下方命令启动浏览器（注意先完全关闭原 Edge/Chrome 进程），再点「探测本机浏览器」。`}
+              </div>
+            )}
 
             {cdpBrowsers.length > 0 ? (
               <div className="space-y-1.5">

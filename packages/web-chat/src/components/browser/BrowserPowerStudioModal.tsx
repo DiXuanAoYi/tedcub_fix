@@ -123,9 +123,34 @@ export const BrowserPowerStudioModal: React.FC<BrowserPowerStudioModalProps> = (
   onRestoreSpace,
   onBatchSleep,
   onBatchClose,
-  onNotify,
+  onNotify: onNotifyProp,
 }) => {
   const [tab, setTab] = useState<PowerStudioTabId>(initialTab);
+  const [modalToast, setModalToast] = useState<string | null>(null);
+  const modalToastTimerRef = React.useRef<number | null>(null);
+
+  const onNotify = React.useCallback(
+    (msg: string) => {
+      setModalToast(msg);
+      if (modalToastTimerRef.current !== null) {
+        window.clearTimeout(modalToastTimerRef.current);
+      }
+      modalToastTimerRef.current = window.setTimeout(() => {
+        setModalToast(null);
+        modalToastTimerRef.current = null;
+      }, 4200);
+      onNotifyProp?.(msg);
+    },
+    [onNotifyProp],
+  );
+
+  React.useEffect(() => {
+    return () => {
+      if (modalToastTimerRef.current !== null) {
+        window.clearTimeout(modalToastTimerRef.current);
+      }
+    };
+  }, []);
 
   // Adblock + Permissions state
   const [adblockCfg, setAdblockCfg] = useState<AdblockConfigDto | null>(null);
@@ -407,7 +432,7 @@ export const BrowserPowerStudioModal: React.FC<BrowserPowerStudioModalProps> = (
     >
       <div
         data-tedcub-cutout="true"
-        className="flex h-[min(82vh,740px)] w-[min(980px,95vw)] flex-col overflow-hidden rounded-2xl border shadow-2xl"
+        className="relative flex h-[min(82vh,740px)] w-[min(980px,95vw)] flex-col overflow-hidden rounded-2xl border shadow-2xl"
         style={panelStyle}
       >
         {/* Header */}
@@ -1581,6 +1606,21 @@ export const BrowserPowerStudioModal: React.FC<BrowserPowerStudioModalProps> = (
             />
           )}
         </div>
+
+        {modalToast && (
+          <div className="pointer-events-none absolute bottom-3 left-1/2 z-30 -translate-x-1/2">
+            <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-[var(--tc-border)] bg-[var(--tc-surface)]/95 px-3.5 py-1.5 text-[11.5px] font-medium text-[var(--tc-ink)] shadow-lg backdrop-blur-md">
+              <span>{modalToast}</span>
+              <button
+                type="button"
+                onClick={() => setModalToast(null)}
+                className="opacity-60 hover:opacity-100"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

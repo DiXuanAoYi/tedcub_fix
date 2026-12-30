@@ -1731,11 +1731,13 @@ export class SopKernel {
             g.personas.some((p) => p.id === pid),
         )
       : undefined;
-    directRoom.parentGroupId = this.isSupervisorDirectRoom(directRoom)
+    const nextParentGroupId = this.isSupervisorDirectRoom(directRoom)
       ? undefined
       : otherGroup
         ? otherGroup.id
         : undefined;
+    let nextArchived = directRoom.archived;
+    let nextArchivedAt = directRoom.archivedAt;
     if (!otherGroup && !directRoom.userInitiatedDirect) {
       const persona = pid
         ? this.getPersona(pid) || directRoom.personas.find((p) => p.id === pid)
@@ -1745,13 +1747,19 @@ export class SopKernel {
         Boolean(persona?.id.startsWith("persona_host_")) ||
         Boolean((persona?.systemPrompt || "").includes("<!-- tedcub:squad-delegate -->"));
       if (isUnregisteredTemp) {
-        directRoom.archived = true;
-        directRoom.archivedAt = now;
+        nextArchived = true;
+        nextArchivedAt = now;
       }
     }
-    this.storage.saveRoom(directRoom);
-    if (directRoom.archived) {
-      this.purgeScheduledTasksForRoom(directRoom.id);
+    const nextRoom: VirtualRoom = {
+      ...directRoom,
+      parentGroupId: nextParentGroupId,
+      archived: nextArchived,
+      archivedAt: nextArchivedAt,
+    };
+    this.storage.saveRoom(nextRoom);
+    if (nextRoom.archived) {
+      this.purgeScheduledTasksForRoom(nextRoom.id);
     }
   }
 
@@ -1847,7 +1855,7 @@ export class SopKernel {
     rooms: VirtualRoom[];
     personas: Persona[];
   } {
-    const room = this.storage.loadRoom(roomId);
+    const room = this.storage.loadRoomMutable(roomId);
     if (!room) {
       return { deleted: false, rooms: this.storage.listRooms(), personas: this.storage.loadPersonas() };
     }
@@ -1910,7 +1918,7 @@ export class SopKernel {
     rooms: VirtualRoom[];
     personas: Persona[];
   } {
-    const room = this.storage.loadRoom(roomId);
+    const room = this.storage.loadRoomMutable(roomId);
     if (!room) {
       return {
         cleared: false,
@@ -2027,10 +2035,12 @@ export class SopKernel {
     }
 
     if (directRoom.pendingDispatches?.length || directRoom.pendingDispatchReport) {
-      directRoom.pendingDispatches = undefined;
-      directRoom.pendingDispatchReport = undefined;
-      directRoom.updatedAt = now;
-      this.storage.saveRoom(directRoom);
+      this.storage.saveRoom({
+        ...directRoom,
+        pendingDispatches: undefined,
+        pendingDispatchReport: undefined,
+        updatedAt: now,
+      });
     }
 
     this.storage.deleteRoom(directRoom.id);
@@ -4396,7 +4406,7 @@ export class SopKernel {
     userMessageId: string,
     prevRunState?: SopRunState,
   ): VirtualRoom | null {
-    const room = this.storage.loadRoom(roomId);
+    const room = this.storage.loadRoomMutable(roomId);
     if (!room) return null;
     const savedRunState = prevRunState || this.lastPreTurnRunStateByRoom.get(roomId);
     this.lastPreTurnRunStateByRoom.delete(roomId);

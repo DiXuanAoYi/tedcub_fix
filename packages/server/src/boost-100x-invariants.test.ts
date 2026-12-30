@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { Hono } from "hono";
-import { LocalSopStorage } from "@chat-sop/sop-kernel";
+import { LocalSopStorage, SopKernel } from "@chat-sop/sop-kernel";
 import {
   createPresetPolicy,
   evaluatePolicy,
@@ -564,6 +564,56 @@ test("PT-11: LocalSopStorage zero-copy deepFreeze cache forbids external mutatio
     assert.equal(reloaded?.name, "Beta");
   } finally {
     storage.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Regression: SopKernel clearRoomChat, deleteRoom (packed group), and rollbackAbortedUserTurn never mutate frozen cached rooms", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tedcub-frozen-kernel-"));
+  const kernel = new SopKernel({
+    dataDir: tmpDir,
+    rolloverSoftTokenLimit: 24_000,
+    rolloverWindowTurns: 8,
+  });
+  try {
+    // Seed a direct room and warm up the frozen cache via listRooms()
+    const createdDirect = kernel.createRoom({ name: "DirectFrozenTest", kind: "direct" });
+    assert.ok(createdDirect.id);
+    const initialRooms = kernel.listRooms();
+    assert.ok(initialRooms.length >= 1, "kernel should have at least one room");
+    const directRoom = initialRooms.find((r) => r.id === createdDirect.id);
+    assert.ok(directRoom, "should have the created direct room");
+    assert.equal(Object.isFrozen(directRoom), true, "cached room must be frozen");
+
+    // 1. clearRoomChat (soft-delete direct chat to Trash) must not throw TypeError on closedAt
+    const cleared = kernel.clearRoomChat(directRoom.id);
+    assert.equal(cleared.cleared, true);
+    assert.equal(cleared.room?.archived, true);
+    assert.ok(cleared.room?.clearedAt);
+
+    // 2. Create a group with a member (packs member's direct room), warm frozen cache, then deleteRoom(group)
+    const personas = kernel.listPersonas();
+    assert.ok(personas.length >= 1);
+    const group = kernel.createRoom({
+      name: "FrozenTestGroup",
+      kind: "group",
+      personas: [personas[0]],
+    });
+    assert.ok(group?.id);
+    // Warm frozen cache again so allRooms contains frozen objects
+    const cachedBeforeDelete = kernel.listRooms();
+    assert.ok(cachedBeforeDelete.every((r) => Object.isFrozen(r)));
+    const delRes = kernel.deleteRoom(group.id);
+    assert.equal(delRes.deleted, true);
+
+    // 3. rollbackAbortedUserTurn on a cached frozen room must succeed without TypeError
+    const targetRoom = kernel.ensureDirectRoomForPersona(personas[0].id);
+    assert.ok(targetRoom?.id);
+    kernel.listRooms(); // ensure frozen cache is warm
+    const rewound = kernel.rollbackAbortedUserTurn(targetRoom.id, "nonexistent_msg_id");
+    assert.ok(rewound);
+  } finally {
+    kernel.dispose();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
