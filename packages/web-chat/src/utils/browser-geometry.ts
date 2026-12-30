@@ -1,4 +1,8 @@
-import type { NativeBrowserAnchorMode, NativeBrowserSyncStatePayload } from "../shell-bridge";
+import type {
+  NativeBrowserAnchorMode,
+  NativeBrowserCutoutRect,
+  NativeBrowserSyncStatePayload,
+} from "../shell-bridge";
 
 export interface BrowserPixelRect {
   x: number;
@@ -101,6 +105,65 @@ function panesEqual(
   return true;
 }
 
+function cutoutsEqual(
+  a?: NativeBrowserCutoutRect[],
+  b?: NativeBrowserCutoutRect[],
+): boolean {
+  const listA = a ?? [];
+  const listB = b ?? [];
+  if (listA.length !== listB.length) return false;
+  for (let i = 0; i < listA.length; i += 1) {
+    const ca = listA[i];
+    const cb = listB[i];
+    if (
+      ca.x !== cb.x ||
+      ca.y !== cb.y ||
+      ca.width !== cb.width ||
+      ca.height !== cb.height ||
+      (ca.radius ?? 0) !== (cb.radius ?? 0)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Clips floating cutout rects against the browser viewport bounds so native Win32 SetWindowRgn
+ * never receives out-of-bounds or degenerate (zero/negative) cutout rectangles.
+ */
+export function clipCutoutRects(
+  viewport: BrowserPixelRect,
+  cutouts: readonly NativeBrowserCutoutRect[],
+): NativeBrowserCutoutRect[] {
+  if (viewport.width <= 0 || viewport.height <= 0 || cutouts.length === 0) return [];
+  const vx1 = viewport.x;
+  const vy1 = viewport.y;
+  const vx2 = viewport.x + viewport.width;
+  const vy2 = viewport.y + viewport.height;
+  const result: NativeBrowserCutoutRect[] = [];
+  for (let i = 0; i < cutouts.length; i += 1) {
+    const raw = cutouts[i];
+    if (!raw || !Number.isFinite(raw.x) || !Number.isFinite(raw.y) || !Number.isFinite(raw.width) || !Number.isFinite(raw.height)) {
+      continue;
+    }
+    if (raw.width <= 0 || raw.height <= 0) continue;
+    const x1 = Math.max(vx1, Math.floor(raw.x));
+    const y1 = Math.max(vy1, Math.floor(raw.y));
+    const x2 = Math.min(vx2, Math.ceil(raw.x + raw.width));
+    const y2 = Math.min(vy2, Math.ceil(raw.y + raw.height));
+    const w = x2 - x1;
+    const h = y2 - y1;
+    if (w <= 0 || h <= 0) continue;
+    const maxRadius = Math.floor(Math.min(w, h) / 2);
+    const radius = raw.radius && Number.isFinite(raw.radius) && raw.radius > 0
+      ? Math.min(maxRadius, Math.round(raw.radius))
+      : 0;
+    result.push({ x: x1, y: y1, width: w, height: h, radius });
+  }
+  return result;
+}
+
 /** Exact integer deduplication so identical sync frames never cross the native bridge. */
 export function shouldSendBrowserSync(
   prev: SyncPayloadWithPanes | null,
@@ -112,6 +175,7 @@ export function shouldSendBrowserSync(
   if (prev.anchorMode !== next.anchorMode) return true;
   if (!next.visible) return false;
   if (!panesEqual(prev.panes, next.panes)) return true;
+  if (!cutoutsEqual(prev.cutouts, next.cutouts)) return true;
   return (
     prev.bounds.x !== next.bounds.x ||
     prev.bounds.y !== next.bounds.y ||
@@ -126,7 +190,7 @@ const MODAL_SELECTOR =
   '[role="dialog"], [role="alertdialog"], [aria-modal="true"], .tedcub-dialog-overlay, [data-tedcub-overlay="true"]';
 
 const FLOATING_OVERLAP_SELECTOR =
-  '[data-radix-popper-content-wrapper], [role="menu"], [role="listbox"], [role="tooltip"], [data-tedcub-floating="true"]';
+  '[data-tedcub-cutout="true"], [data-radix-popper-content-wrapper], [role="menu"], [role="listbox"], [role="tooltip"], [data-tedcub-floating="true"]';
 
 const ALL_OVERLAY_SELECTOR = `${MODAL_SELECTOR}, ${FLOATING_OVERLAP_SELECTOR}`;
 
@@ -245,14 +309,20 @@ function collectElementAncestors(el: Element, out: Set<Element>): void {
 export function collectVisibleModalInfo(browserViewportRect?: RectLike | null): {
   open: boolean;
   ancestors: Set<Element>;
+  floatingCutouts: NativeBrowserCutoutRect[];
 } {
   const ancestors = new Set<Element>();
-  if (typeof document === "undefined") return { open: false, ancestors };
+  const floatingCutouts: NativeBrowserCutoutRect[] = [];
+  if (typeof document === "undefined") return { open: false, ancestors, floatingCutouts };
 
   let open = false;
   const dialogs = document.querySelectorAll(MODAL_SELECTOR);
   for (let i = 0; i < dialogs.length; i += 1) {
     const html = dialogs[i] as HTMLElement;
+    // Elements marked as floating cutouts punch a SetWindowRgn hole instead of hiding the native video HWND.
+    if (html.getAttribute("data-tedcub-cutout") === "true" || html.closest('[data-tedcub-cutout="true"]')) {
+      continue;
+    }
     const style = window.getComputedStyle(html);
     const rect = html.getBoundingClientRect();
     const isVisible = shouldTreatOverlayElementOpen({
@@ -270,8 +340,8 @@ export function collectVisibleModalInfo(browserViewportRect?: RectLike | null): 
     }
   }
 
-  // Also auto-hide the native WebView2 child HWND whenever any floating popover / dropdown /
-  // menu / tooltip overlaps the browser viewport (avoids z-order punch-through for future UI).
+  // Floating popovers / dropdowns / menus / tooltips overlapping the browser viewport are collected
+  // as pixel-exact SetWindowRgn cutout rects so native video playback NEVER pauses or blacks out.
   const floatings = document.querySelectorAll(FLOATING_OVERLAP_SELECTOR);
   for (let i = 0; i < floatings.length; i += 1) {
     const html = floatings[i] as HTMLElement;
@@ -288,10 +358,17 @@ export function collectVisibleModalInfo(browserViewportRect?: RectLike | null): 
     });
     if (!isVisible) continue;
     if (!browserViewportRect || rectsOverlap(rect, browserViewportRect)) {
-      open = true;
+      const parsedRadius = Number.parseFloat(style.borderTopLeftRadius || "0");
+      floatingCutouts.push({
+        x: Math.floor(rect.left) - 2,
+        y: Math.floor(rect.top) - 2,
+        width: Math.ceil(rect.width) + 4,
+        height: Math.ceil(rect.height) + 4,
+        radius: Number.isFinite(parsedRadius) && parsedRadius > 0 ? Math.round(parsedRadius) : 10,
+      });
       collectElementAncestors(html, ancestors);
     }
   }
 
-  return { open, ancestors };
+  return { open, ancestors, floatingCutouts };
 }

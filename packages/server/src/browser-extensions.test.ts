@@ -8,7 +8,10 @@ import { Hono } from "hono";
 import {
   BrowserExtensionError,
   BrowserExtensionsManager,
+  applyWebView2ManifestCompat,
+  compareExtensionVersions,
   extractZipSafe,
+  inspectExtensionManifestDetails,
   normalizeGitHubInput,
   parseChromeStoreInput,
   parseEdgeStoreInput,
@@ -417,4 +420,134 @@ test("BrowserExtensionsManager and routes handle local CRX3 upload, unpacked fol
   allowDesktop = false;
   const forbiddenRes = await app.request("http://127.0.0.1/api/browser/extensions/installed");
   assert.equal(forbiddenRes.status, 403);
+});
+
+test("inspectExtensionManifestDetails, compareExtensionVersions, reloadLocal, checkUpdates, scanLocalBrowsers & importFromLocalBrowser", async () => {
+  assert.equal(compareExtensionVersions("2.1.0", "2.0.9"), 1);
+  assert.equal(compareExtensionVersions("v1.10.2", "1.2.9"), 1);
+  assert.equal(compareExtensionVersions("1.0.0", "1.0.0"), 0);
+  assert.equal(compareExtensionVersions("1.0.0", "1.0.1"), -1);
+
+  const dataDir = makeTempDir("tedcub-ext-v2-data-");
+  const mockLocalUserData = makeTempDir("tedcub-mock-chrome-");
+  const sampleId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const extVersionDir = path.join(mockLocalUserData, "Default", "Extensions", sampleId, "1.2.3_0");
+  fs.mkdirSync(extVersionDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(extVersionDir, "manifest.json"),
+    JSON.stringify({
+      manifest_version: 3,
+      name: "Sample Migrated Ext",
+      version: "1.2.3",
+      description: "Test migration",
+      permissions: ["storage", "tabs", "<all_urls>"],
+      host_permissions: ["https://*/*"],
+      options_ui: { page: "options.html" },
+      action: { default_popup: "popup.html" },
+    }),
+  );
+  fs.writeFileSync(path.join(extVersionDir, "options.html"), "<html></html>");
+
+  const details = inspectExtensionManifestDetails(extVersionDir, { includeSize: true });
+  assert.equal(details.manifestVersion, 3);
+  assert.deepEqual(details.permissions, ["storage", "tabs"]);
+  assert.deepEqual(details.hostPermissions, ["https://*/*", "<all_urls>"]);
+  assert.equal(details.optionsPage, "options.html");
+  assert.equal(details.popupPage, "popup.html");
+  assert.ok((details.sizeBytes ?? 0) > 0);
+
+  const manager = new BrowserExtensionsManager(dataDir, {
+    fetchFn: async (rawUrl) => {
+      if (rawUrl.includes("getproductdetailsbycrxid")) {
+        return {
+          response: new Response(JSON.stringify({ version: "2.0.0" }), { status: 200 }),
+          finalUrl: rawUrl,
+        };
+      }
+      return { response: new Response("not found", { status: 404 }), finalUrl: rawUrl };
+    },
+  });
+
+  // Scan local browser
+  const scanned = manager.scanLocalBrowsers([
+    { browser: "edge", userDataDir: mockLocalUserData },
+  ]);
+  assert.equal(scanned.length, 1);
+  assert.equal(scanned[0].storeId, sampleId);
+  assert.equal(scanned[0].alreadyInstalled, false);
+
+  // Import from local browser (copies into managed dir, never deletes source)
+  const imported = manager.importFromLocalBrowser({
+    storeId: sampleId,
+    unpackedPath: extVersionDir,
+    browser: "edge",
+  });
+  assert.equal(imported.id, `edge-${sampleId}`);
+  assert.equal(imported.version, "1.2.3");
+  assert.equal(imported.optionsPage, "options.html");
+  assert.equal(imported.popupPage, "popup.html");
+  assert.equal(fs.existsSync(extVersionDir), true);
+
+  // Re-scan marks alreadyInstalled = true
+  const scannedAfter = manager.scanLocalBrowsers([
+    { browser: "edge", userDataDir: mockLocalUserData },
+  ]);
+  assert.equal(scannedAfter[0].alreadyInstalled, true);
+
+  // Check updates detects 2.0.0 > 1.2.3
+  const updates = await manager.checkUpdates();
+  const upd = updates.find((u) => u.id === imported.id);
+  assert.ok(upd);
+  assert.equal(upd.hasUpdate, true);
+  assert.equal(upd.latestVersion, "2.0.0");
+
+  // Reload local picks up bumped manifest version
+  const manifestInManaged = path.join(imported.unpackedPath, "manifest.json");
+  const curManifest = JSON.parse(fs.readFileSync(manifestInManaged, "utf8")) as Record<string, unknown>;
+  curManifest.version = "1.2.4";
+  fs.writeFileSync(manifestInManaged, JSON.stringify(curManifest));
+  const reloaded = manager.reloadLocal(imported.id);
+  assert.equal(reloaded.version, "1.2.4");
+});
+
+test("applyWebView2ManifestCompat promotes optional permissions, wraps MV3 service_worker, and is idempotent", () => {
+  const extDir = makeTempDir("tedcub-wv2-compat-");
+  const origManifest = {
+    manifest_version: 3,
+    name: "ClearClip-like Extension",
+    version: "1.33.4",
+    background: {
+      service_worker: "background.js",
+    },
+    permissions: ["activeTab", "scripting", "tabs", "storage"],
+    optional_permissions: ["cookies", "downloads.ui"],
+    host_permissions: ["http://127.0.0.1/*", "http://localhost/*"],
+    optional_host_permissions: ["<all_urls>"],
+  };
+  fs.writeFileSync(path.join(extDir, "manifest.json"), JSON.stringify(origManifest, null, 2), "utf8");
+
+  const first = applyWebView2ManifestCompat(extDir);
+  assert.equal(first.modified, true);
+  assert.equal(first.installedSwBridge, true);
+  assert.deepEqual(first.promotedPermissions, ["cookies"]);
+  assert.deepEqual(first.promotedHostPermissions, ["<all_urls>"]);
+  assert.equal(fs.existsSync(path.join(extDir, "manifest.tedcub-orig.json")), true);
+  assert.equal(fs.existsSync(path.join(extDir, "tedcub-sw-entry.js")), true);
+  assert.equal(fs.existsSync(path.join(extDir, "tedcub-sw-compat.js")), true);
+  assert.equal(fs.existsSync(path.join(extDir, "tedcub-sw-bridge-cfg.js")), true);
+  assert.ok(fs.readFileSync(path.join(extDir, "tedcub-sw-entry.js"), "utf8").includes("importScripts('background.js')"));
+
+  const patched = JSON.parse(fs.readFileSync(path.join(extDir, "manifest.json"), "utf8")) as Record<string, unknown>;
+  assert.ok(Array.isArray(patched.permissions) && patched.permissions.includes("cookies"));
+  assert.deepEqual(patched.optional_permissions, ["downloads.ui"]);
+  assert.ok(Array.isArray(patched.host_permissions) && patched.host_permissions.includes("<all_urls>"));
+  assert.equal(patched.optional_host_permissions, undefined);
+  assert.equal((patched.background as Record<string, unknown>).service_worker, "tedcub-sw-entry.js");
+
+  // Second run is a no-op (idempotent)
+  const second = applyWebView2ManifestCompat(extDir);
+  assert.equal(second.modified, false);
+  assert.equal(second.installedSwBridge, false);
+  assert.deepEqual(second.promotedPermissions, []);
+  assert.deepEqual(second.promotedHostPermissions, []);
 });

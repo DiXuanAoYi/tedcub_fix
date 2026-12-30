@@ -8,8 +8,9 @@ import {
   type SoundPreferences,
 } from "./audio";
 
-export type AppThemeMode = "light" | "dark" | "system";
+export type AppThemeMode = "light" | "dark" | "obsidian" | "system";
 export type ResolvedTheme = "light" | "dark";
+export type ResolvedSkin = "apple-light" | "apple-dark" | "obsidian-pro";
 export type AppLanguageMode = AppLanguage | "system";
 
 export const DEFAULT_FONT_SCALE = 1;
@@ -122,7 +123,10 @@ export function loadAppPreferences(): PersistedPreferences {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<PersistedPreferences>;
       const theme: AppThemeMode =
-        parsed.theme === "light" || parsed.theme === "dark" || parsed.theme === "system"
+        parsed.theme === "light" ||
+        parsed.theme === "dark" ||
+        parsed.theme === "obsidian" ||
+        parsed.theme === "system"
           ? parsed.theme
           : "system";
       const language = normalizeLanguageMode(parsed.language);
@@ -165,10 +169,27 @@ function saveAppPreferences(prefs: PersistedPreferences): void {
   }
 }
 
-export function applyThemeToDocument(resolved: ResolvedTheme, language: AppLanguage): void {
+export function resolveThemeAndSkin(
+  mode: AppThemeMode,
+  systemTheme: ResolvedTheme,
+): { resolvedTheme: ResolvedTheme; resolvedSkin: ResolvedSkin } {
+  if (mode === "obsidian") {
+    return { resolvedTheme: "dark", resolvedSkin: "obsidian-pro" };
+  }
+  const resolvedTheme: ResolvedTheme = mode === "system" ? systemTheme : mode;
+  const resolvedSkin: ResolvedSkin = resolvedTheme === "dark" ? "apple-dark" : "apple-light";
+  return { resolvedTheme, resolvedSkin };
+}
+
+export function applyThemeToDocument(
+  resolved: ResolvedTheme,
+  language: AppLanguage,
+  skin?: ResolvedSkin,
+): void {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
   root.dataset.theme = resolved;
+  root.dataset.skin = skin ?? (resolved === "dark" ? "apple-dark" : "apple-light");
   root.classList.toggle("dark", resolved === "dark");
   root.style.colorScheme = resolved;
   root.lang = language;
@@ -184,16 +205,17 @@ export function applyFontScaleToDocument(fontScale: number): void {
 
 export function bootstrapAppPreferences(): void {
   const prefs = loadAppPreferences();
-  const resolved = prefs.theme === "system" ? getSystemTheme() : prefs.theme;
+  const { resolvedTheme, resolvedSkin } = resolveThemeAndSkin(prefs.theme, getSystemTheme());
   const resolvedLang = resolveEffectiveLanguage(prefs.language, resolveSystemLanguage());
-  applyThemeToDocument(resolved, resolvedLang);
+  applyThemeToDocument(resolvedTheme, resolvedLang, resolvedSkin);
   applyFontScaleToDocument(prefs.fontScale);
-  void shellBridge.setAppearance?.(prefs.theme);
+  void shellBridge.setAppearance?.(prefs.theme === "obsidian" ? "dark" : prefs.theme);
 }
 
 interface AppPreferencesContextValue {
   theme: AppThemeMode;
   resolvedTheme: ResolvedTheme;
+  resolvedSkin: ResolvedSkin;
   languageMode: AppLanguageMode;
   language: AppLanguage;
   sound: SoundPreferences;
@@ -298,19 +320,19 @@ export function AppPreferencesProvider({ children }: { children: React.ReactNode
     };
   }, []);
 
-  const resolvedTheme: ResolvedTheme = prefs.theme === "system" ? systemTheme : prefs.theme;
+  const { resolvedTheme, resolvedSkin } = resolveThemeAndSkin(prefs.theme, systemTheme);
   const resolvedLanguage: AppLanguage = resolveEffectiveLanguage(prefs.language, systemLanguage);
 
   useEffect(() => {
-    applyThemeToDocument(resolvedTheme, resolvedLanguage);
-  }, [resolvedTheme, resolvedLanguage]);
+    applyThemeToDocument(resolvedTheme, resolvedLanguage, resolvedSkin);
+  }, [resolvedTheme, resolvedLanguage, resolvedSkin]);
 
   useEffect(() => {
     applyFontScaleToDocument(prefs.fontScale);
   }, [prefs.fontScale]);
 
   useEffect(() => {
-    void shellBridge.setAppearance?.(prefs.theme);
+    void shellBridge.setAppearance?.(prefs.theme === "obsidian" ? "dark" : prefs.theme);
   }, [prefs.theme]);
 
   const setTheme = useCallback((theme: AppThemeMode) => {
@@ -382,6 +404,7 @@ export function AppPreferencesProvider({ children }: { children: React.ReactNode
     () => ({
       theme: prefs.theme,
       resolvedTheme,
+      resolvedSkin,
       languageMode: prefs.language,
       language: resolvedLanguage,
       sound: prefs.sound,
@@ -401,6 +424,7 @@ export function AppPreferencesProvider({ children }: { children: React.ReactNode
       prefs.sound,
       prefs.fontScale,
       resolvedTheme,
+      resolvedSkin,
       setTheme,
       setLanguage,
       updateSound,
@@ -420,9 +444,11 @@ export function useAppPreferences(): AppPreferencesContextValue {
   const ctx = useContext(AppPreferencesContext);
   if (!ctx) {
     const fallbackLang = resolveSystemLanguage();
+    const fallbackTheme = getSystemTheme();
     return {
       theme: "system",
-      resolvedTheme: getSystemTheme(),
+      resolvedTheme: fallbackTheme,
+      resolvedSkin: fallbackTheme === "dark" ? "apple-dark" : "apple-light",
       languageMode: "system",
       language: fallbackLang,
       sound: DEFAULT_SOUND_PREFERENCES,

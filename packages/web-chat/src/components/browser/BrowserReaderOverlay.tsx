@@ -60,6 +60,7 @@ export function BrowserReaderOverlay({
 
   return (
     <div
+      data-tedcub-cutout="true"
       className={`fixed inset-0 z-[105] flex flex-col overflow-hidden ${
         dark ? "browser-reader-dark" : "browser-reader-light"
       }`}

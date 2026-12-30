@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Bot, Download, FolderOpen, Globe, Moon, RotateCcw, Sparkles } from "lucide-react";
+import { Bot, Download, FolderOpen, Globe, Languages, Moon, RotateCcw, Sparkles } from "lucide-react";
 import { useAppPreferences } from "../preferences";
 import { shellBridge } from "../shell-bridge";
 import {
@@ -9,6 +9,9 @@ import {
   resetBrowserSettings,
   saveBrowserSettings,
   subscribeBrowserSettings,
+  type BilingualTranslateEngine,
+  type BilingualTranslateMode,
+  type BilingualTranslateStyle,
   type BrowserDefaultLayoutMode,
   type BrowserSearchEngine,
   type BrowserUserAgentPreset,
@@ -566,6 +569,140 @@ export function BrowserSettingsSection() {
             <span>{isZh ? "下载完成后在浏览器右下角显示提示" : "Show completion toast inside browser pane"}</span>
           </label>
         </div>
+      </div>
+
+      {/* Card 5: Immersive Bilingual Translation */}
+      <div className="space-y-3 rounded-xl border border-slate-200/80 bg-white p-3.5">
+        <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-slate-900">
+          <Languages className="h-3.5 w-3.5 text-sky-600" />
+          <span>{isZh ? "沉浸式双语对照翻译" : "Immersive Bilingual Translation"}</span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <label className="space-y-1">
+            <span className="text-[11px] font-medium text-slate-700">
+              {isZh ? "目标语言" : "Target Language"}
+            </span>
+            <select
+              value={settings.bilingualTranslateTargetLang}
+              onChange={(e) => applyPatch({ bilingualTranslateTargetLang: e.target.value })}
+              className="w-full rounded-lg border border-slate-200 bg-slate-50/60 px-2.5 py-1.5 text-[11.5px] text-slate-800 outline-none focus:border-slate-400 focus:bg-white"
+            >
+              <option value="zh-CN">简体中文 (zh-CN)</option>
+              <option value="zh-TW">繁體中文 (zh-TW)</option>
+              <option value="en">English (en)</option>
+              <option value="ja">日本語 (ja)</option>
+              <option value="ko">한국어 (ko)</option>
+              <option value="fr">Français (fr)</option>
+              <option value="de">Deutsch (de)</option>
+              <option value="es">Español (es)</option>
+              <option value="ru">Русский (ru)</option>
+            </select>
+          </label>
+
+          <label className="space-y-1">
+            <span className="text-[11px] font-medium text-slate-700">
+              {isZh ? "翻译引擎" : "Translation Engine"}
+            </span>
+            <select
+              value={settings.bilingualTranslateEngine}
+              onChange={(e) =>
+                applyPatch({ bilingualTranslateEngine: e.target.value as BilingualTranslateEngine })
+              }
+              className="w-full rounded-lg border border-slate-200 bg-slate-50/60 px-2.5 py-1.5 text-[11.5px] text-slate-800 outline-none focus:border-slate-400 focus:bg-white"
+            >
+              <option value="auto">
+                {isZh ? "智能自动（Edge/Bing 优先，自动降级）" : "Auto (Edge/Bing → Google → MyMemory)"}
+              </option>
+              <option value="edge">
+                {isZh ? "Microsoft Edge 免费翻译（国内直连）" : "Microsoft Edge Translate"}
+              </option>
+              <option value="google">{isZh ? "Google 翻译" : "Google Translate"}</option>
+              <option value="mymemory">{isZh ? "MyMemory 免费翻译" : "MyMemory Free"}</option>
+              <option value="custom">
+                {isZh ? "自定义 OpenAI 兼容 API（大模型精翻）" : "Custom OpenAI-Compatible API"}
+              </option>
+            </select>
+          </label>
+
+          <label className="space-y-1">
+            <span className="text-[11px] font-medium text-slate-700">
+              {isZh ? "显示模式" : "Display Mode"}
+            </span>
+            <select
+              value={settings.bilingualTranslateMode}
+              onChange={(e) =>
+                applyPatch({ bilingualTranslateMode: e.target.value as BilingualTranslateMode })
+              }
+              className="w-full rounded-lg border border-slate-200 bg-slate-50/60 px-2.5 py-1.5 text-[11.5px] text-slate-800 outline-none focus:border-slate-400 focus:bg-white"
+            >
+              <option value="bilingual">
+                {isZh ? "双语对照（原文下方插入译文）" : "Bilingual (insert translation below original)"}
+              </option>
+              <option value="replace">
+                {isZh ? "仅译文替换（再次点击可还原原文）" : "Replace text (click again to restore)"}
+              </option>
+            </select>
+          </label>
+
+          <label className="space-y-1">
+            <span className="text-[11px] font-medium text-slate-700">
+              {isZh ? "双语译文样式" : "Bilingual Style"}
+            </span>
+            <select
+              value={settings.bilingualTranslateStyle}
+              onChange={(e) =>
+                applyPatch({ bilingualTranslateStyle: e.target.value as BilingualTranslateStyle })
+              }
+              className="w-full rounded-lg border border-slate-200 bg-slate-50/60 px-2.5 py-1.5 text-[11.5px] text-slate-800 outline-none focus:border-slate-400 focus:bg-white"
+            >
+              <option value="card">{isZh ? "柔和卡片（左蓝条高亮）" : "Soft Card (blue accent)"}</option>
+              <option value="underline">{isZh ? "虚线下划线" : "Dashed Underline"}</option>
+              <option value="subtle">{isZh ? "极简淡色" : "Subtle Minimal"}</option>
+            </select>
+          </label>
+        </div>
+
+        {settings.bilingualTranslateEngine === "custom" && (
+          <div className="grid grid-cols-1 gap-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 sm:grid-cols-3">
+            <label className="space-y-1 sm:col-span-2">
+              <span className="text-[10.5px] font-medium text-slate-600">
+                {isZh ? "Chat Completions API 地址" : "Chat Completions Endpoint URL"}
+              </span>
+              <input
+                type="text"
+                value={settings.bilingualTranslateCustomUrl}
+                onChange={(e) => applyPatch({ bilingualTranslateCustomUrl: e.target.value })}
+                placeholder="https://api.openai.com/v1/chat/completions"
+                className="w-full rounded-md border border-slate-200 bg-white px-2 py-1 font-mono text-[11px] text-slate-800 outline-none focus:border-slate-400"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-[10.5px] font-medium text-slate-600">
+                {isZh ? "模型名称" : "Model"}
+              </span>
+              <input
+                type="text"
+                value={settings.bilingualTranslateCustomModel}
+                onChange={(e) => applyPatch({ bilingualTranslateCustomModel: e.target.value })}
+                placeholder="gpt-4o-mini"
+                className="w-full rounded-md border border-slate-200 bg-white px-2 py-1 font-mono text-[11px] text-slate-800 outline-none focus:border-slate-400"
+              />
+            </label>
+            <label className="space-y-1 sm:col-span-3">
+              <span className="text-[10.5px] font-medium text-slate-600">
+                {isZh ? "API Key（可选）" : "API Key (optional)"}
+              </span>
+              <input
+                type="password"
+                value={settings.bilingualTranslateCustomKey}
+                onChange={(e) => applyPatch({ bilingualTranslateCustomKey: e.target.value })}
+                placeholder="sk-..."
+                className="w-full rounded-md border border-slate-200 bg-white px-2 py-1 font-mono text-[11px] text-slate-800 outline-none focus:border-slate-400"
+              />
+            </label>
+          </div>
+        )}
       </div>
     </section>
   );

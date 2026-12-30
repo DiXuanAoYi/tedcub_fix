@@ -110,8 +110,9 @@ const ZH_CN = {
 
   // General Settings Panel
   "general.appearance.title": "外观皮肤",
-  "general.appearance.light": "浅色",
-  "general.appearance.dark": "深色",
+  "general.appearance.light": "苹果浅色",
+  "general.appearance.dark": "苹果暗黑",
+  "general.appearance.obsidian": "钛金极客",
   "general.appearance.system": "跟随系统",
   "general.appearance.activeLabel": "当前生效",
 
@@ -350,8 +351,9 @@ const EN: Record<I18nKey, string> = {
 
   // General Settings Panel
   "general.appearance.title": "Appearance",
-  "general.appearance.light": "Light",
-  "general.appearance.dark": "Dark",
+  "general.appearance.light": "Apple Light",
+  "general.appearance.dark": "Apple Dark",
+  "general.appearance.obsidian": "Obsidian Pro",
   "general.appearance.system": "System",
   "general.appearance.activeLabel": "Active",
 

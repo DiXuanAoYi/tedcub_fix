@@ -50,25 +50,27 @@ export function BrowserElementPickerModal({
   return createPortal(
     <div
       className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-[2px]"
-      role="dialog"
-      aria-modal="true"
-      aria-label={isEn ? "Selected Element Comment" : "选中元素评论"}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-[540px] overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xl">
+      <div
+        data-tedcub-cutout="true"
+        role="dialog"
+        aria-label={isEn ? "Selected Element Comment" : "选中元素评论"}
+        className="w-full max-w-[540px] overflow-hidden rounded-2xl border border-[var(--tc-border)] bg-[var(--tc-surface)] text-[var(--tc-ink)] shadow-2xl"
+      >
         {/* Header */}
-        <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-3">
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--tc-border)] bg-[var(--tc-surface-elevated)] px-4 py-3">
           <div className="flex min-w-0 items-center gap-2">
             <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-indigo-500/15 text-indigo-500">
               <MessageSquarePlus className="h-3.5 w-3.5" />
             </span>
             <div className="min-w-0">
-              <div className="truncate text-[13px] font-semibold text-[var(--text-primary)]">
+              <div className="truncate text-[13px] font-semibold text-[var(--tc-ink)]">
                 {isEn ? "Selected Element — Comment & Add to Chat" : "已选中元素 — 评论并添加到对话"}
               </div>
-              <div className="truncate text-[11px] text-[var(--text-secondary)]">
+              <div className="truncate text-[11px] text-[var(--tc-ink-muted)]">
                 {element.title || element.url}
               </div>
             </div>
@@ -77,7 +79,7 @@ export function BrowserElementPickerModal({
             type="button"
             onClick={onClose}
             aria-label={isEn ? "Close" : "关闭"}
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--tc-ink-muted)] transition hover:bg-[var(--tc-hover)] hover:text-[var(--tc-ink)]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -85,20 +87,20 @@ export function BrowserElementPickerModal({
 
         {/* Element Details */}
         <div className="space-y-3 p-4">
-          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 text-[11.5px]">
+          <div className="rounded-xl border border-[var(--tc-border)] bg-[var(--tc-surface-elevated)] p-3 text-[11.5px]">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="inline-flex items-center gap-1 rounded-md bg-indigo-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-indigo-600 dark:text-indigo-300">
                 <Code2 className="h-3 w-3" />
                 &lt;{element.tag}&gt;
               </span>
-              <span className="rounded-md bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)]">
+              <span className="rounded-md bg-[var(--tc-surface)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--tc-ink-muted)]">
                 {element.rect.w}×{element.rect.h} @({element.rect.x}, {element.rect.y})
               </span>
             </div>
 
             {element.selector && (
-              <div className="mt-2 break-all font-mono text-[11px] text-[var(--text-primary)]">
-                <span className="mr-1.5 font-sans text-[10.5px] font-medium text-[var(--text-secondary)]">
+              <div className="mt-2 break-all font-mono text-[11px] text-[var(--tc-ink)]">
+                <span className="mr-1.5 font-sans text-[10.5px] font-medium text-[var(--tc-ink-muted)]">
                   {isEn ? "Selector:" : "选择器："}
                 </span>
                 {element.selector}
@@ -106,8 +108,8 @@ export function BrowserElementPickerModal({
             )}
 
             {element.text && (
-              <div className="mt-1.5 line-clamp-2 text-[11.5px] text-[var(--text-secondary)]">
-                <span className="mr-1.5 font-medium text-[var(--text-primary)]">
+              <div className="mt-1.5 line-clamp-2 text-[11.5px] text-[var(--tc-ink-muted)]">
+                <span className="mr-1.5 font-medium text-[var(--tc-ink)]">
                   {isEn ? "Text:" : "文本："}
                 </span>
                 “{element.text}”
@@ -119,7 +121,7 @@ export function BrowserElementPickerModal({
           <div>
             <label
               htmlFor="browser-element-picker-comment"
-              className="mb-1.5 block text-[12px] font-medium text-[var(--text-primary)]"
+              className="mb-1.5 block text-[12px] font-medium text-[var(--tc-ink)]"
             >
               {isEn ? "Your comment or instruction (optional)" : "添加评论或修改要求（选填）"}
             </label>
@@ -140,17 +142,17 @@ export function BrowserElementPickerModal({
                   ? "Describe what to change, inspect, or explain about this element… (Ctrl+Enter to add)"
                   : "输入你对这个元素的评论、问题或修改指令…（Ctrl+Enter 快速添加到对话）"
               }
-              className="w-full resize-none rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input,var(--bg-surface))] px-3 py-2 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted,var(--text-secondary))] outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
+              className="w-full resize-none rounded-xl border border-[var(--tc-border)] bg-[var(--tc-input-bg))] px-3 py-2 text-[12.5px] text-[var(--tc-ink)] placeholder:text-[var(--tc-ink-muted))] outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
             />
           </div>
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-3">
+        <div className="flex items-center justify-between gap-2 border-t border-[var(--tc-border)] bg-[var(--tc-surface-elevated)] px-4 py-3">
           <button
             type="button"
             onClick={onRepick}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[12px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--tc-border)] bg-[var(--tc-surface)] px-3 py-1.5 text-[12px] font-medium text-[var(--tc-ink)] transition hover:bg-[var(--tc-hover)]"
           >
             <Crosshair className="h-3.5 w-3.5 text-indigo-500" />
             <span>{isEn ? "Re-pick Element" : "重新选择"}</span>
@@ -160,7 +162,7 @@ export function BrowserElementPickerModal({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg px-3 py-1.5 text-[12px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className="rounded-lg px-3 py-1.5 text-[12px] font-medium text-[var(--tc-ink-muted)] transition hover:bg-[var(--tc-hover)] hover:text-[var(--tc-ink)]"
             >
               {isEn ? "Cancel" : "取消"}
             </button>

@@ -6,6 +6,9 @@ export type BrowserDefaultLayoutMode = "vertical" | "horizontal";
 export type BrowserUserAgentPreset = "default" | "chrome-desktop" | "safari-mobile";
 export type BrowserCoDrivingMode = "semi-auto" | "full-auto";
 export type BrowserPermissionDecision = "ask" | "allow" | "deny";
+export type BilingualTranslateMode = "bilingual" | "replace";
+export type BilingualTranslateStyle = "card" | "underline" | "subtle";
+export type BilingualTranslateEngine = "auto" | "edge" | "google" | "mymemory" | "custom";
 
 export interface BrowserSitePolicy {
   camera?: BrowserPermissionDecision;
@@ -54,6 +57,12 @@ export interface BuiltinBrowserSettings {
   adblockEnabled: boolean;
   selectionToolbarEnabled: boolean;
   bilingualTranslateTargetLang: string;
+  bilingualTranslateMode: BilingualTranslateMode;
+  bilingualTranslateStyle: BilingualTranslateStyle;
+  bilingualTranslateEngine: BilingualTranslateEngine;
+  bilingualTranslateCustomUrl: string;
+  bilingualTranslateCustomKey: string;
+  bilingualTranslateCustomModel: string;
   sitePolicies: Record<string, BrowserSitePolicy>;
 }
 
@@ -87,6 +96,12 @@ export const DEFAULT_BROWSER_SETTINGS: BuiltinBrowserSettings = {
   adblockEnabled: true,
   selectionToolbarEnabled: true,
   bilingualTranslateTargetLang: "zh-CN",
+  bilingualTranslateMode: "bilingual",
+  bilingualTranslateStyle: "card",
+  bilingualTranslateEngine: "auto",
+  bilingualTranslateCustomUrl: "",
+  bilingualTranslateCustomKey: "",
+  bilingualTranslateCustomModel: "",
   sitePolicies: {},
 };
 
@@ -234,6 +249,31 @@ export function normalizeBrowserSettings(raw: unknown): BuiltinBrowserSettings {
       typeof obj.bilingualTranslateTargetLang === "string" && obj.bilingualTranslateTargetLang.trim()
         ? obj.bilingualTranslateTargetLang.trim()
         : DEFAULT_BROWSER_SETTINGS.bilingualTranslateTargetLang,
+    bilingualTranslateMode:
+      obj.bilingualTranslateMode === "replace" ? "replace" : "bilingual",
+    bilingualTranslateStyle:
+      obj.bilingualTranslateStyle === "underline" || obj.bilingualTranslateStyle === "subtle"
+        ? obj.bilingualTranslateStyle
+        : "card",
+    bilingualTranslateEngine:
+      obj.bilingualTranslateEngine === "edge" ||
+      obj.bilingualTranslateEngine === "google" ||
+      obj.bilingualTranslateEngine === "mymemory" ||
+      obj.bilingualTranslateEngine === "custom"
+        ? obj.bilingualTranslateEngine
+        : "auto",
+    bilingualTranslateCustomUrl:
+      typeof obj.bilingualTranslateCustomUrl === "string"
+        ? obj.bilingualTranslateCustomUrl.trim()
+        : "",
+    bilingualTranslateCustomKey:
+      typeof obj.bilingualTranslateCustomKey === "string"
+        ? obj.bilingualTranslateCustomKey.trim()
+        : "",
+    bilingualTranslateCustomModel:
+      typeof obj.bilingualTranslateCustomModel === "string"
+        ? obj.bilingualTranslateCustomModel.trim()
+        : "",
     sitePolicies: normalizeSitePolicies(obj.sitePolicies),
   };
 }

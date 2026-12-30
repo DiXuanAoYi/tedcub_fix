@@ -19,6 +19,8 @@ interface BrowserAiControlBannerProps {
   activeTabId: string;
   control: BrowserControlSnapshot;
   isEn: boolean;
+  agentWorkspaceCount?: number;
+  onCleanupAgentWorkspace?: () => void;
   onSelectTab: (tabId: string) => void;
   onTabControl: (
     tabId: string,
@@ -123,6 +125,8 @@ export function BrowserAiControlBanner({
   activeTabId,
   control,
   isEn,
+  agentWorkspaceCount = 0,
+  onCleanupAgentWorkspace,
   onSelectTab,
   onTabControl,
   onResolveApproval,
@@ -308,6 +312,41 @@ export function BrowserAiControlBanner({
               <Unlock className="h-2.5 w-2.5" />
               {isEn ? "Unbind" : "解绑"}
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* External MCP client live activity & Amber Agent Workspace strip */}
+      {(control.externalClients && control.externalClients.length > 0) && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[10.5px] text-amber-800 dark:text-amber-200">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-500" />
+            <span className="truncate font-medium">
+              {isEn
+                ? `External MCP (${control.externalClients[0].clientName}): ${control.externalClients[0].lastAction}`
+                : `外部 CLI MCP (${control.externalClients[0].clientName}) 正在执行：${control.externalClients[0].lastAction}`}
+              {control.externalClients[0].profileId ? ` · Profile: ${control.externalClients[0].profileId}` : ""}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {control.externalClients[0].tabId && (
+              <button
+                type="button"
+                onClick={() => onSelectTab(control.externalClients![0].tabId!)}
+                className="rounded border border-amber-500/40 px-1.5 py-0.5 text-[10px] hover:bg-amber-500/20"
+              >
+                {isEn ? "View" : "查看"}
+              </button>
+            )}
+            {agentWorkspaceCount > 0 && onCleanupAgentWorkspace && (
+              <button
+                type="button"
+                onClick={onCleanupAgentWorkspace}
+                className="rounded border border-amber-500/40 px-1.5 py-0.5 text-[10px] hover:bg-amber-500/20"
+              >
+                {isEn ? `Clear AI (${agentWorkspaceCount})` : `清理 AI 标签 (${agentWorkspaceCount})`}
+              </button>
+            )}
           </div>
         </div>
       )}

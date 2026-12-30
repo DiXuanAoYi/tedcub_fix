@@ -5,6 +5,7 @@ import {
   Monitor,
   Moon,
   RotateCcw,
+  Sparkles,
   Sun,
   Type,
 } from "lucide-react";
@@ -83,6 +84,11 @@ export function GeneralSettingsPanel({ health }: { health?: HealthInfo | null } 
       label: t("general.appearance.dark"),
       icon: Moon,
     },
+    {
+      id: "obsidian",
+      label: t("general.appearance.obsidian"),
+      icon: Sparkles,
+    },
   ];
 
   const languageOptions: {
@@ -104,7 +110,7 @@ export function GeneralSettingsPanel({ health }: { health?: HealthInfo | null } 
           </h3>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           {themeOptions.map((opt) => {
             const Icon = opt.icon;
             const active = theme === opt.id;
@@ -125,65 +131,97 @@ export function GeneralSettingsPanel({ health }: { health?: HealthInfo | null } 
                   style={{ borderColor: "rgba(148,163,184,0.35)" }}
                 >
                   {opt.id === "light" && (
-                    <div className="flex h-full w-full" style={{ backgroundColor: "#f8fafc" }}>
+                    <div className="flex h-full w-full" style={{ backgroundColor: "#F5F5F7" }}>
                       <div
                         className="w-1/3 p-1.5"
                         style={{
-                          backgroundColor: "#f1f5f9",
-                          borderRight: "1px solid rgba(203,213,225,0.8)",
+                          backgroundColor: "#EFEFF4",
+                          borderRight: "1px solid rgba(0,0,0,0.08)",
                         }}
                       >
                         <div className="flex gap-1">
-                          <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "#fb7185" }} />
-                          <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "#fbbf24" }} />
-                          <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "#34d399" }} />
+                          <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "#FF5F57" }} />
+                          <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "#FEBC2E" }} />
+                          <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "#28C840" }} />
                         </div>
-                        <div className="mt-2 h-1.5 w-8 rounded" style={{ backgroundColor: "#cbd5e1" }} />
-                        <div className="mt-1 h-1.5 w-6 rounded" style={{ backgroundColor: "#e2e8f0" }} />
+                        <div className="mt-2 h-1.5 w-8 rounded" style={{ backgroundColor: "#C7C7CC" }} />
+                        <div className="mt-1 h-1.5 w-6 rounded" style={{ backgroundColor: "#D1D1D6" }} />
                       </div>
                       <div className="flex flex-1 flex-col justify-between p-2">
                         <div
                           className="h-2.5 w-14 rounded-md"
                           style={{
-                            backgroundColor: "#ffffff",
-                            border: "1px solid #e2e8f0",
+                            backgroundColor: "#FFFFFF",
+                            border: "1px solid rgba(0,0,0,0.08)",
                           }}
                         />
                         <div
                           className="ml-auto h-2.5 w-12 rounded-md"
-                          style={{ backgroundColor: "#0f172a" }}
+                          style={{ backgroundColor: "#007AFF" }}
                         />
                       </div>
                     </div>
                   )}
                   {opt.id === "dark" && (
-                    <div className="flex h-full w-full" style={{ backgroundColor: "#0f1117" }}>
+                    <div className="flex h-full w-full" style={{ backgroundColor: "#0A0A0D" }}>
                       <div
                         className="w-1/3 p-1.5"
                         style={{
-                          backgroundColor: "#151821",
-                          borderRight: "1px solid #262c3a",
+                          backgroundColor: "#121216",
+                          borderRight: "1px solid rgba(255,255,255,0.08)",
                         }}
                       >
                         <div className="flex gap-1">
-                          <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "#fb7185" }} />
-                          <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "#fbbf24" }} />
-                          <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "#34d399" }} />
+                          <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "#FF5F57" }} />
+                          <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "#FEBC2E" }} />
+                          <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "#28C840" }} />
                         </div>
-                        <div className="mt-2 h-1.5 w-8 rounded" style={{ backgroundColor: "#334155" }} />
-                        <div className="mt-1 h-1.5 w-6 rounded" style={{ backgroundColor: "#1e293b" }} />
+                        <div className="mt-2 h-1.5 w-8 rounded" style={{ backgroundColor: "#3A3A44" }} />
+                        <div className="mt-1 h-1.5 w-6 rounded" style={{ backgroundColor: "#25252C" }} />
                       </div>
                       <div className="flex flex-1 flex-col justify-between p-2">
                         <div
                           className="h-2.5 w-14 rounded-md"
                           style={{
-                            backgroundColor: "#1c202b",
-                            border: "1px solid #334155",
+                            backgroundColor: "#18181E",
+                            border: "1px solid rgba(255,255,255,0.1)",
                           }}
                         />
                         <div
                           className="ml-auto h-2.5 w-12 rounded-md"
-                          style={{ backgroundColor: "#2563eb" }}
+                          style={{ backgroundColor: "#0A84FF" }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                  {opt.id === "obsidian" && (
+                    <div className="flex h-full w-full" style={{ backgroundColor: "#050507" }}>
+                      <div
+                        className="w-1/3 p-1.5"
+                        style={{
+                          backgroundColor: "#0A0A0E",
+                          borderRight: "1px solid rgba(232,168,56,0.22)",
+                        }}
+                      >
+                        <div className="flex gap-1">
+                          <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "#E8A838" }} />
+                          <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "#38BDF8" }} />
+                          <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "#34D399" }} />
+                        </div>
+                        <div className="mt-2 h-1.5 w-8 rounded" style={{ backgroundColor: "#2B2B35" }} />
+                        <div className="mt-1 h-1.5 w-6 rounded" style={{ backgroundColor: "#191920" }} />
+                      </div>
+                      <div className="flex flex-1 flex-col justify-between p-2">
+                        <div
+                          className="h-2.5 w-14 rounded-md"
+                          style={{
+                            backgroundColor: "#111117",
+                            border: "1px solid rgba(255,255,255,0.12)",
+                          }}
+                        />
+                        <div
+                          className="ml-auto h-2.5 w-12 rounded-md"
+                          style={{ backgroundColor: "#E8A838" }}
                         />
                       </div>
                     </div>
@@ -192,28 +230,28 @@ export function GeneralSettingsPanel({ health }: { health?: HealthInfo | null } 
                     <div className="relative flex h-full w-full">
                       <div
                         className="flex w-1/2 flex-col justify-between p-2"
-                        style={{ backgroundColor: "#f8fafc" }}
+                        style={{ backgroundColor: "#F5F5F7" }}
                       >
                         <div className="flex gap-1">
-                          <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "#fb7185" }} />
-                          <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "#fbbf24" }} />
+                          <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "#FF5F57" }} />
+                          <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "#FEBC2E" }} />
                         </div>
                         <div
                           className="h-2.5 w-10 rounded-md"
-                          style={{ backgroundColor: "#ffffff", border: "1px solid #e2e8f0" }}
+                          style={{ backgroundColor: "#FFFFFF", border: "1px solid rgba(0,0,0,0.08)" }}
                         />
                       </div>
                       <div
                         className="flex w-1/2 flex-col justify-between p-2"
                         style={{
-                          backgroundColor: "#0f1117",
-                          borderLeft: "1px solid rgba(148,163,184,0.35)",
+                          backgroundColor: "#0A0A0D",
+                          borderLeft: "1px solid rgba(255,255,255,0.12)",
                         }}
                       >
-                        <div className="ml-auto h-1.5 w-6 rounded" style={{ backgroundColor: "#334155" }} />
+                        <div className="ml-auto h-1.5 w-6 rounded" style={{ backgroundColor: "#3A3A44" }} />
                         <div
                           className="ml-auto h-2.5 w-10 rounded-md"
-                          style={{ backgroundColor: "#2563eb" }}
+                          style={{ backgroundColor: "#0A84FF" }}
                         />
                       </div>
                     </div>

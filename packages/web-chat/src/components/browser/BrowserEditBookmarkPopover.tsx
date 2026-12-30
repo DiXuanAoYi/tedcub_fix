@@ -296,6 +296,7 @@ export function BrowserEditBookmarkPopover({
   return (
     <div className="absolute right-0 top-full z-[95] pt-2">
       <div
+        data-tedcub-cutout="true"
         role="dialog"
         aria-label={isEn ? "Edit bookmark" : "编辑收藏"}
         onMouseDown={(e) => e.stopPropagation()}

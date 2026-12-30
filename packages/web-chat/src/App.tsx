@@ -106,6 +106,10 @@ const CommandPalette = lazy(() =>
 const ExpansionCenterModal = lazy(() =>
   import("./components/ExpansionCenterModal").then((m) => ({ default: m.ExpansionCenterModal })),
 );
+const EvolutionInboxModal = lazy(() =>
+  import("./components/EvolutionInboxModal").then((m) => ({ default: m.EvolutionInboxModal })),
+);
+import { evolutionProbes } from "./utils/evolution-probes";
 const LanAuthGate = lazy(() =>
   import("./components/LanAuthGate").then((m) => ({ default: m.LanAuthGate })),
 );
@@ -3612,9 +3616,29 @@ export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteView, setPaletteView] = useState<CommandPaletteView>("actions");
   const [expansionModal, setExpansionModal] = useState<{ open: boolean; tab: "hub" | "trace" | "eval" | "gateway" | "sync" | "search" }>({ open: false, tab: "hub" });
+  const [evolutionInboxOpen, setEvolutionInboxOpen] = useState(false);
   // Always-on AI built-in browser bridge (stays connected even when right pane is collapsed).
   useGlobalBuiltinBrowserBridge(true);
   const [usageDashOpen, setUsageDashOpen] = useState(false);
+
+  // Passive local runtime self-evolution probes (errors, long tasks, rage-clicks, theme contrast)
+  useEffect(() => {
+    const stopProbes = evolutionProbes.start();
+    const onOpenEvo = () => setEvolutionInboxOpen(true);
+    const onKeyEvo = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "e") {
+        e.preventDefault();
+        setEvolutionInboxOpen((v) => !v);
+      }
+    };
+    window.addEventListener("tedcub:open-evolution-inbox", onOpenEvo);
+    window.addEventListener("keydown", onKeyEvo);
+    return () => {
+      stopProbes();
+      window.removeEventListener("tedcub:open-evolution-inbox", onOpenEvo);
+      window.removeEventListener("keydown", onKeyEvo);
+    };
+  }, []);
 
   useEffect(() => {
     const onOpenUsage = () => setUsageDashOpen(true);
@@ -3750,6 +3774,14 @@ export default function App() {
       title: uiZh ? "结构化高级检索（from:/has:artifact/after:）" : "Structured Power Search",
       icon: "🔎",
       run: () => setExpansionModal({ open: true, tab: "search" }),
+    },
+    {
+      id: "exp-evolution-inbox",
+      group: uiZh ? "100x 扩展中心" : "100x Expansion",
+      title: uiZh ? "运行时自进化建议箱（主题/性能/异常体检）" : "Runtime Self-Evolution Inbox (UI/Perf/Error Audit)",
+      subtitle: "Ctrl+Shift+E",
+      icon: "🧬",
+      run: () => setEvolutionInboxOpen(true),
     },
     // 导航
     {
@@ -4778,6 +4810,19 @@ export default function App() {
             onClose={() => setExpansionModal((prev) => ({ ...prev, open: false }))}
             onSelectRoom={(rid) => {
               setActiveRoomId(rid);
+            }}
+          />
+        </Suspense>
+      )}
+
+      {evolutionInboxOpen && (
+        <Suspense fallback={null}>
+          <EvolutionInboxModal
+            open={evolutionInboxOpen}
+            isEn={!uiZh}
+            onClose={() => setEvolutionInboxOpen(false)}
+            onSendToAi={(prompt) => {
+              setInputText((prev) => (prev.trim() ? `${prev}\n\n${prompt}` : prompt));
             }}
           />
         </Suspense>

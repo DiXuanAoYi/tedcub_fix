@@ -23,6 +23,13 @@ import {
   X,
 } from "lucide-react";
 import { detectSiteContextActions } from "../../utils/browser-site-actions";
+import {
+  loadBrowserSettings,
+  updateBrowserSettings,
+  type BilingualTranslateEngine,
+  type BilingualTranslateMode,
+  type BilingualTranslateStyle,
+} from "../../utils/browser-settings";
 import type { BrowserSplitLayout } from "../../utils/browser-tabs";
 import { useHoverIntentPopover } from "./useHoverIntentPopover";
 
@@ -86,6 +93,7 @@ export interface BrowserMoreMenuPopoverProps {
   isBlankTab: boolean;
   splitLayout: BrowserSplitLayout;
   tabCount: number;
+  selectedTabCount?: number;
   bookmarkCount: number;
   extensionCount: number;
   useProxy: boolean;
@@ -131,6 +139,7 @@ export function BrowserMoreMenuPopover({
   isBlankTab,
   splitLayout,
   tabCount,
+  selectedTabCount = 0,
   bookmarkCount,
   extensionCount,
   useProxy,
@@ -167,6 +176,8 @@ export function BrowserMoreMenuPopover({
 }: BrowserMoreMenuPopoverProps) {
   const [quickOpen, setQuickOpen] = useState(false);
   const [quickQuery, setQuickQuery] = useState("");
+  const [translateCfgOpen, setTranslateCfgOpen] = useState(false);
+  const [trSettings, setTrSettings] = useState(() => loadBrowserSettings());
   const siteActions = detectSiteContextActions(url);
   const hoverIntent = useHoverIntentPopover(open, onClose);
 
@@ -209,6 +220,7 @@ export function BrowserMoreMenuPopover({
       {open && (
         <div className="absolute right-0 top-full z-[95] pt-1.5">
         <div
+          data-tedcub-cutout="true"
           role="menu"
           aria-label={isEn ? "Browser more menu" : "浏览器更多菜单"}
           className={`flex max-h-[75vh] w-[308px] max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-xl border shadow-xl ${
@@ -578,7 +590,7 @@ export function BrowserMoreMenuPopover({
               </button>
             )}
 
-            {!isBlankTab && (
+            {(!isBlankTab || selectedTabCount > 0) && (
               <button
                 type="button"
                 onClick={() => {
@@ -589,7 +601,15 @@ export function BrowserMoreMenuPopover({
               >
                 <span className="flex items-center gap-2">
                   <ExternalLink className="h-3.5 w-3.5 text-slate-400" />
-                  <span>{isEn ? "Open in External Browser" : "在外部浏览器打开"}</span>
+                  <span>
+                    {selectedTabCount > 1
+                      ? isEn
+                        ? `Open ${selectedTabCount} Selected in External Browser`
+                        : `在外部浏览器打开选中标签 (${selectedTabCount})`
+                      : isEn
+                        ? "Open in External Browser"
+                        : "在外部浏览器打开"}
+                  </span>
                 </span>
               </button>
             )}
@@ -702,19 +722,155 @@ export function BrowserMoreMenuPopover({
                   )}
                 </button>
                 {!isBlankTab && onToggleBilingualTranslate && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onToggleBilingualTranslate();
-                    }}
-                    className={itemCls}
-                  >
-                    <span className="flex items-center gap-2">
-                      <BookOpen className="h-3.5 w-3.5 text-sky-500" />
-                      <span>{isEn ? "Bilingual Immersive Translate" : "沉浸式双语对照翻译"}</span>
-                    </span>
-                  </button>
+                  <div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onToggleBilingualTranslate();
+                        }}
+                        className={`${itemCls} flex-1`}
+                      >
+                        <span className="flex items-center gap-2">
+                          <BookOpen className="h-3.5 w-3.5 text-sky-500" />
+                          <span>{isEn ? "Bilingual Immersive Translate" : "沉浸式双语对照翻译"}</span>
+                        </span>
+                        <span className="text-[10px] opacity-60">
+                          {trSettings.bilingualTranslateTargetLang}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        title={isEn ? "Translation settings" : "翻译设置"}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setTrSettings(loadBrowserSettings());
+                          setTranslateCfgOpen((v) => !v);
+                        }}
+                        className={`shrink-0 rounded-md border px-1.5 py-1 text-[10.5px] transition ${
+                          translateCfgOpen
+                            ? "border-sky-500 bg-sky-500/15 text-sky-600"
+                            : incognito
+                              ? "border-slate-600 text-slate-300 hover:bg-slate-700"
+                              : "border-slate-200 text-slate-500 hover:bg-slate-100"
+                        }`}
+                      >
+                        <Settings className="h-3 w-3" />
+                      </button>
+                    </div>
+                    {translateCfgOpen && (
+                      <div
+                        className={`mx-1.5 my-1 space-y-1.5 rounded-lg border p-2 text-[11px] ${
+                          incognito
+                            ? "border-slate-700 bg-slate-900/75 text-slate-200"
+                            : "border-slate-200 bg-slate-50/90 text-slate-700"
+                        }`}
+                      >
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <label className="space-y-0.5">
+                            <span className="text-[10px] opacity-70">{isEn ? "Target" : "目标语言"}</span>
+                            <select
+                              value={trSettings.bilingualTranslateTargetLang}
+                              onChange={(e) =>
+                                setTrSettings(
+                                  updateBrowserSettings({ bilingualTranslateTargetLang: e.target.value }),
+                                )
+                              }
+                              className="w-full rounded border border-current/20 bg-transparent px-1.5 py-0.5 text-[11px]"
+                            >
+                              <option value="zh-CN">简体中文</option>
+                              <option value="zh-TW">繁體中文</option>
+                              <option value="en">English</option>
+                              <option value="ja">日本語</option>
+                              <option value="ko">한국어</option>
+                              <option value="fr">Français</option>
+                              <option value="de">Deutsch</option>
+                              <option value="es">Español</option>
+                              <option value="ru">Русский</option>
+                            </select>
+                          </label>
+                          <label className="space-y-0.5">
+                            <span className="text-[10px] opacity-70">{isEn ? "Engine" : "翻译引擎"}</span>
+                            <select
+                              value={trSettings.bilingualTranslateEngine}
+                              onChange={(e) =>
+                                setTrSettings(
+                                  updateBrowserSettings({
+                                    bilingualTranslateEngine: e.target.value as BilingualTranslateEngine,
+                                  }),
+                                )
+                              }
+                              className="w-full rounded border border-current/20 bg-transparent px-1.5 py-0.5 text-[11px]"
+                            >
+                              <option value="auto">{isEn ? "Auto (Edge→Google)" : "智能自动"}</option>
+                              <option value="edge">Edge / Bing</option>
+                              <option value="google">Google</option>
+                              <option value="mymemory">MyMemory</option>
+                              <option value="custom">{isEn ? "Custom API" : "自定义 API"}</option>
+                            </select>
+                          </label>
+                          <label className="space-y-0.5">
+                            <span className="text-[10px] opacity-70">{isEn ? "Mode" : "显示模式"}</span>
+                            <select
+                              value={trSettings.bilingualTranslateMode}
+                              onChange={(e) =>
+                                setTrSettings(
+                                  updateBrowserSettings({
+                                    bilingualTranslateMode: e.target.value as BilingualTranslateMode,
+                                  }),
+                                )
+                              }
+                              className="w-full rounded border border-current/20 bg-transparent px-1.5 py-0.5 text-[11px]"
+                            >
+                              <option value="bilingual">{isEn ? "Bilingual" : "双语对照"}</option>
+                              <option value="replace">{isEn ? "Replace" : "仅译文替换"}</option>
+                            </select>
+                          </label>
+                          <label className="space-y-0.5">
+                            <span className="text-[10px] opacity-70">{isEn ? "Style" : "译文样式"}</span>
+                            <select
+                              value={trSettings.bilingualTranslateStyle}
+                              onChange={(e) =>
+                                setTrSettings(
+                                  updateBrowserSettings({
+                                    bilingualTranslateStyle: e.target.value as BilingualTranslateStyle,
+                                  }),
+                                )
+                              }
+                              className="w-full rounded border border-current/20 bg-transparent px-1.5 py-0.5 text-[11px]"
+                            >
+                              <option value="card">{isEn ? "Card" : "柔和卡片"}</option>
+                              <option value="underline">{isEn ? "Underline" : "虚线下划线"}</option>
+                              <option value="subtle">{isEn ? "Subtle" : "极简淡色"}</option>
+                            </select>
+                          </label>
+                        </div>
+                        <div className="flex items-center justify-between pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onClose();
+                              onOpenSettings();
+                            }}
+                            className="text-[10px] text-sky-500 hover:underline"
+                          >
+                            {isEn ? "More / Custom API →" : "自定义 API / 高级设置 →"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onClose();
+                              onToggleBilingualTranslate();
+                            }}
+                            className="rounded bg-sky-600 px-2 py-0.5 text-[10.5px] font-medium text-white hover:bg-sky-700"
+                          >
+                            {isEn ? "Translate Now" : "立即翻译"}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 )}
                 {!isBlankTab && onTriggerVideoPip && (
                   <button

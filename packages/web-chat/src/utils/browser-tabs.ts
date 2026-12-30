@@ -104,7 +104,7 @@ export function isNewTabUrl(url?: string | null): boolean {
 export function normalizeBrowserInput(raw: string): string {
   const trimmed = (raw || "").trim();
   if (!trimmed || isNewTabUrl(trimmed)) return BROWSER_NEW_TAB_URL;
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^(?:https?|chrome-extension|extension|edge):\/\//i.test(trimmed)) return trimmed;
   // Support localhost / loopback / IPv4 / IPv6 with optional port & path
   if (/^(?:localhost|127\.0\.0\.1|\[::1\]|(?:\d{1,3}\.){3}\d{1,3})(?::\d+)?(?:\/.*)?$/i.test(trimmed)) {
     return `http://${trimmed}`;
@@ -130,6 +130,9 @@ export function extractBrowserHostLabel(url?: string | null, isEn = false): stri
   if (isNewTabUrl(url)) return isEn ? "New Tab" : "新标签页";
   try {
     const parsed = new URL(url!);
+    if (parsed.protocol === "chrome-extension:" || parsed.protocol === "extension:") {
+      return isEn ? "Extension" : "扩展页面";
+    }
     const host = parsed.hostname.replace(/^www\./i, "");
     return parsed.port ? `${host}:${parsed.port}` : host || url!;
   } catch {
@@ -558,6 +561,9 @@ export type ExtendedNativeBrowserEventParam =
   | NativeBrowserEventDetail
   | { type: "new-tab"; tabId: string; url?: string; fromCtrlClick?: boolean }
   | { type: "focus"; tabId: string }
+  | { type: "focus-tab"; tabId: string }
+  | { type: "close-tab"; tabId: string }
+  | { type: "ext-notify"; tabId?: string; title?: string; message?: string }
   | { type: "zoom-shortcut"; tabId: string; delta: "in" | "out" | "reset" };
 
 export function applyNativeBrowserEvent(
@@ -566,7 +572,15 @@ export function applyNativeBrowserEvent(
   isEn = false,
   options?: { ctrlClickOpenInBackground?: boolean },
 ): BrowserTabsState {
-  if (ev.type === "cite-selection" || ev.type === "focus" || ev.type === "zoom-shortcut" || ev.type === "download") {
+  if (
+    ev.type === "cite-selection" ||
+    ev.type === "focus" ||
+    ev.type === "focus-tab" ||
+    ev.type === "close-tab" ||
+    ev.type === "ext-notify" ||
+    ev.type === "zoom-shortcut" ||
+    ev.type === "download"
+  ) {
     return state;
   }
 
@@ -829,6 +843,16 @@ export function selectTabsToAutoSleep(
   return { toLightSleep, toDeepUnload };
 }
 
+export const BROWSER_TAB_GROUP_COLORS: readonly BrowserTabGroupColor[] = [
+  "blue",
+  "emerald",
+  "amber",
+  "rose",
+  "violet",
+  "cyan",
+  "slate",
+] as const;
+
 export function serializeBrowserTabsState(state: BrowserTabsState): string {
   const persistedTabs = state.tabs
     .filter((t) => !t.incognito)
@@ -838,11 +862,22 @@ export function serializeBrowserTabsState(state: BrowserTabsState): string {
       title: t.title,
       pinned: Boolean(t.pinned),
       muted: Boolean(t.muted),
+      groupId: t.groupId ?? null,
       sleepLevel: t.sleepLevel || "awake",
       sleptAt: t.sleptAt ?? null,
       scrollY: typeof t.scrollY === "number" ? t.scrollY : 0,
       createdAt: t.createdAt,
       lastActiveAt: t.lastActiveAt,
+    }));
+  const usedGroupIds = new Set(persistedTabs.map((t) => t.groupId).filter(Boolean));
+  const persistedGroups = (state.groups ?? [])
+    .filter((g) => usedGroupIds.has(g.id))
+    .map((g) => ({
+      id: g.id,
+      title: g.title,
+      color: g.color,
+      collapsed: Boolean(g.collapsed),
+      createdAt: g.createdAt,
     }));
   const activeId = persistedTabs.some((t) => t.id === state.activeTabId)
     ? state.activeTabId
@@ -851,6 +886,7 @@ export function serializeBrowserTabsState(state: BrowserTabsState): string {
     tabs: persistedTabs,
     activeTabId: activeId,
     recentlyClosed: state.recentlyClosed.slice(0, MAX_RECENTLY_CLOSED_TABS),
+    groups: persistedGroups,
   });
 }
 
@@ -868,6 +904,7 @@ export function deserializeBrowserTabsState(
         title?: string;
         pinned?: boolean;
         muted?: boolean;
+        groupId?: string | null;
         sleepLevel?: BrowserTabSleepLevel;
         sleptAt?: number | null;
         scrollY?: number;
@@ -876,17 +913,39 @@ export function deserializeBrowserTabsState(
       }>;
       activeTabId?: string;
       recentlyClosed?: ClosedBrowserTabEntry[];
+      groups?: Array<{
+        id?: string;
+        title?: string;
+        color?: BrowserTabGroupColor;
+        collapsed?: boolean;
+        createdAt?: number;
+      }>;
     };
     const now = Date.now();
+    const validColorSet = new Set<string>(BROWSER_TAB_GROUP_COLORS);
+    const restoredGroups: BrowserTabGroupRecord[] = Array.isArray(parsed.groups)
+      ? parsed.groups
+          .filter((g) => g && typeof g.id === "string" && g.id.trim().length > 0)
+          .map((g) => ({
+            id: g.id!,
+            title: (typeof g.title === "string" ? g.title.trim() : "") || "Group",
+            color: (validColorSet.has(String(g.color)) ? g.color : "blue") as BrowserTabGroupColor,
+            collapsed: Boolean(g.collapsed),
+            createdAt: typeof g.createdAt === "number" ? g.createdAt : now,
+          }))
+      : [];
+    const validGroupIds = new Set(restoredGroups.map((g) => g.id));
     const rawTabs = Array.isArray(parsed.tabs) ? parsed.tabs : [];
     const restored: BrowserTabRecord[] = rawTabs
       .filter((t) => t && typeof t.id === "string" && typeof t.url === "string")
       .map((t) => {
         const normalized = normalizeBrowserInput(t.url!);
         const isBlank = isNewTabUrl(normalized);
-          const restoredSleep: BrowserTabSleepLevel =
-            t.sleepLevel === "light" || t.sleepLevel === "deep" ? t.sleepLevel : "awake";
-          return {
+        const restoredSleep: BrowserTabSleepLevel =
+          t.sleepLevel === "light" || t.sleepLevel === "deep" ? t.sleepLevel : "awake";
+        const groupId =
+          typeof t.groupId === "string" && validGroupIds.has(t.groupId) ? t.groupId : null;
+        return {
           id: t.id!,
           url: normalized,
           title: t.title || extractBrowserHostLabel(normalized, isEn),
@@ -895,6 +954,7 @@ export function deserializeBrowserTabsState(
           incognito: false,
           pinned: Boolean(t.pinned),
           muted: Boolean(t.muted),
+          groupId,
           canGoBack: false,
           canGoForward: false,
           isLoading: !isBlank && restoredSleep === "awake",
@@ -920,8 +980,10 @@ export function deserializeBrowserTabsState(
           .filter((r) => r && typeof r.url === "string" && !isNewTabUrl(r.url))
           .slice(0, MAX_RECENTLY_CLOSED_TABS)
       : [];
+    const activeGroupIds = new Set(sorted.map((t) => t.groupId).filter(Boolean));
+    const nonEmptyGroups = restoredGroups.filter((g) => activeGroupIds.has(g.id));
 
-    return { tabs: sorted, activeTabId, recentlyClosed };
+    return { tabs: sorted, activeTabId, recentlyClosed, groups: nonEmptyGroups };
   } catch {
     return createInitialBrowserTabsState(fallbackUrl, isEn);
   }
@@ -1328,16 +1390,51 @@ export function ungroupBrowserTabGroup(
   };
 }
 
+export function pruneEmptyBrowserTabGroups(state: BrowserTabsState): BrowserTabsState {
+  const groups = state.groups ?? [];
+  if (groups.length === 0) return state;
+  const usedIds = new Set(state.tabs.map((t) => t.groupId).filter(Boolean));
+  const nextGroups = groups.filter((g) => usedIds.has(g.id));
+  if (nextGroups.length === groups.length) return state;
+  return { ...state, groups: nextGroups };
+}
+
+export function toggleBrowserTabGroupCollapsed(
+  state: BrowserTabsState,
+  groupId: string,
+): BrowserTabsState {
+  const groups = state.groups ?? [];
+  const target = groups.find((g) => g.id === groupId);
+  if (!target) return state;
+  return updateBrowserTabGroup(state, groupId, { collapsed: !target.collapsed });
+}
+
 export function assignTabsToGroup(
   state: BrowserTabsState,
   tabIds: string[],
   groupId: string | null,
 ): BrowserTabsState {
   const idSet = new Set(tabIds);
-  return {
+  const next: BrowserTabsState = {
     ...state,
-    tabs: state.tabs.map((t) => (idSet.has(t.id) ? { ...t, groupId } : t)),
+    tabs: state.tabs.map((t) =>
+      idSet.has(t.id) ? { ...t, groupId: t.pinned ? null : groupId } : t,
+    ),
   };
+  return pruneEmptyBrowserTabGroups(next);
+}
+
+export function closeBrowserTabGroup(
+  state: BrowserTabsState,
+  groupId: string,
+  isEn = false,
+): { state: BrowserTabsState; closedCount: number } {
+  const memberIds = state.tabs
+    .filter((t) => t.groupId === groupId && !t.pinned)
+    .map((t) => t.id);
+  const res = batchCloseBrowserTabs(state, memberIds, isEn);
+  const cleaned = ungroupBrowserTabGroup(res.state, groupId);
+  return { state: pruneEmptyBrowserTabGroups(cleaned), closedCount: res.closedCount };
 }
 
 export function batchCloseBrowserTabs(
@@ -1428,4 +1525,96 @@ export function restoreBrowserSpaceToState(
     recentlyClosed: [],
     groups: space.groups.map((g) => ({ ...g })),
   };
+}
+
+/** SE-3: Dedicated amber "Agent Workspace" tab group isolating AI-driven tabs from user tabs. */
+export const AGENT_WORKSPACE_GROUP_ID = "__tedcub_agent_workspace__";
+
+export function isAgentWorkspaceGroup(groupId: string | null | undefined): boolean {
+  return groupId === AGENT_WORKSPACE_GROUP_ID;
+}
+
+export function ensureAgentWorkspaceTab(
+  state: BrowserTabsState,
+  tabId: string,
+  isEn = false,
+): BrowserTabsState {
+  if (!state.tabs.some((t) => t.id === tabId)) return state;
+  const groups = [...(state.groups ?? [])];
+  if (!groups.some((g) => g.id === AGENT_WORKSPACE_GROUP_ID)) {
+    groups.push({
+      id: AGENT_WORKSPACE_GROUP_ID,
+      title: isEn ? "Agent Workspace" : "AI 工作区",
+      color: "amber",
+      collapsed: false,
+      createdAt: Date.now(),
+    });
+  }
+  return {
+    ...state,
+    groups,
+    tabs: state.tabs.map((t) =>
+      t.id === tabId ? { ...t, groupId: AGENT_WORKSPACE_GROUP_ID } : t,
+    ),
+  };
+}
+
+export function countAgentWorkspaceTabs(state: BrowserTabsState): number {
+  return state.tabs.filter((t) => t.groupId === AGENT_WORKSPACE_GROUP_ID).length;
+}
+
+export function closeAgentWorkspaceTabs(
+  state: BrowserTabsState,
+  isEn = false,
+): { state: BrowserTabsState; closedTabIds: string[] } {
+  const closedTabIds = state.tabs
+    .filter((t) => t.groupId === AGENT_WORKSPACE_GROUP_ID && !t.pinned)
+    .map((t) => t.id);
+  const res = closeBrowserTabGroup(state, AGENT_WORKSPACE_GROUP_ID, isEn);
+  return { state: res.state, closedTabIds };
+}
+
+/** SE-5: Automatic crash/restart-resilient session recovery snapshot. */
+export const BROWSER_AUTO_SESSION_STORAGE_KEY = "tedcub.builtinBrowser.autoSession.v1";
+
+export interface BrowserAutoSessionSnapshot {
+  savedAt: number;
+  serializedState: string;
+  splitLayout?: BrowserSplitLayout;
+  splitSecondaryTabId?: string | null;
+}
+
+export function saveBrowserAutoSession(
+  state: BrowserTabsState,
+  split?: { layout?: BrowserSplitLayout; secondaryTabId?: string | null },
+): void {
+  if (typeof window === "undefined") return;
+  const nonIncogCount = state.tabs.filter((t) => !t.incognito && !isNewTabUrl(t.url)).length;
+  if (nonIncogCount === 0) return;
+  try {
+    const snap: BrowserAutoSessionSnapshot = {
+      savedAt: Date.now(),
+      serializedState: serializeBrowserTabsState(state),
+      splitLayout: split?.layout,
+      splitSecondaryTabId: split?.secondaryTabId ?? null,
+    };
+    window.localStorage.setItem(BROWSER_AUTO_SESSION_STORAGE_KEY, JSON.stringify(snap));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function loadBrowserAutoSession(): BrowserAutoSessionSnapshot | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(BROWSER_AUTO_SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as BrowserAutoSessionSnapshot;
+    if (!parsed || typeof parsed.serializedState !== "string" || typeof parsed.savedAt !== "number") {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
 }

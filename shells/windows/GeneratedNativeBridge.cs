@@ -88,9 +88,17 @@ namespace TedcubWindowsShell
       browserInstallExtension: (payload) => invoke('browserInstallExtension', payload || {}),
       browserSetExtensionEnabled: (payload) => invoke('browserSetExtensionEnabled', payload || {}),
       browserRemoveExtension: (payload) => invoke('browserRemoveExtension', payload || {}),
+      browserOpenExtensionPopup: (payload) => invoke('browserOpenExtensionPopup', payload || {}),
+      browserCloseExtensionPopup: () => invoke('browserCloseExtensionPopup'),
       browserPrintToPdf: (payload) => invoke('browserPrintToPdf', payload || {}),
       browserSetAdblockRules: (payload) => invoke('browserSetAdblockRules', payload || {}),
       browserSetSitePolicies: (payload) => invoke('browserSetSitePolicies', payload || {}),
+      browserCdpCall: (payload) => invoke('browserCdpCall', payload || {}),
+      browserSetFileInputFiles: (payload) => invoke('browserSetFileInputFiles', payload || {}),
+      browserGetA11yTree: (payload) => invoke('browserGetA11yTree', payload || {}),
+      browserCaptureFullScreenshot: (payload) => invoke('browserCaptureFullScreenshot', payload || {}),
+      browserNetworkCapture: (payload) => invoke('browserNetworkCapture', payload || {}),
+      browserGetCapabilities: () => invoke('browserGetCapabilities'),
     };
     window.__tedcubNativeBridgeInstalled = true;
     const isLocalFileDropTarget = (ev) => {

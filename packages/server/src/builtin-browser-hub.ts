@@ -224,6 +224,13 @@ export interface BuiltinBrowserBridgeCommand {
     | "action"
     | "execScript"
     | "captureScreenshot"
+    | "captureFullScreenshot"
+    | "getA11yTree"
+    | "setFileInputFiles"
+    | "cdpCall"
+    | "networkCapture"
+    | "printToPdf"
+    | "getCapabilities"
     | "getLogs"
     | "listCookieDomains";
   params: Record<string, unknown>;
@@ -253,10 +260,15 @@ const READ_ACTIONS = new Set([
   "tabs",
   "extract_content",
   "screenshot",
+  "full_screenshot",
+  "a11y_snapshot",
+  "network_har",
   "get_logs",
   "cookies_status",
   "find_in_page",
   "request_handoff",
+  "get_capabilities",
+  "list_profiles",
 ]);
 
 const TAB_SCOPED_ACTIONS = new Set([
@@ -272,6 +284,11 @@ const TAB_SCOPED_ACTIONS = new Set([
   "scroll",
   "wait",
   "screenshot",
+  "full_screenshot",
+  "a11y_snapshot",
+  "pdf_export",
+  "network_har",
+  "cdp_call",
   "get_logs",
   "find_in_page",
   "back",
@@ -428,6 +445,9 @@ export class BuiltinBrowserHub {
   private queue: BuiltinBrowserBridgeCommand[] = [];
   private pending = new Map<string, PendingCommand>();
   private waiters: PollWaiter[] = [];
+  private streamSubscribers = new Set<(cmd: BuiltinBrowserBridgeCommand) => void>();
+  private tabProfiles = new Map<string, string>();
+  private externalClients = new Map<string, { clientName: string; lastAction: string; tabId?: string; profileId?: string; ts: number }>();
   private lastPollAt = 0;
   private nativeEngine = false;
   private clientDomRuntimeVersion = 0;
@@ -897,6 +917,77 @@ export class BuiltinBrowserHub {
     this.scheduleAuditFlush();
   }
 
+  subscribeCommands(listener: (cmd: BuiltinBrowserBridgeCommand) => void): () => void {
+    this.lastPollAt = Date.now();
+    this.streamSubscribers.add(listener);
+    // Flush any queued commands immediately to the new real-time subscriber.
+    while (this.queue.length > 0) {
+      const next = this.queue.shift();
+      if (next) {
+        try {
+          listener(next);
+        } catch {
+          // ignore subscriber errors
+        }
+      }
+    }
+    return () => {
+      this.streamSubscribers.delete(listener);
+    };
+  }
+
+  recordExternalClientActivity(input: {
+    clientName: string;
+    action: string;
+    tabId?: string;
+    profileId?: string;
+  }): void {
+    const key = (input.clientName || "external-mcp").trim().slice(0, 64) || "external-mcp";
+    this.externalClients.set(key, {
+      clientName: key,
+      lastAction: input.action,
+      tabId: input.tabId,
+      profileId: input.profileId,
+      ts: Date.now(),
+    });
+    // Prune stale clients older than 5 minutes.
+    const cutoff = Date.now() - 5 * 60_000;
+    for (const [k, v] of this.externalClients.entries()) {
+      if (v.ts < cutoff) this.externalClients.delete(k);
+    }
+    this.notifyStateChanged();
+  }
+
+  getActiveExternalClients(): Array<{ clientName: string; lastAction: string; tabId?: string; profileId?: string; ts: number }> {
+    const cutoff = Date.now() - 60_000;
+    const active: Array<{ clientName: string; lastAction: string; tabId?: string; profileId?: string; ts: number }> = [];
+    for (const v of this.externalClients.values()) {
+      if (v.ts >= cutoff) active.push({ ...v });
+    }
+    return active.sort((a, b) => b.ts - a.ts);
+  }
+
+  bindTabProfile(tabId: string | undefined, profileId: string | undefined): void {
+    if (!tabId) return;
+    if (profileId && profileId.trim()) {
+      this.tabProfiles.set(tabId, profileId.trim());
+    }
+  }
+
+  getTabProfile(tabId: string | undefined): string | undefined {
+    if (!tabId) return undefined;
+    return this.tabProfiles.get(tabId);
+  }
+
+  findTabByProfile(profileId: string): string | undefined {
+    const target = profileId.trim();
+    if (!target) return undefined;
+    for (const [tabId, pid] of this.tabProfiles.entries()) {
+      if (pid === target) return tabId;
+    }
+    return undefined;
+  }
+
   async waitForCommand(timeoutMs = 20_000): Promise<BuiltinBrowserBridgeCommand | null> {
     this.lastPollAt = Date.now();
     if (this.queue.length > 0) {
@@ -951,6 +1042,19 @@ export class BuiltinBrowserHub {
         resolve({ ok: false, error: `内置浏览器命令超时 (${method}, ${timeoutMs}ms)` });
       }, timeoutMs);
       this.pending.set(id, { command, resolve, timer });
+      if (this.streamSubscribers.size > 0) {
+        let dispatched = false;
+        for (const sub of this.streamSubscribers) {
+          try {
+            sub(command);
+            dispatched = true;
+            break;
+          } catch {
+            // try next subscriber
+          }
+        }
+        if (dispatched) return;
+      }
       const waiter = this.waiters.shift();
       if (waiter) {
         clearTimeout(waiter.timer);

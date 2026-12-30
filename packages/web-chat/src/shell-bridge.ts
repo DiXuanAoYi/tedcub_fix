@@ -124,6 +124,14 @@ export interface NativeBrowserPaneSyncSlot {
   bounds: NativeBrowserBounds;
 }
 
+export interface NativeBrowserCutoutRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  radius?: number;
+}
+
 export interface NativeBrowserSyncStatePayload {
   visible: boolean;
   activeTabId: string | null;
@@ -132,6 +140,7 @@ export interface NativeBrowserSyncStatePayload {
   clientWidth?: number;
   clientHeight?: number;
   panes?: NativeBrowserPaneSyncSlot[];
+  cutouts?: NativeBrowserCutoutRect[];
 }
 
 export interface NativeBrowserCookieDomainItem {
@@ -259,6 +268,7 @@ export interface NativeBrowserEventDetail {
     | "download"
     | "focus"
     | "zoom-shortcut"
+    | "zoom-changed"
     | "audio"
     | "crashed"
     | "adblock";
@@ -272,6 +282,7 @@ export interface NativeBrowserEventDetail {
   selectionText?: string;
   fromCtrlClick?: boolean;
   delta?: "in" | "out" | "reset";
+  zoomFactor?: number;
   download?: NativeBrowserDownloadRecord;
   playing?: boolean;
   domain?: string;
@@ -355,9 +366,70 @@ export interface DesktopShellBridge {
   }): Promise<{ ok: boolean; extension?: NativeBrowserExtensionInfo; error?: string }>;
   browserSetExtensionEnabled?(payload: { id: string; enabled: boolean }): Promise<boolean>;
   browserRemoveExtension?(payload: { id: string }): Promise<boolean>;
+  browserOpenExtensionPopup?(payload: {
+    url: string;
+    title?: string;
+    anchorX?: number;
+    anchorY?: number;
+    width?: number;
+    height?: number;
+    pinned?: boolean;
+  }): Promise<{ ok: boolean; toggledClosed?: boolean; error?: string }>;
+  browserCloseExtensionPopup?(): Promise<boolean>;
   browserPrintToPdf?(payload: { tabId?: string; filePath?: string }): Promise<{ ok: boolean; filePath?: string; error?: string }>;
   browserSetAdblockRules?(payload: { enabled: boolean; blockDomains: string[]; allowSites: string[] }): Promise<boolean>;
   browserSetSitePolicies?(payload: { policies: Record<string, Record<string, unknown>> }): Promise<boolean>;
+  browserCdpCall?(payload: {
+    tabId?: string;
+    method: string;
+    params?: Record<string, unknown>;
+    paramsJson?: string;
+  }): Promise<{ ok: boolean; tabId?: string; method?: string; result?: unknown; error?: string }>;
+  browserSetFileInputFiles?(payload: {
+    tabId?: string;
+    selector?: string;
+    files: string[];
+  }): Promise<{ ok: boolean; tabId?: string; selector?: string; files?: string[]; method?: string; error?: string }>;
+  browserGetA11yTree?(payload?: {
+    tabId?: string;
+    maxNodes?: number;
+  }): Promise<{
+    ok: boolean;
+    tabId?: string;
+    url?: string;
+    title?: string;
+    totalRawNodes?: number;
+    nodeCount?: number;
+    nodes?: Array<{ ref: string; role: string; name?: string; value?: string; backendDOMNodeId?: number }>;
+    error?: string;
+  }>;
+  browserCaptureFullScreenshot?(payload?: {
+    tabId?: string;
+    format?: "png" | "jpeg";
+  }): Promise<{ ok: boolean; tabId?: string; url?: string; title?: string; dataUrl?: string; byteLength?: number; fullPage?: boolean; error?: string }>;
+  browserNetworkCapture?(payload?: {
+    tabId?: string;
+    action?: "start" | "stop" | "list" | "clear" | "export_har";
+  }): Promise<{
+    ok: boolean;
+    tabId?: string;
+    enabled?: boolean;
+    entries?: Array<Record<string, unknown>>;
+    har?: Record<string, unknown>;
+    count?: number;
+    error?: string;
+  }>;
+  browserGetCapabilities?(): Promise<{
+    engine?: string;
+    platform?: string;
+    cdp?: boolean;
+    silentFileUpload?: boolean;
+    a11yTree?: boolean;
+    fullPageScreenshot?: boolean;
+    networkHar?: boolean;
+    printToPdf?: boolean;
+    multiProfile?: boolean;
+  } | null>;
 }
 
 declare global {
@@ -955,6 +1027,41 @@ export const shellBridge: DesktopShellBridge = {
     }
   },
 
+  async browserOpenExtensionPopup(payload: {
+    url: string;
+    title?: string;
+    anchorX?: number;
+    anchorY?: number;
+    width?: number;
+    height?: number;
+    pinned?: boolean;
+  }): Promise<{ ok: boolean; toggledClosed?: boolean; error?: string }> {
+    const raw = window.TedcubNativeShell as unknown as {
+      browserOpenExtensionPopup?: (p: typeof payload) => Promise<{ ok: boolean; toggledClosed?: boolean; error?: string }>;
+    } | undefined;
+    if (!raw?.browserOpenExtensionPopup) {
+      return { ok: false, error: "Native extension popup is unavailable in this shell build." };
+    }
+    try {
+      const res = await raw.browserOpenExtensionPopup(payload);
+      return res && typeof res === "object" ? res : { ok: Boolean(res) };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  },
+
+  async browserCloseExtensionPopup(): Promise<boolean> {
+    const raw = window.TedcubNativeShell as unknown as {
+      browserCloseExtensionPopup?: () => Promise<boolean>;
+    } | undefined;
+    if (!raw?.browserCloseExtensionPopup) return false;
+    try {
+      return Boolean(await raw.browserCloseExtensionPopup());
+    } catch {
+      return false;
+    }
+  },
+
   async browserPrintToPdf(payload: { tabId?: string; filePath?: string }): Promise<{ ok: boolean; filePath?: string; error?: string }> {
     if (!window.TedcubNativeShell?.browserPrintToPdf) {
       return { ok: false, error: "Native PDF export is only available in the desktop shell" };
@@ -982,6 +1089,84 @@ export const shellBridge: DesktopShellBridge = {
       return Boolean(await window.TedcubNativeShell.browserSetSitePolicies(payload));
     } catch {
       return false;
+    }
+  },
+
+  async browserCdpCall(payload: {
+    tabId?: string;
+    method: string;
+    params?: Record<string, unknown>;
+    paramsJson?: string;
+  }): Promise<{ ok: boolean; tabId?: string; method?: string; result?: unknown; error?: string }> {
+    if (!window.TedcubNativeShell?.browserCdpCall) {
+      return { ok: false, error: "Native CDP bridge is unavailable in this shell" };
+    }
+    try {
+      const res = await window.TedcubNativeShell.browserCdpCall(payload);
+      return res && typeof res === "object" ? res : { ok: Boolean(res) };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  },
+
+  async browserSetFileInputFiles(payload: {
+    tabId?: string;
+    selector?: string;
+    files: string[];
+  }): Promise<{ ok: boolean; tabId?: string; selector?: string; files?: string[]; method?: string; error?: string }> {
+    if (!window.TedcubNativeShell?.browserSetFileInputFiles) {
+      return { ok: false, error: "Native CDP file upload is unavailable in this shell" };
+    }
+    try {
+      const res = await window.TedcubNativeShell.browserSetFileInputFiles(payload);
+      return res && typeof res === "object" ? res : { ok: Boolean(res) };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  },
+
+  async browserGetA11yTree(payload?: { tabId?: string; maxNodes?: number }) {
+    if (!window.TedcubNativeShell?.browserGetA11yTree) {
+      return { ok: false, error: "Native CDP Accessibility Tree is unavailable in this shell" };
+    }
+    try {
+      const res = await window.TedcubNativeShell.browserGetA11yTree(payload);
+      return res && typeof res === "object" ? res : { ok: false, error: "Invalid A11y response" };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  },
+
+  async browserCaptureFullScreenshot(payload?: { tabId?: string; format?: "png" | "jpeg" }) {
+    if (!window.TedcubNativeShell?.browserCaptureFullScreenshot) {
+      return { ok: false, error: "Native CDP full-page screenshot is unavailable in this shell" };
+    }
+    try {
+      const res = await window.TedcubNativeShell.browserCaptureFullScreenshot(payload);
+      return res && typeof res === "object" ? res : { ok: false, error: "Invalid full screenshot response" };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  },
+
+  async browserNetworkCapture(payload?: { tabId?: string; action?: "start" | "stop" | "list" | "clear" | "export_har" }) {
+    if (!window.TedcubNativeShell?.browserNetworkCapture) {
+      return { ok: false, error: "Native CDP network capture is unavailable in this shell" };
+    }
+    try {
+      const res = await window.TedcubNativeShell.browserNetworkCapture(payload);
+      return res && typeof res === "object" ? res : { ok: false, error: "Invalid network capture response" };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  },
+
+  async browserGetCapabilities() {
+    if (!window.TedcubNativeShell?.browserGetCapabilities) return null;
+    try {
+      return (await window.TedcubNativeShell.browserGetCapabilities()) ?? null;
+    } catch {
+      return null;
     }
   },
 };

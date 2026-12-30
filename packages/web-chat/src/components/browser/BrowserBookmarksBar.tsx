@@ -442,11 +442,12 @@ export function BrowserBookmarksBar({
               <div className="absolute right-0 top-full z-50 pt-1.5">
               <div
                 role="dialog"
+                data-tedcub-cutout="true"
                 aria-label={isEn ? "Overflow bookmarks" : "收藏快速列表"}
                 className={`flex w-[280px] flex-col overflow-hidden rounded-xl border shadow-xl ${
                   incognito
                     ? "border-slate-700 bg-slate-800 text-slate-100"
-                    : "border-slate-200 bg-white text-slate-800"
+                    : "border-[var(--tc-border)] bg-[var(--tc-surface-elevated)] text-[var(--tc-ink)]"
                 }`}
               >
                 <div

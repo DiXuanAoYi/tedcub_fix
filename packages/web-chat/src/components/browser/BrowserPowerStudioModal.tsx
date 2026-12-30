@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Archive,
   Code2,
@@ -47,6 +47,7 @@ import {
 import {
   buildReplaySopStepScript,
   PAGE_EXPORT_MARKDOWN_SCRIPT,
+  PRIVACY_LEAK_AUDIT_SCRIPT,
   START_SOP_RECORDER_SCRIPT,
   STOP_SOP_RECORDER_SCRIPT,
 } from "../../utils/browser-page-scripts";
@@ -172,6 +173,37 @@ export const BrowserPowerStudioModal: React.FC<BrowserPowerStudioModalProps> = (
   const [recording, setRecording] = useState(false);
   const [recordedSteps, setRecordedSteps] = useState<Array<{ type: string; selector: string; value?: string; text?: string; url?: string }>>([]);
   const [mcpTestOutput, setMcpTestOutput] = useState("");
+  const [mcpClientTarget, setMcpClientTarget] = useState<"claudeCode" | "codexCli" | "geminiCli">("claudeCode");
+  const [mcpConfigInfo, setMcpConfigInfo] = useState<{
+    toolCount: number;
+    toolRpcUrl: string;
+    security: { readOnly: boolean; requireToken: boolean; token: string };
+    activeClients: Array<{ clientName: string; lastAction: string; tabId?: string; profileId?: string; ts: number }>;
+    snippets: { claudeCode: string; codexCli: string; geminiCli: string };
+  } | null>(null);
+  const [cdpToolOutput, setCdpToolOutput] = useState("");
+  const [cdpNetRunning, setCdpNetRunning] = useState(false);
+
+  const loadMcpConfig = useCallback(async () => {
+    try {
+      const res = await browserExpansionApi.getMcpConfig();
+      if (res.ok) {
+        setMcpConfigInfo({
+          toolCount: res.toolCount,
+          toolRpcUrl: res.toolRpcUrl,
+          security: res.security,
+          activeClients: res.activeClients || [],
+          snippets: res.snippets,
+        });
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    if (open && tab === "recorder") void loadMcpConfig();
+  }, [open, tab, loadMcpConfig]);
 
   const activeHost = (() => {
     try {
@@ -181,17 +213,34 @@ export const BrowserPowerStudioModal: React.FC<BrowserPowerStudioModalProps> = (
     }
   })();
 
+  const wasOpenRef = useRef(false);
+  const lastInitialTabRef = useRef<PowerStudioTabId>(initialTab);
+
+  // Only sync active tab and initial selections when the modal transitions closed -> open
+  // (or when caller explicitly changes initialTab). Never reset user's chosen tab on `tabs` updates.
   useEffect(() => {
-    if (open) {
+    const justOpened = open && !wasOpenRef.current;
+    const initialTabChanged = open && lastInitialTabRef.current !== initialTab;
+    wasOpenRef.current = open;
+    lastInitialTabRef.current = initialTab;
+
+    if (justOpened || initialTabChanged) {
       setTab(initialTab);
+    }
+    if (justOpened) {
       setSpaces(loadBrowserSpaces());
-      setSelectedResearchTabIds(tabs.filter((t) => /^https?:\/\//i.test(t.url)).slice(0, 5).map((t) => t.id));
-      if (activeHost) {
-        setSitePolicy(getBrowserSitePolicy(loadBrowserSettings(), activeHost));
-      }
+      setSelectedResearchTabIds(
+        tabs.filter((t) => /^https?:\/\//i.test(t.url)).slice(0, 5).map((t) => t.id),
+      );
       setWatchLabel(activeTab?.title || activeHost || "");
     }
-  }, [open, initialTab, activeHost, activeTab?.title, tabs]);
+  }, [open, initialTab]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (open && activeHost) {
+      setSitePolicy(getBrowserSitePolicy(loadBrowserSettings(), activeHost));
+    }
+  }, [open, activeHost]);
 
   const loadAdblock = useCallback(async () => {
     const res = await browserExpansionApi.getAdblock();
@@ -248,14 +297,14 @@ export const BrowserPowerStudioModal: React.FC<BrowserPowerStudioModalProps> = (
   if (!open) return null;
 
   const panelStyle: React.CSSProperties = {
-    backgroundColor: "var(--bg-elevated, var(--bg-surface, #ffffff))",
-    borderColor: "var(--border-subtle, rgba(148,163,184,0.28))",
-    color: "var(--text-primary, #0f172a)",
+    backgroundColor: "var(--tc-surface-elevated)",
+    borderColor: "var(--tc-border)",
+    color: "var(--tc-ink)",
   };
   const cardStyle: React.CSSProperties = {
-    backgroundColor: "var(--bg-surface, rgba(148,163,184,0.08))",
-    borderColor: "var(--border-subtle, rgba(148,163,184,0.25))",
-    color: "var(--text-primary, inherit)",
+    backgroundColor: "var(--tc-surface)",
+    borderColor: "var(--tc-border)",
+    color: "var(--tc-ink)",
   };
 
   const handlePermissionChange = (key: keyof BrowserSitePolicy, val: BrowserPermissionDecision) => {
@@ -353,13 +402,14 @@ export const BrowserPowerStudioModal: React.FC<BrowserPowerStudioModalProps> = (
       }}
     >
       <div
+        data-tedcub-cutout="true"
         className="flex h-[min(82vh,740px)] w-[min(980px,95vw)] flex-col overflow-hidden rounded-2xl border shadow-2xl"
         style={panelStyle}
       >
         {/* Header */}
         <div
           className="flex items-center justify-between border-b px-4 py-2.5"
-          style={{ borderColor: "var(--border-subtle, rgba(148,163,184,0.22))" }}
+          style={{ borderColor: "var(--tc-border)" }}
         >
           <div className="flex items-center gap-2">
             <Sparkles className="h-4 w-4 text-blue-500" />
@@ -380,7 +430,7 @@ export const BrowserPowerStudioModal: React.FC<BrowserPowerStudioModalProps> = (
         {/* Navigation strip */}
         <div
           className="flex flex-wrap gap-1 border-b px-3 py-2"
-          style={{ borderColor: "var(--border-subtle, rgba(148,163,184,0.22))" }}
+          style={{ borderColor: "var(--tc-border)" }}
         >
           {STUDIO_TABS.map((t) => {
             const active = tab === t.id;
@@ -459,7 +509,7 @@ export const BrowserPowerStudioModal: React.FC<BrowserPowerStudioModalProps> = (
                         value={customRuleText}
                         onChange={(e) => setCustomRuleText(e.target.value)}
                         className="w-full rounded-lg border bg-transparent p-2 font-mono text-[11.5px] outline-none"
-                        style={{ borderColor: "var(--border-subtle, rgba(148,163,184,0.3))" }}
+                        style={{ borderColor: "var(--tc-border)" }}
                       />
                       <button
                         type="button"
@@ -499,7 +549,7 @@ export const BrowserPowerStudioModal: React.FC<BrowserPowerStudioModalProps> = (
                             value={val}
                             onChange={(e) => handlePermissionChange(item.key, e.target.value as BrowserPermissionDecision)}
                             className="rounded-lg border bg-transparent px-2 py-1 text-[11.5px]"
-                            style={{ borderColor: "var(--border-subtle, rgba(148,163,184,0.35))" }}
+                            style={{ borderColor: "var(--tc-border)" }}
                           >
                             <option value="ask">{isEn ? "Ask (Default)" : "每次询问（默认）"}</option>
                             <option value="allow">{isEn ? "Allow" : "始终允许"}</option>
@@ -588,7 +638,7 @@ export const BrowserPowerStudioModal: React.FC<BrowserPowerStudioModalProps> = (
                   value={scriptCode}
                   onChange={(e) => setScriptCode(e.target.value)}
                   className="w-full flex-1 rounded-lg border bg-transparent p-2 font-mono text-[11.5px] outline-none"
-                  style={{ borderColor: "var(--border-subtle, rgba(148,163,184,0.3))" }}
+                  style={{ borderColor: "var(--tc-border)" }}
                 />
                 <div className="mt-2 flex items-center gap-2">
                   <button
@@ -652,7 +702,7 @@ export const BrowserPowerStudioModal: React.FC<BrowserPowerStudioModalProps> = (
                   onChange={(e) => setNetFilter(e.target.value)}
                   placeholder={isEn ? "Filter URL / method..." : "筛选 URL / Method..."}
                   className="min-w-[180px] flex-1 rounded-lg border bg-transparent px-2.5 py-1 text-[12px] outline-none"
-                  style={{ borderColor: "var(--border-subtle, rgba(148,163,184,0.3))" }}
+                  style={{ borderColor: "var(--tc-border)" }}
                 />
                 <button
                   type="button"
@@ -744,14 +794,14 @@ export const BrowserPowerStudioModal: React.FC<BrowserPowerStudioModalProps> = (
                       onChange={(e) => setNewMockPattern(e.target.value)}
                       placeholder="URL pattern"
                       className="col-span-2 rounded border bg-transparent px-2 py-1 text-[11.5px]"
-                      style={{ borderColor: "var(--border-subtle, rgba(148,163,184,0.3))" }}
+                      style={{ borderColor: "var(--tc-border)" }}
                     />
                     <input
                       value={newMockStatus}
                       onChange={(e) => setNewMockStatus(e.target.value)}
                       placeholder="200"
                       className="rounded border bg-transparent px-2 py-1 text-[11.5px]"
-                      style={{ borderColor: "var(--border-subtle, rgba(148,163,184,0.3))" }}
+                      style={{ borderColor: "var(--tc-border)" }}
                     />
                   </div>
                   <textarea
@@ -759,7 +809,7 @@ export const BrowserPowerStudioModal: React.FC<BrowserPowerStudioModalProps> = (
                     value={newMockBody}
                     onChange={(e) => setNewMockBody(e.target.value)}
                     className="w-full rounded border bg-transparent p-1.5 font-mono text-[11px]"
-                    style={{ borderColor: "var(--border-subtle, rgba(148,163,184,0.3))" }}
+                    style={{ borderColor: "var(--tc-border)" }}
                   />
                   <button
                     type="button"
@@ -844,7 +894,7 @@ export const BrowserPowerStudioModal: React.FC<BrowserPowerStudioModalProps> = (
                     onChange={(e) => setResearchQuestion(e.target.value)}
                     placeholder={isEn ? "Optional focus question (e.g. Compare pricing & limits)..." : "可选研究焦点（如：对比定价、性能与限制）..."}
                     className="flex-1 rounded-lg border bg-transparent px-2.5 py-1.5 text-[12px] outline-none"
-                    style={{ borderColor: "var(--border-subtle, rgba(148,163,184,0.3))" }}
+                    style={{ borderColor: "var(--tc-border)" }}
                   />
                   <button
                     type="button"
@@ -938,21 +988,21 @@ export const BrowserPowerStudioModal: React.FC<BrowserPowerStudioModalProps> = (
                     onChange={(e) => setWatchLabel(e.target.value)}
                     placeholder={isEn ? "Watch label" : "监控名称"}
                     className="rounded-lg border bg-transparent px-2.5 py-1 text-[12px]"
-                    style={{ borderColor: "var(--border-subtle, rgba(148,163,184,0.3))" }}
+                    style={{ borderColor: "var(--tc-border)" }}
                   />
                   <input
                     value={watchSelector}
                     onChange={(e) => setWatchSelector(e.target.value)}
                     placeholder="CSS selector (e.g. .price)"
                     className="rounded-lg border bg-transparent px-2.5 py-1 font-mono text-[11.5px]"
-                    style={{ borderColor: "var(--border-subtle, rgba(148,163,184,0.3))" }}
+                    style={{ borderColor: "var(--tc-border)" }}
                   />
                   <input
                     value={watchInterval}
                     onChange={(e) => setWatchInterval(e.target.value)}
                     placeholder="Minutes (60)"
                     className="rounded-lg border bg-transparent px-2.5 py-1 text-[12px]"
-                    style={{ borderColor: "var(--border-subtle, rgba(148,163,184,0.3))" }}
+                    style={{ borderColor: "var(--tc-border)" }}
                   />
                   <button
                     type="button"
@@ -1065,7 +1115,7 @@ export const BrowserPowerStudioModal: React.FC<BrowserPowerStudioModalProps> = (
                   }}
                   placeholder={isEn ? "Full-text search saved offline pages (SQLite FTS5)..." : "全文检索已保存的永久离线网页快照 (SQLite FTS5)..."}
                   className="min-w-[220px] flex-1 rounded-lg border bg-transparent px-3 py-1.5 text-[12px] outline-none"
-                  style={{ borderColor: "var(--border-subtle, rgba(148,163,184,0.3))" }}
+                  style={{ borderColor: "var(--tc-border)" }}
                 />
                 <button
                   type="button"
@@ -1153,7 +1203,7 @@ export const BrowserPowerStudioModal: React.FC<BrowserPowerStudioModalProps> = (
                     onChange={(e) => setSpaceName(e.target.value)}
                     placeholder={isEn ? "Workspace name (e.g. Research)" : "工作区名称（如：竞品调研）"}
                     className="flex-1 rounded-lg border bg-transparent px-2.5 py-1 text-[12px]"
-                    style={{ borderColor: "var(--border-subtle, rgba(148,163,184,0.3))" }}
+                    style={{ borderColor: "var(--tc-border)" }}
                   />
                   <button
                     type="button"
@@ -1237,13 +1287,13 @@ export const BrowserPowerStudioModal: React.FC<BrowserPowerStudioModalProps> = (
                     onChange={(e) => setGroupTitle(e.target.value)}
                     placeholder={isEn ? "Group name" : "分组名"}
                     className="w-28 rounded border bg-transparent px-2 py-1 text-[11.5px]"
-                    style={{ borderColor: "var(--border-subtle, rgba(148,163,184,0.3))" }}
+                    style={{ borderColor: "var(--tc-border)" }}
                   />
                   <select
                     value={groupColor}
                     onChange={(e) => setGroupColor(e.target.value as BrowserTabGroupColor)}
                     className="rounded border bg-transparent px-1.5 py-1 text-[11.5px]"
-                    style={{ borderColor: "var(--border-subtle, rgba(148,163,184,0.3))" }}
+                    style={{ borderColor: "var(--tc-border)" }}
                   >
                     <option value="blue">Blue</option>
                     <option value="emerald">Emerald</option>
@@ -1373,21 +1423,72 @@ export const BrowserPowerStudioModal: React.FC<BrowserPowerStudioModalProps> = (
               </div>
 
               <div className="space-y-2.5 rounded-xl border p-3" style={cardStyle}>
-                <div className="font-semibold">{isEn ? "External Browser MCP Server" : "标准外部 Browser MCP 服务"}</div>
-                <div className="text-[11.5px] opacity-75">
-                  {isEn
-                    ? "Connect Claude Code, Codex, or Cursor directly to this built-in browser over local HTTP JSON-RPC MCP:"
-                    : "可将 Claude Code / Codex / Cursor 等外部 Agent 直接接入本内置浏览器（本地 HTTP JSON-RPC MCP）："}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-semibold">
+                    {isEn
+                      ? `External Browser MCP & HTTP Tool RPC (${mcpConfigInfo?.toolCount ?? 19} tools)`
+                      : `外部 CLI Browser MCP & HTTP RPC 生态桥（${mcpConfigInfo?.toolCount ?? 19} 个工具）`}
+                  </div>
+                  <div className="flex items-center gap-2 text-[11px]">
+                    <label className="inline-flex cursor-pointer items-center gap-1">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(mcpConfigInfo?.security.readOnly)}
+                        onChange={async (e) => {
+                          const res = await browserExpansionApi.updateMcpSecurity({ readOnly: e.target.checked });
+                          if (res.ok) {
+                            setMcpConfigInfo((prev) => (prev ? { ...prev, security: res.security } : prev));
+                            onNotify?.(e.target.checked ? "已开启 MCP 只读安全模式" : "已关闭 MCP 只读安全模式");
+                          }
+                        }}
+                      />
+                      <span>{isEn ? "Read-Only" : "只读模式"}</span>
+                    </label>
+                    <label className="inline-flex cursor-pointer items-center gap-1">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(mcpConfigInfo?.security.requireToken)}
+                        onChange={async (e) => {
+                          const res = await browserExpansionApi.updateMcpSecurity({ requireToken: e.target.checked });
+                          if (res.ok) {
+                            void loadMcpConfig();
+                            onNotify?.(e.target.checked ? "已启用 Bearer Token 鉴权" : "已关闭 Token 鉴权");
+                          }
+                        }}
+                      />
+                      <span>{isEn ? "Require Token" : "Token 鉴权"}</span>
+                    </label>
+                  </div>
                 </div>
-                <pre className="overflow-x-auto rounded-lg border border-current/15 p-2 font-mono text-[11px]">
-                  {mcpConfigSnippet}
+
+                <div className="flex flex-wrap gap-1.5">
+                  {(["claudeCode", "codexCli", "geminiCli"] as const).map((k) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => setMcpClientTarget(k)}
+                      className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${
+                        mcpClientTarget === k
+                          ? "bg-blue-600 text-white"
+                          : "border border-current/20 opacity-80 hover:opacity-100"
+                      }`}
+                    >
+                      {k === "claudeCode" ? "Claude Code (stdio)" : k === "codexCli" ? "Codex CLI (stdio)" : "Gemini CLI (HTTP)"}
+                    </button>
+                  ))}
+                </div>
+
+                <pre className="max-h-[160px] overflow-auto rounded-lg border border-current/15 p-2 font-mono text-[10.5px]">
+                  {mcpConfigInfo?.snippets[mcpClientTarget] || mcpConfigSnippet}
                 </pre>
-                <div className="flex gap-2">
+
+                <div className="flex flex-wrap gap-1.5">
                   <button
                     type="button"
                     onClick={() => {
-                      void navigator.clipboard?.writeText(mcpConfigSnippet);
-                      onNotify?.("MCP 配置已复制");
+                      const text = mcpConfigInfo?.snippets[mcpClientTarget] || mcpConfigSnippet;
+                      void navigator.clipboard?.writeText(text);
+                      onNotify?.(isEn ? "MCP config copied" : "MCP 配置已复制到剪贴板");
                     }}
                     className="inline-flex items-center gap-1 rounded-lg border border-current/20 px-2.5 py-1 text-[11.5px]"
                   >
@@ -1401,12 +1502,66 @@ export const BrowserPowerStudioModal: React.FC<BrowserPowerStudioModalProps> = (
                     }}
                     className="rounded-lg bg-blue-600 px-2.5 py-1 text-[11.5px] text-white"
                   >
-                    {isEn ? "Test MCP tools/list" : "在线探测 MCP 工具列表"}
+                    {isEn ? "Test tools/list" : "探测 19 个工具"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await shellBridge.browserGetA11yTree?.({ tabId: activeTab?.id, maxNodes: 120 });
+                      setCdpToolOutput(JSON.stringify(res, null, 2));
+                    }}
+                    className="rounded-lg border border-current/20 px-2.5 py-1 text-[11.5px]"
+                  >
+                    {isEn ? "CDP A11y Tree" : "CDP 语义树预览"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await browserExpansionApi.verifyProfileIsolation();
+                      setCdpToolOutput(JSON.stringify(res, null, 2));
+                    }}
+                    className="rounded-lg border border-current/20 px-2.5 py-1 text-[11.5px]"
+                  >
+                    {isEn ? "Verify Profile Isolation" : "多账号隔离自检"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!activeTab?.id) return;
+                      const res = await onExecInTab(activeTab.id, PRIVACY_LEAK_AUDIT_SCRIPT);
+                      setCdpToolOutput(JSON.stringify(res, null, 2));
+                    }}
+                    className="rounded-lg border border-current/20 px-2.5 py-1 text-[11.5px]"
+                  >
+                    {isEn ? "Privacy Leak Audit" : "指纹防泄漏体检"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const next = !cdpNetRunning;
+                      const res = await shellBridge.browserNetworkCapture?.({
+                        tabId: activeTab?.id,
+                        action: next ? "start" : "export_har",
+                      });
+                      setCdpNetRunning(next);
+                      setCdpToolOutput(JSON.stringify(res, null, 2));
+                      onNotify?.(next ? "CDP 原生网络抓包已启动" : "已导出 CDP 网络 HAR 快照");
+                    }}
+                    className="rounded-lg border border-current/20 px-2.5 py-1 text-[11.5px]"
+                  >
+                    {cdpNetRunning
+                      ? isEn
+                        ? "Stop & Export HAR"
+                        : "停止并导出 HAR"
+                      : isEn
+                        ? "Start CDP HAR Capture"
+                        : "启动 CDP HAR 抓包"}
                   </button>
                 </div>
-                {mcpTestOutput && (
-                  <pre className="max-h-[150px] overflow-auto rounded-lg border border-current/15 p-2 font-mono text-[10.5px]">
-                    {mcpTestOutput}
+
+                {(mcpTestOutput || cdpToolOutput) && (
+                  <pre className="max-h-[160px] overflow-auto rounded-lg border border-current/15 p-2 font-mono text-[10.5px]">
+                    {cdpToolOutput || mcpTestOutput}
                   </pre>
                 )}
               </div>

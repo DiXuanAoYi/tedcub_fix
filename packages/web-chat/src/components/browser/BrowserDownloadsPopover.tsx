@@ -308,7 +308,8 @@ export function BrowserDownloadsPopover({
       {open && (
         <div className="absolute right-0 top-full z-50 pt-1.5">
         <div
-          className="flex w-[356px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-800 shadow-xl"
+          data-tedcub-cutout="true"
+          className="flex w-[356px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border border-[var(--tc-border)] bg-[var(--tc-surface-elevated)] text-[var(--tc-ink)] shadow-xl"
           role="dialog"
           aria-label={isEn ? "Download manager" : "下载管理面板"}
         >

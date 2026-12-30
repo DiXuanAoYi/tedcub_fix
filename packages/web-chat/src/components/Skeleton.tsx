@@ -16,7 +16,7 @@ export function Skeleton({
       aria-hidden="true"
       className={`animate-pulse rounded-md ${className}`}
       style={{
-        backgroundColor: "var(--bg-elevated, rgba(148, 163, 184, 0.18))",
+        backgroundColor: "var(--tc-surface-elevated))",
         ...style,
       }}
     />
@@ -52,7 +52,7 @@ export function PanelCardSkeleton({ rows = 4 }: { rows?: number }) {
         <div
           key={idx}
           className="flex flex-col gap-2 rounded-xl border p-3"
-          style={{ borderColor: "var(--border-subtle, rgba(148, 163, 184, 0.25))" }}
+          style={{ borderColor: "var(--tc-border))" }}
         >
           <Skeleton className="h-4 w-1/2" />
           <Skeleton className="h-3 w-4/5" />

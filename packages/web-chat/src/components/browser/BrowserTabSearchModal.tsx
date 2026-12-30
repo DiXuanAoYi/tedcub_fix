@@ -42,7 +42,8 @@ export function BrowserTabSearchModal({
       onMouseDown={onClose}
     >
       <div
-        className="w-full max-w-md overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl"
+        data-tedcub-cutout="true"
+        className="w-full max-w-md overflow-hidden rounded-xl border border-[var(--tc-border)] bg-[var(--tc-surface-elevated)] text-[var(--tc-ink)] shadow-2xl"
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-2 border-b border-slate-100 px-3 py-2.5">

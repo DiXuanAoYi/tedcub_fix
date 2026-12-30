@@ -17,9 +17,20 @@ export type WorkflowNodeKind =
   | "decision"
   | "approval"
   | "tool_action"
-  | "output";
+  | "output"
+  | "parallel_fork"
+  | "merge_join"
+  | "loop_iterator"
+  | "delay_timer"
+  | "browser_action"
+  | "mcp_tool"
+  | "http_request"
+  | "code_script"
+  | "sub_workflow"
+  | "sticky_note";
 
 export type WorkflowEdgeBranch = "default" | "true" | "false" | "fallback";
+export type WorkflowNodeErrorPolicy = "stop" | "continue" | "fallback";
 
 export interface WorkflowNode {
   id: string;
@@ -39,6 +50,24 @@ export interface WorkflowNode {
   budgetUsd?: number;
   estimatedInputTokens?: number;
   estimatedOutputTokens?: number;
+  disabled?: boolean;
+  timeoutSec?: number;
+  retryCount?: number;
+  onError?: WorkflowNodeErrorPolicy;
+  inputMapping?: string;
+  outputKey?: string;
+  accountId?: string;
+  httpMethod?: "GET" | "POST" | "PUT" | "DELETE" | "PATCH";
+  httpUrl?: string;
+  scriptLang?: "js" | "ts" | "python" | "powershell";
+  delaySec?: number;
+  loopExpr?: string;
+  subWorkflowId?: string;
+  browserAction?: "navigate" | "extract_markdown" | "click" | "screenshot" | "eval";
+  mcpServer?: string;
+  width?: number;
+  height?: number;
+  notes?: string;
 }
 
 export interface WorkflowEdge {
@@ -228,6 +257,16 @@ const VALID_NODE_KINDS = new Set<WorkflowNodeKind>([
   "approval",
   "tool_action",
   "output",
+  "parallel_fork",
+  "merge_join",
+  "loop_iterator",
+  "delay_timer",
+  "browser_action",
+  "mcp_tool",
+  "http_request",
+  "code_script",
+  "sub_workflow",
+  "sticky_note",
 ]);
 
 const VALID_BRANCHES = new Set<WorkflowEdgeBranch>(["default", "true", "false", "fallback"]);
@@ -332,9 +371,78 @@ function sanitizeNodes(raw: unknown): WorkflowNode[] {
     ) {
       node.estimatedOutputTokens = Math.round(Number(rec.estimatedOutputTokens));
     }
+    if (rec.disabled === true) node.disabled = true;
+    if (rec.timeoutSec !== undefined && Number.isFinite(Number(rec.timeoutSec)) && Number(rec.timeoutSec) > 0) {
+      node.timeoutSec = Math.min(86400, Math.round(Number(rec.timeoutSec)));
+    }
+    if (rec.retryCount !== undefined && Number.isFinite(Number(rec.retryCount)) && Number(rec.retryCount) >= 0) {
+      node.retryCount = Math.min(10, Math.round(Number(rec.retryCount)));
+    }
+    if (rec.onError === "stop" || rec.onError === "continue" || rec.onError === "fallback") {
+      node.onError = rec.onError;
+    }
+    if (typeof rec.inputMapping === "string" && rec.inputMapping.trim()) {
+      node.inputMapping = rec.inputMapping.trim().slice(0, 600);
+    }
+    if (typeof rec.outputKey === "string" && rec.outputKey.trim()) {
+      node.outputKey = rec.outputKey.trim().slice(0, 80);
+    }
+    if (typeof rec.accountId === "string" && rec.accountId.trim()) {
+      node.accountId = rec.accountId.trim().slice(0, 80);
+    }
+    if (
+      rec.httpMethod === "GET" ||
+      rec.httpMethod === "POST" ||
+      rec.httpMethod === "PUT" ||
+      rec.httpMethod === "DELETE" ||
+      rec.httpMethod === "PATCH"
+    ) {
+      node.httpMethod = rec.httpMethod;
+    }
+    if (typeof rec.httpUrl === "string" && rec.httpUrl.trim()) {
+      node.httpUrl = rec.httpUrl.trim().slice(0, 500);
+    }
+    if (
+      rec.scriptLang === "js" ||
+      rec.scriptLang === "ts" ||
+      rec.scriptLang === "python" ||
+      rec.scriptLang === "powershell"
+    ) {
+      node.scriptLang = rec.scriptLang;
+    }
+    if (rec.delaySec !== undefined && Number.isFinite(Number(rec.delaySec)) && Number(rec.delaySec) >= 0) {
+      node.delaySec = Math.min(604800, Math.round(Number(rec.delaySec)));
+    }
+    if (typeof rec.loopExpr === "string" && rec.loopExpr.trim()) {
+      node.loopExpr = rec.loopExpr.trim().slice(0, 300);
+    }
+    if (typeof rec.subWorkflowId === "string" && rec.subWorkflowId.trim()) {
+      node.subWorkflowId = rec.subWorkflowId.trim().slice(0, 80);
+    }
+    if (
+      rec.browserAction === "navigate" ||
+      rec.browserAction === "extract_markdown" ||
+      rec.browserAction === "click" ||
+      rec.browserAction === "screenshot" ||
+      rec.browserAction === "eval"
+    ) {
+      node.browserAction = rec.browserAction;
+    }
+    if (typeof rec.mcpServer === "string" && rec.mcpServer.trim()) {
+      node.mcpServer = rec.mcpServer.trim().slice(0, 120);
+    }
+    if (rec.width !== undefined && Number.isFinite(Number(rec.width)) && Number(rec.width) >= 120) {
+      node.width = Math.min(1200, Math.round(Number(rec.width)));
+    }
+    if (rec.height !== undefined && Number.isFinite(Number(rec.height)) && Number(rec.height) >= 60) {
+      node.height = Math.min(900, Math.round(Number(rec.height)));
+    }
+    if (typeof rec.notes === "string" && rec.notes.trim()) {
+      node.notes = rec.notes.trim().slice(0, 1000);
+    }
 
     out.push(node);
-    if (out.length >= 60) break;
+    if (out.length >= 160) break;
   }
   return out;
 }
@@ -556,6 +664,7 @@ export function validateWorkflowGraph(
   const orphanNodeIds: string[] = [];
   if (nodes.length > 1) {
     for (const n of nodes) {
+      if (n.kind === "sticky_note") continue;
       if ((inDegree.get(n.id) || 0) === 0 && (outDegree.get(n.id) || 0) === 0) {
         orphanNodeIds.push(n.id);
         issues.push({

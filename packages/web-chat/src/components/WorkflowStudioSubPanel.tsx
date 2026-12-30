@@ -7,24 +7,41 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
+  Code2,
   Copy,
+  Download,
   Flag,
   FolderInput,
   GitBranch,
+  GitFork,
+  GitMerge,
+  Globe,
+  Layers,
   LayoutGrid,
   Loader2,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
   Pause,
   Play,
+  Plug,
   Plus,
   RefreshCw,
+  Repeat,
   Rocket,
   Save,
   Search,
+  Send,
   ShieldCheck,
   Sparkles,
+  StepForward,
+  StickyNote,
   Trash2,
   Undo2,
   Redo2,
+  Upload,
   Wrench,
   X,
   Zap,
@@ -39,6 +56,7 @@ import {
   type WorkflowEdge,
   type WorkflowEdgeBranch,
   type WorkflowNode,
+  type WorkflowNodeErrorPolicy,
   type WorkflowNodeKind,
   type WorkflowPlaybook,
   type WorkflowReplayReport,
@@ -47,6 +65,17 @@ import {
   type WorkflowValidationResult,
 } from "../api";
 import { WorkflowCanvas, nodeKindMeta } from "./WorkflowCanvas";
+import {
+  alignSelectedNodes,
+  autoLayoutWorkflowGraph,
+  buildDryRunTrace,
+  copySubgraph,
+  invertNodeSelection,
+  pasteSubgraph,
+  type AlignMode,
+  type DryRunTraceStep,
+  type SubgraphClipboard,
+} from "../utils/workflow-canvas-ops";
 
 interface WorkflowStudioSubPanelProps {
   isEn: boolean;
@@ -77,6 +106,16 @@ const NODE_PALETTE: Array<{
   { kind: "decision", zh: "分支", en: "Decision", icon: GitBranch },
   { kind: "approval", zh: "审批", en: "Approval", icon: ShieldCheck },
   { kind: "tool_action", zh: "工具", en: "Tool", icon: Wrench },
+  { kind: "parallel_fork", zh: "并行", en: "Parallel", icon: GitFork },
+  { kind: "merge_join", zh: "汇聚", en: "Merge", icon: GitMerge },
+  { kind: "loop_iterator", zh: "循环", en: "Loop", icon: Repeat },
+  { kind: "delay_timer", zh: "延时", en: "Delay", icon: Clock },
+  { kind: "browser_action", zh: "浏览器", en: "Browser", icon: Globe },
+  { kind: "mcp_tool", zh: "MCP", en: "MCP", icon: Plug },
+  { kind: "http_request", zh: "HTTP", en: "HTTP", icon: Send },
+  { kind: "code_script", zh: "脚本", en: "Script", icon: Code2 },
+  { kind: "sub_workflow", zh: "子剧本", en: "Subflow", icon: Layers },
+  { kind: "sticky_note", zh: "便签", en: "Note", icon: StickyNote },
   { kind: "output", zh: "汇总", en: "Output", icon: Flag },
 ];
 
@@ -133,9 +172,78 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
   // Canvas interaction
   const [zoom, setZoom] = useState(0.95);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>([]);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [connectFromId, setConnectFromId] = useState<string | null>(null);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("props");
+  const [fitViewSeq, setFitViewSeq] = useState(0);
+  const [nodeSearchQuery, setNodeSearchQuery] = useState("");
+  const [focusNodeRequest, setFocusNodeRequest] = useState<{ nodeId: string; seq: number } | null>(null);
+  const clipboardRef = useRef<SubgraphClipboard | null>(null);
+
+  // Collapsible & edge-resizable sidebars (persisted)
+  const [leftCollapsed, setLeftCollapsed] = useState<boolean>(() => {
+    try { return localStorage.getItem("tedcub.wf.leftCollapsed") === "1"; } catch { return false; }
+  });
+  const [rightCollapsed, setRightCollapsed] = useState<boolean>(() => {
+    try { return localStorage.getItem("tedcub.wf.rightCollapsed") === "1"; } catch { return false; }
+  });
+  const [leftWidth, setLeftWidth] = useState<number>(() => {
+    try {
+      const n = Number(localStorage.getItem("tedcub.wf.leftWidth"));
+      return Number.isFinite(n) && n >= 180 && n <= 440 ? n : 256;
+    } catch { return 256; }
+  });
+  const [rightWidth, setRightWidth] = useState<number>(() => {
+    try {
+      const n = Number(localStorage.getItem("tedcub.wf.rightWidth"));
+      return Number.isFinite(n) && n >= 240 && n <= 520 ? n : 312;
+    } catch { return 312; }
+  });
+  const [resizingSide, setResizingSide] = useState<"left" | "right" | null>(null);
+  const resizeStartRef = useRef<{ x: number; w: number } | null>(null);
+
+  // Zero-token Dry-Run stepper
+  const [dryRunActive, setDryRunActive] = useState(false);
+  const [dryRunSteps, setDryRunSteps] = useState<DryRunTraceStep[]>([]);
+  const [dryRunCursor, setDryRunCursor] = useState(0);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("tedcub.wf.leftCollapsed", leftCollapsed ? "1" : "0");
+      localStorage.setItem("tedcub.wf.rightCollapsed", rightCollapsed ? "1" : "0");
+      localStorage.setItem("tedcub.wf.leftWidth", String(leftWidth));
+      localStorage.setItem("tedcub.wf.rightWidth", String(rightWidth));
+    } catch {
+      // ignore storage errors
+    }
+  }, [leftCollapsed, rightCollapsed, leftWidth, rightWidth]);
+
+  useEffect(() => {
+    if (!resizingSide) return;
+    const onMove = (e: PointerEvent) => {
+      const start = resizeStartRef.current;
+      if (!start) return;
+      const dx = e.clientX - start.x;
+      if (resizingSide === "left") {
+        setLeftWidth(Math.max(180, Math.min(440, Math.round(start.w + dx))));
+      } else {
+        setRightWidth(Math.max(240, Math.min(520, Math.round(start.w - dx))));
+      }
+    };
+    const onUp = () => {
+      setResizingSide(null);
+      resizeStartRef.current = null;
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+  }, [resizingSide]);
 
   // Replay telemetry state
   const [replayScope, setReplayScope] = useState<"linked" | "room" | "all">("all");
@@ -471,14 +579,249 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
     }
   };
 
-  const handleAutoLayout = async () => {
+  const handleAutoLayout = async (direction: "LR" | "TB" = "LR") => {
     if (!draft || draft.builtin) return;
+    const laid = autoLayoutWorkflowGraph(draft.nodes, draft.edges, direction);
+    mutateDraft((prev) => ({ ...prev, nodes: laid }));
+    setFitViewSeq((s) => s + 1);
+    toast.success(
+      isEn
+        ? `Auto-layout (${direction}) applied`
+        : direction === "LR"
+          ? "已完成横向 DAG 自动排版"
+          : "已完成纵向 DAG 自动排版",
+    );
+  };
+
+  const handleMoveNodes = useCallback(
+    (updates: Array<{ id: string; x: number; y: number }>) => {
+      const map = new Map(updates.map((u) => [u.id, u]));
+      mutateDraft((prev) => ({
+        ...prev,
+        nodes: prev.nodes.map((n) => {
+          const u = map.get(n.id);
+          return u ? { ...n, x: u.x, y: u.y } : n;
+        }),
+      }));
+    },
+    [mutateDraft],
+  );
+
+  const handleSelectNodes = useCallback((ids: string[]) => {
+    setSelectedNodeIds(ids);
+    setSelectedNodeId(ids[0] || null);
+    if (ids.length > 0) setInspectorTab("props");
+  }, []);
+
+  const handleAlignSelected = useCallback(
+    (mode: AlignMode) => {
+      if (!draft || draft.builtin || selectedNodeIds.length < 2) return;
+      const nextNodes = alignSelectedNodes(draft.nodes, selectedNodeIds, mode);
+      mutateDraft((prev) => ({ ...prev, nodes: nextNodes }));
+    },
+    [draft, mutateDraft, selectedNodeIds],
+  );
+
+  const handleCanvasContextAction = useCallback(
+    (
+      action:
+        | "select_all"
+        | "invert_selection"
+        | "copy"
+        | "paste"
+        | "duplicate"
+        | "toggle_disable"
+        | "disconnect_node"
+        | "delete_selected",
+      nodeId?: string,
+    ) => {
+      if (!draft) return;
+      const activeIds = selectedNodeIds.length > 0 ? selectedNodeIds : nodeId ? [nodeId] : [];
+      if (action === "select_all") {
+        handleSelectNodes(draft.nodes.map((n) => n.id));
+        return;
+      }
+      if (action === "invert_selection") {
+        handleSelectNodes(invertNodeSelection(draft.nodes, activeIds));
+        return;
+      }
+      if (action === "copy") {
+        if (activeIds.length === 0) return;
+        clipboardRef.current = copySubgraph(draft.nodes, draft.edges, activeIds);
+        toast.success(isEn ? `Copied ${clipboardRef.current.nodes.length} node(s)` : `已复制 ${clipboardRef.current.nodes.length} 个节点`);
+        return;
+      }
+      if (draft.builtin) {
+        toast.info(isEn ? "Built-in playbook is read-only. Clone first." : "内置剧本只读，请先点「复制」再编辑");
+        return;
+      }
+      if (action === "paste") {
+        if (!clipboardRef.current || clipboardRef.current.nodes.length === 0) {
+          toast.info(isEn ? "Clipboard is empty" : "画布剪贴板为空");
+          return;
+        }
+        const existing = new Set(draft.nodes.map((n) => n.id));
+        const res = pasteSubgraph(clipboardRef.current, existing);
+        mutateDraft((prev) => ({
+          ...prev,
+          nodes: [...prev.nodes, ...res.nodes],
+          edges: [...prev.edges, ...res.edges],
+        }));
+        handleSelectNodes(res.newIds);
+        return;
+      }
+      if (action === "duplicate") {
+        if (activeIds.length === 0) return;
+        const clip = copySubgraph(draft.nodes, draft.edges, activeIds);
+        const existing = new Set(draft.nodes.map((n) => n.id));
+        const res = pasteSubgraph(clip, existing, { x: 32, y: 32 });
+        mutateDraft((prev) => ({
+          ...prev,
+          nodes: [...prev.nodes, ...res.nodes],
+          edges: [...prev.edges, ...res.edges],
+        }));
+        handleSelectNodes(res.newIds);
+        return;
+      }
+      if (action === "toggle_disable") {
+        if (activeIds.length === 0) return;
+        const set = new Set(activeIds);
+        mutateDraft((prev) => ({
+          ...prev,
+          nodes: prev.nodes.map((n) => (set.has(n.id) ? { ...n, disabled: !n.disabled } : n)),
+        }));
+        return;
+      }
+      if (action === "disconnect_node") {
+        if (activeIds.length === 0) return;
+        const set = new Set(activeIds);
+        mutateDraft((prev) => ({
+          ...prev,
+          edges: prev.edges.filter((e) => !set.has(e.source) && !set.has(e.target)),
+        }));
+        return;
+      }
+      if (action === "delete_selected") {
+        if (activeIds.length === 0) return;
+        const set = new Set(activeIds);
+        mutateDraft((prev) => ({
+          ...prev,
+          nodes: prev.nodes.filter((n) => !set.has(n.id)),
+          edges: prev.edges.filter((e) => !set.has(e.source) && !set.has(e.target)),
+        }));
+        handleSelectNodes([]);
+      }
+    },
+    [draft, handleSelectNodes, isEn, mutateDraft, selectedNodeIds],
+  );
+
+  // Canvas keyboard shortcuts (Ctrl+A, Ctrl+Shift+I, Ctrl+C/V/D, Delete, Ctrl+[/])
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        handleCanvasContextAction("select_all");
+      } else if (mod && e.shiftKey && e.key.toLowerCase() === "i") {
+        e.preventDefault();
+        handleCanvasContextAction("invert_selection");
+      } else if (mod && e.key.toLowerCase() === "c") {
+        if (selectedNodeIds.length > 0) {
+          e.preventDefault();
+          handleCanvasContextAction("copy");
+        }
+      } else if (mod && e.key.toLowerCase() === "v") {
+        if (clipboardRef.current && clipboardRef.current.nodes.length > 0) {
+          e.preventDefault();
+          handleCanvasContextAction("paste");
+        }
+      } else if (mod && e.key.toLowerCase() === "d") {
+        if (selectedNodeIds.length > 0) {
+          e.preventDefault();
+          handleCanvasContextAction("duplicate");
+        }
+      } else if (mod && e.key === "[") {
+        e.preventDefault();
+        setLeftCollapsed((v) => !v);
+      } else if (mod && e.key === "]") {
+        e.preventDefault();
+        setRightCollapsed((v) => !v);
+      } else if (e.key === "Delete" || e.key === "Backspace") {
+        if (selectedNodeIds.length > 0 && draft && !draft.builtin) {
+          e.preventDefault();
+          handleCanvasContextAction("delete_selected");
+        } else if (selectedEdgeId && draft && !draft.builtin) {
+          e.preventDefault();
+          mutateDraft((prev) => ({
+            ...prev,
+            edges: prev.edges.filter((ed) => ed.id !== selectedEdgeId),
+          }));
+          setSelectedEdgeId(null);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [draft, handleCanvasContextAction, mutateDraft, selectedEdgeId, selectedNodeIds.length]);
+
+  const handleToggleDryRun = () => {
+    if (!draft) return;
+    if (dryRunActive) {
+      setDryRunActive(false);
+      setDryRunSteps([]);
+      setDryRunCursor(0);
+      return;
+    }
+    const steps = buildDryRunTrace(draft.nodes, draft.edges);
+    if (steps.length === 0) {
+      toast.info(isEn ? "No executable nodes to simulate" : "没有可演练的执行节点");
+      return;
+    }
+    setDryRunSteps(steps);
+    setDryRunCursor(0);
+    setDryRunActive(true);
+    setFocusNodeRequest({ nodeId: steps[0].nodeId, seq: Date.now() });
+    toast.success(isEn ? `Dry-Run ready (${steps.length} steps)` : `仿真演练已启动（共 ${steps.length} 步，零 Token）`);
+  };
+
+  const handleExportJson = () => {
+    if (!draft) return;
+    const blob = new Blob([JSON.stringify(draft, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${(draft.name || draft.id).replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]/g, "_")}.playbook.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast.success(isEn ? "Exported playbook JSON" : "已导出剧本 JSON");
+  };
+
+  const handleImportJson = async (file: File) => {
     try {
-      const res = await api.autoLayoutWorkflow(draft.nodes, draft.edges);
-      mutateDraft((prev) => ({ ...prev, nodes: res.nodes }));
-      toast.success(isEn ? "Auto-layout applied" : "已完成拓扑自动排版");
+      const text = await file.text();
+      const parsed = JSON.parse(text) as Partial<WorkflowPlaybook>;
+      if (!Array.isArray(parsed.nodes)) {
+        throw new Error(isEn ? "Invalid playbook JSON: missing nodes[]" : "无效剧本 JSON：缺少 nodes 数组");
+      }
+      const res = await api.createWorkflow({
+        name: parsed.name || file.name.replace(/\.json$/i, ""),
+        nameEn: parsed.nameEn,
+        description: parsed.description || "",
+        descriptionEn: parsed.descriptionEn,
+        category: parsed.category || "custom",
+        icon: parsed.icon || "🔀",
+        tags: parsed.tags || [],
+        sopGoal: parsed.sopGoal || "",
+        nodes: parsed.nodes,
+        edges: Array.isArray(parsed.edges) ? parsed.edges : [],
+      });
+      setWorkflows((prev) => [res.workflow, ...prev]);
+      selectWorkflow(res.workflow);
+      toast.success(isEn ? "Imported playbook JSON" : "已导入自定义剧本");
     } catch (err) {
-      toast.error((err as Error).message);
+      toast.error((err as Error).message || (isEn ? "Import failed" : "导入失败"));
     }
   };
 
@@ -628,25 +971,54 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
     <div className="mx-auto flex h-[calc(100vh-148px)] min-h-[580px] max-w-[1600px] flex-col gap-3">
       {/* Main 3-Pane Studio */}
       <div className="flex min-h-0 flex-1 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
-        {/* Left Playbook Rail */}
-        <aside className="flex w-64 shrink-0 flex-col border-r border-slate-200 bg-slate-50/70">
-          <div className="border-b border-slate-200/80 p-3 space-y-2">
-            <div className="flex items-center justify-between">
-              <div className="text-[12.5px] font-semibold text-slate-900">
-                {isEn ? "Playbooks" : "剧本库"}
-                <span className="ml-1.5 text-[11px] font-normal text-slate-400">
-                  {workflows.length}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={handleCreateNew}
-                className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2 py-1 text-[11px] font-medium text-white transition hover:bg-slate-800"
-              >
+        {/* Left Playbook Rail (Collapsible + Right-Edge Resizable) */}
+        {leftCollapsed ? (
+          <div className="flex w-10 shrink-0 flex-col items-center border-r border-slate-200 bg-slate-50/70 py-2.5 gap-2">
+            <button
+              type="button"
+              onClick={() => setLeftCollapsed(false)}
+              className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-200/60 hover:text-slate-900"
+              title={isEn ? "Expand Playbooks (Ctrl+[)" : "展开剧本库 (Ctrl+[)"}
+            >
+              <PanelLeftOpen className="h-4 w-4" />
+            </button>
+            <span className="[writing-mode:vertical-rl] text-[10.5px] font-medium tracking-wider text-slate-400">
+              {isEn ? "PLAYBOOKS" : "剧本库"}
+            </span>
+          </div>
+        ) : (
+          <>
+            <aside
+              style={{ width: leftWidth }}
+              className="flex shrink-0 flex-col border-r border-slate-200 bg-slate-50/70"
+            >
+              <div className="border-b border-slate-200/80 p-3 space-y-2">
+                <div className="flex items-center justify-between gap-1">
+                  <div className="text-[12.5px] font-semibold text-slate-900">
+                    {isEn ? "Playbooks" : "剧本库"}
+                    <span className="ml-1.5 text-[11px] font-normal text-slate-400">
+                      {workflows.length}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={handleCreateNew}
+                      className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2 py-1 text-[11px] font-medium text-white transition hover:bg-slate-800"
+                    >
                 <Plus className="h-3 w-3" />
                 {isEn ? "New" : "新建"}
               </button>
-            </div>
+                    <button
+                      type="button"
+                      onClick={() => setLeftCollapsed(true)}
+                      className="rounded-lg p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+                      title={isEn ? "Collapse Playbooks (Ctrl+[)" : "收起剧本库 (Ctrl+[)"}
+                    >
+                      <PanelLeftClose className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
             <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
@@ -749,6 +1121,23 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
             )}
           </div>
         </aside>
+            {/* Left Sidebar Right-Edge Resize Handle */}
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              title={isEn ? "Drag to resize left panel (double-click to reset)" : "拖拽调整左栏宽度（双击恢复默认）"}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                resizeStartRef.current = { x: e.clientX, w: leftWidth };
+                setResizingSide("left");
+              }}
+              onDoubleClick={() => setLeftWidth(256)}
+              className={`w-1 shrink-0 cursor-col-resize transition-colors hover:bg-blue-500/60 ${
+                resizingSide === "left" ? "bg-blue-500" : "bg-transparent"
+              }`}
+            />
+          </>
+        )}
 
         {/* Center Canvas Column */}
         <section className="flex min-w-0 flex-1 flex-col">
@@ -816,11 +1205,20 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
                     <>
                       <button
                         type="button"
-                        onClick={handleAutoLayout}
+                        onClick={() => void handleAutoLayout("LR")}
                         className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-[11.5px] font-medium text-slate-700 hover:bg-slate-50"
+                        title={isEn ? "Auto-layout Left-to-Right" : "横向 DAG 自动排版"}
                       >
                         <LayoutGrid className="h-3.5 w-3.5" />
-                        {isEn ? "Layout" : "排版"}
+                        {isEn ? "Layout LR" : "横向排版"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleAutoLayout("TB")}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-[11.5px] font-medium text-slate-700 hover:bg-slate-50"
+                        title={isEn ? "Auto-layout Top-to-Bottom" : "纵向 DAG 自动排版"}
+                      >
+                        {isEn ? "TB" : "纵向"}
                       </button>
                       <button
                         type="button"
@@ -845,6 +1243,43 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
                       </button>
                     </>
                   )}
+                  <button
+                    type="button"
+                    onClick={handleToggleDryRun}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11.5px] font-medium transition ${
+                      dryRunActive
+                        ? "border-emerald-500 bg-emerald-500/15 text-emerald-600"
+                        : "border-slate-200 text-slate-700 hover:bg-slate-50"
+                    }`}
+                    title={isEn ? "Zero-token Dry-Run step debugger" : "零 Token 本地仿真步进演练"}
+                  >
+                    <StepForward className="h-3.5 w-3.5" />
+                    {dryRunActive ? (isEn ? "Stop Dry-Run" : "退出仿真") : isEn ? "Dry-Run" : "仿真演练"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportJson}
+                    className="inline-flex items-center rounded-lg border border-slate-200 p-1 text-slate-600 hover:bg-slate-50"
+                    title={isEn ? "Export Playbook JSON" : "导出剧本 JSON"}
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                  </button>
+                  <label
+                    className="inline-flex cursor-pointer items-center rounded-lg border border-slate-200 p-1 text-slate-600 hover:bg-slate-50"
+                    title={isEn ? "Import Playbook JSON" : "导入剧本 JSON"}
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    <input
+                      type="file"
+                      accept=".json,application/json"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void handleImportJson(f);
+                        e.target.value = "";
+                      }}
+                    />
+                  </label>
                   <button
                     type="button"
                     onClick={async () => {
@@ -939,7 +1374,7 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
                 onClick={handleUndo}
                 title={isEn ? "Undo (Ctrl+Z)" : "撤销 (Ctrl+Z)"}
                 className="rounded border px-1.5 py-1 disabled:opacity-35"
-                style={{ borderColor: "var(--border-subtle)", color: "var(--text-primary)" }}
+                style={{ borderColor: "var(--tc-border)", color: "var(--tc-ink)" }}
               >
                 <Undo2 className="h-3.5 w-3.5" />
               </button>
@@ -949,13 +1384,13 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
                 onClick={handleRedo}
                 title={isEn ? "Redo (Ctrl+Shift+Z)" : "重做 (Ctrl+Shift+Z)"}
                 className="mr-1 rounded border px-1.5 py-1 disabled:opacity-35"
-                style={{ borderColor: "var(--border-subtle)", color: "var(--text-primary)" }}
+                style={{ borderColor: "var(--tc-border)", color: "var(--tc-ink)" }}
               >
                 <Redo2 className="h-3.5 w-3.5" />
               </button>
               <button
                 type="button"
-                onClick={() => setZoom((z) => Math.max(0.55, Math.round((z - 0.1) * 100) / 100))}
+                onClick={() => setZoom((z) => Math.max(0.25, Math.round((z - 0.1) * 100) / 100))}
                 className="rounded border border-slate-200 bg-white p-1 text-slate-600 hover:bg-slate-100"
               >
                 <ZoomOut className="h-3.5 w-3.5" />
@@ -965,13 +1400,139 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
               </span>
               <button
                 type="button"
-                onClick={() => setZoom((z) => Math.min(1.4, Math.round((z + 0.1) * 100) / 100))}
+                onClick={() => setZoom((z) => Math.min(2.0, Math.round((z + 0.1) * 100) / 100))}
                 className="rounded border border-slate-200 bg-white p-1 text-slate-600 hover:bg-slate-100"
               >
                 <ZoomIn className="h-3.5 w-3.5" />
               </button>
             </div>
           </div>
+
+          {/* Selection, Search & Dry-Run Strip */}
+          {draft && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-white px-3 py-1 text-[11px]">
+              <div className="flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => handleCanvasContextAction("select_all")}
+                  className="rounded border border-slate-200 px-1.5 py-0.5 text-slate-600 hover:bg-slate-100"
+                  title="Ctrl+A"
+                >
+                  {isEn ? "Select All" : "全选"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleCanvasContextAction("invert_selection")}
+                  className="rounded border border-slate-200 px-1.5 py-0.5 text-slate-600 hover:bg-slate-100"
+                  title="Ctrl+Shift+I"
+                >
+                  {isEn ? "Invert" : "反选"}
+                </button>
+                {selectedNodeIds.length >= 2 && !isReadOnly && (
+                  <>
+                    <span className="mx-1 text-slate-300">|</span>
+                    <span className="font-medium text-blue-600">
+                      {isEn ? `${selectedNodeIds.length} sel:` : `已选 ${selectedNodeIds.length}:`}
+                    </span>
+                    {(
+                      [
+                        { m: "left", zh: "左齐", en: "L" },
+                        { m: "centerX", zh: "水平中", en: "CX" },
+                        { m: "right", zh: "右齐", en: "R" },
+                        { m: "top", zh: "顶齐", en: "T" },
+                        { m: "bottom", zh: "底齐", en: "B" },
+                        { m: "distributeH", zh: "横均分", en: "DistH" },
+                        { m: "distributeV", zh: "纵均分", en: "DistV" },
+                      ] as const
+                    ).map((a) => (
+                      <button
+                        key={a.m}
+                        type="button"
+                        onClick={() => handleAlignSelected(a.m)}
+                        className="rounded border border-slate-200 px-1.5 py-0.5 text-[10.5px] text-slate-600 hover:bg-slate-100"
+                      >
+                        {isEn ? a.en : a.zh}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => handleCanvasContextAction("duplicate")}
+                      className="rounded border border-slate-200 px-1.5 py-0.5 text-[10.5px] text-slate-600 hover:bg-slate-100"
+                    >
+                      {isEn ? "Dup" : "克隆"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleCanvasContextAction("delete_selected")}
+                      className="rounded border border-rose-200 px-1.5 py-0.5 text-[10.5px] text-rose-600 hover:bg-rose-50"
+                    >
+                      {isEn ? "Del" : "删除"}
+                    </button>
+                  </>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                {dryRunActive && dryRunSteps.length > 0 && (
+                  <div className="flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-0.5 text-[10.5px] text-emerald-700">
+                    <span className="font-semibold">
+                      {isEn ? "Dry-Run" : "仿真"} {dryRunCursor + 1}/{dryRunSteps.length}:
+                    </span>
+                    <span className="max-w-[180px] truncate">{dryRunSteps[dryRunCursor]?.title}</span>
+                    <span className="opacity-70">({dryRunSteps[dryRunCursor]?.note})</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const prev = Math.max(0, dryRunCursor - 1);
+                        setDryRunCursor(prev);
+                        setFocusNodeRequest({ nodeId: dryRunSteps[prev].nodeId, seq: Date.now() });
+                      }}
+                      className="rounded px-1 hover:bg-emerald-500/20"
+                    >
+                      ◀
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = Math.min(dryRunSteps.length - 1, dryRunCursor + 1);
+                        setDryRunCursor(next);
+                        setFocusNodeRequest({ nodeId: dryRunSteps[next].nodeId, seq: Date.now() });
+                      }}
+                      className="rounded px-1 hover:bg-emerald-500/20"
+                    >
+                      ▶
+                    </button>
+                  </div>
+                )}
+
+                <div className="relative">
+                  <Search className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-slate-400" />
+                  <input
+                    value={nodeSearchQuery}
+                    onChange={(e) => {
+                      const q = e.target.value;
+                      setNodeSearchQuery(q);
+                      const clean = q.trim().toLowerCase();
+                      if (!clean) return;
+                      const hit = draft.nodes.find(
+                        (n) =>
+                          n.title.toLowerCase().includes(clean) ||
+                          (n.subtitle || "").toLowerCase().includes(clean) ||
+                          (n.toolHint || "").toLowerCase().includes(clean) ||
+                          n.kind.toLowerCase().includes(clean),
+                      );
+                      if (hit) {
+                        handleSelectNodes([hit.id]);
+                        setFocusNodeRequest({ nodeId: hit.id, seq: Date.now() });
+                      }
+                    }}
+                    placeholder={isEn ? "Jump to node…" : "搜索并定位节点…"}
+                    className="w-36 rounded-md border border-slate-200 bg-white py-0.5 pr-2 pl-6 text-[11px] text-slate-800 outline-none focus:border-slate-400"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Interactive SVG + Node Canvas */}
           <div className="min-h-0 flex-1">
@@ -983,6 +1544,7 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
                 nodes={draft.nodes}
                 edges={draft.edges}
                 selectedNodeId={selectedNodeId}
+                selectedNodeIds={selectedNodeIds}
                 selectedEdgeId={selectedEdgeId}
                 zoom={zoom}
                 connectFromId={connectFromId}
@@ -990,17 +1552,30 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
                 nodeStats={replayReport?.nodeStats}
                 edgeFlow={replayReport?.edgeFlow}
                 activeReplayStep={activeReplayStep}
+                dryRunActiveNodeId={dryRunActive ? dryRunSteps[dryRunCursor]?.nodeId || null : null}
+                dryRunVisitedNodeIds={
+                  dryRunActive
+                    ? new Set(dryRunSteps.slice(0, dryRunCursor + 1).map((s) => s.nodeId))
+                    : undefined
+                }
+                focusNodeRequest={focusNodeRequest}
+                fitViewSeq={fitViewSeq}
                 onSelectNode={(id) => {
                   setSelectedNodeId(id);
+                  setSelectedNodeIds(id ? [id] : []);
                   if (id) setInspectorTab("props");
                 }}
+                onSelectNodes={handleSelectNodes}
                 onSelectEdge={(id) => {
                   setSelectedEdgeId(id);
                   if (id) setInspectorTab("props");
                 }}
                 onMoveNode={handleMoveNode}
+                onMoveNodes={handleMoveNodes}
+                onZoomChange={setZoom}
                 onStartConnect={setConnectFromId}
                 onCompleteConnect={handleCompleteConnect}
+                onContextAction={handleCanvasContextAction}
               />
             ) : (
               <div className="flex h-full items-center justify-center text-[12.5px] text-slate-400">
@@ -1168,35 +1743,79 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
           </div>
         </section>
 
-        {/* Right Inspector Drawer */}
-        <aside className="flex w-76 shrink-0 flex-col border-l border-slate-200 bg-white">
-          <div className="grid grid-cols-3 border-b border-slate-200 text-[11.5px] font-medium">
-            {(
-              [
-                { id: "props", zh: "属性", en: "Props" },
-                { id: "replay", zh: "回放流", en: "Timeline" },
-                { id: "meta", zh: "校验/信息", en: "Graph" },
-              ] as const
-            ).map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setInspectorTab(t.id)}
-                className={`border-b-2 py-2.5 transition ${
-                  inspectorTab === t.id
-                    ? "border-slate-900 text-slate-900"
-                    : "border-transparent text-slate-500 hover:text-slate-800"
-                }`}
-              >
-                {isEn ? t.en : t.zh}
-                {t.id === "meta" && errorCount > 0 && (
-                  <span className="ml-1 rounded-full bg-rose-100 px-1 text-[9.5px] text-rose-700">
-                    {errorCount}
-                  </span>
-                )}
-              </button>
-            ))}
+        {/* Right Inspector Drawer (Collapsible + Left-Edge Resizable) */}
+        {rightCollapsed ? (
+          <div className="flex w-10 shrink-0 flex-col items-center border-l border-slate-200 bg-slate-50/70 py-2.5 gap-2">
+            <button
+              type="button"
+              onClick={() => setRightCollapsed(false)}
+              className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-200/60 hover:text-slate-900"
+              title={isEn ? "Expand Inspector (Ctrl+])" : "展开属性与校验面板 (Ctrl+])"}
+            >
+              <PanelRightOpen className="h-4 w-4" />
+            </button>
+            <span className="[writing-mode:vertical-rl] text-[10.5px] font-medium tracking-wider text-slate-400">
+              {isEn ? "INSPECTOR" : "属性面板"}
+            </span>
           </div>
+        ) : (
+          <>
+            {/* Right Sidebar Left-Edge Resize Handle */}
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              title={isEn ? "Drag to resize right panel (double-click to reset)" : "拖拽调整右栏宽度（双击恢复默认）"}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                resizeStartRef.current = { x: e.clientX, w: rightWidth };
+                setResizingSide("right");
+              }}
+              onDoubleClick={() => setRightWidth(312)}
+              className={`w-1 shrink-0 cursor-col-resize transition-colors hover:bg-blue-500/60 ${
+                resizingSide === "right" ? "bg-blue-500" : "bg-transparent"
+              }`}
+            />
+            <aside
+              style={{ width: rightWidth }}
+              className="flex shrink-0 flex-col border-l border-slate-200 bg-white"
+            >
+              <div className="flex items-center border-b border-slate-200 text-[11.5px] font-medium">
+                <div className="grid flex-1 grid-cols-3">
+                  {(
+                    [
+                      { id: "props", zh: "属性", en: "Props" },
+                      { id: "replay", zh: "回放流", en: "Timeline" },
+                      { id: "meta", zh: "校验/信息", en: "Graph" },
+                    ] as const
+                  ).map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setInspectorTab(t.id)}
+                      className={`border-b-2 py-2.5 transition ${
+                        inspectorTab === t.id
+                          ? "border-slate-900 text-slate-900"
+                          : "border-transparent text-slate-500 hover:text-slate-800"
+                      }`}
+                    >
+                      {isEn ? t.en : t.zh}
+                      {t.id === "meta" && errorCount > 0 && (
+                        <span className="ml-1 rounded-full bg-rose-100 px-1 text-[9.5px] text-rose-700">
+                          {errorCount}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRightCollapsed(true)}
+                  className="mr-1.5 rounded-lg p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+                  title={isEn ? "Collapse Inspector (Ctrl+])" : "收起属性面板 (Ctrl+])"}
+                >
+                  <PanelRightClose className="h-3.5 w-3.5" />
+                </button>
+              </div>
 
           <div className="min-h-0 flex-1 overflow-y-auto p-3 text-[12px]">
             {inspectorTab === "props" ? (
@@ -1452,6 +2071,399 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
                       />
                     </label>
                   </div>
+
+                  {/* Specialized Node Type Config */}
+                  {selectedNode.kind === "http_request" && (
+                    <div className="space-y-2 rounded-xl border border-slate-200 p-2.5">
+                      <div className="text-[11px] font-semibold text-slate-700">HTTP / Webhook</div>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <select
+                          disabled={isReadOnly}
+                          value={selectedNode.httpMethod || "GET"}
+                          onChange={(e) => {
+                            const httpMethod = e.target.value as WorkflowNode["httpMethod"];
+                            mutateDraft((prev) => ({
+                              ...prev,
+                              nodes: prev.nodes.map((n) => (n.id === selectedNode.id ? { ...n, httpMethod } : n)),
+                            }));
+                          }}
+                          className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11.5px]"
+                        >
+                          {(["GET", "POST", "PUT", "PATCH", "DELETE"] as const).map((m) => (
+                            <option key={m} value={m}>{m}</option>
+                          ))}
+                        </select>
+                        <input
+                          disabled={isReadOnly}
+                          value={selectedNode.httpUrl || ""}
+                          placeholder="https://api.example.com/..."
+                          onChange={(e) => {
+                            const httpUrl = e.target.value;
+                            mutateDraft((prev) => ({
+                              ...prev,
+                              nodes: prev.nodes.map((n) => (n.id === selectedNode.id ? { ...n, httpUrl } : n)),
+                            }));
+                          }}
+                          className="col-span-2 rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-[11px]"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {selectedNode.kind === "browser_action" && (
+                    <div className="space-y-2 rounded-xl border border-slate-200 p-2.5">
+                      <div className="text-[11px] font-semibold text-slate-700">
+                        {isEn ? "Built-in Browser Action" : "内置浏览器动作"}
+                      </div>
+                      <select
+                        disabled={isReadOnly}
+                        value={selectedNode.browserAction || "navigate"}
+                        onChange={(e) => {
+                          const browserAction = e.target.value as WorkflowNode["browserAction"];
+                          mutateDraft((prev) => ({
+                            ...prev,
+                            nodes: prev.nodes.map((n) => (n.id === selectedNode.id ? { ...n, browserAction } : n)),
+                          }));
+                        }}
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11.5px]"
+                      >
+                        <option value="navigate">{isEn ? "Navigate URL" : "打开网页 (navigate)"}</option>
+                        <option value="extract_markdown">{isEn ? "Extract Markdown" : "提取正文 Markdown"}</option>
+                        <option value="click">{isEn ? "Click Selector" : "点击元素 (click)"}</option>
+                        <option value="screenshot">{isEn ? "Capture Screenshot" : "截取网页画面"}</option>
+                        <option value="eval">{isEn ? "Evaluate Script" : "执行页面脚本 (eval)"}</option>
+                      </select>
+                      <input
+                        disabled={isReadOnly}
+                        value={selectedNode.toolHint || ""}
+                        placeholder={isEn ? "Target URL / CSS selector" : "目标 URL 或 CSS 选择器"}
+                        onChange={(e) => {
+                          const toolHint = e.target.value;
+                          mutateDraft((prev) => ({
+                            ...prev,
+                            nodes: prev.nodes.map((n) => (n.id === selectedNode.id ? { ...n, toolHint } : n)),
+                          }));
+                        }}
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-[11px]"
+                      />
+                    </div>
+                  )}
+
+                  {selectedNode.kind === "mcp_tool" && (
+                    <div className="space-y-1.5 rounded-xl border border-slate-200 p-2.5">
+                      <div className="text-[11px] font-semibold text-slate-700">MCP Tool</div>
+                      <input
+                        disabled={isReadOnly}
+                        value={selectedNode.mcpServer || ""}
+                        placeholder={isEn ? "MCP Server name" : "MCP 服务名称"}
+                        onChange={(e) => {
+                          const mcpServer = e.target.value;
+                          mutateDraft((prev) => ({
+                            ...prev,
+                            nodes: prev.nodes.map((n) => (n.id === selectedNode.id ? { ...n, mcpServer } : n)),
+                          }));
+                        }}
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-[11px]"
+                      />
+                      <input
+                        disabled={isReadOnly}
+                        value={selectedNode.toolHint || ""}
+                        placeholder={isEn ? "Tool name (e.g. browser_snapshot)" : "工具名（如 browser_snapshot）"}
+                        onChange={(e) => {
+                          const toolHint = e.target.value;
+                          mutateDraft((prev) => ({
+                            ...prev,
+                            nodes: prev.nodes.map((n) => (n.id === selectedNode.id ? { ...n, toolHint } : n)),
+                          }));
+                        }}
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-[11px]"
+                      />
+                    </div>
+                  )}
+
+                  {selectedNode.kind === "code_script" && (
+                    <label className="block space-y-1">
+                      <span className="text-[11px] text-slate-500">{isEn ? "Script Language" : "脚本语言"}</span>
+                      <select
+                        disabled={isReadOnly}
+                        value={selectedNode.scriptLang || "js"}
+                        onChange={(e) => {
+                          const scriptLang = e.target.value as WorkflowNode["scriptLang"];
+                          mutateDraft((prev) => ({
+                            ...prev,
+                            nodes: prev.nodes.map((n) => (n.id === selectedNode.id ? { ...n, scriptLang } : n)),
+                          }));
+                        }}
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11.5px]"
+                      >
+                        <option value="js">JavaScript</option>
+                        <option value="ts">TypeScript</option>
+                        <option value="python">Python</option>
+                        <option value="powershell">PowerShell</option>
+                      </select>
+                    </label>
+                  )}
+
+                  {selectedNode.kind === "delay_timer" && (
+                    <label className="block space-y-1">
+                      <span className="text-[11px] text-slate-500">{isEn ? "Delay (seconds)" : "延时等待（秒）"}</span>
+                      <input
+                        type="number"
+                        min={0}
+                        disabled={isReadOnly}
+                        value={selectedNode.delaySec ?? 5}
+                        onChange={(e) => {
+                          const delaySec = Math.max(0, Number(e.target.value) || 0);
+                          mutateDraft((prev) => ({
+                            ...prev,
+                            nodes: prev.nodes.map((n) => (n.id === selectedNode.id ? { ...n, delaySec } : n)),
+                          }));
+                        }}
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-[11.5px]"
+                      />
+                    </label>
+                  )}
+
+                  {selectedNode.kind === "loop_iterator" && (
+                    <label className="block space-y-1">
+                      <span className="text-[11px] text-slate-500">{isEn ? "Loop Source Expression" : "循环迭代源表达式"}</span>
+                      <input
+                        disabled={isReadOnly}
+                        value={selectedNode.loopExpr || ""}
+                        placeholder="{{prev.items}}"
+                        onChange={(e) => {
+                          const loopExpr = e.target.value;
+                          mutateDraft((prev) => ({
+                            ...prev,
+                            nodes: prev.nodes.map((n) => (n.id === selectedNode.id ? { ...n, loopExpr } : n)),
+                          }));
+                        }}
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-[11.5px]"
+                      />
+                    </label>
+                  )}
+
+                  {selectedNode.kind === "sub_workflow" && (
+                    <label className="block space-y-1">
+                      <span className="text-[11px] text-slate-500">{isEn ? "Target Sub-Playbook" : "引用子剧本"}</span>
+                      <select
+                        disabled={isReadOnly}
+                        value={selectedNode.subWorkflowId || ""}
+                        onChange={(e) => {
+                          const subWorkflowId = e.target.value || undefined;
+                          mutateDraft((prev) => ({
+                            ...prev,
+                            nodes: prev.nodes.map((n) => (n.id === selectedNode.id ? { ...n, subWorkflowId } : n)),
+                          }));
+                        }}
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11.5px]"
+                      >
+                        <option value="">{isEn ? "Select a playbook..." : "选择要引用的子剧本…"}</option>
+                        {workflows
+                          .filter((w) => w.id !== draft.id)
+                          .map((w) => (
+                            <option key={w.id} value={w.id}>
+                              {isEn ? w.nameEn || w.name : w.name}
+                            </option>
+                          ))}
+                      </select>
+                    </label>
+                  )}
+
+                  {selectedNode.kind === "sticky_note" && (
+                    <div className="space-y-2">
+                      <label className="block space-y-1">
+                        <span className="text-[11px] text-slate-500">{isEn ? "Note Content" : "便签注释内容"}</span>
+                        <textarea
+                          rows={4}
+                          disabled={isReadOnly}
+                          value={selectedNode.notes || ""}
+                          onChange={(e) => {
+                            const notes = e.target.value;
+                            mutateDraft((prev) => ({
+                              ...prev,
+                              nodes: prev.nodes.map((n) => (n.id === selectedNode.id ? { ...n, notes } : n)),
+                            }));
+                          }}
+                          className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11.5px]"
+                        />
+                      </label>
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="block space-y-1">
+                          <span className="text-[10.5px] text-slate-500">{isEn ? "Width" : "宽度"}</span>
+                          <input
+                            type="number"
+                            min={180}
+                            max={1000}
+                            disabled={isReadOnly}
+                            value={selectedNode.width ?? 280}
+                            onChange={(e) => {
+                              const width = Math.max(180, Number(e.target.value) || 280);
+                              mutateDraft((prev) => ({
+                                ...prev,
+                                nodes: prev.nodes.map((n) => (n.id === selectedNode.id ? { ...n, width } : n)),
+                              }));
+                            }}
+                            className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-[11px]"
+                          />
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="text-[10.5px] text-slate-500">{isEn ? "Height" : "高度"}</span>
+                          <input
+                            type="number"
+                            min={96}
+                            max={800}
+                            disabled={isReadOnly}
+                            value={selectedNode.height ?? 160}
+                            onChange={(e) => {
+                              const height = Math.max(96, Number(e.target.value) || 160);
+                              mutateDraft((prev) => ({
+                                ...prev,
+                                nodes: prev.nodes.map((n) => (n.id === selectedNode.id ? { ...n, height } : n)),
+                              }));
+                            }}
+                            className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-[11px]"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Universal Resilience & Data Mapping */}
+                  {selectedNode.kind !== "sticky_note" && (
+                    <div className="space-y-2 rounded-xl border border-slate-200 p-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold text-slate-700">
+                          {isEn ? "Resilience & Data Flow" : "韧性策略与数据映射"}
+                        </span>
+                        <label className="inline-flex items-center gap-1 text-[10.5px] text-slate-500">
+                          <input
+                            type="checkbox"
+                            disabled={isReadOnly}
+                            checked={Boolean(selectedNode.disabled)}
+                            onChange={(e) => {
+                              const disabled = e.target.checked || undefined;
+                              mutateDraft((prev) => ({
+                                ...prev,
+                                nodes: prev.nodes.map((n) => (n.id === selectedNode.id ? { ...n, disabled } : n)),
+                              }));
+                            }}
+                          />
+                          {isEn ? "Disabled" : "禁用"}
+                        </label>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <label className="block space-y-0.5">
+                          <span className="text-[10px] text-slate-500">{isEn ? "Timeout(s)" : "超时(秒)"}</span>
+                          <input
+                            type="number"
+                            min={0}
+                            disabled={isReadOnly}
+                            value={selectedNode.timeoutSec ?? ""}
+                            placeholder="120"
+                            onChange={(e) => {
+                              const timeoutSec = e.target.value === "" ? undefined : Number(e.target.value);
+                              mutateDraft((prev) => ({
+                                ...prev,
+                                nodes: prev.nodes.map((n) => (n.id === selectedNode.id ? { ...n, timeoutSec } : n)),
+                              }));
+                            }}
+                            className="w-full rounded-lg border border-slate-200 bg-white px-1.5 py-1 font-mono text-[11px]"
+                          />
+                        </label>
+                        <label className="block space-y-0.5">
+                          <span className="text-[10px] text-slate-500">{isEn ? "Retries" : "重试次数"}</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={10}
+                            disabled={isReadOnly}
+                            value={selectedNode.retryCount ?? ""}
+                            placeholder="0"
+                            onChange={(e) => {
+                              const retryCount = e.target.value === "" ? undefined : Number(e.target.value);
+                              mutateDraft((prev) => ({
+                                ...prev,
+                                nodes: prev.nodes.map((n) => (n.id === selectedNode.id ? { ...n, retryCount } : n)),
+                              }));
+                            }}
+                            className="w-full rounded-lg border border-slate-200 bg-white px-1.5 py-1 font-mono text-[11px]"
+                          />
+                        </label>
+                        <label className="block space-y-0.5">
+                          <span className="text-[10px] text-slate-500">{isEn ? "On Error" : "失败策略"}</span>
+                          <select
+                            disabled={isReadOnly}
+                            value={selectedNode.onError || "stop"}
+                            onChange={(e) => {
+                              const onError = e.target.value as WorkflowNodeErrorPolicy;
+                              mutateDraft((prev) => ({
+                                ...prev,
+                                nodes: prev.nodes.map((n) => (n.id === selectedNode.id ? { ...n, onError } : n)),
+                              }));
+                            }}
+                            className="w-full rounded-lg border border-slate-200 bg-white px-1 py-1 text-[11px]"
+                          >
+                            <option value="stop">{isEn ? "Stop" : "终止"}</option>
+                            <option value="continue">{isEn ? "Continue" : "跳过继续"}</option>
+                            <option value="fallback">{isEn ? "Fallback" : "走兜底"}</option>
+                          </select>
+                        </label>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <label className="block space-y-0.5">
+                          <span className="text-[10px] text-slate-500">{isEn ? "Input Mapping" : "输入映射"}</span>
+                          <input
+                            disabled={isReadOnly}
+                            value={selectedNode.inputMapping || ""}
+                            placeholder="{{prev.output}}"
+                            onChange={(e) => {
+                              const inputMapping = e.target.value;
+                              mutateDraft((prev) => ({
+                                ...prev,
+                                nodes: prev.nodes.map((n) => (n.id === selectedNode.id ? { ...n, inputMapping } : n)),
+                              }));
+                            }}
+                            className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-[11px]"
+                          />
+                        </label>
+                        <label className="block space-y-0.5">
+                          <span className="text-[10px] text-slate-500">{isEn ? "Output Key" : "输出变量名"}</span>
+                          <input
+                            disabled={isReadOnly}
+                            value={selectedNode.outputKey || ""}
+                            placeholder="step_result"
+                            onChange={(e) => {
+                              const outputKey = e.target.value;
+                              mutateDraft((prev) => ({
+                                ...prev,
+                                nodes: prev.nodes.map((n) => (n.id === selectedNode.id ? { ...n, outputKey } : n)),
+                              }));
+                            }}
+                            className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-[11px]"
+                          />
+                        </label>
+                      </div>
+                      <label className="block space-y-0.5">
+                        <span className="text-[10px] text-slate-500">
+                          {isEn ? "CLI Account / Browser Profile" : "绑定 CLI 账号槽位 / 浏览器 Profile"}
+                        </span>
+                        <input
+                          disabled={isReadOnly}
+                          value={selectedNode.accountId || ""}
+                          placeholder="host-default / work-profile"
+                          onChange={(e) => {
+                            const accountId = e.target.value;
+                            mutateDraft((prev) => ({
+                              ...prev,
+                              nodes: prev.nodes.map((n) => (n.id === selectedNode.id ? { ...n, accountId } : n)),
+                            }));
+                          }}
+                          className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-[11px]"
+                        />
+                      </label>
+                    </div>
+                  )}
                 </div>
               ) : selectedEdge && draft ? (
                 <div className="space-y-3">
@@ -1688,7 +2700,9 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
               </div>
             ) : null}
           </div>
-        </aside>
+            </aside>
+          </>
+        )}
       </div>
 
       {/* Template / Room Import Modal */}

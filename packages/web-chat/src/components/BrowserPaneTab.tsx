@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -21,6 +21,7 @@ import {
   ZoomIn,
 } from "lucide-react";
 import { api } from "../api";
+import { browserExpansionApi } from "../api/browser-expansion-api";
 import {
   shellBridge,
   type NativeBrowserAnchorMode,
@@ -30,12 +31,28 @@ import {
   type NativeBrowserSyncStatePayload,
 } from "../shell-bridge";
 import {
+  clipCutoutRects,
   collectVisibleModalInfo,
   hasRelevantModalMutation,
   shouldSendBrowserSync,
   type NativeBrowserSplitPaneSync,
   type SyncPayloadWithPanes,
 } from "../utils/browser-geometry";
+import {
+  buildClearEnhancedFindScript,
+  buildEnhancedFindScript,
+  type BrowserFindResult,
+} from "../utils/browser-find";
+import {
+  computeNextTabSelection,
+  prepareExternalBrowserUrls,
+} from "../utils/browser-external-open";
+import {
+  buildSetScrollRatioScript,
+  CONSUME_SELECTION_AI_ACTION_SCRIPT,
+  GET_SCROLL_RATIO_SCRIPT,
+  INSTALL_SELECTION_AI_BAR_SCRIPT,
+} from "../utils/browser-page-scripts";
 import {
   buildBrowserSearchUrl,
   loadBrowserSettings,
@@ -72,19 +89,28 @@ import {
   selectTabsToAutoSleep,
   serializeBrowserTabsState,
   setBrowserTabLoading,
+  assignTabsToGroup,
   batchCloseBrowserTabs,
   batchSleepBrowserTabs,
+  BROWSER_TAB_GROUP_COLORS,
+  closeAgentWorkspaceTabs,
+  closeBrowserTabGroup,
+  countAgentWorkspaceTabs,
   createBrowserTabGroup,
+  ensureAgentWorkspaceTab,
   restoreBrowserSpaceToState,
+  saveBrowserAutoSession,
   setDomainZoom,
   setTabAudioPlaying,
   shouldKeepIframeTabWarm,
   sleepBrowserTab,
   stepBrowserTabHistory,
   stripTrackingParams,
+  toggleBrowserTabGroupCollapsed,
   toggleMuteBrowserTab,
   togglePinBrowserTab,
   ungroupBrowserTabGroup,
+  updateBrowserTabGroup,
   wakeBrowserTab,
   type BrowserFocusedPane,
   type BrowserSplitLayout,
@@ -102,8 +128,29 @@ import {
   saveBrowserHistory,
   type BrowserHistoryEntry,
 } from "../utils/browser-history";
-import { BrowserBookmarksPopover } from "./browser/BrowserBookmarksPopover";
-import { BrowserEditBookmarkPopover } from "./browser/BrowserEditBookmarkPopover";
+import type { ReaderArticle } from "./browser/BrowserReaderOverlay";
+import type { BrowserDomProbeResult } from "./browser/BrowserAnnotateModal";
+const BrowserBookmarksPopover = lazy(() =>
+  import("./browser/BrowserBookmarksPopover").then((m) => ({ default: m.BrowserBookmarksPopover })),
+);
+const BrowserEditBookmarkPopover = lazy(() =>
+  import("./browser/BrowserEditBookmarkPopover").then((m) => ({ default: m.BrowserEditBookmarkPopover })),
+);
+const BrowserTabSearchModal = lazy(() =>
+  import("./browser/BrowserTabSearchModal").then((m) => ({ default: m.BrowserTabSearchModal })),
+);
+const BrowserReaderOverlay = lazy(() =>
+  import("./browser/BrowserReaderOverlay").then((m) => ({ default: m.BrowserReaderOverlay })),
+);
+const BrowserAnnotateModal = lazy(() =>
+  import("./browser/BrowserAnnotateModal").then((m) => ({ default: m.BrowserAnnotateModal })),
+);
+const BrowserElementPickerModal = lazy(() =>
+  import("./browser/BrowserElementPickerModal").then((m) => ({ default: m.BrowserElementPickerModal })),
+);
+const BrowserTabContextMenu = lazy(() =>
+  import("./browser/BrowserTabContextMenu").then((m) => ({ default: m.BrowserTabContextMenu })),
+);
 import { useHoverIntentPopover } from "./browser/useHoverIntentPopover";
 import {
   createBookmarkFolder,
@@ -136,14 +183,21 @@ import {
 } from "../utils/browser-tab-stash";
 import { BrowserOmniboxDropdown } from "./browser/BrowserOmniboxDropdown";
 import { buildOmniboxSuggestions, type OmniboxSuggestion } from "../utils/browser-omnibox";
-import { BrowserTabSearchModal } from "./browser/BrowserTabSearchModal";
-import { BrowserReaderOverlay, type ReaderArticle } from "./browser/BrowserReaderOverlay";
 import { fetchServerBrowserState, pushServerBrowserState } from "../utils/browser-state-sync";
-import {
-  BrowserSiteDataPopover,
-  type BrowserCookieImportActionOptions,
-} from "./browser/BrowserSiteDataPopover";
-import { BrowserDownloadsPopover } from "./browser/BrowserDownloadsPopover";
+import type { BrowserCookieImportActionOptions } from "./browser/BrowserSiteDataPopover";
+import type { BrowserExtensionItem } from "./browser/BrowserExtensionsPopover";
+const BrowserSiteDataPopover = lazy(() =>
+  import("./browser/BrowserSiteDataPopover").then((m) => ({ default: m.BrowserSiteDataPopover })),
+);
+const BrowserDownloadsPopover = lazy(() =>
+  import("./browser/BrowserDownloadsPopover").then((m) => ({ default: m.BrowserDownloadsPopover })),
+);
+const BrowserMoreMenuPopover = lazy(() =>
+  import("./browser/BrowserMoreMenuPopover").then((m) => ({ default: m.BrowserMoreMenuPopover })),
+);
+const BrowserExtensionsPopover = lazy(() =>
+  import("./browser/BrowserExtensionsPopover").then((m) => ({ default: m.BrowserExtensionsPopover })),
+);
 import {
   clearFinishedDownloads,
   loadBrowserDownloads,
@@ -154,13 +208,13 @@ import {
   type BrowserDownloadRecord,
 } from "../utils/browser-downloads";
 import { BrowserBookmarksBar } from "./browser/BrowserBookmarksBar";
-import { BrowserMoreMenuPopover } from "./browser/BrowserMoreMenuPopover";
-import { BrowserExtensionsPopover } from "./browser/BrowserExtensionsPopover";
 import {
-  BrowserAnnotateModal,
-  type BrowserDomProbeResult,
-} from "./browser/BrowserAnnotateModal";
-import { BrowserElementPickerModal } from "./browser/BrowserElementPickerModal";
+  loadBrowserExtensionPrefs,
+  resolveExtensionActionUrl,
+  resolveExtensionPageUrl,
+  saveBrowserExtensionPrefs,
+  toggleIdInList,
+} from "../utils/browser-extensions-prefs";
 import { BrowserPowerOverlays } from "./browser/BrowserPowerOverlays";
 import {
   getExtendedNativeBridge,
@@ -196,7 +250,6 @@ import {
   type BrowserTabBarContextMenuEvent,
   type BrowserTabLayoutMode,
 } from "./browser/BrowserTabBars";
-import { BrowserTabContextMenu } from "./browser/BrowserTabContextMenu";
 
 const BROWSER_LAYOUT_STORAGE_KEY = "tedcub.builtinBrowser.layout.v1";
 const BROWSER_VTAB_COLLAPSED_KEY = "tedcub.builtinBrowser.vtabCollapsed.v1";
@@ -204,7 +257,11 @@ const BROWSER_VTAB_COLLAPSED_KEY = "tedcub.builtinBrowser.vtabCollapsed.v1";
 type ExtendedBrowserEventDetail =
   | NativeBrowserEventDetail
   | { type: "focus"; tabId: string }
+  | { type: "focus-tab"; tabId: string }
+  | { type: "close-tab"; tabId: string }
+  | { type: "ext-notify"; tabId?: string; title?: string; message?: string }
   | { type: "zoom-shortcut"; tabId: string; delta: "in" | "out" | "reset" }
+  | { type: "zoom-changed"; tabId: string; zoomFactor: number }
   | { type: "reopen-closed-tab"; tabId: string }
   | { type: "new-tab"; tabId: string; url?: string; fromCtrlClick?: boolean };
 
@@ -304,7 +361,25 @@ export function BrowserPaneTab({
   const [aiReadyInfoOpen, setAiReadyInfoOpen] = useState(false);
   const [bookmarksOverflowOpen, setBookmarksOverflowOpen] = useState(false);
   const [extensionsOpen, setExtensionsOpen] = useState(false);
+  const [fullExtensionsCenterOpen, setFullExtensionsCenterOpen] = useState(false);
   const [installedExtensionCount, setInstalledExtensionCount] = useState(0);
+  const [installedExtensions, setInstalledExtensions] = useState<BrowserExtensionItem[]>([]);
+  const [pinnedExtensionIds, setPinnedExtensionIds] = useState<string[]>(
+    () => loadBrowserExtensionPrefs().pinnedIds,
+  );
+  const [extIconContextMenu, setExtIconContextMenu] = useState<{
+    ext: BrowserExtensionItem;
+    x: number;
+    y: number;
+  } | null>(null);
+  const handleTogglePinExtension = useCallback((extId: string) => {
+    setPinnedExtensionIds((prev) => {
+      const nextIds = toggleIdInList(prev, extId);
+      const curPrefs = loadBrowserExtensionPrefs();
+      saveBrowserExtensionPrefs({ ...curPrefs, pinnedIds: nextIds });
+      return nextIds;
+    });
+  }, []);
   const [annotateOpen, setAnnotateOpen] = useState(false);
   const [annotateLoading, setAnnotateLoading] = useState(false);
   const [annotateError, setAnnotateError] = useState<string | null>(null);
@@ -317,6 +392,12 @@ export function BrowserPaneTab({
   const [actionToast, setActionToast] = useState<{ text: string; tone: "ok" | "error" | "info" } | null>(null);
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
+  const [findCaseSensitive, setFindCaseSensitive] = useState(false);
+  const [findRegex, setFindRegex] = useState(false);
+  const [findStats, setFindStats] = useState<BrowserFindResult>({ total: 0, activeIndex: 0 });
+  const [splitSyncScroll, setSplitSyncScroll] = useState(false);
+  const [offlineArchiveHint, setOfflineArchiveHint] = useState<{ id: string; title: string; url: string } | null>(null);
+  const [crashedBanner, setCrashedBanner] = useState<{ tabId: string; title: string } | null>(null);
   const [reloadNonces, setReloadNonces] = useState<Record<string, number>>({});
   const [sitePopoverOpen, setSitePopoverOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -341,6 +422,29 @@ export function BrowserPaneTab({
   const [omniboxOpen, setOmniboxOpen] = useState(false);
   const [omniboxIdx, setOmniboxIdx] = useState(-1);
   const [tabSearchOpen, setTabSearchOpen] = useState(false);
+  const [selectedTabIds, setSelectedTabIds] = useState<string[]>([]);
+
+  // Prune selectedTabIds whenever tabs are closed
+  useEffect(() => {
+    setSelectedTabIds((prev) => {
+      if (prev.length === 0) return prev;
+      const existing = new Set(state.tabs.map((t) => t.id));
+      const next = prev.filter((id) => existing.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [state.tabs]);
+
+  // Press Escape to clear tab multi-selection
+  useEffect(() => {
+    if (selectedTabIds.length === 0) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSelectedTabIds([]);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectedTabIds.length]);
   const [readerOpen, setReaderOpen] = useState(false);
   const [readerLoading, setReaderLoading] = useState(false);
   const [readerArticle, setReaderArticle] = useState<ReaderArticle | null>(null);
@@ -396,6 +500,7 @@ export function BrowserPaneTab({
   activeTabUrlRef.current = activeTab.url;
   const zoomLevelRef = useRef(zoomLevel);
   zoomLevelRef.current = zoomLevel;
+  const lastNativeZoomSyncRef = useRef<{ tabId: string; zoomFactor: number } | null>(null);
   const stateRef = useRef(state);
   stateRef.current = state;
   const splitStateRef = useRef(splitState);
@@ -585,7 +690,7 @@ export function BrowserPaneTab({
 
   const applyTabZoom = useCallback(
     (tabId: string, url: string, nextZoomRaw: number, isReset = false) => {
-      const clamped = Math.max(0.5, Math.min(2.0, Math.round(nextZoomRaw * 100) / 100));
+      const clamped = Math.max(0.25, Math.min(5.0, Math.round(nextZoomRaw * 100) / 100));
       const dom = extractDomainFromUrl(url);
       if (isReset) {
         clearDomainZoom(dom);
@@ -925,6 +1030,7 @@ export function BrowserPaneTab({
     editBookmarkOpen,
     moreMenuOpen,
     extensionsOpen,
+    fullExtensionsCenterOpen,
     aiReadyInfoOpen,
     contextMenu,
   ]);
@@ -942,6 +1048,8 @@ export function BrowserPaneTab({
       modalOpenRef.current = info.open;
       modalAncestorsRef.current = info.ancestors;
       setModalOpen((prev) => (prev === info.open ? prev : info.open));
+      // Sync live SetWindowRgn cutout rects whenever floating overlays appear, resize, or disappear
+      syncNativeViewportRef.current();
     };
     checkModal();
     const mo = new MutationObserver((records) => {
@@ -1062,6 +1170,26 @@ export function BrowserPaneTab({
         handleReopenLastClosedRef.current();
         return;
       }
+      if (detail.type === "zoom-changed") {
+        const rawZoom = typeof detail.zoomFactor === "number" ? detail.zoomFactor : NaN;
+        if (!Number.isFinite(rawZoom) || rawZoom <= 0.05) return;
+        const targetId = detail.tabId || activeTabIdRef.current;
+        const normalized = Math.max(0.25, Math.min(5.0, Math.round(rawZoom * 100) / 100));
+        lastNativeZoomSyncRef.current = { tabId: targetId, zoomFactor: normalized };
+        const targetTab = stateRef.current.tabs.find((t) => t.id === targetId);
+        if (targetTab) {
+          const dom = extractDomainFromUrl(targetTab.url);
+          if (Math.round(normalized * 100) === Math.round(browserSettingsRef.current.defaultZoom * 100)) {
+            clearDomainZoom(dom);
+          } else {
+            setDomainZoom(dom, normalized);
+          }
+        }
+        if (targetId === activeTabIdRef.current) {
+          setZoomLevel(normalized);
+        }
+        return;
+      }
       if (detail.type === "zoom-shortcut") {
         const targetId = detail.tabId || activeTabIdRef.current;
         const targetTab = stateRef.current.tabs.find((t) => t.id === targetId);
@@ -1102,7 +1230,30 @@ export function BrowserPaneTab({
         return;
       }
       if (detail.type === "crashed") {
-        showActionToast(isEn ? "Tab crashed — auto-recovering..." : "标签页内核异常，已自动重载恢复");
+        const crashedTab = stateRef.current.tabs.find((t) => t.id === detail.tabId);
+        setCrashedBanner({ tabId: detail.tabId, title: crashedTab?.title || detail.tabId });
+        showActionToast(isEn ? "Tab crashed — recovery ready" : "标签页内核异常，已显示恢复工具条");
+        return;
+      }
+      if (detail.type === "focus-tab") {
+        if (detail.tabId && stateRef.current.tabs.some((t) => t.id === detail.tabId)) {
+          setState((prev) => selectBrowserTab(prev, detail.tabId));
+        }
+        return;
+      }
+      if (detail.type === "close-tab") {
+        if (detail.tabId && stateRef.current.tabs.some((t) => t.id === detail.tabId)) {
+          setState((prev) => closeBrowserTab(prev, detail.tabId, isEn).state);
+          ensuredNativeTabsRef.current.delete(detail.tabId);
+          void shellBridge.browserCloseTab?.(detail.tabId);
+        }
+        return;
+      }
+      if (detail.type === "ext-notify") {
+        const title = (detail.title || "").trim();
+        const msgText = (detail.message || "").trim();
+        const combined = title && msgText ? `${title}：${msgText}` : title || msgText;
+        if (combined) showActionToast(combined);
         return;
       }
       if (detail.type === "new-tab") {
@@ -1195,7 +1346,7 @@ export function BrowserPaneTab({
       zoomPopover: zoomPopoverOpen,
       editBookmark: editBookmarkOpen,
       moreMenu: moreMenuOpen,
-      extensions: extensionsOpen,
+      extensions: extensionsOpen || fullExtensionsCenterOpen || Boolean(extIconContextMenu),
       aiReadyInfo: aiReadyInfoOpen,
       bookmarksOverflow: bookmarksOverflowOpen,
       annotate: annotateOpen,
@@ -1203,9 +1354,11 @@ export function BrowserPaneTab({
       contextMenu: Boolean(contextMenu),
       commandPalette: powerActions.commandPaletteOpen,
       powerStudio: powerActions.powerStudioOpen,
+      videoSubtitles: Boolean(powerActions.videoSubtitlesState),
     },
   });
   const nativeShouldShow = nativeVisibility.shouldShow;
+  const activeOverlaysKey = nativeVisibility.activeOverlays.join(",");
 
   const prevNativeShouldShowRef = useRef(false);
   const prevPaneAnimatingRef = useRef(paneAnimating);
@@ -1261,6 +1414,13 @@ export function BrowserPaneTab({
           splitStateRef.current.focusedPane === "secondary"
             ? panes.find((p) => p.paneId === "secondary") || panes[0]
             : panes.find((p) => p.paneId === "primary") || panes[0];
+        const minX = Math.min(...panes.map((p) => p.bounds.x));
+        const minY = Math.min(...panes.map((p) => p.bounds.y));
+        const maxX = Math.max(...panes.map((p) => p.bounds.x + p.bounds.width));
+        const maxY = Math.max(...panes.map((p) => p.bounds.y + p.bounds.height));
+        const unionViewport = { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+        const unionRectLike = { left: minX, top: minY, right: maxX, bottom: maxY, width: unionViewport.width, height: unionViewport.height };
+        const cutouts = clipCutoutRects(unionViewport, collectVisibleModalInfo(unionRectLike).floatingCutouts);
         payload = {
           visible: true,
           activeTabId: focusedPaneSpec.tabId,
@@ -1269,18 +1429,24 @@ export function BrowserPaneTab({
           clientWidth,
           clientHeight,
           panes,
+          cutouts,
         };
       }
     } else {
       const rect = el.getBoundingClientRect();
       const visible = rect.width >= 20 && rect.height >= 20;
+      const boundsObj = toBounds(rect);
+      const cutouts = visible
+        ? clipCutoutRects(boundsObj, collectVisibleModalInfo(rect).floatingCutouts)
+        : [];
       payload = {
         visible,
         activeTabId: visible ? activeTabIdRef.current : null,
-        bounds: toBounds(rect),
+        bounds: boundsObj,
         anchorMode,
         clientWidth,
         clientHeight,
+        cutouts,
       };
     }
 
@@ -1312,13 +1478,13 @@ export function BrowserPaneTab({
       rafId = requestAnimationFrame(syncNativeViewport);
     };
     syncNativeViewport();
-    if (animJustSettled || justBecameVisible) {
+    if (animJustSettled || justBecameVisible || activeOverlaysKey.length > 0) {
       rafId = requestAnimationFrame(() => {
-        lastSyncPayloadRef.current = null;
+        if (animJustSettled || justBecameVisible) lastSyncPayloadRef.current = null;
         syncNativeViewport();
       });
       settleTimer = window.setTimeout(() => {
-        lastSyncPayloadRef.current = null;
+        if (animJustSettled || justBecameVisible) lastSyncPayloadRef.current = null;
         syncNativeViewport();
       }, 60);
     }
@@ -1350,6 +1516,7 @@ export function BrowserPaneTab({
     splitState.focusedPane,
     layoutMode,
     verticalCollapsed,
+    activeOverlaysKey,
   ]);
 
   useEffect(() => {
@@ -1540,19 +1707,155 @@ export function BrowserPaneTab({
   }, []);
 
   const handleFindInPage = useCallback(
-    async (query: string, forward = true): Promise<boolean> => {
+    async (
+      query: string,
+      forward = true,
+      opts?: { caseSensitive?: boolean; regex?: boolean; direction?: "next" | "prev" | "stay" },
+    ): Promise<boolean> => {
       const q = query.trim();
-      if (!q) return false;
       const tabId = activeTabIdRef.current;
-      if (isNativeEngine && shellBridge.browserExecScript) {
-        const script = `Boolean(window.find(${JSON.stringify(q)}, false, ${forward ? "false" : "true"}, true, false, false, false))`;
-        const res = await shellBridge.browserExecScript({ tabId, script });
-        return Boolean(res?.result);
+      if (!isNativeEngine || !shellBridge.browserExecScript) return false;
+      if (!q) {
+        setFindStats({ total: 0, activeIndex: 0 });
+        await shellBridge.browserExecScript({ tabId, script: buildClearEnhancedFindScript() }).catch(() => {});
+        return false;
       }
-      return false;
+      const script = buildEnhancedFindScript({
+        query: q,
+        caseSensitive: opts?.caseSensitive ?? findCaseSensitive,
+        regex: opts?.regex ?? findRegex,
+        direction: opts?.direction ?? (forward ? "next" : "prev"),
+      });
+      const res = await shellBridge.browserExecScript({ tabId, script });
+      const data = (res?.result && typeof res.result === "object"
+        ? (res.result as BrowserFindResult)
+        : { total: 0, activeIndex: 0 }) as BrowserFindResult;
+      setFindStats({
+        total: typeof data.total === "number" ? data.total : 0,
+        activeIndex: typeof data.activeIndex === "number" ? data.activeIndex : 0,
+        error: data.error,
+      });
+      return (data.total || 0) > 0;
     },
-    [isNativeEngine],
+    [isNativeEngine, findCaseSensitive, findRegex],
   );
+
+  const handleCloseFindBar = useCallback(() => {
+    setFindOpen(false);
+    setFindStats({ total: 0, activeIndex: 0 });
+    const tabId = activeTabIdRef.current;
+    if (isNativeEngine && shellBridge.browserExecScript && tabId) {
+      void shellBridge.browserExecScript({ tabId, script: buildClearEnhancedFindScript() }).catch(() => {});
+    }
+  }, [isNativeEngine]);
+
+  // SE-5: Automatic crash-resilient session persistence (debounced)
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      saveBrowserAutoSession(state, {
+        layout: splitState.layout,
+        secondaryTabId: splitState.secondaryTabId,
+      });
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [state, splitState.layout, splitState.secondaryTabId]);
+
+  // QW-4: When active tab errors, automatically check offline FTS5 archive for a local snapshot
+  useEffect(() => {
+    if (!activeTab.error || !/^https?:\/\//i.test(activeTab.url)) {
+      setOfflineArchiveHint(null);
+      return;
+    }
+    let cancelled = false;
+    void browserExpansionApi
+      .searchArchive(activeTab.url, 3)
+      .then((res) => {
+        if (cancelled || !res.ok || !res.items?.length) return;
+        const hit = res.items[0];
+        setOfflineArchiveHint({ id: hit.id, title: hit.title || hit.url, url: hit.url });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab.error, activeTab.url]);
+
+  // SE-4: Install Selection Floating AI Bar on active native web page & consume user actions
+  useEffect(() => {
+    const isBlank = isNewTabUrl(activeTab.url);
+    if (!isNativeEngine || isBlank || !shellBridge.browserExecScript) return;
+    const tabId = activeTab.id;
+    let cancelled = false;
+    void shellBridge.browserExecScript({ tabId, script: INSTALL_SELECTION_AI_BAR_SCRIPT }).catch(() => {});
+    const poll = window.setInterval(async () => {
+      if (cancelled || activeTabIdRef.current !== tabId) return;
+      try {
+        const res = await shellBridge.browserExecScript?.({
+          tabId,
+          script: CONSUME_SELECTION_AI_ACTION_SCRIPT,
+        });
+        const act = res?.result as
+          | { action?: string; text?: string; url?: string; title?: string }
+          | null
+          | undefined;
+        if (!act || !act.text) return;
+        if (act.action === "archive") {
+          void browserExpansionApi
+            .saveArchiveSnapshot({
+              url: act.url || activeTab.url,
+              title: act.title || activeTab.title || act.url || "Clip",
+              markdown: `> ${act.text}\n\nSource: ${act.url || activeTab.url}`,
+            })
+            .then(() => {
+              showActionToast(isEn ? "Selection clipped to offline archive" : "已剪藏划选内容到离线档案库", "ok");
+            })
+            .catch(() => {});
+          return;
+        }
+        const prefixMap: Record<string, string> = {
+          explain: isEn ? "Please explain this excerpt clearly:" : "请通俗清晰地解释下面这段网页摘录：",
+          translate: isEn ? "Please translate this excerpt into natural Chinese:" : "请将下面这段网页摘录翻译为自然流畅的中文：",
+          summarize: isEn ? "Please summarize the key points of this excerpt:" : "请提炼下面这段网页摘录的核心要点：",
+          chat: isEn ? "Regarding this excerpt from the page:" : "关于这段网页内容：",
+        };
+        const prefix = prefixMap[act.action || "chat"] || prefixMap.chat;
+        const msg = `${prefix}\n\n> ${act.text}\n\n（来源：${act.title || ""} ${act.url || activeTab.url}）`;
+        onCiteToPartner?.({ text: msg });
+        showActionToast(isEn ? "Sent selection to AI chat" : "已将划选内容发送给当前 AI 对话", "ok");
+      } catch {
+        // ignore transient eval errors
+      }
+    }, 900);
+    return () => {
+      cancelled = true;
+      window.clearInterval(poll);
+    };
+  }, [isNativeEngine, activeTab.id, activeTab.url, activeTab.title, isEn, onCiteToPartner, showActionToast]);
+
+  // QW-5: Split-view synchronized scrolling
+  useEffect(() => {
+    if (!splitSyncScroll || !isNativeEngine || splitState.layout === "none" || !secondaryTab) return;
+    let lastRatio = -1;
+    const timer = window.setInterval(async () => {
+      if (!shellBridge.browserExecScript) return;
+      const srcId = splitState.focusedPane === "secondary" ? secondaryTab.id : primaryTab.id;
+      const dstId = splitState.focusedPane === "secondary" ? primaryTab.id : secondaryTab.id;
+      if (!srcId || !dstId || srcId === dstId) return;
+      try {
+        const res = await shellBridge.browserExecScript({ tabId: srcId, script: GET_SCROLL_RATIO_SCRIPT });
+        const ratio = typeof (res?.result as { ratio?: number } | undefined)?.ratio === "number"
+          ? (res?.result as { ratio: number }).ratio
+          : -1;
+        if (ratio >= 0 && Math.abs(ratio - lastRatio) > 0.004) {
+          lastRatio = ratio;
+          await shellBridge.browserExecScript({ tabId: dstId, script: buildSetScrollRatioScript(ratio) });
+        }
+      } catch {
+        // ignore
+      }
+    }, 320);
+    return () => window.clearInterval(timer);
+  }, [splitSyncScroll, isNativeEngine, splitState.layout, splitState.focusedPane, primaryTab.id, secondaryTab]);
 
   const handleReopenLastClosed = useCallback(() => {
     const { state: next, reopenedTabId } = reopenLastClosedBrowserTab(stateRef.current, isEn);
@@ -1666,7 +1969,12 @@ export function BrowserPaneTab({
   useEffect(() => {
     if (!isNativeEngine || isNewTabUrl(activeTab.url)) return;
     if (!ensuredNativeTabsRef.current.has(activeTab.id)) return;
-    const clamped = Math.max(0.5, Math.min(2.0, zoomLevel));
+    const synced = lastNativeZoomSyncRef.current;
+    if (synced && synced.tabId === activeTab.id && Math.abs(synced.zoomFactor - zoomLevel) < 0.001) {
+      lastNativeZoomSyncRef.current = null;
+      return;
+    }
+    const clamped = Math.max(0.25, Math.min(5.0, zoomLevel));
     const ext = getExtendedNativeBridge();
     if (ext.browserSetTabZoom) {
       void ext.browserSetTabZoom({ tabId: activeTab.id, zoomFactor: clamped }).then((ok) => {
@@ -1724,14 +2032,23 @@ export function BrowserPaneTab({
         forceNew?: boolean;
         background?: boolean;
         afterTabId?: string;
+        fromCtrlClick?: boolean;
       },
     ) => {
       const fallbackUrl = browserSettingsRef.current.newTabHomeUrl?.trim() || BROWSER_NEW_TAB_URL;
       const resolvedUrl = url ? url : fallbackUrl;
+      const resolvedOptions = options?.fromCtrlClick
+        ? {
+            ...options,
+            forceNew: true,
+            background: options.background ?? browserSettingsRef.current.ctrlClickOpenInBackground,
+            afterTabId: options.afterTabId ?? stateRef.current.activeTabId,
+          }
+        : options;
       const { state: next, tabId } = openOrFocusBrowserTab(
         stateRef.current,
         resolvedUrl,
-        options,
+        resolvedOptions,
         isEn,
       );
       setState(next);
@@ -2520,7 +2837,82 @@ export function BrowserPaneTab({
     [dispatchToPartnerOrToast, isEn],
   );
 
+  const handleOpenExternalBrowserUrls = useCallback(
+    async (rawUrls: string[]) => {
+      const { urls, skippedCount, truncatedCount } = prepareExternalBrowserUrls(rawUrls);
+      if (urls.length === 0) {
+        showActionToast(
+          isEn ? "No valid web URLs selected to open externally" : "选中的项目中没有可外部打开的网页地址",
+          "info",
+          2600,
+        );
+        return;
+      }
+
+      try {
+        const res =
+          urls.length === 1
+            ? await api.openBuiltinBrowserExternal(urls[0])
+            : await api.openBuiltinBrowserExternalBatch(urls);
+        if (res?.ok) {
+          const opened = res.openedCount ?? urls.length;
+          if (opened === 1 && truncatedCount === 0) {
+            showActionToast(
+              isEn ? "Opened in system default browser" : "已在外部默认浏览器打开",
+              "ok",
+              2800,
+            );
+          } else {
+            const extraNote =
+              truncatedCount > 0
+                ? isEn
+                  ? ` (capped at ${opened})`
+                  : `（单次上限 ${opened} 个）`
+                : skippedCount > 0
+                  ? isEn
+                    ? ` (${skippedCount} blank skipped)`
+                    : `（已跳过 ${skippedCount} 个空白页）`
+                  : "";
+            showActionToast(
+              isEn
+                ? `Opened ${opened} pages in external browser${extraNote}`
+                : `已在外部浏览器批量打开 ${opened} 个网页${extraNote}`,
+              "ok",
+              3400,
+            );
+          }
+          return;
+        }
+      } catch {
+        // Fallback to window.open in non-desktop web mode
+      }
+
+      for (let i = 0; i < urls.length; i += 1) {
+        window.open(urls[i], "_blank", "noopener,noreferrer");
+      }
+      showActionToast(
+        urls.length === 1
+          ? isEn
+            ? "Opened in new browser window"
+            : "已在新浏览器窗口打开"
+          : isEn
+            ? `Opened ${urls.length} pages in external browser`
+            : `已在外部浏览器打开 ${urls.length} 个网页`,
+        "info",
+        3000,
+      );
+    },
+    [isEn, showActionToast],
+  );
+
   const handleOpenExternalBrowser = useCallback(async () => {
+    if (selectedTabIds.length > 0) {
+      const selectedSet = new Set(selectedTabIds);
+      const urls = state.tabs.filter((t) => selectedSet.has(t.id)).map((t) => t.url);
+      await handleOpenExternalBrowserUrls(urls);
+      setSelectedTabIds([]);
+      return;
+    }
     const targetUrl = (activeTab.url || "").trim();
     if (!targetUrl || isNewTabUrl(targetUrl)) {
       showActionToast(
@@ -2530,26 +2922,8 @@ export function BrowserPaneTab({
       );
       return;
     }
-    try {
-      const res = await api.openBuiltinBrowserExternal(targetUrl);
-      if (res?.ok) {
-        showActionToast(
-          isEn ? "Opened in system default browser" : "已在外部默认浏览器打开",
-          "ok",
-          2800,
-        );
-        return;
-      }
-    } catch {
-      // Fallback to window.open in non-desktop web mode
-    }
-    window.open(targetUrl, "_blank", "noopener,noreferrer");
-    showActionToast(
-      isEn ? "Opened in new browser window" : "已在新浏览器窗口打开",
-      "info",
-      2800,
-    );
-  }, [activeTab.url, isEn, showActionToast]);
+    await handleOpenExternalBrowserUrls([targetUrl]);
+  }, [activeTab.url, handleOpenExternalBrowserUrls, isEn, selectedTabIds, showActionToast, state.tabs]);
 
   const handleSendDebugPack = useCallback(async () => {
     if (isNewTabUrl(activeTab.url)) {
@@ -2894,6 +3268,8 @@ export function BrowserPaneTab({
       incognito?: boolean;
       createNew?: boolean;
       background?: boolean;
+      agentWorkspace?: boolean;
+      profileId?: string;
     }): string => {
       const normalized = normalizeBrowserInput(opts.url);
       if (opts.createNew || !opts.tabId) {
@@ -2904,15 +3280,21 @@ export function BrowserPaneTab({
           { incognito: opts.incognito, forceNew: opts.createNew },
           isEn,
         );
-        const finalState =
+        let finalState =
           opts.background && prevActive && prevActive !== tabId
             ? { ...next, activeTabId: prevActive }
             : next;
+        if (opts.agentWorkspace !== false) {
+          finalState = ensureAgentWorkspaceTab(finalState, tabId, isEn);
+        }
         setState(finalState);
         return tabId;
       }
       const targetId = opts.tabId;
-      setState((prev) => navigateBrowserTab(prev, targetId, normalized, isEn));
+      setState((prev) => {
+        const navigated = navigateBrowserTab(prev, targetId, normalized, isEn);
+        return opts.agentWorkspace ? ensureAgentWorkspaceTab(navigated, targetId, isEn) : navigated;
+      });
       return targetId;
     },
     [isEn],
@@ -3201,8 +3583,8 @@ export function BrowserPaneTab({
     if (moreMenuOpen) {
       return isEn ? "Paused while More menu is open" : "更多工具菜单打开期间已暂停显示原生视图";
     }
-    if (extensionsOpen) {
-      return isEn ? "Paused while Extensions manager is open" : "扩展插件管理弹窗打开期间已暂停显示原生视图";
+    if (extensionsOpen || fullExtensionsCenterOpen) {
+      return isEn ? "Paused while Extensions Center is open" : "扩展插件中心打开期间已暂停显示原生视图";
     }
     if (aiReadyInfoOpen) {
       return isEn ? "Paused while AI collaboration info is open" : "人机共驾说明打开期间已暂停显示原生视图";
@@ -3239,6 +3621,7 @@ export function BrowserPaneTab({
     zoomPopoverOpen,
     moreMenuOpen,
     extensionsOpen,
+    fullExtensionsCenterOpen,
     aiReadyInfoOpen,
     bookmarksOverflowOpen,
     annotateOpen,
@@ -3264,6 +3647,43 @@ export function BrowserPaneTab({
       }
     },
     [isNativeEngine, scheduleForcedNativeResync, wakeAndResyncNativeTab],
+  );
+
+  const handleTabBarClick = useCallback(
+    (tabId: string, modifiers: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => {
+      if (modifiers.ctrlKey || modifiers.metaKey || modifiers.shiftKey) {
+        const orderedIds = state.tabs.map((t) => t.id);
+        setSelectedTabIds((prev) =>
+          computeNextTabSelection({
+            orderedTabIds: orderedIds,
+            currentSelection: prev,
+            activeTabId: activeTab.id,
+            clickedTabId: tabId,
+            shiftKey: modifiers.shiftKey,
+            toggleKey: modifiers.ctrlKey || modifiers.metaKey,
+          }),
+        );
+        return;
+      }
+      if (selectedTabIds.length > 0) {
+        setSelectedTabIds([]);
+      }
+      handleSelectTab(tabId);
+    },
+    [activeTab.id, handleSelectTab, selectedTabIds.length, state.tabs],
+  );
+
+  const handleToggleSelectTab = useCallback(
+    (tabId: string) => {
+      const orderedIds = state.tabs.map((t) => t.id);
+      setSelectedTabIds((prev) => {
+        const set = new Set(prev);
+        if (set.has(tabId)) set.delete(tabId);
+        else set.add(tabId);
+        return orderedIds.filter((id) => set.has(id));
+      });
+    },
+    [state.tabs],
   );
 
   // Scoped browser shortcuts when focus is inside the browser pane (and pane is visible).
@@ -3581,7 +4001,8 @@ export function BrowserPaneTab({
           </button>
         </div>
 
-        <BrowserSiteDataPopover
+        <Suspense fallback={<span className="inline-block h-7 w-7 shrink-0" />}>
+          <BrowserSiteDataPopover
           open={sitePopoverOpen}
           isEn={isEn}
           isNativeEngine={isNativeEngine}
@@ -3607,7 +4028,8 @@ export function BrowserPaneTab({
           }
           onImportCookies={handleImportCookies}
           onExportCookies={handleExportCookies}
-        />
+          />
+        </Suspense>
 
         <form
           onSubmit={(e) => {
@@ -3685,7 +4107,7 @@ export function BrowserPaneTab({
                   title={
                     isEn
                       ? `Page Zoom (${zoomPercent}%)`
-                      : `页面缩放（${zoomPercent}%，Ctrl/Cmd + +/-/0）`
+                      : `页面缩放（${zoomPercent}%，Ctrl/Cmd + 滚轮 / +/-/0）`
                   }
                   aria-label={isEn ? "Page Zoom" : "页面缩放"}
                   aria-expanded={zoomPopoverOpen}
@@ -3693,15 +4115,16 @@ export function BrowserPaneTab({
                     zoomPopoverOpen || zoomPercent !== 100
                       ? activeTab.incognito
                         ? "bg-slate-700 text-amber-300"
-                        : "bg-indigo-50 text-indigo-700"
+                        : "bg-[var(--tc-hover)] text-[var(--tc-accent)]"
                       : activeTab.incognito
                         ? "text-slate-400 hover:bg-slate-700 hover:text-slate-100"
-                        : "text-slate-400 hover:bg-slate-200/70 hover:text-slate-800"
+                        : "text-[var(--tc-ink-muted)] hover:bg-[var(--tc-hover)] hover:text-[var(--tc-ink)]"
                   }`}
                 >
-                  <ZoomIn className="h-3 w-3" />
-                  {zoomPercent !== 100 && (
-                    <span className="font-mono text-[9.5px] font-semibold">
+                  {zoomPercent === 100 ? (
+                    <ZoomIn className="h-3 w-3" />
+                  ) : (
+                    <span className="font-mono text-[10px] font-semibold tabular-nums">
                       {zoomPercent}%
                     </span>
                   )}
@@ -3710,17 +4133,18 @@ export function BrowserPaneTab({
                 {zoomPopoverOpen && (
                   <div className="absolute right-0 top-full z-50 pt-2">
                   <div
+                    data-tedcub-cutout="true"
                     role="dialog"
                     aria-label={isEn ? "Zoom controls" : "缩放控制浮条"}
                     className={`flex items-center gap-1 whitespace-nowrap rounded-xl border px-2 py-1.5 shadow-xl ${
                       activeTab.incognito
                         ? "border-slate-600 bg-slate-800 text-slate-100"
-                        : "border-slate-200 bg-white text-slate-800"
+                        : "border-[var(--tc-border)] bg-[var(--tc-surface-elevated)] text-[var(--tc-ink)]"
                     }`}
                   >
                     <button
                       type="button"
-                      disabled={zoomLevel <= 0.5}
+                      disabled={zoomLevel <= 0.25}
                       onClick={() =>
                         applyTabZoom(activeTab.id, activeTab.url, zoomLevel - 0.1, false)
                       }
@@ -3729,17 +4153,17 @@ export function BrowserPaneTab({
                       className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border transition disabled:opacity-35 ${
                         activeTab.incognito
                           ? "border-slate-600 bg-slate-700 hover:bg-slate-600"
-                          : "border-slate-200 bg-slate-50 hover:bg-slate-100"
+                          : "border-[var(--tc-border)] bg-[var(--tc-surface-subtle)] hover:bg-[var(--tc-hover)]"
                       }`}
                     >
                       <Minus className="h-3 w-3" />
                     </button>
-                    <span className="min-w-[42px] shrink-0 text-center font-mono text-[11px] font-semibold">
+                    <span className="min-w-[44px] shrink-0 text-center font-mono text-[11px] font-semibold tabular-nums">
                       {zoomPercent}%
                     </span>
                     <button
                       type="button"
-                      disabled={zoomLevel >= 2.0}
+                      disabled={zoomLevel >= 5.0}
                       onClick={() =>
                         applyTabZoom(activeTab.id, activeTab.url, zoomLevel + 0.1, false)
                       }
@@ -3748,7 +4172,7 @@ export function BrowserPaneTab({
                       className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border transition disabled:opacity-35 ${
                         activeTab.incognito
                           ? "border-slate-600 bg-slate-700 hover:bg-slate-600"
-                          : "border-slate-200 bg-slate-50 hover:bg-slate-100"
+                          : "border-[var(--tc-border)] bg-[var(--tc-surface-subtle)] hover:bg-[var(--tc-hover)]"
                       }`}
                     >
                       <Plus className="h-3 w-3" />
@@ -3767,7 +4191,7 @@ export function BrowserPaneTab({
                       className={`inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-2 text-[10.5px] font-medium transition ${
                         activeTab.incognito
                           ? "border-slate-600 bg-slate-700 text-slate-200 hover:bg-slate-600"
-                          : "border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+                          : "border-[var(--tc-border)] bg-[var(--tc-surface-subtle)] text-[var(--tc-ink)] hover:bg-[var(--tc-hover)]"
                       }`}
                     >
                       <RotateCcw className="h-2.5 w-2.5 shrink-0" />
@@ -3810,47 +4234,51 @@ export function BrowserPaneTab({
                     <Star className={`h-3 w-3 ${currentBookmarked ? "fill-amber-400" : ""}`} />
                   </button>
 
-                  <BrowserEditBookmarkPopover
-                    open={editBookmarkOpen}
-                    isEn={isEn}
-                    incognito={Boolean(activeTab.incognito)}
-                    bookmark={currentBookmarkRecord}
-                    draftUrl={activeTab.url}
-                    draftTitle={activeTab.title || activeTab.url}
-                    bookmarks={bookmarks}
-                    folders={bookmarkFolders}
-                    onCreateFolder={handleCreateBookmarkFolder}
-                    onSave={(payload) => {
-                      setBookmarks((prev) => upsertBrowserBookmark(prev, payload).list);
-                      showActionToast(
-                        isEn ? "Bookmark saved" : "已保存收藏设置",
-                        "ok",
-                        2200,
-                      );
-                    }}
-                    onRemove={(id) => {
-                      setBookmarks((prev) => removeBrowserBookmark(prev, id));
-                      showActionToast(
-                        isEn ? "Bookmark removed" : "已移除该收藏",
-                        "info",
-                        2000,
-                      );
-                    }}
-                    onOpenBookmarkUrl={(u, background) => {
-                      setEditBookmarkOpen(false);
-                      if (background) {
-                        handleOpenNewTab(u, {
-                          forceNew: true,
-                          background: true,
-                          afterTabId: activeTab.id,
-                        });
-                      } else {
-                        navigateActiveTab(u);
-                      }
-                    }}
-                    onHoldOpenChange={setEditBookmarkHoldOpen}
-                    onClose={() => setEditBookmarkOpen(false)}
-                  />
+                  {editBookmarkOpen && (
+                    <Suspense fallback={null}>
+                      <BrowserEditBookmarkPopover
+                        open={editBookmarkOpen}
+                        isEn={isEn}
+                        incognito={Boolean(activeTab.incognito)}
+                        bookmark={currentBookmarkRecord}
+                        draftUrl={activeTab.url}
+                        draftTitle={activeTab.title || activeTab.url}
+                        bookmarks={bookmarks}
+                        folders={bookmarkFolders}
+                        onCreateFolder={handleCreateBookmarkFolder}
+                        onSave={(payload) => {
+                          setBookmarks((prev) => upsertBrowserBookmark(prev, payload).list);
+                          showActionToast(
+                            isEn ? "Bookmark saved" : "已保存收藏设置",
+                            "ok",
+                            2200,
+                          );
+                        }}
+                        onRemove={(id) => {
+                          setBookmarks((prev) => removeBrowserBookmark(prev, id));
+                          showActionToast(
+                            isEn ? "Bookmark removed" : "已移除该收藏",
+                            "info",
+                            2000,
+                          );
+                        }}
+                        onOpenBookmarkUrl={(u, background) => {
+                          setEditBookmarkOpen(false);
+                          if (background) {
+                            handleOpenNewTab(u, {
+                              forceNew: true,
+                              background: true,
+                              afterTabId: activeTab.id,
+                            });
+                          } else {
+                            navigateActiveTab(u);
+                          }
+                        }}
+                        onHoldOpenChange={setEditBookmarkHoldOpen}
+                        onClose={() => setEditBookmarkOpen(false)}
+                      />
+                    </Suspense>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -3962,9 +4390,10 @@ export function BrowserPaneTab({
             {aiReadyInfoOpen && (
               <div className="absolute right-0 top-full z-50 pt-1.5">
               <div
+                data-tedcub-cutout="true"
                 role="dialog"
                 aria-label={isEn ? "AI Collaboration Info" : "人机共驾控制说明"}
-                className="w-[300px] rounded-xl border border-slate-200 bg-white p-3 text-[11px] text-slate-700 shadow-xl"
+                className="w-[300px] rounded-xl border border-[var(--tc-border)] bg-[var(--tc-surface-elevated)] p-3 text-[11px] text-[var(--tc-ink)] shadow-xl"
               >
                 <div className="mb-1.5 flex items-center justify-between">
                   <div className="flex items-center gap-1.5 font-semibold text-emerald-700">
@@ -4123,7 +4552,8 @@ export function BrowserPaneTab({
           onClearAll={() => setHistoryEntries([])}
         />
 
-        <BrowserDownloadsPopover
+        <Suspense fallback={<span className="inline-block h-7 w-7 shrink-0" />}>
+          <BrowserDownloadsPopover
           open={downloadsOpen}
           isEn={isEn}
           isNativeEngine={isNativeEngine}
@@ -4146,9 +4576,211 @@ export function BrowserPaneTab({
               new CustomEvent("tedcub:open-settings", { detail: { tab: "browser" } }),
             );
           }}
-        />
+          />
+        </Suspense>
 
-        <BrowserExtensionsPopover
+        {pinnedExtensionIds.length > 0 &&
+          installedExtensions
+            .filter((ext) => ext.enabled && pinnedExtensionIds.includes(ext.id))
+            .slice(0, 6)
+            .map((ext) => {
+              const popupUrl = resolveExtensionPageUrl(ext.nativeId, ext.popupPage);
+              const optionsUrl = resolveExtensionPageUrl(ext.nativeId, ext.optionsPage);
+              const sidePanelUrl = resolveExtensionPageUrl(ext.nativeId, ext.sidePanelPage);
+              const fallbackUrl = resolveExtensionActionUrl(ext, "popup");
+              return (
+                <button
+                  key={`pinned-ext-${ext.id}`}
+                  type="button"
+                  onClick={(e) => {
+                    setExtIconContextMenu(null);
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    if (popupUrl && isNativeEngine && shellBridge.browserOpenExtensionPopup) {
+                      void shellBridge
+                        .browserOpenExtensionPopup({
+                          url: popupUrl,
+                          title: ext.name,
+                          anchorX: rect.right,
+                          anchorY: rect.bottom,
+                          width: 400,
+                          height: 540,
+                        })
+                        .then((res) => {
+                          if (!res?.ok) {
+                            handleOpenNewTab(popupUrl, {
+                              forceNew: true,
+                              afterTabId: activeTab.id,
+                            });
+                          }
+                        });
+                      return;
+                    }
+                    const directTarget = popupUrl || sidePanelUrl || optionsUrl || fallbackUrl;
+                    if (directTarget) {
+                      handleOpenNewTab(directTarget, {
+                        forceNew: true,
+                        afterTabId: activeTab.id,
+                      });
+                    } else {
+                      setExtensionsOpen(true);
+                    }
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setExtIconContextMenu({
+                      ext,
+                      x: Math.min(e.clientX, window.innerWidth - 200),
+                      y: e.clientY + 6,
+                    });
+                  }}
+                  className={`w-6.5 h-6.5 rounded-md flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                    activeTab.incognito
+                      ? "text-purple-200 hover:bg-purple-500/20"
+                      : "text-[var(--tc-ink)] hover:bg-[var(--tc-hover)]"
+                  }`}
+                  title={
+                    popupUrl
+                      ? isEn
+                        ? `${ext.name} — Left-click for popup, right-click for options`
+                        : `${ext.name} — 左键打开工作弹窗，右键打开设置与管理`
+                      : optionsUrl || fallbackUrl
+                        ? isEn
+                          ? `${ext.name} — Click to open, right-click for menu`
+                          : `${ext.name} — 点击打开扩展页，右键更多操作`
+                        : ext.name
+                  }
+                >
+                  {ext.iconDataUrl ? (
+                    <img
+                      src={ext.iconDataUrl}
+                      alt={ext.name}
+                      className="w-4 h-4 rounded-sm object-contain"
+                    />
+                  ) : (
+                    <span className="w-4 h-4 rounded-sm bg-[var(--tc-surface-elevated)] border border-[var(--tc-border)] text-[9.5px] font-bold flex items-center justify-center leading-none">
+                      {(ext.name || "E").slice(0, 1).toUpperCase()}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+
+        {extIconContextMenu && (
+          <div
+            className="fixed inset-0 z-[130]"
+            onClick={() => setExtIconContextMenu(null)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setExtIconContextMenu(null);
+            }}
+          >
+            <div
+              data-tedcub-cutout="true"
+              style={{ left: extIconContextMenu.x, top: extIconContextMenu.y }}
+              onClick={(e) => e.stopPropagation()}
+              className="fixed w-[196px] rounded-xl border border-[var(--tc-border-strong)] bg-[var(--tc-surface)] shadow-2xl p-1 text-[11.5px] text-[var(--tc-ink)] space-y-0.5"
+            >
+              <div className="px-2 py-1 text-[10.5px] font-semibold text-[var(--tc-ink-muted)] truncate border-b border-[var(--tc-border)] mb-1">
+                {extIconContextMenu.ext.name}
+              </div>
+              {(() => {
+                const ext = extIconContextMenu.ext;
+                const popupUrl = resolveExtensionPageUrl(ext.nativeId, ext.popupPage);
+                const optionsUrl = resolveExtensionPageUrl(ext.nativeId, ext.optionsPage);
+                const sidePanelUrl = resolveExtensionPageUrl(ext.nativeId, ext.sidePanelPage);
+                return (
+                  <>
+                    {popupUrl && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const { x, y } = extIconContextMenu;
+                          setExtIconContextMenu(null);
+                          if (isNativeEngine && shellBridge.browserOpenExtensionPopup) {
+                            void shellBridge.browserOpenExtensionPopup({
+                              url: popupUrl,
+                              title: ext.name,
+                              anchorX: x,
+                              anchorY: y,
+                              width: 400,
+                              height: 540,
+                            });
+                          } else {
+                            handleOpenNewTab(popupUrl, { forceNew: true, afterTabId: activeTab.id });
+                          }
+                        }}
+                        className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-[var(--tc-hover)] cursor-pointer"
+                      >
+                        ⚡ {isEn ? "Open Popup Window" : "打开扩展工作弹窗"}
+                      </button>
+                    )}
+                    {optionsUrl && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setExtIconContextMenu(null);
+                          handleOpenNewTab(optionsUrl, { forceNew: true, afterTabId: activeTab.id });
+                        }}
+                        className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-[var(--tc-hover)] cursor-pointer"
+                      >
+                        ⚙ {isEn ? "Extension Options" : "扩展选项 / 设置页"}
+                      </button>
+                    )}
+                    {sidePanelUrl && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const { x, y } = extIconContextMenu;
+                          setExtIconContextMenu(null);
+                          if (isNativeEngine && shellBridge.browserOpenExtensionPopup) {
+                            void shellBridge.browserOpenExtensionPopup({
+                              url: sidePanelUrl,
+                              title: `${ext.name} - 侧边工作台`,
+                              anchorX: x,
+                              anchorY: y,
+                              width: 420,
+                              height: 680,
+                              pinned: true,
+                            });
+                          } else {
+                            handleOpenNewTab(sidePanelUrl, { forceNew: true, afterTabId: activeTab.id });
+                          }
+                        }}
+                        className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-[var(--tc-hover)] cursor-pointer"
+                      >
+                        🧩 {isEn ? "Open Side Panel (Pinned)" : "打开侧边工作台（常驻）"}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExtIconContextMenu(null);
+                        handleTogglePinExtension(ext.id);
+                      }}
+                      className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-[var(--tc-hover)] cursor-pointer"
+                    >
+                      📌 {isEn ? "Unpin from Toolbar" : "从地址栏取消固定"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExtIconContextMenu(null);
+                        setExtensionsOpen(true);
+                      }}
+                      className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-[var(--tc-hover)] cursor-pointer"
+                    >
+                      🔧 {isEn ? "Manage Extensions" : "管理扩展程序…"}
+                    </button>
+                  </>
+                );
+              })()}
+            </div>
+          </div>
+        )}
+
+        <Suspense fallback={<span className="inline-block h-7 w-7 shrink-0" />}>
+          <BrowserExtensionsPopover
           open={extensionsOpen}
           isEn={isEn}
           isNativeEngine={isNativeEngine}
@@ -4172,9 +4804,48 @@ export function BrowserPaneTab({
           }}
           onClose={() => setExtensionsOpen(false)}
           onInstalledCountChange={setInstalledExtensionCount}
-        />
+          onInstalledExtensionsChange={setInstalledExtensions}
+          onOpenExtensionPage={(url) =>
+            handleOpenNewTab(url, {
+              forceNew: true,
+              afterTabId: activeTab.id,
+            })
+          }
+          onOpenExtensionPopup={(ext, anchor, opts) => {
+            const targetUrl =
+              opts?.kind === "sidepanel"
+                ? resolveExtensionPageUrl(ext.nativeId, ext.sidePanelPage)
+                : resolveExtensionPageUrl(ext.nativeId, ext.popupPage);
+            if (!targetUrl) return;
+            const isSidePanel = opts?.kind === "sidepanel";
+            if (isNativeEngine && shellBridge.browserOpenExtensionPopup) {
+              void shellBridge
+                .browserOpenExtensionPopup({
+                  url: targetUrl,
+                  title: isSidePanel ? `${ext.name} - 侧边工作台` : ext.name,
+                  anchorX: anchor?.x,
+                  anchorY: anchor?.y,
+                  width: isSidePanel ? 420 : 400,
+                  height: isSidePanel ? 680 : 540,
+                  pinned: isSidePanel,
+                })
+                .then((res) => {
+                  if (!res?.ok) {
+                    handleOpenNewTab(targetUrl, { forceNew: true, afterTabId: activeTab.id });
+                  }
+                });
+            } else {
+              handleOpenNewTab(targetUrl, { forceNew: true, afterTabId: activeTab.id });
+            }
+          }}
+          onFullCenterOpenChange={setFullExtensionsCenterOpen}
+          pinnedIds={pinnedExtensionIds}
+          onTogglePin={handleTogglePinExtension}
+          />
+        </Suspense>
 
-        <BrowserMoreMenuPopover
+        <Suspense fallback={<span className="inline-block h-7 w-7 shrink-0" />}>
+          <BrowserMoreMenuPopover
           open={moreMenuOpen}
           isEn={isEn}
           isNativeEngine={isNativeEngine}
@@ -4184,6 +4855,7 @@ export function BrowserPaneTab({
           isBlankTab={isBlankTab}
           splitLayout={splitState.layout}
           tabCount={state.tabs.length}
+          selectedTabCount={selectedTabIds.length}
           bookmarkCount={bookmarks.length}
           extensionCount={installedExtensionCount}
           useProxy={useProxy}
@@ -4242,7 +4914,8 @@ export function BrowserPaneTab({
           onExportPdf={() => void powerActions.handleExportPdf()}
           onSaveReadLater={() => void powerActions.handleSaveReadLater()}
           adblockBlockedCount={powerActions.adblockBlockedCount}
-        />
+          />
+        </Suspense>
       </div>
       {activeTab.isLoading && (
         <div className="h-[2px] w-full overflow-hidden bg-blue-500/15">
@@ -4294,97 +4967,114 @@ export function BrowserPaneTab({
         onOverflowOpenChange={setBookmarksOverflowOpen}
       />
 
-      <BrowserAnnotateModal
-        open={annotateOpen}
-        isEn={isEn}
-        loading={annotateLoading}
-        error={annotateError}
-        screenshotDataUrl={annotateScreenshot}
-        pageUrl={activeTab.url}
-        pageTitle={activeTab.title || ""}
-        domProbe={annotateDomProbe}
-        onClose={() => setAnnotateOpen(false)}
-        onSendAnnotated={(payload) => {
-          dispatchToPartnerOrToast(
-            payload,
-            isEn
-              ? "Annotated screenshot & DOM probes sent to chat input"
-              : "已将标注截图与 DOM 探针清单发送到对话输入框",
-          );
-        }}
-      />
+      <Suspense fallback={null}>
+        {annotateOpen && (
+          <BrowserAnnotateModal
+            open={annotateOpen}
+            isEn={isEn}
+            loading={annotateLoading}
+            error={annotateError}
+            screenshotDataUrl={annotateScreenshot}
+            pageUrl={activeTab.url}
+            pageTitle={activeTab.title || ""}
+            domProbe={annotateDomProbe}
+            onClose={() => setAnnotateOpen(false)}
+            onSendAnnotated={(payload) => {
+              dispatchToPartnerOrToast(
+                payload,
+                isEn
+                  ? "Annotated screenshot & DOM probes sent to chat input"
+                  : "已将标注截图与 DOM 探针清单发送到对话输入框",
+              );
+            }}
+          />
+        )}
 
-      <BrowserTabSearchModal
-        open={tabSearchOpen}
-        isEn={isEn}
-        tabs={state.tabs}
-        activeTabId={activeTab.id}
-        onClose={() => setTabSearchOpen(false)}
-        onSelectTab={handleSelectTab}
-        onCloseTab={handleCloseTab}
-      />
+        {tabSearchOpen && (
+          <BrowserTabSearchModal
+            open={tabSearchOpen}
+            isEn={isEn}
+            tabs={state.tabs}
+            activeTabId={activeTab.id}
+            onClose={() => setTabSearchOpen(false)}
+            onSelectTab={handleSelectTab}
+            onCloseTab={handleCloseTab}
+          />
+        )}
 
-      <BrowserReaderOverlay
-        open={readerOpen}
-        isEn={isEn}
-        article={readerArticle}
-        loading={readerLoading}
-        onClose={() => setReaderOpen(false)}
-        onCiteMarkdown={
-          onCiteToPartner
-            ? (md, title) =>
-                onCiteToPartner({
-                  text: isEn
-                    ? `Clipped article: ${title}\n\n${md.slice(0, 6000)}`
-                    : `剪藏文章：${title}\n\n${md.slice(0, 6000)}`,
-                })
-            : undefined
-        }
-      />
+        {readerOpen && (
+          <BrowserReaderOverlay
+            open={readerOpen}
+            isEn={isEn}
+            article={readerArticle}
+            loading={readerLoading}
+            onClose={() => setReaderOpen(false)}
+            onCiteMarkdown={
+              onCiteToPartner
+                ? (md, title) =>
+                    onCiteToPartner({
+                      text: isEn
+                        ? `Clipped article: ${title}\n\n${md.slice(0, 6000)}`
+                        : `剪藏文章：${title}\n\n${md.slice(0, 6000)}`,
+                    })
+                : undefined
+            }
+          />
+        )}
 
-      <BrowserBookmarksPopover
-        open={bookmarksOpen}
-        isEn={isEn}
-        incognito={Boolean(activeTab.incognito)}
-        currentUrl={isBlankTab ? "" : activeTab.url}
-        currentTitle={activeTab.title || ""}
-        bookmarks={bookmarks}
-        folders={bookmarkFolders}
-        onCreateFolder={handleCreateBookmarkFolder}
-        onDeleteFolder={handleDeleteBookmarkFolder}
-        onMoveBookmark={handleMoveBookmark}
-        onMoveFolder={handleMoveBookmarkFolder}
-        onClose={() => setBookmarksOpen(false)}
-        onOpenUrl={(url, background) => {
-          if (background) {
-            handleOpenNewTab(url, {
-              forceNew: true,
-              background: true,
-              afterTabId: activeTab.id,
-            });
-          } else {
-            navigateActiveTab(url);
-          }
-        }}
-        onToggleCurrent={handleToggleCurrentBookmark}
-        onUpdateMeta={(id, patch) =>
-          setBookmarks((prev) => updateBrowserBookmarkMeta(prev, id, patch))
-        }
-        onRemove={(id) => setBookmarks((prev) => removeBrowserBookmark(prev, id))}
-        onImportBookmarks={(nextList) => setBookmarks(nextList)}
-        onCiteUrl={
-          onCiteToPartner
-            ? (url, title) => onCiteToPartner({ text: `[${title || url}](${url})` })
-            : undefined
-        }
-      />
+        {bookmarksOpen && (
+          <BrowserBookmarksPopover
+            open={bookmarksOpen}
+            isEn={isEn}
+            incognito={Boolean(activeTab.incognito)}
+            currentUrl={isBlankTab ? "" : activeTab.url}
+            currentTitle={activeTab.title || ""}
+            bookmarks={bookmarks}
+            folders={bookmarkFolders}
+            onCreateFolder={handleCreateBookmarkFolder}
+            onDeleteFolder={handleDeleteBookmarkFolder}
+            onMoveBookmark={handleMoveBookmark}
+            onMoveFolder={handleMoveBookmarkFolder}
+            onClose={() => setBookmarksOpen(false)}
+            onOpenUrl={(url, background) => {
+              if (background) {
+                handleOpenNewTab(url, {
+                  forceNew: true,
+                  background: true,
+                  afterTabId: activeTab.id,
+                });
+              } else {
+                navigateActiveTab(url);
+              }
+            }}
+            onOpenExternalUrls={(urls) => void handleOpenExternalBrowserUrls(urls)}
+            onToggleCurrent={handleToggleCurrentBookmark}
+            onUpdateMeta={(id, patch) =>
+              setBookmarks((prev) => updateBrowserBookmarkMeta(prev, id, patch))
+            }
+            onRemove={(id) => setBookmarks((prev) => removeBrowserBookmark(prev, id))}
+            onImportBookmarks={(nextList) => setBookmarks(nextList)}
+            onCiteUrl={
+              onCiteToPartner
+                ? (url, title) => onCiteToPartner({ text: `[${title || url}](${url})` })
+                : undefined
+            }
+          />
+        )}
+      </Suspense>
 
       {layoutMode === "horizontal" && (
         <BrowserHorizontalTabStrip
           tabs={state.tabs}
+          groups={state.groups ?? []}
           activeTabId={activeTab.id}
           isEn={isEn}
+          isVisible={!occluded}
+          selectedTabIds={selectedTabIds}
           onSelectTab={handleSelectTab}
+          onTabClick={handleTabBarClick}
+          onClearSelectedTabs={() => setSelectedTabIds([])}
+          onOpenSelectedExternal={() => void handleOpenExternalBrowser()}
           onCloseTab={handleCloseTab}
           onOpenNewTab={handleOpenNewTab}
           onOpenContextMenu={setContextMenu}
@@ -4392,6 +5082,18 @@ export function BrowserPaneTab({
           onDropUrlOnTab={handleDropUrlOnTab}
           onDropUrlInsertAt={handleDropUrlInsertAt}
           onReorderTab={handleReorderTab}
+          onToggleGroupCollapsed={(gid) =>
+            setState((prev) => toggleBrowserTabGroupCollapsed(prev, gid))
+          }
+          onUpdateGroup={(gid, patch) =>
+            setState((prev) => updateBrowserTabGroup(prev, gid, patch))
+          }
+          onAssignTabToGroup={(tid, gid) =>
+            setState((prev) => assignTabsToGroup(prev, [tid], gid))
+          }
+          onUngroup={(gid) => setState((prev) => ungroupBrowserTabGroup(prev, gid))}
+          onCloseGroup={(gid) => setState((prev) => closeBrowserTabGroup(prev, gid, isEn).state)}
+          onToggleTabMuted={handleToggleMuteTab}
         />
       )}
 
@@ -4420,6 +5122,20 @@ export function BrowserPaneTab({
         activeTabId={activeTab.id}
         control={browserControl}
         isEn={isEn}
+        agentWorkspaceCount={countAgentWorkspaceTabs(state)}
+        onCleanupAgentWorkspace={() => {
+          const { state: next, closedTabIds } = closeAgentWorkspaceTabs(stateRef.current, isEn);
+          setState(next);
+          if (isNativeEngine) {
+            for (const cid of closedTabIds) {
+              void shellBridge.browserCloseTab?.(cid);
+            }
+          }
+          showActionToast(
+            isEn ? `Cleared ${closedTabIds.length} AI Workspace tabs` : `已清理 ${closedTabIds.length} 个 AI 工作区标签`,
+            "ok",
+          );
+        }}
         onSelectTab={handleSelectTab}
         onTabControl={(tabId, action) => {
           void sendBrowserTabControl(tabId, action);
@@ -4433,14 +5149,20 @@ export function BrowserPaneTab({
         {layoutMode === "vertical" && (
           <BrowserVerticalTabSidebar
             tabs={state.tabs}
+            groups={state.groups ?? []}
             pinnedTabs={pinnedTabs}
             regularTabs={regularTabs}
             activeTabId={activeTab.id}
             isEn={isEn}
+            isVisible={!occluded}
+            selectedTabIds={selectedTabIds}
             isNativeEngine={isNativeEngine}
             collapsed={verticalCollapsed}
             onToggleCollapsed={() => setVerticalCollapsed((v) => !v)}
             onSelectTab={handleSelectTab}
+            onTabClick={handleTabBarClick}
+            onClearSelectedTabs={() => setSelectedTabIds([])}
+            onOpenSelectedExternal={() => void handleOpenExternalBrowser()}
             onCloseTab={handleCloseTab}
             onOpenNewTab={handleOpenNewTab}
             onOpenContextMenu={setContextMenu}
@@ -4448,6 +5170,18 @@ export function BrowserPaneTab({
             onDropUrlOnTab={handleDropUrlOnTab}
             onDropUrlInsertAt={handleDropUrlInsertAt}
             onReorderTab={handleReorderTab}
+            onToggleGroupCollapsed={(gid) =>
+              setState((prev) => toggleBrowserTabGroupCollapsed(prev, gid))
+            }
+            onUpdateGroup={(gid, patch) =>
+              setState((prev) => updateBrowserTabGroup(prev, gid, patch))
+            }
+            onAssignTabToGroup={(tid, gid) =>
+              setState((prev) => assignTabsToGroup(prev, [tid], gid))
+            }
+            onUngroup={(gid) => setState((prev) => ungroupBrowserTabGroup(prev, gid))}
+            onCloseGroup={(gid) => setState((prev) => closeBrowserTabGroup(prev, gid, isEn).state)}
+          onToggleTabMuted={handleToggleMuteTab}
           />
         )}
 
@@ -4607,51 +5341,194 @@ export function BrowserPaneTab({
       </div>
 
       {findOpen && isNativeEngine && !isBlankTab && (
-        <div className="relative z-20 flex shrink-0 items-center gap-1.5 border-b border-slate-200/80 bg-indigo-50/80 px-2.5 py-1 text-[11px]">
+        <div className="relative z-20 flex shrink-0 items-center gap-1.5 border-b border-[var(--tc-border)] bg-[var(--tc-surface-subtle)] px-2.5 py-1 text-[11px] text-[var(--tc-ink)]">
           <input
             ref={findInputRef}
             type="text"
             value={findQuery}
-            onChange={(e) => setFindQuery(e.target.value)}
+            onChange={(e) => {
+              const val = e.target.value;
+              setFindQuery(val);
+              void handleFindInPage(val, true, { direction: "stay" });
+            }}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
                 e.preventDefault();
                 void handleFindInPage(findQuery, !e.shiftKey);
               } else if (e.key === "Escape") {
-                setFindOpen(false);
+                handleCloseFindBar();
               }
             }}
             placeholder={isEn ? "Find in page (Enter / Shift+Enter)…" : "页内查找（Enter 下一个 / Shift+Enter 上一个）…"}
-            className="min-w-0 flex-1 rounded border border-indigo-200 bg-white px-2 py-0.5 text-[11px] outline-none focus:border-indigo-400"
+            className="min-w-0 flex-1 rounded border border-[var(--tc-border)] bg-[var(--tc-surface)] px-2 py-0.5 text-[11px] text-[var(--tc-ink)] outline-none focus:border-blue-500"
           />
+          <span className={`shrink-0 font-mono text-[10.5px] ${findStats.error ? "text-rose-500" : "text-[var(--tc-ink-muted)]"}`}>
+            {findStats.error
+              ? isEn
+                ? "Regex err"
+                : "正则错误"
+              : findQuery.trim()
+                ? `${findStats.activeIndex}/${findStats.total}`
+                : ""}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              const next = !findCaseSensitive;
+              setFindCaseSensitive(next);
+              if (findQuery.trim()) void handleFindInPage(findQuery, true, { caseSensitive: next, direction: "stay" });
+            }}
+            title={isEn ? "Match Case" : "区分大小写"}
+            className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${
+              findCaseSensitive
+                ? "border-blue-500 bg-blue-500/15 text-blue-500"
+                : "border-[var(--tc-border)] bg-[var(--tc-surface)] text-[var(--tc-ink-muted)]"
+            }`}
+          >
+            Aa
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const next = !findRegex;
+              setFindRegex(next);
+              if (findQuery.trim()) void handleFindInPage(findQuery, true, { regex: next, direction: "stay" });
+            }}
+            title={isEn ? "Regular Expression" : "正则表达式"}
+            className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${
+              findRegex
+                ? "border-blue-500 bg-blue-500/15 text-blue-500"
+                : "border-[var(--tc-border)] bg-[var(--tc-surface)] text-[var(--tc-ink-muted)]"
+            }`}
+          >
+            .*
+          </button>
           <button
             type="button"
             onClick={() => void handleFindInPage(findQuery, false)}
-            className="rounded border border-indigo-200 bg-white px-1.5 py-0.5 text-slate-600 hover:bg-indigo-100"
+            className="rounded border border-[var(--tc-border)] bg-[var(--tc-surface)] px-1.5 py-0.5 text-[var(--tc-ink-muted)] hover:bg-[var(--tc-hover)]"
           >
             ↑
           </button>
           <button
             type="button"
             onClick={() => void handleFindInPage(findQuery, true)}
-            className="rounded border border-indigo-200 bg-white px-1.5 py-0.5 text-slate-600 hover:bg-indigo-100"
+            className="rounded border border-[var(--tc-border)] bg-[var(--tc-surface)] px-1.5 py-0.5 text-[var(--tc-ink-muted)] hover:bg-[var(--tc-hover)]"
           >
             ↓
           </button>
           <button
             type="button"
-            onClick={() => setFindOpen(false)}
-            className="rounded px-1.5 py-0.5 text-slate-500 hover:bg-indigo-100 hover:text-slate-800"
+            onClick={handleCloseFindBar}
+            className="rounded px-1.5 py-0.5 text-[var(--tc-ink-muted)] hover:bg-[var(--tc-hover)] hover:text-[var(--tc-ink)]"
           >
             ×
           </button>
         </div>
       )}
 
+      {splitState.layout !== "none" && secondaryTab && isNativeEngine && (
+        <div className="relative z-20 flex shrink-0 items-center justify-between gap-2 border-b border-[var(--tc-border)] bg-[var(--tc-surface-subtle)] px-3 py-1 text-[10.5px] text-[var(--tc-ink-muted)]">
+          <span className="truncate">
+            {isEn ? "Split View Controls" : "分屏联动"}
+          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSplitSyncScroll((v) => !v)}
+              className={`rounded border px-2 py-0.5 text-[10.5px] font-medium transition ${
+                splitSyncScroll
+                  ? "border-blue-500 bg-blue-500/15 text-blue-500"
+                  : "border-[var(--tc-border)] bg-[var(--tc-surface)] text-[var(--tc-ink-muted)] hover:text-[var(--tc-ink)]"
+              }`}
+            >
+              {splitSyncScroll
+                ? isEn
+                  ? "Sync Scroll: ON"
+                  : "同步滚动：开"
+                : isEn
+                  ? "Sync Scroll: OFF"
+                  : "同步滚动：关"}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const prompt = isEn
+                  ? `Please compare the two split-view pages side-by-side and highlight key differences:\n1. ${primaryTab.title} (${primaryTab.url})\n2. ${secondaryTab.title} (${secondaryTab.url})`
+                  : `请对比我当前分屏打开的两个网页，提炼核心异同与差异点：\n1. ${primaryTab.title}（${primaryTab.url}）\n2. ${secondaryTab.title}（${secondaryTab.url}）`;
+                onCiteToPartner?.({ text: prompt });
+                showActionToast(isEn ? "Sent split-view comparison to AI" : "已发送双屏对比任务到 AI 对话", "ok");
+              }}
+              className="rounded border border-[var(--tc-border)] bg-[var(--tc-surface)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--tc-ink)] hover:bg-[var(--tc-hover)]"
+            >
+              {isEn ? "AI Diff Panes" : "AI 对比两屏"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {crashedBanner && (
+        <div className="relative z-20 flex shrink-0 items-center justify-between gap-2 border-b border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-[11px] text-rose-700 dark:text-rose-300">
+          <span className="truncate">
+            {isEn
+              ? `Tab renderer crashed (${crashedBanner.title}). You can safely reload.`
+              : `标签页渲染内核异常（${crashedBanner.title}），可一键安全重载恢复。`}
+          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                void shellBridge.browserAction?.({ tabId: crashedBanner.tabId, action: "reload" });
+                setCrashedBanner(null);
+              }}
+              className="rounded bg-rose-600 px-2 py-0.5 text-[10.5px] font-medium text-white hover:bg-rose-700"
+            >
+              {isEn ? "Reload" : "安全重载"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setCrashedBanner(null)}
+              className="rounded px-1.5 py-0.5 hover:bg-rose-500/20"
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      )}
+
+      {offlineArchiveHint && (
+        <div className="relative z-20 flex shrink-0 items-center justify-between gap-2 border-b border-sky-500/30 bg-sky-500/10 px-3 py-1 text-[11px] text-sky-800 dark:text-sky-200">
+          <span className="truncate">
+            {isEn
+              ? `Page failed to load — found offline FTS5 snapshot: "${offlineArchiveHint.title}"`
+              : `页面加载异常 — 在本地离线档案库找到该页永久快照：《${offlineArchiveHint.title}》`}
+          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                powerActions.openPowerStudio("archive");
+                setOfflineArchiveHint(null);
+              }}
+              className="rounded bg-sky-600 px-2 py-0.5 text-[10.5px] font-medium text-white hover:bg-sky-700"
+            >
+              {isEn ? "Open Archive" : "打开离线快照"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setOfflineArchiveHint(null)}
+              className="rounded px-1.5 py-0.5 hover:bg-sky-500/20"
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      )}
+
       {elementPickerActive && (
         <div
           role="status"
-          className="flex shrink-0 items-center justify-between gap-2 border-b border-indigo-500/30 bg-indigo-500/10 px-3 py-1.5 text-[11.5px] text-[var(--text-primary)]"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-indigo-500/30 bg-indigo-500/10 px-3 py-1.5 text-[11.5px] text-[var(--tc-ink)]"
         >
           <span className="flex min-w-0 items-center gap-1.5 truncate">
             <span className="inline-block h-2 w-2 shrink-0 animate-pulse rounded-full bg-indigo-500" />
@@ -4664,62 +5541,92 @@ export function BrowserPaneTab({
           <button
             type="button"
             onClick={() => void handleStopElementPicker()}
-            className="shrink-0 rounded-md border border-indigo-500/40 bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-primary)] transition hover:bg-indigo-500/15"
+            className="shrink-0 rounded-md border border-indigo-500/40 bg-[var(--tc-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--tc-ink)] transition hover:bg-indigo-500/15"
           >
             {isEn ? "Exit Picker" : "退出选择"}
           </button>
         </div>
       )}
 
-      {contextMenu && contextMenuTab && (
-        <BrowserTabContextMenu
-          x={contextMenu.x}
-          y={contextMenu.y}
-          tab={contextMenuTab}
-          isActive={contextMenuTab.id === activeTab.id}
-          isEn={isEn}
-          hasTabsToRight={(() => {
-            const idx = state.tabs.findIndex((t) => t.id === contextMenuTab.id);
-            return idx >= 0 && state.tabs.slice(idx + 1).some((t) => !t.pinned);
-          })()}
-          hasOtherUnpinnedTabs={state.tabs.some(
-            (t) => t.id !== contextMenuTab.id && !t.pinned,
-          )}
-          hasSleepableBackground={state.tabs.some(
-            (t) =>
-              t.id !== activeTab.id &&
-              !t.pinned &&
-              !isNewTabUrl(t.url) &&
-              (t.sleepLevel || "awake") === "awake",
-          )}
-          isSplitActive={splitActive}
-          onCloseMenu={() => setContextMenu(null)}
-          onNewTab={() => handleOpenNewTab()}
-          onReloadTab={handleReloadTabById}
-          onDuplicateTab={handleDuplicateTab}
-          onToggleMute={handleToggleMuteTab}
-          onOpenInSplit={handleOpenInSplit}
-          onCopyUrl={handleCopyUrl}
-          onTogglePin={(id) => setState((prev) => togglePinBrowserTab(prev, id))}
-          onSleepTab={(id, level) => void handleSleepTab(id, level)}
-          onSleepAllBackground={handleSleepAllBackground}
-          onWakeTab={(id) => void handleWakeTab(id)}
-          onCloseRight={handleCloseRightTabs}
-          onCloseOthers={handleCloseOtherTabs}
-          onCloseTab={handleCloseTab}
-        />
-      )}
-      <BrowserElementPickerModal
-        open={Boolean(pickedElement)}
-        isEn={isEn}
-        element={pickedElement}
-        onClose={() => setPickedElement(null)}
-        onRepick={() => {
-          setPickedElement(null);
-          void handleStartElementPicker();
-        }}
-        onAddToChat={handleAddPickedElementToChat}
-      />
+      <Suspense fallback={null}>
+        {contextMenu && contextMenuTab && (
+          <BrowserTabContextMenu
+            x={contextMenu.x}
+            y={contextMenu.y}
+            tab={contextMenuTab}
+            groups={state.groups ?? []}
+            isActive={contextMenuTab.id === activeTab.id}
+            isEn={isEn}
+            hasTabsToRight={(() => {
+              const idx = state.tabs.findIndex((t) => t.id === contextMenuTab.id);
+              return idx >= 0 && state.tabs.slice(idx + 1).some((t) => !t.pinned);
+            })()}
+            hasOtherUnpinnedTabs={state.tabs.some(
+              (t) => t.id !== contextMenuTab.id && !t.pinned,
+            )}
+            hasSleepableBackground={state.tabs.some(
+              (t) =>
+                t.id !== activeTab.id &&
+                !t.pinned &&
+                !isNewTabUrl(t.url) &&
+                (t.sleepLevel || "awake") === "awake",
+            )}
+            isSplitActive={splitActive}
+            isMultiSelected={selectedTabIds.includes(contextMenuTab.id)}
+            selectedTabCount={selectedTabIds.length}
+            onCloseMenu={() => setContextMenu(null)}
+            onNewTab={() => handleOpenNewTab()}
+            onReloadTab={handleReloadTabById}
+            onDuplicateTab={handleDuplicateTab}
+            onToggleMute={handleToggleMuteTab}
+            onOpenInSplit={handleOpenInSplit}
+            onToggleSelectTab={handleToggleSelectTab}
+            onOpenExternalBrowser={(tabId, useSelectedBatch) => {
+              if (useSelectedBatch && selectedTabIds.length > 0) {
+                void handleOpenExternalBrowser();
+                return;
+              }
+              const target = state.tabs.find((t) => t.id === tabId);
+              if (target) {
+                void handleOpenExternalBrowserUrls([target.url]);
+              }
+            }}
+            onCreateGroupForTab={(tid) =>
+              setState((prev) => {
+                const existingCount = (prev.groups ?? []).length;
+                const color =
+                  BROWSER_TAB_GROUP_COLORS[existingCount % BROWSER_TAB_GROUP_COLORS.length];
+                const title = isEn ? `Group ${existingCount + 1}` : `分组 ${existingCount + 1}`;
+                return createBrowserTabGroup(prev, [tid], title, color).state;
+              })
+            }
+            onAssignTabToGroup={(tid, gid) =>
+              setState((prev) => assignTabsToGroup(prev, [tid], gid))
+            }
+            onCopyUrl={handleCopyUrl}
+            onTogglePin={(id) => setState((prev) => togglePinBrowserTab(prev, id))}
+            onSleepTab={(id, level) => void handleSleepTab(id, level)}
+            onSleepAllBackground={handleSleepAllBackground}
+            onWakeTab={(id) => void handleWakeTab(id)}
+            onCloseRight={handleCloseRightTabs}
+            onCloseOthers={handleCloseOtherTabs}
+            onCloseTab={handleCloseTab}
+          />
+        )}
+        {pickedElement && (
+          <BrowserElementPickerModal
+            open={Boolean(pickedElement)}
+            isEn={isEn}
+            element={pickedElement}
+            onClose={() => setPickedElement(null)}
+            onRepick={() => {
+              setPickedElement(null);
+              void handleStartElementPicker();
+            }}
+            onAddToChat={handleAddPickedElementToChat}
+          />
+        )}
+      </Suspense>
       <BrowserPowerOverlays
         isEn={isEn}
         tabs={state.tabs}
@@ -4742,6 +5649,10 @@ export function BrowserPaneTab({
         onExportPdf={() => void powerActions.handleExportPdf()}
         onToggleBilingualTranslate={() => void powerActions.handleToggleBilingualTranslate()}
         onTriggerVideoPip={() => void powerActions.handleTriggerVideoPip()}
+        videoSubtitlesState={powerActions.videoSubtitlesState}
+        onCloseVideoSubtitles={() => powerActions.setVideoSubtitlesState(null)}
+        onSelectSubtitleTrack={(u) => void powerActions.handleSelectSubtitleTrack(u)}
+        onSeekVideo={(s) => void powerActions.handleSeekVideo(s)}
         onSaveReadLater={() => void powerActions.handleSaveReadLater()}
         onCreateGroup={(ids, title, color) => setState((prev) => createBrowserTabGroup(prev, ids, title, color).state)}
         onUngroup={(gid) => setState((prev) => ungroupBrowserTabGroup(prev, gid))}

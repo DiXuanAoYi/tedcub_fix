@@ -146,7 +146,7 @@ export function BrowserTabManagerPopover({
 
       {open && (
         <div className="absolute right-0 top-full z-[92] pt-1.5">
-        <div className="flex max-h-[68vh] w-[390px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-800 shadow-xl">
+        <div data-tedcub-cutout="true" className="flex max-h-[68vh] w-[390px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border border-[var(--tc-border)] bg-[var(--tc-surface-elevated)] text-[var(--tc-ink)] shadow-xl">
           {/* Header */}
           <div className="flex items-center justify-between border-b border-slate-100 px-3 py-2">
             <div className="flex items-center gap-1.5 text-[12px] font-semibold">

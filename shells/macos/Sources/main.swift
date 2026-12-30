@@ -2685,6 +2685,24 @@ final class TedcubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
                 self.resolveBridge(id: id, ok: true, payload: res)
             }
 
+        case "browserGetCapabilities":
+            let caps: [String: Any] = [
+                "engine": "wkwebview",
+                "platform": "macos",
+                "cdp": false,
+                "silentFileUpload": false,
+                "a11yTree": false,
+                "fullPageScreenshot": false,
+                "networkHar": false,
+                "printToPdf": false,
+                "multiProfile": true,
+            ]
+            resolveBridge(id: id, ok: true, payload: caps)
+
+        case "browserCdpCall", "browserSetFileInputFiles", "browserGetA11yTree",
+             "browserCaptureFullScreenshot", "browserNetworkCapture":
+            resolveBridge(id: id, ok: false, payload: "CDP native method \(method) is only available on Windows WebView2; fallback to DOM runtime.")
+
         default:
             resolveBridge(id: id, ok: false, payload: "Unknown bridge method: \(method)")
         }

@@ -185,10 +185,36 @@ export const browserExpansionApi = {
     jsonReq<{ ok: boolean }>(`/api/builtin-browser/userscripts/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
   // Bilingual translate
-  translateSegments: (segments: string[], targetLang = "zh-CN") =>
-    jsonReq<{ ok: boolean; targetLang: string; translations: string[] }>("/api/builtin-browser/translate", {
+  translateSegments: (
+    segments: string[],
+    targetLang = "zh-CN",
+    options?: {
+      engine?: "auto" | "edge" | "google" | "mymemory" | "custom";
+      customUrl?: string;
+      customKey?: string;
+      customModel?: string;
+    },
+  ) =>
+    jsonReq<{
+      ok: boolean;
+      targetLang: string;
+      engineUsed?: string;
+      translations: string[];
+      error?: string;
+    }>("/api/builtin-browser/translate", {
       method: "POST",
-      body: JSON.stringify({ segments, targetLang }),
+      body: JSON.stringify({ segments, targetLang, ...(options ?? {}) }),
+    }),
+
+  // Video subtitles server-side fetcher (bypasses page CORS for VTT / SRT / YouTube timedtext)
+  fetchSubtitles: (url: string) =>
+    jsonReq<{
+      ok: boolean;
+      cues: Array<{ start: number; end?: number; text: string }>;
+      error?: string;
+    }>("/api/builtin-browser/subtitles/fetch", {
+      method: "POST",
+      body: JSON.stringify({ url }),
     }),
 
   // Multi-Tab Research
@@ -218,7 +244,16 @@ export const browserExpansionApi = {
 
   // Page Watch
   listWatches: () => jsonReq<{ ok: boolean; watches: PageWatchRecordDto[] }>("/api/builtin-browser/watches"),
-  createWatch: (input: { url: string; label?: string; selector?: string; intervalMinutes?: number; initialText?: string }) =>
+  createWatch: (input: {
+    url: string;
+    label?: string;
+    selector?: string;
+    intervalMinutes?: number;
+    initialText?: string;
+    triggerSopId?: string;
+    triggerRoomId?: string;
+    triggerPrompt?: string;
+  }) =>
     jsonReq<{ ok: boolean; watch?: PageWatchRecordDto; error?: string }>("/api/builtin-browser/watches", {
       method: "POST",
       body: JSON.stringify(input),
@@ -253,10 +288,42 @@ export const browserExpansionApi = {
   deleteArchiveItem: (id: string) =>
     jsonReq<{ ok: boolean }>(`/api/builtin-browser/archive/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
-  // Browser MCP JSON-RPC test
+  // Browser MCP JSON-RPC, security config & Multi-Profile isolation verification
   callMcpRpc: (method: string, params: Record<string, unknown> = {}) =>
     jsonReq<Record<string, unknown>>("/api/builtin-browser/mcp", {
       method: "POST",
       body: JSON.stringify({ jsonrpc: "2.0", id: Date.now(), method, params }),
     }),
+  getMcpConfig: () =>
+    jsonReq<{
+      ok: boolean;
+      mcpUrl: string;
+      toolRpcUrl: string;
+      toolCount: number;
+      security: { readOnly: boolean; requireToken: boolean; token: string };
+      activeClients: Array<{ clientName: string; lastAction: string; tabId?: string; profileId?: string; ts: number }>;
+      snippets: { claudeCode: string; codexCli: string; geminiCli: string };
+    }>("/api/builtin-browser/mcp/config"),
+  updateMcpSecurity: (patch: { readOnly?: boolean; requireToken?: boolean; rotateToken?: boolean }) =>
+    jsonReq<{ ok: boolean; security: { readOnly: boolean; requireToken: boolean; token: string } }>(
+      "/api/builtin-browser/mcp/security",
+      { method: "PUT", body: JSON.stringify(patch) },
+    ),
+  verifyProfileIsolation: () =>
+    jsonReq<{
+      ok: boolean;
+      checkedAt: string;
+      totalProfiles: number;
+      isolatedAll: boolean;
+      allProxied: boolean;
+      checks: Array<{
+        profileId: string;
+        provider: string;
+        accountId: string;
+        hasDedicatedProxy: boolean;
+        isolatedStorage: boolean;
+        risk: "low" | "medium" | "high";
+        note: string;
+      }>;
+    }>("/api/builtin-browser/profiles/verify-isolation", { method: "POST" }),
 };

@@ -234,7 +234,7 @@ export function BrowserSiteDataPopover({
 
       {open && (
         <div className="absolute top-full left-0 z-50 pt-1.5">
-        <div className="w-[348px] max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200 bg-white p-3 text-slate-800 shadow-xl">
+        <div data-tedcub-cutout="true" className="w-[348px] max-w-[calc(100vw-2rem)] rounded-xl border border-[var(--tc-border)] bg-[var(--tc-surface-elevated)] p-3 text-[var(--tc-ink)] shadow-xl">
           <div className="mb-2 flex items-center justify-between border-b border-slate-100 pb-2">
             <div className="flex items-center gap-1.5 text-[12px] font-semibold">
               {isNativeEngine ? (

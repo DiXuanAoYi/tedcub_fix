@@ -26,6 +26,12 @@ export interface BrowserPageWatchRecord {
   lastChangedAt: number | null;
   unreadChanges: number;
   history: PageWatchChangeEvent[];
+  /** Watch × SOP × Agent recipe automation fields */
+  triggerSopId?: string;
+  triggerRoomId?: string;
+  triggerPrompt?: string;
+  triggerCount?: number;
+  lastTriggeredAt?: number | null;
   createdAt: number;
 }
 
@@ -122,6 +128,9 @@ export class BrowserPageWatchStore {
     selector?: string;
     intervalMinutes?: number;
     initialText?: string;
+    triggerSopId?: string;
+    triggerRoomId?: string;
+    triggerPrompt?: string;
   }): BrowserPageWatchRecord {
     const url = String(input.url || "").trim();
     if (!/^https?:\/\//i.test(url)) {
@@ -142,6 +151,11 @@ export class BrowserPageWatchStore {
       lastChangedAt: null,
       unreadChanges: 0,
       history: [],
+      triggerSopId: (input.triggerSopId || "").trim() || undefined,
+      triggerRoomId: (input.triggerRoomId || "").trim() || undefined,
+      triggerPrompt: (input.triggerPrompt || "").trim() || undefined,
+      triggerCount: 0,
+      lastTriggeredAt: null,
       createdAt: now,
     };
     this.watches.unshift(record);
@@ -149,7 +163,15 @@ export class BrowserPageWatchStore {
     return record;
   }
 
-  update(id: string, patch: Partial<Pick<BrowserPageWatchRecord, "label" | "selector" | "intervalMinutes" | "enabled" | "unreadChanges">>): BrowserPageWatchRecord | null {
+  update(
+    id: string,
+    patch: Partial<
+      Pick<
+        BrowserPageWatchRecord,
+        "label" | "selector" | "intervalMinutes" | "enabled" | "unreadChanges" | "triggerSopId" | "triggerRoomId" | "triggerPrompt"
+      >
+    >,
+  ): BrowserPageWatchRecord | null {
     const idx = this.watches.findIndex((w) => w.id === id);
     if (idx < 0) return null;
     const prev = this.watches[idx];
@@ -163,6 +185,22 @@ export class BrowserPageWatchStore {
           : prev.intervalMinutes,
       enabled: typeof patch.enabled === "boolean" ? patch.enabled : prev.enabled,
       unreadChanges: typeof patch.unreadChanges === "number" ? Math.max(0, patch.unreadChanges) : prev.unreadChanges,
+      triggerSopId: patch.triggerSopId !== undefined ? patch.triggerSopId.trim() || undefined : prev.triggerSopId,
+      triggerRoomId: patch.triggerRoomId !== undefined ? patch.triggerRoomId.trim() || undefined : prev.triggerRoomId,
+      triggerPrompt: patch.triggerPrompt !== undefined ? patch.triggerPrompt.trim() || undefined : prev.triggerPrompt,
+    };
+    this.save();
+    return this.watches[idx];
+  }
+
+  recordTriggerExecution(id: string): BrowserPageWatchRecord | null {
+    const idx = this.watches.findIndex((w) => w.id === id);
+    if (idx < 0) return null;
+    const prev = this.watches[idx];
+    this.watches[idx] = {
+      ...prev,
+      triggerCount: (prev.triggerCount ?? 0) + 1,
+      lastTriggeredAt: Date.now(),
     };
     this.save();
     return this.watches[idx];

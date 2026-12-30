@@ -2,10 +2,12 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bookmark,
   Check,
+  CheckSquare,
   ChevronDown,
   ChevronRight,
   Copy,
   Download,
+  ExternalLink,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -14,6 +16,7 @@ import {
   Pencil,
   Quote,
   Search,
+  Square,
   Star,
   Trash2,
   Upload,
@@ -56,6 +59,7 @@ interface BrowserBookmarksPopoverProps {
   ) => void;
   onClose: () => void;
   onOpenUrl: (url: string, background?: boolean) => void;
+  onOpenExternalUrls?: (urls: string[]) => void;
   onToggleCurrent: () => void;
   onUpdateMeta: (
     id: string,
@@ -91,6 +95,7 @@ export function BrowserBookmarksPopover({
   onMoveFolder,
   onClose,
   onOpenUrl,
+  onOpenExternalUrls,
   onToggleCurrent,
   onUpdateMeta,
   onRemove,
@@ -105,6 +110,7 @@ export function BrowserBookmarksPopover({
   const [editTags, setEditTags] = useState("");
   const [editNote, setEditNote] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [addingRootFolder, setAddingRootFolder] = useState(false);
   const [creatingInParent, setCreatingInParent] = useState<string | null>(null);
   const [newFolderInput, setNewFolderInput] = useState("");
@@ -123,7 +129,11 @@ export function BrowserBookmarksPopover({
     open,
     onClose,
     190,
-    addingRootFolder || creatingInParent !== null || editingId !== null || isDragging,
+    addingRootFolder ||
+      creatingInParent !== null ||
+      editingId !== null ||
+      isDragging ||
+      selectedIds.size > 0,
   );
 
   const folders = useMemo(
@@ -145,7 +155,10 @@ export function BrowserBookmarksPopover({
   const currentBookmarked = Boolean(matchedCurrentBookmark);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setSelectedIds(new Set());
+      return;
+    }
     setAddingRootFolder(false);
     setCreatingInParent(null);
     setNewFolderInput("");
@@ -210,12 +223,50 @@ export function BrowserBookmarksPopover({
     setExpandedFolders(next);
   };
 
+  const collectFolderBookmarks = (node: BookmarkFolderTreeNode): BrowserBookmarkRecord[] => {
+    const out: BrowserBookmarkRecord[] = [...node.directItems];
+    for (const child of node.children) {
+      out.push(...collectFolderBookmarks(child));
+    }
+    return out;
+  };
+
+  const toggleBookmarkSelected = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleFolderSelected = (node: BookmarkFolderTreeNode) => {
+    const items = collectFolderBookmarks(node);
+    if (items.length === 0) return;
+    const allSelected = items.every((b) => selectedIds.has(b.id));
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allSelected) {
+        for (const b of items) next.delete(b.id);
+      } else {
+        for (const b of items) next.add(b.id);
+      }
+      return next;
+    });
+  };
+
+  const selectedBookmarksList = bookmarks.filter((b) => selectedIds.has(b.id));
+
   const renderFolderNode = (node: BookmarkFolderTreeNode): React.ReactNode => {
     const isExpanded = Boolean(query.trim()) || Boolean(expandedFolders[node.path]);
     const isCreatingChildHere = creatingInParent === node.path;
     const removable = Boolean(onDeleteFolder && node.path !== DEFAULT_BOOKMARK_FOLDER);
     const folderDrop =
       dropTarget?.kind === "folder" && dropTarget.path === node.path ? dropTarget.placement : null;
+    const folderAllItems = collectFolderBookmarks(node);
+    const folderSelectedCount = folderAllItems.filter((b) => selectedIds.has(b.id)).length;
+    const folderAllSelected =
+      folderAllItems.length > 0 && folderSelectedCount === folderAllItems.length;
 
     return (
       <div key={node.path} className="select-none">
@@ -357,6 +408,52 @@ export function BrowserBookmarksPopover({
           </button>
 
           <div className="flex shrink-0 items-center gap-0.5 opacity-80 transition group-hover:opacity-100">
+            {onOpenExternalUrls && folderAllItems.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleFolderSelected(node);
+                  }}
+                  title={
+                    folderAllSelected
+                      ? isEn
+                        ? `Deselect all in "${node.name}"`
+                        : `取消全选「${node.name}」`
+                      : isEn
+                        ? `Select all ${folderAllItems.length} in "${node.name}"`
+                        : `全选「${node.name}」内 ${folderAllItems.length} 个收藏`
+                  }
+                  className={`rounded p-1 transition ${
+                    folderAllSelected
+                      ? "text-blue-500 hover:bg-blue-500/15"
+                      : "text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+                  }`}
+                >
+                  {folderAllSelected ? (
+                    <CheckSquare className="h-3 w-3" />
+                  ) : (
+                    <Square className="h-3 w-3" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenExternalUrls(folderAllItems.map((b) => b.url));
+                  }}
+                  title={
+                    isEn
+                      ? `Open all ${folderAllItems.length} in external browser`
+                      : `在外部浏览器打开此分组全部 (${folderAllItems.length})`
+                  }
+                  className="rounded p-1 text-slate-400 transition hover:bg-blue-500/15 hover:text-blue-600"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                </button>
+              </>
+            )}
             {onCreateFolder && (
               <button
                 type="button"
@@ -615,6 +712,35 @@ export function BrowserBookmarksPopover({
                     </div>
                   ) : (
                     <div className="flex items-start gap-2">
+                      {onOpenExternalUrls && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleBookmarkSelected(b.id);
+                          }}
+                          title={
+                            selectedIds.has(b.id)
+                              ? isEn
+                                ? "Deselect bookmark"
+                                : "取消选中"
+                              : isEn
+                                ? "Select bookmark for batch external open"
+                                : "选中以便批量在外部浏览器打开"
+                          }
+                          className={`mt-0.5 shrink-0 rounded p-0.5 transition ${
+                            selectedIds.has(b.id)
+                              ? "text-blue-500 hover:bg-blue-500/15"
+                              : "text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+                          }`}
+                        >
+                          {selectedIds.has(b.id) ? (
+                            <CheckSquare className="h-3.5 w-3.5" />
+                          ) : (
+                            <Square className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={(e) => {
@@ -686,6 +812,16 @@ export function BrowserBookmarksPopover({
                       </button>
 
                       <div className="flex shrink-0 items-center gap-0.5">
+                        {onOpenExternalUrls && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenExternalUrls([b.url])}
+                            title={isEn ? "Open in external browser" : "在外部浏览器打开"}
+                            className="rounded p-1 text-slate-400 hover:bg-blue-500/15 hover:text-blue-600"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => startEdit(b)}
@@ -759,6 +895,7 @@ export function BrowserBookmarksPopover({
       className="fixed right-4 top-20 z-[95] pt-2"
     >
       <div
+        data-tedcub-cutout="true"
         role="dialog"
         aria-label={isEn ? "Bookmarks Manager" : "收藏管理"}
         onMouseDown={(e) => e.stopPropagation()}
@@ -935,6 +1072,41 @@ export function BrowserBookmarksPopover({
             <div className="space-y-0.5">{tree.map((node) => renderFolderNode(node))}</div>
           )}
         </div>
+
+        {/* Batch External Open Bar when bookmarks are multi-selected */}
+        {selectedBookmarksList.length > 0 && onOpenExternalUrls && (
+          <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-blue-500/35 bg-blue-500/10 px-2.5 py-1.5 text-[11px]">
+            <span className="font-medium text-blue-600">
+              {isEn
+                ? `${selectedBookmarksList.length} selected`
+                : `已选中 ${selectedBookmarksList.length} 个收藏`}
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenExternalUrls(selectedBookmarksList.map((b) => b.url));
+                  setSelectedIds(new Set());
+                }}
+                className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2.5 py-1 text-[10.5px] font-medium text-white transition hover:bg-blue-700"
+              >
+                <ExternalLink className="h-3 w-3" />
+                <span>
+                  {isEn
+                    ? `Open Externally (${selectedBookmarksList.length})`
+                    : `在外部浏览器打开 (${selectedBookmarksList.length})`}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedIds(new Set())}
+                className="rounded-md px-1.5 py-1 text-[10.5px] text-blue-600 hover:bg-blue-500/15"
+              >
+                {isEn ? "Clear" : "取消"}
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Inline New Root Folder bar when triggered */}
         {addingRootFolder && onCreateFolder && (

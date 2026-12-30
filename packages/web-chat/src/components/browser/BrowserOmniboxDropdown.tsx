@@ -23,8 +23,9 @@ export function BrowserOmniboxDropdown({
 
   return (
     <div
+      data-tedcub-cutout="true"
       role="listbox"
-      className="absolute left-0 right-0 top-full z-[96] mt-1 max-h-72 overflow-y-auto rounded-xl border border-slate-200 bg-white py-1 text-slate-800 shadow-lg"
+      className="absolute left-0 right-0 top-full z-[96] mt-1 max-h-72 overflow-y-auto rounded-xl border border-[var(--tc-border)] bg-[var(--tc-surface-elevated)] py-1 text-[var(--tc-ink)] shadow-lg"
     >
       {suggestions.map((s, idx) => {
         const selected = idx === activeIndex;

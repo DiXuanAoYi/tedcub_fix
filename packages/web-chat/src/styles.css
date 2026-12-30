@@ -22,6 +22,7 @@
   --tc-surface: #ffffff;
   --tc-surface-subtle: #f8fafc;
   --tc-surface-elevated: #ffffff;
+  --tc-hover: rgba(15, 23, 42, 0.06);
   --tc-border: #e2e8f0;
   --tc-border-strong: #cbd5e1;
   --tc-ink: #0f172a;
@@ -31,21 +32,66 @@
   --tc-accent: #0f766e;
   --tc-warn-bg: #fffbeb;
   --tc-warn-ink: #78350f;
+
+  /* Compatibility aliases so any legacy var(--bg-*) / var(--text-*) follows active skin */
+  --bg-surface: var(--tc-surface);
+  --bg-elevated: var(--tc-surface-elevated);
+  --bg-primary: var(--tc-surface);
+  --bg-secondary: var(--tc-surface-subtle);
+  --bg-hover: var(--tc-hover);
+  --bg-input: var(--tc-input-bg);
+  --border-subtle: var(--tc-border);
+  --text-primary: var(--tc-ink);
+  --text-secondary: var(--tc-ink-muted);
+  --text-muted: var(--tc-ink-muted);
 }
 
 html[data-theme="dark"] {
-  --tc-surface: #111827;
-  --tc-surface-subtle: #1e293b;
-  --tc-surface-elevated: #1f2937;
-  --tc-border: rgba(148, 163, 184, 0.22);
-  --tc-border-strong: rgba(148, 163, 184, 0.36);
-  --tc-ink: #f1f5f9;
-  --tc-ink-muted: #94a3b8;
-  --tc-input-bg: #0f172a;
-  --tc-input-text: #f1f5f9;
-  --tc-accent: #2dd4bf;
-  --tc-warn-bg: rgba(120, 53, 15, 0.45);
-  --tc-warn-ink: #fef3c7;
+  --tc-surface: #121216;
+  --tc-surface-subtle: #18181e;
+  --tc-surface-elevated: #1e1e26;
+  --tc-hover: rgba(255, 255, 255, 0.08);
+  --tc-border: rgba(255, 255, 255, 0.085);
+  --tc-border-strong: rgba(255, 255, 255, 0.16);
+  --tc-ink: #f5f5f7;
+  --tc-ink-muted: #a1a1a6;
+  --tc-input-bg: #111115;
+  --tc-input-text: #f5f5f7;
+  --tc-accent: #0a84ff;
+  --tc-warn-bg: rgba(255, 159, 10, 0.14);
+  --tc-warn-ink: #ffd60a;
+}
+
+html[data-skin="obsidian-pro"] {
+  --tc-surface: #0a0a0e;
+  --tc-surface-subtle: #101016;
+  --tc-surface-elevated: #16161e;
+  --tc-hover: rgba(232, 168, 56, 0.11);
+  --tc-border: rgba(255, 255, 255, 0.08);
+  --tc-border-strong: rgba(232, 168, 56, 0.32);
+  --tc-ink: #f2f2f5;
+  --tc-ink-muted: #9898a3;
+  --tc-input-bg: #08080c;
+  --tc-input-text: #f2f2f5;
+  --tc-accent: #e8a838;
+  --tc-warn-bg: rgba(232, 168, 56, 0.14);
+  --tc-warn-ink: #f5c369;
+}
+
+html[data-skin="apple-light"] {
+  --tc-surface: #ffffff;
+  --tc-surface-subtle: #f5f5f7;
+  --tc-surface-elevated: #ffffff;
+  --tc-hover: rgba(0, 0, 0, 0.055);
+  --tc-border: rgba(0, 0, 0, 0.085);
+  --tc-border-strong: rgba(0, 0, 0, 0.16);
+  --tc-ink: #1d1d1f;
+  --tc-ink-muted: #6e6e73;
+  --tc-input-bg: #ffffff;
+  --tc-input-text: #1d1d1f;
+  --tc-accent: #007aff;
+  --tc-warn-bg: #fff9e6;
+  --tc-warn-ink: #8a5300;
 }
 
 @layer base {
@@ -645,18 +691,17 @@ html[data-tedcub-occluded="true"] .animate-pulse {
 }
 
 /* ============================================================================
- * Dark Mode Surface & Token Layer (html[data-theme="dark"])
- * Complete, zero-leak dark palette across all Layer 1 views, drawers & modals.
- * Principle: dark layered canvas + elevated readable cards + luminous text +
- * subtle low-glare dividers (zero stray white/light patches or white lines).
+ * Dark Mode Surface & Token Layer (html[data-theme="dark"] · Apple Dark default)
+ * Neutral macOS 26 obsidian-charcoal hierarchy with hairline specular dividers
+ * (replaces legacy bluish slate-navy #0b1120 / #141821 / #1b1f2a).
  * ========================================================================== */
 html[data-theme="dark"] {
   color-scheme: dark;
 }
 html[data-theme="dark"],
 html[data-theme="dark"] body {
-  background-color: #0f1117;
-  color: #f1f5f9;
+  background-color: #0a0a0d;
+  color: #f5f5f7;
 }
 html[data-tedcub-vibrancy="macos"],
 html[data-tedcub-vibrancy="macos"] body,
@@ -667,65 +712,65 @@ html[data-tedcub-vibrancy="macos"][data-theme="dark"] body {
   background-color: transparent !important;
 }
 
-/* Main canvases, drawers & chrome surfaces (every light hex surface covered) */
+/* Main canvases, drawers & chrome surfaces (Apple Dark neutral obsidian) */
 html[data-theme="dark"] .bg-\[\#f8fafc\],
 html[data-theme="dark"] .bg-\[\#fafbfc\],
 html[data-theme="dark"] .bg-\[\#fafbfd\] {
-  background-color: #141821;
+  background-color: #0e0e12;
 }
 html[data-theme="dark"] .bg-\[\#f8fafc\]\/85 {
-  background-color: rgba(20, 24, 33, 0.88);
+  background-color: rgba(14, 14, 18, 0.88);
 }
 html[data-theme="dark"] .from-\[\#f8fafc\] {
-  --tw-gradient-from: #161922;
+  --tw-gradient-from: #101014;
 }
 html[data-theme="dark"] .via-\[\#f8fafc\] {
-  --tw-gradient-via: #161922;
+  --tw-gradient-via: #101014;
 }
 html[data-theme="dark"] .bg-\[\#f3f5f8\],
 html[data-theme="dark"] .bg-\[\#f5f7fa\],
 html[data-theme="dark"] .bg-\[\#f6f7f9\],
 html[data-theme="dark"] .bg-\[\#f6f8fa\] {
-  background-color: #151923;
+  background-color: #111116;
 }
 html[data-theme="dark"] .bg-\[\#f4f6f9\],
 html[data-theme="dark"] .bg-\[\#f4f6f9\]\/96,
 html[data-theme="dark"] .bg-\[\#f4f6f9\]\/95 {
-  background-color: #181d28;
+  background-color: #131318;
 }
 
-/* Cards, bubbles, dialogs, popovers, inputs (ALL light white/slate tints covered) */
+/* Cards, bubbles, dialogs, popovers, inputs */
 html[data-theme="dark"] .bg-white {
-  background-color: #1b1f2a;
+  background-color: #16161c;
 }
 html[data-theme="dark"] .bg-white\/95 {
-  background-color: rgba(27, 31, 42, 0.96);
+  background-color: rgba(22, 22, 28, 0.96);
 }
 html[data-theme="dark"] .bg-white\/92,
 html[data-theme="dark"] .bg-white\/90 {
-  background-color: rgba(27, 31, 42, 0.92);
+  background-color: rgba(22, 22, 28, 0.92);
 }
 html[data-theme="dark"] .bg-white\/85,
 html[data-theme="dark"] .hover\:bg-white\/85:hover {
-  background-color: rgba(30, 35, 48, 0.9);
+  background-color: rgba(26, 26, 34, 0.9);
 }
 html[data-theme="dark"] .bg-white\/80,
 html[data-theme="dark"] .hover\:bg-white\/80:hover {
-  background-color: rgba(30, 35, 48, 0.86);
+  background-color: rgba(26, 26, 34, 0.86);
 }
 html[data-theme="dark"] .bg-white\/75,
 html[data-theme="dark"] .bg-white\/70,
 html[data-theme="dark"] .hover\:bg-white\/70:hover {
-  background-color: rgba(32, 38, 52, 0.82);
+  background-color: rgba(28, 28, 36, 0.82);
 }
 html[data-theme="dark"] .bg-white\/60,
 html[data-theme="dark"] .bg-white\/55,
 html[data-theme="dark"] .hover\:bg-white\/60:hover {
-  background-color: rgba(32, 38, 52, 0.72);
+  background-color: rgba(28, 28, 36, 0.72);
 }
 html[data-theme="dark"] .focus\:bg-white:focus,
 html[data-theme="dark"] .focus-within\:bg-white:focus-within {
-  background-color: #1f2534;
+  background-color: #1b1b23;
 }
 
 html[data-theme="dark"] .bg-slate-50,
@@ -743,7 +788,7 @@ html[data-theme="dark"] .bg-slate-50\/45,
 html[data-theme="dark"] .bg-slate-50\/40,
 html[data-theme="dark"] .bg-slate-50\/35,
 html[data-theme="dark"] .bg-slate-50\/30 {
-  background-color: #1c212e;
+  background-color: #17171e;
 }
 html[data-theme="dark"] .bg-slate-100,
 html[data-theme="dark"] .bg-slate-100\/95,
@@ -754,7 +799,7 @@ html[data-theme="dark"] .bg-slate-100\/75,
 html[data-theme="dark"] .bg-slate-100\/70,
 html[data-theme="dark"] .bg-slate-100\/60,
 html[data-theme="dark"] .bg-slate-100\/50 {
-  background-color: #232938;
+  background-color: #1f1f27;
 }
 html[data-theme="dark"] .bg-slate-200,
 html[data-theme="dark"] .bg-slate-200\/95,
@@ -766,15 +811,15 @@ html[data-theme="dark"] .bg-slate-200\/70,
 html[data-theme="dark"] .bg-slate-200\/65,
 html[data-theme="dark"] .bg-slate-200\/60,
 html[data-theme="dark"] .bg-slate-200\/50 {
-  background-color: #2b3346;
+  background-color: #282832;
 }
 html[data-theme="dark"] .bg-slate-300,
 html[data-theme="dark"] .bg-slate-300\/80 {
-  background-color: #3a455e;
+  background-color: #363643;
 }
 html[data-theme="dark"] .disabled\:bg-slate-200:disabled,
 html[data-theme="dark"] .disabled\:bg-slate-100:disabled {
-  background-color: #262d3d;
+  background-color: #202029;
 }
 html[data-theme="dark"] .disabled\:bg-slate-50:disabled,
 html[data-theme="dark"] .disabled\:bg-slate-50\/80:disabled {
@@ -2886,4 +2931,111 @@ html[data-theme="dark"] .tedcub-composer-overlay-input::selection {
 .tedcub-cv-row {
   content-visibility: auto;
   contain-intrinsic-size: auto 52px;
+}
+
+/* ============================================================================
+ * Skin Layer 2: Obsidian Pro (钛金极客 · #050507 + 阳极氧化炭黑 + 琥珀金 × 冰川蓝)
+ * ========================================================================== */
+html[data-skin="obsidian-pro"],
+html[data-skin="obsidian-pro"] body {
+  background-color: #050507;
+  color: #f2f2f5;
+}
+html[data-skin="obsidian-pro"] .bg-\[\#f8fafc\],
+html[data-skin="obsidian-pro"] .bg-\[\#fafbfc\],
+html[data-skin="obsidian-pro"] .bg-\[\#fafbfd\] {
+  background-color: #07070a;
+}
+html[data-skin="obsidian-pro"] .bg-\[\#f3f5f8\],
+html[data-skin="obsidian-pro"] .bg-\[\#f5f7fa\],
+html[data-skin="obsidian-pro"] .bg-\[\#f6f7f9\],
+html[data-skin="obsidian-pro"] .bg-\[\#f6f8fa\],
+html[data-skin="obsidian-pro"] .bg-\[\#f4f6f9\] {
+  background-color: #09090d;
+}
+html[data-skin="obsidian-pro"] .bg-white {
+  background-color: #0d0d12;
+}
+html[data-skin="obsidian-pro"] .bg-white\/95,
+html[data-skin="obsidian-pro"] .bg-white\/92,
+html[data-skin="obsidian-pro"] .bg-white\/90 {
+  background-color: rgba(13, 13, 18, 0.94);
+}
+html[data-skin="obsidian-pro"] .bg-slate-50,
+html[data-skin="obsidian-pro"] .bg-slate-50\/95,
+html[data-skin="obsidian-pro"] .bg-slate-50\/90,
+html[data-skin="obsidian-pro"] .bg-slate-50\/80,
+html[data-skin="obsidian-pro"] .bg-slate-50\/60,
+html[data-skin="obsidian-pro"] .bg-slate-50\/50 {
+  background-color: #101016;
+}
+html[data-skin="obsidian-pro"] .bg-slate-100,
+html[data-skin="obsidian-pro"] .bg-slate-100\/90,
+html[data-skin="obsidian-pro"] .bg-slate-100\/80,
+html[data-skin="obsidian-pro"] .bg-slate-100\/60 {
+  background-color: #16161e;
+}
+html[data-skin="obsidian-pro"] .bg-slate-200,
+html[data-skin="obsidian-pro"] .bg-slate-200\/80 {
+  background-color: #1f1f2a;
+}
+html[data-skin="obsidian-pro"] .border-slate-200,
+html[data-skin="obsidian-pro"] .border-slate-200\/90,
+html[data-skin="obsidian-pro"] .border-slate-200\/80,
+html[data-skin="obsidian-pro"] .border-slate-100 {
+  border-color: rgba(255, 255, 255, 0.075);
+}
+html[data-skin="obsidian-pro"] .bg-blue-600,
+html[data-skin="obsidian-pro"] .bg-indigo-600 {
+  background-color: #d99426;
+  color: #08080a;
+}
+html[data-skin="obsidian-pro"] .bg-blue-600:hover,
+html[data-skin="obsidian-pro"] .bg-indigo-600:hover {
+  background-color: #e8a838;
+}
+html[data-skin="obsidian-pro"] .text-blue-600,
+html[data-skin="obsidian-pro"] .text-blue-500 {
+  color: #38bdf8;
+}
+
+/* ============================================================================
+ * Skin Layer 3: Apple Light (macOS 瓷白浅色 · 去除冷灰感，提升层次与苹果蓝校准)
+ * ========================================================================== */
+html[data-skin="apple-light"],
+html[data-skin="apple-light"] body {
+  background-color: #f5f5f7;
+  color: #1d1d1f;
+}
+html[data-skin="apple-light"] .bg-\[\#f8fafc\],
+html[data-skin="apple-light"] .bg-\[\#fafbfc\],
+html[data-skin="apple-light"] .bg-\[\#fafbfd\] {
+  background-color: #f5f5f7;
+}
+html[data-skin="apple-light"] .bg-\[\#f3f5f8\],
+html[data-skin="apple-light"] .bg-\[\#f5f7fa\],
+html[data-skin="apple-light"] .bg-\[\#f6f7f9\],
+html[data-skin="apple-light"] .bg-\[\#f6f8fa\],
+html[data-skin="apple-light"] .bg-\[\#f4f6f9\] {
+  background-color: #efeff4;
+}
+html[data-skin="apple-light"] .border-slate-200,
+html[data-skin="apple-light"] .border-slate-200\/90,
+html[data-skin="apple-light"] .border-slate-200\/80 {
+  border-color: rgba(0, 0, 0, 0.085);
+}
+html[data-skin="apple-light"] .text-slate-900 {
+  color: #1d1d1f;
+}
+html[data-skin="apple-light"] .text-slate-500 {
+  color: #6e6e73;
+}
+html[data-skin="apple-light"] .bg-blue-600 {
+  background-color: #007aff;
+}
+html[data-skin="apple-light"] .bg-blue-600:hover {
+  background-color: #0066d6;
+}
+html[data-skin="apple-light"] .text-blue-600 {
+  color: #007aff;
 }

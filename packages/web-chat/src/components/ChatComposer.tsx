@@ -476,23 +476,32 @@ ${text}` : text);
         }
         case "theme": {
           const arg = (slash.args[0] || "").toLowerCase();
-          if (arg && !["dark", "light", "system"].includes(arg)) {
+          if (arg && !["dark", "obsidian", "light", "system"].includes(arg)) {
             onNotice?.(
               isZh
-                ? "用法：/theme dark | light | system（不带参数则浅/深互换）"
-                : "Usage: /theme dark|light|system",
+                ? "用法：/theme dark | obsidian | light | system（不带参数则浅/深互换）"
+                : "Usage: /theme dark|obsidian|light|system",
             );
             return;
           }
           const nextTheme = (arg || (resolvedTheme === "dark" ? "light" : "dark")) as
             | "light"
             | "dark"
+            | "obsidian"
             | "system";
           setTheme(nextTheme);
           onChange("");
           onNotice?.(
             isZh
-              ? `主题已切换为：${nextTheme === "dark" ? "深色" : nextTheme === "light" ? "浅色" : "跟随系统"}`
+              ? `主题已切换为：${
+                  nextTheme === "dark"
+                    ? "苹果暗黑"
+                    : nextTheme === "obsidian"
+                      ? "钛金极客"
+                      : nextTheme === "light"
+                        ? "苹果浅色"
+                        : "跟随系统"
+                }`
               : `Theme → ${nextTheme}`,
           );
           return;

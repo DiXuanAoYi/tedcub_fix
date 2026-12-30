@@ -91,10 +91,10 @@ export function NetworkStatusBanner({
   if (online && !showRecovered && queueCount === 0) return null;
 
   const toneClass = !online
-    ? "border-amber-500/40 bg-amber-500/15 text-[var(--text-primary)]"
+    ? "border-amber-500/40 bg-amber-500/15 text-[var(--tc-ink)]"
     : queueCount > 0
-      ? "border-blue-500/40 bg-blue-500/15 text-[var(--text-primary)]"
-      : "border-emerald-500/40 bg-emerald-500/15 text-[var(--text-primary)]";
+      ? "border-blue-500/40 bg-blue-500/15 text-[var(--tc-ink)]"
+      : "border-emerald-500/40 bg-emerald-500/15 text-[var(--tc-ink)]";
 
   return (
     <div className="fixed left-1/2 top-2.5 z-[140] flex -translate-x-1/2 flex-col items-center gap-1.5">
@@ -102,7 +102,7 @@ export function NetworkStatusBanner({
         role="status"
         aria-live="polite"
         className={`flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-[11.5px] font-medium shadow-md backdrop-blur-md transition ${toneClass}`}
-        style={{ backgroundColor: "var(--bg-surface)" }}
+        style={{ backgroundColor: "var(--tc-surface)" }}
       >
         {online ? (
           <Wifi className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
@@ -135,7 +135,7 @@ export function NetworkStatusBanner({
             type="button"
             onClick={() => setDrawerOpen((v) => !v)}
             className="inline-flex items-center gap-0.5 rounded-full border px-2 py-0.5 text-[10.5px] transition hover:opacity-80"
-            style={{ borderColor: "var(--border-subtle)" }}
+            style={{ borderColor: "var(--tc-border)" }}
           >
             {isEn ? "Queue" : "队列"}
             {drawerOpen ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
@@ -168,9 +168,9 @@ export function NetworkStatusBanner({
         <div
           className="w-[360px] max-w-[92vw] rounded-xl border p-2.5 shadow-xl backdrop-blur-md"
           style={{
-            backgroundColor: "var(--bg-surface)",
-            borderColor: "var(--border-subtle)",
-            color: "var(--text-primary)",
+            backgroundColor: "var(--tc-surface)",
+            borderColor: "var(--tc-border)",
+            color: "var(--tc-ink)",
           }}
         >
           <div className="mb-1.5 flex items-center justify-between text-[11px] font-semibold">
@@ -190,12 +190,12 @@ export function NetworkStatusBanner({
                 key={item.id}
                 className="flex items-start gap-2 rounded-lg border px-2 py-1.5 text-[11px]"
                 style={{
-                  backgroundColor: "var(--bg-elevated)",
-                  borderColor: "var(--border-subtle)",
+                  backgroundColor: "var(--tc-surface-elevated)",
+                  borderColor: "var(--tc-border)",
                 }}
               >
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 text-[10px]" style={{ color: "var(--text-secondary)" }}>
+                  <div className="flex items-center gap-1.5 text-[10px]" style={{ color: "var(--tc-ink-muted)" }}>
                     <span className="truncate font-medium">{item.roomName || item.roomId || (isEn ? "Current Room" : "当前房间")}</span>
                     <span>·</span>
                     <span>{new Date(item.createdAt).toLocaleTimeString()}</span>

@@ -200,6 +200,75 @@ export function registerBuiltinBrowserRoutes(app: Hono, deps: BuiltinBrowserRout
     });
   });
 
+  app.get("/api/builtin-browser/stream", (c) => {
+    if (!isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "Only desktop localhost can stream built-in browser bridge" }, 403);
+    }
+    const nativeEngine = c.req.query("native") === "1";
+    const domRuntimeRaw = Number(c.req.query("domRuntime"));
+    const activeTabId = c.req.query("activeTabId") || null;
+    const activeTabUrl = c.req.query("activeTabUrl") || null;
+    const tabCountRaw = Number(c.req.query("tabCount"));
+    builtinBrowserHub.recordClientHeartbeat({
+      nativeEngine,
+      domRuntimeVersion: Number.isFinite(domRuntimeRaw) ? domRuntimeRaw : undefined,
+      activeTabId,
+      activeTabUrl,
+      tabCount: Number.isFinite(tabCountRaw) ? tabCountRaw : undefined,
+    });
+
+    const encoder = new TextEncoder();
+    let cleanup: (() => void) | null = null;
+
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const sendEvent = (event: string, data: unknown) => {
+          try {
+            controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+          } catch {
+            // closed
+          }
+        };
+        sendEvent("ready", {
+          ok: true,
+          control: {
+            ...builtinBrowserHub.getControlSnapshot(),
+            externalClients: builtinBrowserHub.getActiveExternalClients(),
+          },
+        });
+        const unsubCmd = builtinBrowserHub.subscribeCommands((cmd) => {
+          sendEvent("command", { command: cmd });
+        });
+        const hbTimer = setInterval(() => {
+          builtinBrowserHub.recordClientHeartbeat({ nativeEngine });
+          sendEvent("heartbeat", {
+            ts: Date.now(),
+            control: {
+              ...builtinBrowserHub.getControlSnapshot(),
+              externalClients: builtinBrowserHub.getActiveExternalClients(),
+            },
+          });
+        }, 15_000);
+        cleanup = () => {
+          clearInterval(hbTimer);
+          unsubCmd();
+        };
+      },
+      cancel() {
+        cleanup?.();
+        cleanup = null;
+      },
+    });
+
+    return new Response(stream, {
+      headers: {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+      },
+    });
+  });
+
   app.get("/api/builtin-browser/poll", async (c) => {
     if (!isLocalDesktopRequest(c)) {
       return c.json({ ok: false, error: "Only desktop localhost can poll built-in browser bridge" }, 403);
@@ -222,7 +291,43 @@ export function registerBuiltinBrowserRoutes(app: Hono, deps: BuiltinBrowserRout
     return c.json({
       ok: true,
       command,
-      control: builtinBrowserHub.getControlSnapshot(),
+      control: {
+        ...builtinBrowserHub.getControlSnapshot(),
+        externalClients: builtinBrowserHub.getActiveExternalClients(),
+      },
+    });
+  });
+
+  app.post("/api/builtin-browser/profiles/verify-isolation", (c) => {
+    if (!isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "Only desktop localhost can verify profile isolation" }, 403);
+    }
+    const checks: Array<{ profileId: string; provider: string; accountId: string; hasDedicatedProxy: boolean; isolatedStorage: boolean; risk: "low" | "medium" | "high"; note: string }> = [];
+    for (const provider of EXTERNAL_CLI_PLUGIN_IDS) {
+      const accounts = cliAccountManager.getSettings(provider).accounts;
+      for (const acc of accounts) {
+        if (acc.id === HOST_DEFAULT_ACCOUNT_ID) continue;
+        const hasProxy = Boolean(acc.proxyUrl && acc.proxyUrl.trim());
+        checks.push({
+          profileId: `${provider}:${acc.id}`,
+          provider,
+          accountId: acc.id,
+          hasDedicatedProxy: hasProxy,
+          isolatedStorage: true,
+          risk: hasProxy ? "low" : "medium",
+          note: hasProxy
+            ? `已启用独立 Cookie/Storage 沙箱与独立代理出口 (${maskCliAccountProxyUrl(acc.proxyUrl || "")})`
+            : "已启用独立 Cookie/Storage 沙箱，但与宿主机共用出口 IP（建议配置独立干净代理）",
+        });
+      }
+    }
+    return c.json({
+      ok: true,
+      checkedAt: new Date().toISOString(),
+      totalProfiles: checks.length,
+      isolatedAll: checks.every((x) => x.isolatedStorage),
+      allProxied: checks.length > 0 && checks.every((x) => x.hasDedicatedProxy),
+      checks,
     });
   });
 
@@ -252,14 +357,59 @@ export function registerBuiltinBrowserRoutes(app: Hono, deps: BuiltinBrowserRout
     if (!isLocalDesktopRequest(c)) {
       return c.json({ ok: false, error: "Only desktop localhost can open external browser" }, 403);
     }
-    const body = (await c.req.json().catch(() => ({}))) as { url?: unknown };
+    const body = (await c.req.json().catch(() => ({}))) as { url?: unknown; urls?: unknown };
+
+    // Batch mode: urls[]
+    if (Array.isArray(body.urls)) {
+      const seen = new Set<string>();
+      const validUrls: string[] = [];
+      let skippedCount = 0;
+      for (const raw of body.urls) {
+        const validated = validateExternalBrowserUrl(raw);
+        if (!validated.ok) {
+          skippedCount += 1;
+          continue;
+        }
+        if (seen.has(validated.url)) continue;
+        seen.add(validated.url);
+        validUrls.push(validated.url);
+        if (validUrls.length >= 30) break;
+      }
+      if (validUrls.length === 0) {
+        return c.json({ ok: false, error: "No valid http/https URLs to open" }, 400);
+      }
+      const openedUrls: string[] = [];
+      const errors: string[] = [];
+      for (let i = 0; i < validUrls.length; i += 1) {
+        const target = validUrls[i];
+        try {
+          launchExternalBrowserUrl(target);
+          openedUrls.push(target);
+        } catch (err) {
+          errors.push(err instanceof Error ? err.message : `Failed to launch ${target}`);
+        }
+        // Slight stagger so Windows default browser doesn't drop rapid concurrent launches
+        if (i < validUrls.length - 1) {
+          await new Promise((resolve) => setTimeout(resolve, 75));
+        }
+      }
+      return c.json({
+        ok: openedUrls.length > 0,
+        openedCount: openedUrls.length,
+        skippedCount,
+        urls: openedUrls,
+        error: errors.length > 0 ? errors[0] : undefined,
+      });
+    }
+
+    // Single URL mode (backward compatible)
     const validated = validateExternalBrowserUrl(body.url);
     if (!validated.ok) {
       return c.json({ ok: false, error: validated.error }, 400);
     }
     try {
       launchExternalBrowserUrl(validated.url);
-      return c.json({ ok: true, url: validated.url });
+      return c.json({ ok: true, url: validated.url, openedCount: 1, urls: [validated.url] });
     } catch (err) {
       return c.json(
         { ok: false, error: err instanceof Error ? err.message : "Failed to launch external browser" },

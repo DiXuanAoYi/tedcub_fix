@@ -1,38 +1,64 @@
 import React from "react";
 import {
+  CheckSquare,
   Columns2,
   Copy,
   CopyPlus,
   ExternalLink,
+  FolderMinus,
+  FolderPlus,
   Moon,
   Pin,
   PinOff,
   Plus,
   RefreshCw,
+  Square,
   Sun,
   Trash2,
   Volume2,
   VolumeX,
   X,
 } from "lucide-react";
-import { isNewTabUrl, type BrowserTabRecord } from "../../utils/browser-tabs";
+import {
+  isNewTabUrl,
+  type BrowserTabGroupColor,
+  type BrowserTabGroupRecord,
+  type BrowserTabRecord,
+} from "../../utils/browser-tabs";
+
+const GROUP_DOT_HEX: Record<BrowserTabGroupColor, string> = {
+  blue: "#3b82f6",
+  emerald: "#10b981",
+  amber: "#f59e0b",
+  rose: "#f43f5e",
+  violet: "#8b5cf6",
+  cyan: "#06b6d4",
+  slate: "#64748b",
+};
 
 interface BrowserTabContextMenuProps {
   x: number;
   y: number;
   tab: BrowserTabRecord;
+  groups?: BrowserTabGroupRecord[];
   isActive: boolean;
   isEn: boolean;
   hasTabsToRight?: boolean;
   hasOtherUnpinnedTabs?: boolean;
   hasSleepableBackground?: boolean;
   isSplitActive?: boolean;
+  isMultiSelected?: boolean;
+  selectedTabCount?: number;
   onCloseMenu: () => void;
   onNewTab: () => void;
   onReloadTab: (tabId: string) => void;
   onDuplicateTab?: (tabId: string) => void;
   onToggleMute?: (tabId: string) => void;
   onOpenInSplit?: (tabId: string) => void;
+  onToggleSelectTab?: (tabId: string) => void;
+  onOpenExternalBrowser?: (tabId: string, useSelectedBatch: boolean) => void;
+  onCreateGroupForTab?: (tabId: string) => void;
+  onAssignTabToGroup?: (tabId: string, groupId: string | null) => void;
   onCopyUrl: (url: string) => void;
   onTogglePin: (tabId: string) => void;
   onSleepTab: (tabId: string, level: "light" | "deep") => void;
@@ -47,18 +73,25 @@ export function BrowserTabContextMenu({
   x,
   y,
   tab,
+  groups = [],
   isActive,
   isEn,
   hasTabsToRight = false,
   hasOtherUnpinnedTabs = false,
   hasSleepableBackground = true,
   isSplitActive = false,
+  isMultiSelected = false,
+  selectedTabCount = 0,
   onCloseMenu,
   onNewTab,
   onReloadTab,
   onDuplicateTab,
   onToggleMute,
   onOpenInSplit,
+  onToggleSelectTab,
+  onOpenExternalBrowser,
+  onCreateGroupForTab,
+  onAssignTabToGroup,
   onCopyUrl,
   onTogglePin,
   onSleepTab,
@@ -71,12 +104,14 @@ export function BrowserTabContextMenu({
   const isBlank = isNewTabUrl(tab.url);
   const sleepLevel = tab.sleepLevel || "awake";
   const isSleeping = sleepLevel !== "awake";
+  const otherGroups = groups.filter((g) => g.id !== tab.groupId);
 
   return (
     <div
+      data-tedcub-cutout="true"
       style={{
-        left: Math.min(x, window.innerWidth - 224),
-        top: Math.min(y, window.innerHeight - 360),
+        left: Math.min(x, window.innerWidth - 230),
+        top: Math.min(y, window.innerHeight - 420),
       }}
       onMouseDown={(e) => e.stopPropagation()}
       className="fixed z-[100] w-54 rounded-lg border border-slate-200 bg-white py-1 text-[11.5px] text-slate-700 shadow-lg"
@@ -181,6 +216,28 @@ export function BrowserTabContextMenu({
           </>
         )}
       </button>
+      {onToggleSelectTab && (
+        <button
+          type="button"
+          onClick={() => {
+            onToggleSelectTab(tab.id);
+            onCloseMenu();
+          }}
+          className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-slate-100"
+        >
+          {isMultiSelected ? (
+            <>
+              <CheckSquare className="h-3.5 w-3.5 text-blue-500" />
+              <span>{isEn ? "Remove from Multi-Select" : "取消多选此标签"}</span>
+            </>
+          ) : (
+            <>
+              <Square className="h-3.5 w-3.5 text-slate-400" />
+              <span>{isEn ? "Add to Multi-Select" : "加入多选（批量发送）"}</span>
+            </>
+          )}
+        </button>
+      )}
       {!isBlank && (
         <>
           <button
@@ -194,16 +251,96 @@ export function BrowserTabContextMenu({
             <Copy className="h-3.5 w-3.5 text-slate-400" />
             <span>{isEn ? "Copy URL" : "复制网址"}</span>
           </button>
-          <a
-            href={tab.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={onCloseMenu}
+          <button
+            type="button"
+            onClick={() => {
+              onCloseMenu();
+              if (onOpenExternalBrowser) {
+                onOpenExternalBrowser(tab.id, false);
+              } else {
+                window.open(tab.url, "_blank", "noopener,noreferrer");
+              }
+            }}
             className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-slate-100"
           >
             <ExternalLink className="h-3.5 w-3.5 text-slate-400" />
             <span>{isEn ? "Open Externally" : "在外部浏览器打开"}</span>
-          </a>
+          </button>
+        </>
+      )}
+      {selectedTabCount > 1 && onOpenExternalBrowser && (
+        <button
+          type="button"
+          onClick={() => {
+            onCloseMenu();
+            onOpenExternalBrowser(tab.id, true);
+          }}
+          className="flex w-full items-center gap-2 px-3 py-1.5 text-left font-medium text-blue-600 hover:bg-blue-50"
+        >
+          <ExternalLink className="h-3.5 w-3.5" />
+          <span>
+            {isEn
+              ? `Open ${selectedTabCount} Selected Externally`
+              : `在外部浏览器打开选中的 ${selectedTabCount} 个标签`}
+          </span>
+        </button>
+      )}
+
+      {!tab.pinned && (onCreateGroupForTab || onAssignTabToGroup) && (
+        <>
+          <div className="my-1 border-t border-slate-100" />
+          {onCreateGroupForTab && (
+            <button
+              type="button"
+              onClick={() => {
+                onCreateGroupForTab(tab.id);
+                onCloseMenu();
+              }}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-slate-100"
+            >
+              <FolderPlus className="h-3.5 w-3.5 text-blue-500" />
+              <span>{isEn ? "Add Tab to New Group" : "添加到新分组"}</span>
+            </button>
+          )}
+          {onAssignTabToGroup && otherGroups.length > 0 && (
+            <div className="px-3 py-1">
+              <div className="mb-1 text-[10px] font-medium text-slate-400">
+                {isEn ? "Move to Group" : "移入已有分组"}
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {otherGroups.map((grp) => (
+                  <button
+                    key={grp.id}
+                    type="button"
+                    onClick={() => {
+                      onAssignTabToGroup(tab.id, grp.id);
+                      onCloseMenu();
+                    }}
+                    className="inline-flex max-w-[110px] items-center gap-1 rounded-md border border-slate-200 px-1.5 py-0.5 text-[10.5px] hover:bg-slate-100"
+                  >
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full"
+                      style={{ backgroundColor: GROUP_DOT_HEX[grp.color] || GROUP_DOT_HEX.blue }}
+                    />
+                    <span className="truncate">{grp.title}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {onAssignTabToGroup && tab.groupId && (
+            <button
+              type="button"
+              onClick={() => {
+                onAssignTabToGroup(tab.id, null);
+                onCloseMenu();
+              }}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-amber-600 hover:bg-amber-50"
+            >
+              <FolderMinus className="h-3.5 w-3.5" />
+              <span>{isEn ? "Remove from Group" : "移出当前分组"}</span>
+            </button>
+          )}
         </>
       )}
 

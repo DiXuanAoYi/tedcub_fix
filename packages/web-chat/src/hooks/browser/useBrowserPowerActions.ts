@@ -4,11 +4,13 @@ import { browserExpansionApi } from "../../api/browser-expansion-api";
 import { loadBrowserSettings } from "../../utils/browser-settings";
 import {
   buildInjectTranslationsScript,
+  buildVideoSeekScript,
   COLLECT_TRANSLATE_SEGMENTS_SCRIPT,
   PAGE_EXPORT_MARKDOWN_SCRIPT,
   VIDEO_PIP_AND_SUBTITLES_SCRIPT,
 } from "../../utils/browser-page-scripts";
 import type { PowerStudioTabId } from "../../components/browser/BrowserPowerStudioModal";
+import type { VideoSubtitlesPanelState } from "../../components/browser/BrowserVideoSubtitlesModal";
 import type { BrowserTabRecord } from "../../utils/browser-tabs";
 
 export interface ExtendedNativeBrowserBridge {
@@ -72,6 +74,7 @@ export function useBrowserPowerActions({
   const [powerStudioOpen, setPowerStudioOpen] = useState(false);
   const [powerStudioTab, setPowerStudioTab] = useState<PowerStudioTabId>("adblock");
   const [adblockBlockedCount, setAdblockBlockedCount] = useState(0);
+  const [videoSubtitlesState, setVideoSubtitlesState] = useState<VideoSubtitlesPanelState | null>(null);
 
   // Sync adblock rules + site policies to native WebView2 on startup
   useEffect(() => {
@@ -179,18 +182,25 @@ export function useBrowserPowerActions({
   }, [activeTab, isEn, onToast]);
 
   const handleToggleBilingualTranslate = useCallback(async () => {
-    if (!activeTab?.id || !/^https?:\/\//i.test(activeTab.url)) return;
+    if (!activeTab?.id || !/^https?:\/\//i.test(activeTab.url)) {
+      onToast(isEn ? "Open an HTTP(S) page first" : "请先打开一个网页");
+      return;
+    }
     const collected = (await execInTab(activeTab.id, COLLECT_TRANSLATE_SEGMENTS_SCRIPT)) as {
       ok?: boolean;
       cleared?: boolean;
       segments?: Array<{ id: string; text: string }>;
+      error?: string;
     } | null;
     if (!collected?.ok) {
-      onToast(isEn ? "Could not access page paragraphs" : "无法读取当前页面段落");
+      onToast(
+        collected?.error ||
+          (isEn ? "Could not access page paragraphs (requires native desktop engine)" : "无法读取当前页面段落（需桌面端原生内核）"),
+      );
       return;
     }
     if (collected.cleared) {
-      onToast(isEn ? "Bilingual translation cleared" : "已关闭双语对照翻译");
+      onToast(isEn ? "Bilingual translation cleared" : "已关闭双语对照翻译并还原页面");
       return;
     }
     const segs = collected.segments ?? [];
@@ -198,38 +208,148 @@ export function useBrowserPowerActions({
       onToast(isEn ? "No translatable paragraphs found" : "当前页未发现可翻译正文段落");
       return;
     }
-    onToast(isEn ? `Translating ${segs.length} paragraphs...` : `正在并行翻译 ${segs.length} 个段落...`);
-    const targetLang = loadBrowserSettings().bilingualTranslateTargetLang || "zh-CN";
-    const tr = await browserExpansionApi.translateSegments(
-      segs.map((s) => s.text),
-      targetLang,
+    const settings = loadBrowserSettings();
+    const targetLang = settings.bilingualTranslateTargetLang || "zh-CN";
+    onToast(
+      isEn
+        ? `Translating ${segs.length} blocks to ${targetLang}...`
+        : `正在并行翻译 ${segs.length} 个段落（目标：${targetLang}）...`,
     );
-    if (tr.ok && Array.isArray(tr.translations)) {
-      const pairs = segs.map((s, idx) => ({ id: s.id, text: tr.translations[idx] || "" }));
-      await execInTab(activeTab.id, buildInjectTranslationsScript(pairs));
-      onToast(isEn ? "Bilingual translation injected" : "沉浸式双语对照已就绪");
+    try {
+      const tr = await browserExpansionApi.translateSegments(
+        segs.map((s) => s.text),
+        targetLang,
+        {
+          engine: settings.bilingualTranslateEngine,
+          customUrl: settings.bilingualTranslateCustomUrl,
+          customKey: settings.bilingualTranslateCustomKey,
+          customModel: settings.bilingualTranslateCustomModel,
+        },
+      );
+      if (tr.ok && Array.isArray(tr.translations) && tr.translations.length > 0) {
+        const pairs = segs.map((s, idx) => ({ id: s.id, text: tr.translations[idx] || "" }));
+        const injected = (await execInTab(
+          activeTab.id,
+          buildInjectTranslationsScript(pairs, {
+            mode: settings.bilingualTranslateMode,
+            style: settings.bilingualTranslateStyle,
+          }),
+        )) as { ok?: boolean; injected?: number } | null;
+        const count = injected?.injected ?? pairs.length;
+        const engineTag = tr.engineUsed ? ` (${tr.engineUsed})` : "";
+        onToast(
+          isEn
+            ? `Translated ${count} blocks${engineTag}`
+            : `沉浸式翻译已生效：${count} 个段落${engineTag}`,
+        );
+      } else {
+        onToast(
+          tr.error ||
+            (isEn
+              ? "Translation failed. Check network or switch engine in Settings."
+              : "翻译失败，请检查网络或在翻译设置中切换引擎/配置自定义 API"),
+        );
+      }
+    } catch (err) {
+      onToast(
+        err instanceof Error
+          ? err.message
+          : isEn
+            ? "Translation request failed"
+            : "翻译请求异常，请稍后重试",
+      );
     }
   }, [activeTab, execInTab, isEn, onToast]);
 
+  const handleSelectSubtitleTrack = useCallback(
+    async (trackUrl: string) => {
+      if (!trackUrl) return;
+      setVideoSubtitlesState((prev) =>
+        prev ? { ...prev, activeTrackUrl: trackUrl, loadingTrack: true } : prev,
+      );
+      try {
+        const res = await browserExpansionApi.fetchSubtitles(trackUrl);
+        setVideoSubtitlesState((prev) =>
+          prev
+            ? {
+                ...prev,
+                cues: res.ok && Array.isArray(res.cues) ? res.cues : prev.cues,
+                loadingTrack: false,
+              }
+            : prev,
+        );
+        if (!res.ok) {
+          onToast(res.error || (isEn ? "Failed to fetch subtitle track" : "拉取字幕轨道失败"));
+        }
+      } catch {
+        setVideoSubtitlesState((prev) => (prev ? { ...prev, loadingTrack: false } : prev));
+      }
+    },
+    [isEn, onToast],
+  );
+
+  const handleSeekVideo = useCallback(
+    async (seconds: number) => {
+      const tabId = videoSubtitlesState?.tabId || activeTab?.id;
+      if (!tabId) return;
+      await execInTab(tabId, buildVideoSeekScript(seconds));
+    },
+    [activeTab?.id, execInTab, videoSubtitlesState?.tabId],
+  );
+
   const handleTriggerVideoPip = useCallback(async () => {
-    if (!activeTab?.id || !/^https?:\/\//i.test(activeTab.url)) return;
+    if (!activeTab?.id || !/^https?:\/\//i.test(activeTab.url)) {
+      onToast(isEn ? "Open a video webpage first" : "请先打开包含视频的网页");
+      return;
+    }
     const res = (await execInTab(activeTab.id, VIDEO_PIP_AND_SUBTITLES_SCRIPT)) as {
       ok?: boolean;
       pipTriggered?: boolean;
-      cues?: Array<{ start: number; text: string }>;
+      pipMode?: string;
+      title?: string;
+      duration?: number;
+      cues?: Array<{ start: number; end?: number; text: string }>;
+      trackUrls?: Array<{ label: string; lang: string; url: string }>;
       error?: string;
     } | null;
     if (!res?.ok) {
-      onToast(res?.error || (isEn ? "No HTML5 video found on page" : "当前页未检测到视频"));
+      onToast(res?.error || (isEn ? "No HTML5 video found on page" : "当前页未检测到 HTML5 视频"));
       return;
     }
-    const cueCount = res.cues?.length ?? 0;
-    onToast(
-      isEn
-        ? `PiP toggled${cueCount ? ` · ${cueCount} subtitle cues found` : ""}`
-        : `已切换视频画中画${cueCount ? ` · 提取到 ${cueCount} 条字幕时间轴` : ""}`,
-    );
-  }, [activeTab, execInTab, isEn, onToast]);
+
+    const cues = Array.isArray(res.cues) ? res.cues : [];
+    const trackUrls = Array.isArray(res.trackUrls) ? res.trackUrls : [];
+    const pipMode = res.pipMode || "floating";
+
+    if (pipMode === "exited") {
+      onToast(isEn ? "Restored video from PiP" : "已退出画中画并还原视频位置");
+    } else {
+      onToast(
+        isEn
+          ? `Floating PiP active (click "系统画中画 ↗" on player for OS-level PiP)${cues.length || trackUrls.length ? " · Subtitles ready" : ""}`
+          : `已开启悬浮画中画（点视频下方「系统画中画 ↗」可弹出系统置顶窗）${cues.length || trackUrls.length ? " · 已提取字幕" : ""}`,
+      );
+    }
+
+    if (cues.length > 0 || trackUrls.length > 0) {
+      const firstTrackUrl = trackUrls[0]?.url || "";
+      const needsFetch = cues.length === 0 && Boolean(firstTrackUrl);
+      setVideoSubtitlesState({
+        tabId: activeTab.id,
+        title: res.title || activeTab.title || activeTab.url,
+        url: activeTab.url,
+        pipMode,
+        duration: res.duration || 0,
+        cues,
+        trackUrls,
+        activeTrackUrl: firstTrackUrl,
+        loadingTrack: needsFetch,
+      });
+      if (needsFetch) {
+        void handleSelectSubtitleTrack(firstTrackUrl);
+      }
+    }
+  }, [activeTab, execInTab, handleSelectSubtitleTrack, isEn, onToast]);
 
   const handleSaveReadLater = useCallback(async () => {
     if (!activeTab?.id || !/^https?:\/\//i.test(activeTab.url)) return;
@@ -262,6 +382,10 @@ export function useBrowserPowerActions({
     handleExportPdf,
     handleToggleBilingualTranslate,
     handleTriggerVideoPip,
+    videoSubtitlesState,
+    setVideoSubtitlesState,
+    handleSelectSubtitleTrack,
+    handleSeekVideo,
     handleSaveReadLater,
   };
 }

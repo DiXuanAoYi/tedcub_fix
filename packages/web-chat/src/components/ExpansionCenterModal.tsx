@@ -134,16 +134,16 @@ export function ExpansionCenterModal({
       <div
         className="flex h-[620px] max-h-[88vh] w-[860px] max-w-[96vw] flex-col overflow-hidden rounded-2xl border shadow-2xl"
         style={{
-          backgroundColor: "var(--bg-surface)",
-          borderColor: "var(--border-subtle)",
-          color: "var(--text-primary)",
+          backgroundColor: "var(--tc-surface)",
+          borderColor: "var(--tc-border)",
+          color: "var(--tc-ink)",
         }}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
         <div
           className="flex items-center justify-between border-b px-4 py-3"
-          style={{ borderColor: "var(--border-subtle)" }}
+          style={{ borderColor: "var(--tc-border)" }}
         >
           <div className="flex items-center gap-2">
             <span className="text-sm font-semibold">
@@ -163,7 +163,7 @@ export function ExpansionCenterModal({
         {/* Tab bar */}
         <div
           className="flex items-center gap-1 overflow-x-auto border-b px-3 py-2"
-          style={{ borderColor: "var(--border-subtle)", backgroundColor: "var(--bg-elevated)" }}
+          style={{ borderColor: "var(--tc-border)", backgroundColor: "var(--tc-surface-elevated)" }}
         >
           {tabs.map((item) => {
             const Icon = item.icon;
@@ -200,9 +200,9 @@ export function ExpansionCenterModal({
                   placeholder={isEn ? "Search .tedcub bundles..." : "搜索 .tedcub 智能体软件包…"}
                   className="flex-1 rounded-lg border px-3 py-1.5 text-xs outline-none"
                   style={{
-                    backgroundColor: "var(--bg-elevated)",
-                    borderColor: "var(--border-subtle)",
-                    color: "var(--text-primary)",
+                    backgroundColor: "var(--tc-surface-elevated)",
+                    borderColor: "var(--tc-border)",
+                    color: "var(--tc-ink)",
                   }}
                 />
                 <button
@@ -218,7 +218,7 @@ export function ExpansionCenterModal({
                   <div
                     key={b.id}
                     className="flex flex-col justify-between rounded-xl border p-3"
-                    style={{ borderColor: "var(--border-subtle)", backgroundColor: "var(--bg-elevated)" }}
+                    style={{ borderColor: "var(--tc-border)", backgroundColor: "var(--tc-surface-elevated)" }}
                   >
                     <div>
                       <div className="flex items-center justify-between gap-2">
@@ -227,7 +227,7 @@ export function ExpansionCenterModal({
                           v{b.version}
                         </span>
                       </div>
-                      <p className="mt-1 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                      <p className="mt-1 text-[11px]" style={{ color: "var(--tc-ink-muted)" }}>
                         {b.description}
                       </p>
                       <div className="mt-2 flex flex-wrap gap-1">
@@ -235,7 +235,7 @@ export function ExpansionCenterModal({
                           <span
                             key={tg}
                             className="rounded px-1.5 py-0.5 text-[10px]"
-                            style={{ backgroundColor: "var(--bg-surface)", color: "var(--text-secondary)" }}
+                            style={{ backgroundColor: "var(--tc-surface)", color: "var(--tc-ink-muted)" }}
                           >
                             #{tg}
                           </span>
@@ -243,7 +243,7 @@ export function ExpansionCenterModal({
                       </div>
                     </div>
                     <div className="mt-3 flex items-center justify-between">
-                      <span className="text-[10px]" style={{ color: "var(--text-secondary)" }}>
+                      <span className="text-[10px]" style={{ color: "var(--tc-ink-muted)" }}>
                         {b.author}
                       </span>
                       <button
@@ -271,7 +271,7 @@ export function ExpansionCenterModal({
           ) : tab === "trace" ? (
             <div className="space-y-3">
               <div className="flex items-center justify-between">
-                <div className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                <div className="text-xs" style={{ color: "var(--tc-ink-muted)" }}>
                   {activeRoomId
                     ? isEn
                       ? `Room traces (${traces.length}) · OpenTelemetry OTLP compatible`
@@ -307,7 +307,7 @@ export function ExpansionCenterModal({
               {traces.length === 0 ? (
                 <div
                   className="rounded-xl border p-6 text-center text-xs"
-                  style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
+                  style={{ borderColor: "var(--tc-border)", color: "var(--tc-ink-muted)" }}
                 >
                   {isEn
                     ? "No recorded turn traces for this room yet. Send a message to capture spans."
@@ -318,7 +318,7 @@ export function ExpansionCenterModal({
                   <div
                     key={tr.traceId}
                     className="rounded-xl border p-3"
-                    style={{ borderColor: "var(--border-subtle)", backgroundColor: "var(--bg-elevated)" }}
+                    style={{ borderColor: "var(--tc-border)", backgroundColor: "var(--tc-surface-elevated)" }}
                   >
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-semibold">
@@ -336,7 +336,7 @@ export function ExpansionCenterModal({
                         const pct = Math.max(4, Math.min(100, Math.round((sp.durationMs / Math.max(1, tr.totalDurationMs)) * 100)));
                         return (
                           <div key={sp.spanId} className="flex items-center gap-2 text-[11px]">
-                            <span className="w-32 truncate" style={{ color: "var(--text-secondary)" }}>
+                            <span className="w-32 truncate" style={{ color: "var(--tc-ink-muted)" }}>
                               {sp.name}
                             </span>
                             <div className="h-3 flex-1 overflow-hidden rounded bg-black/10">
@@ -361,11 +361,11 @@ export function ExpansionCenterModal({
                   <div
                     key={s.id}
                     className="flex items-center justify-between rounded-xl border p-3"
-                    style={{ borderColor: "var(--border-subtle)", backgroundColor: "var(--bg-elevated)" }}
+                    style={{ borderColor: "var(--tc-border)", backgroundColor: "var(--tc-surface-elevated)" }}
                   >
                     <div>
                       <div className="text-xs font-semibold">{s.name}</div>
-                      <div className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                      <div className="text-[11px]" style={{ color: "var(--tc-ink-muted)" }}>
                         {s.description} ({s.cases.length} {isEn ? "cases" : "条用例"})
                       </div>
                     </div>
@@ -407,7 +407,7 @@ export function ExpansionCenterModal({
                     <div
                       key={r.runId}
                       className="flex items-center justify-between rounded-lg border px-3 py-2 text-xs"
-                      style={{ borderColor: "var(--border-subtle)" }}
+                      style={{ borderColor: "var(--tc-border)" }}
                     >
                       <span>
                         {r.suiteName} · <span className="font-mono text-[11px]">{r.modelLabel}</span>
@@ -425,12 +425,12 @@ export function ExpansionCenterModal({
             <div className="space-y-3 text-xs">
               <div
                 className="rounded-xl border p-4"
-                style={{ borderColor: "var(--border-subtle)", backgroundColor: "var(--bg-elevated)" }}
+                style={{ borderColor: "var(--tc-border)", backgroundColor: "var(--tc-surface-elevated)" }}
               >
                 <div className="text-sm font-semibold">
                   {isEn ? "Tedcub Universal Local AI Gateway" : "Tedcub 统一本地 AI 算力网关"}
                 </div>
-                <p className="mt-1 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                <p className="mt-1 text-[11px]" style={{ color: "var(--tc-ink-muted)" }}>
                   {isEn
                     ? "Point Cursor, VS Code, Cline, or any OpenAI/Anthropic SDK to this local gateway to reuse Tedcub's multi-account anti-ban CLI pool and fallback routing."
                     : "将 Cursor / VS Code / Cline 或任意脚本指向下方本地端点，即可复用 Tedcub 的多账号防封池与自动兜底路由。"}
@@ -448,12 +448,12 @@ export function ExpansionCenterModal({
             <div className="space-y-3 text-xs">
               <div
                 className="rounded-xl border p-4"
-                style={{ borderColor: "var(--border-subtle)", backgroundColor: "var(--bg-elevated)" }}
+                style={{ borderColor: "var(--tc-border)", backgroundColor: "var(--tc-surface-elevated)" }}
               >
                 <div className="text-sm font-semibold">
                   {isEn ? "Zero-Plaintext E2EE Multi-Machine Sync" : "零明文端到端加密（E2EE）多机同步"}
                 </div>
-                <p className="mt-1 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                <p className="mt-1 text-[11px]" style={{ color: "var(--tc-ink-muted)" }}>
                   {syncStatus
                     ? `AES-256-GCM + scrypt · ${syncStatus.roomCount} rooms · rev=${syncStatus.lastRevision || "none"}`
                     : ""}
@@ -466,9 +466,9 @@ export function ExpansionCenterModal({
                     placeholder={isEn ? "Enter E2EE passphrase (>= 6 chars)" : "输入端到端加密口令（至少 6 位）"}
                     className="flex-1 rounded-lg border px-3 py-1.5 text-xs outline-none"
                     style={{
-                      backgroundColor: "var(--bg-surface)",
-                      borderColor: "var(--border-subtle)",
-                      color: "var(--text-primary)",
+                      backgroundColor: "var(--tc-surface)",
+                      borderColor: "var(--tc-border)",
+                      color: "var(--tc-ink)",
                     }}
                   />
                   <button
@@ -508,9 +508,9 @@ export function ExpansionCenterModal({
                   placeholder="from:@agent has:artifact after:2026-12-01 model:claude"
                   className="flex-1 rounded-lg border px-3 py-1.5 font-mono text-xs outline-none"
                   style={{
-                    backgroundColor: "var(--bg-elevated)",
-                    borderColor: "var(--border-subtle)",
-                    color: "var(--text-primary)",
+                    backgroundColor: "var(--tc-surface-elevated)",
+                    borderColor: "var(--tc-border)",
+                    color: "var(--tc-ink)",
                   }}
                 />
                 <button
@@ -531,10 +531,10 @@ export function ExpansionCenterModal({
                       onClose();
                     }}
                     className="block w-full rounded-xl border p-2.5 text-left transition hover:border-blue-500/60"
-                    style={{ borderColor: "var(--border-subtle)", backgroundColor: "var(--bg-elevated)" }}
+                    style={{ borderColor: "var(--tc-border)", backgroundColor: "var(--tc-surface-elevated)" }}
                   >
-                    <div className="flex items-center justify-between text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                      <span className="font-semibold" style={{ color: "var(--text-primary)" }}>
+                    <div className="flex items-center justify-between text-[11px]" style={{ color: "var(--tc-ink-muted)" }}>
+                      <span className="font-semibold" style={{ color: "var(--tc-ink)" }}>
                         {h.roomName} · {h.senderName || h.role}
                       </span>
                       <span>{new Date(h.createdAt).toLocaleString()}</span>
@@ -543,7 +543,7 @@ export function ExpansionCenterModal({
                   </button>
                 ))}
                 {searchHits.length === 0 && (
-                  <div className="py-6 text-center text-xs" style={{ color: "var(--text-secondary)" }}>
+                  <div className="py-6 text-center text-xs" style={{ color: "var(--tc-ink-muted)" }}>
                     {isEn ? "No matching messages." : "暂无匹配消息。"}
                   </div>
                 )}

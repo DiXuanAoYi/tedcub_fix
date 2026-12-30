@@ -260,16 +260,17 @@ export const BrowserCommandPalette: React.FC<BrowserCommandPaletteProps> = ({
       }}
     >
       <div
+        data-tedcub-cutout="true"
         className="flex w-[min(620px,92vw)] flex-col overflow-hidden rounded-2xl border shadow-2xl"
         style={{
-          backgroundColor: "var(--bg-elevated, var(--bg-surface, #ffffff))",
-          borderColor: "var(--border-subtle, rgba(148,163,184,0.3))",
-          color: "var(--text-primary, #0f172a)",
+          backgroundColor: "var(--tc-surface-elevated)",
+          borderColor: "var(--tc-border)",
+          color: "var(--tc-ink)",
         }}
       >
         <div
           className="flex items-center gap-2.5 border-b px-3.5 py-2.5"
-          style={{ borderColor: "var(--border-subtle, rgba(148,163,184,0.22))" }}
+          style={{ borderColor: "var(--tc-border)" }}
         >
           <Search className="h-4 w-4 shrink-0 opacity-60" />
           <input
@@ -297,7 +298,7 @@ export const BrowserCommandPalette: React.FC<BrowserCommandPaletteProps> = ({
                 : "搜索已开标签页、收藏夹、历史记录或浏览器超级命令... (Ctrl+K)"
             }
             className="w-full bg-transparent text-[13px] outline-none"
-            style={{ color: "var(--text-primary, inherit)" }}
+            style={{ color: "var(--tc-ink)" }}
           />
           <button
             type="button"
@@ -325,8 +326,8 @@ export const BrowserCommandPalette: React.FC<BrowserCommandPaletteProps> = ({
                   onClick={() => runItem(item)}
                   className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition"
                   style={{
-                    backgroundColor: active ? "var(--bg-hover, rgba(59,130,246,0.14))" : "transparent",
-                    color: "var(--text-primary, inherit)",
+                    backgroundColor: active ? "var(--tc-hover))" : "transparent",
+                    color: "var(--tc-ink)",
                   }}
                 >
                   <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-current/15 opacity-80">
@@ -376,7 +377,7 @@ export const BrowserCommandPalette: React.FC<BrowserCommandPaletteProps> = ({
 
         <div
           className="flex items-center justify-between border-t px-3.5 py-1.5 text-[10.5px] opacity-65"
-          style={{ borderColor: "var(--border-subtle, rgba(148,163,184,0.22))" }}
+          style={{ borderColor: "var(--tc-border))" }}
         >
           <span className="inline-flex items-center gap-1">
             <Command className="h-3 w-3" />

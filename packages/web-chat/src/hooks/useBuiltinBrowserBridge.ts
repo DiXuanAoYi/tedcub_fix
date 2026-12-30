@@ -56,6 +56,14 @@ export interface BrowserApprovalRequest {
   expiresAt: number;
 }
 
+export interface ExternalMcpClientActivity {
+  clientName: string;
+  lastAction: string;
+  tabId?: string;
+  profileId?: string;
+  ts: number;
+}
+
 export interface BrowserControlSnapshot {
   activeLocks: BrowserTabLock[];
   pausedTabIds: string[];
@@ -63,6 +71,7 @@ export interface BrowserControlSnapshot {
   approvals: BrowserApprovalRequest[];
   tabOwners: Record<string, { roomId: string; roomName?: string }>;
   coDrivingMode?: "semi-auto" | "full-auto";
+  externalClients?: ExternalMcpClientActivity[];
 }
 
 const EMPTY_CONTROL_SNAPSHOT: BrowserControlSnapshot = {
@@ -72,6 +81,7 @@ const EMPTY_CONTROL_SNAPSHOT: BrowserControlSnapshot = {
   approvals: [],
   tabOwners: {},
   coDrivingMode: "semi-auto",
+  externalClients: [],
 };
 
 let latestControlSnapshot: BrowserControlSnapshot = EMPTY_CONTROL_SNAPSHOT;
@@ -85,6 +95,7 @@ function setLatestControlSnapshot(next: BrowserControlSnapshot | undefined): voi
     approvals: Array.isArray(next.approvals) ? next.approvals : [],
     tabOwners: next.tabOwners && typeof next.tabOwners === "object" ? next.tabOwners : {},
     coDrivingMode: next.coDrivingMode === "full-auto" ? "full-auto" : "semi-auto",
+    externalClients: Array.isArray(next.externalClients) ? next.externalClients : [],
   };
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent(BROWSER_CONTROL_UPDATED_EVENT));
@@ -165,6 +176,8 @@ interface LiveBrowserBridgeHandlers {
     incognito?: boolean;
     createNew?: boolean;
     background?: boolean;
+    agentWorkspace?: boolean;
+    profileId?: string;
   }) => string;
   onCloseTab?: (tabId: string) => void;
   onSleepTab?: (tabId: string, level?: "light" | "deep") => Promise<boolean>;
@@ -228,6 +241,8 @@ interface UseBuiltinBrowserBridgeOptions {
     incognito?: boolean;
     createNew?: boolean;
     background?: boolean;
+    agentWorkspace?: boolean;
+    profileId?: string;
   }) => string;
   onCloseTab?: (tabId: string) => void;
   onSleepTab?: (tabId: string, level?: "light" | "deep") => Promise<boolean>;
@@ -442,6 +457,8 @@ export function useGlobalBuiltinBrowserBridge(enabled = true): void {
             const url = typeof params.url === "string" ? params.url.trim() : "";
             const incognito = Boolean(params.incognito);
             const createNew = Boolean(params.createNew);
+            const profileId = typeof params.profileId === "string" ? params.profileId.trim() : "";
+            const agentWorkspace = params.agentWorkspace !== false;
             const settings = live?.getSettings?.() ?? loadBrowserSettings();
             const background =
               typeof params.background === "boolean"
@@ -459,6 +476,8 @@ export function useGlobalBuiltinBrowserBridge(enabled = true): void {
                 incognito,
                 createNew,
                 background,
+                agentWorkspace,
+                profileId: profileId || undefined,
               });
               live.onTouchAiLease?.(targetId, 60_000);
               live.ensuredNativeTabsRef.current.add(targetId);
@@ -475,10 +494,15 @@ export function useGlobalBuiltinBrowserBridge(enabled = true): void {
               fallbackEnsuredNativeTabs.add(targetId);
             }
             if (isNativeEngine) {
-              await shellBridge.browserEnsureTab?.({ tabId: targetId, url, incognito });
+              await shellBridge.browserEnsureTab?.({
+                tabId: targetId,
+                url,
+                incognito,
+                profileId: profileId || undefined,
+              });
               await shellBridge.browserNavigate?.({ tabId: targetId, url });
             }
-            await postResult(cmd.id, true, { tabId: targetId, url });
+            await postResult(cmd.id, true, { tabId: targetId, url, profileId: profileId || undefined, agentWorkspace });
             return;
           }
 
@@ -698,6 +722,110 @@ export function useGlobalBuiltinBrowserBridge(enabled = true): void {
             return;
           }
 
+          case "cdpCall": {
+            const cdpMethod = typeof params.method === "string" ? params.method : "";
+            if (!isNativeEngine || !shellBridge.browserCdpCall) {
+              await postResult(cmd.id, false, undefined, "Native CDP bridge unavailable");
+              return;
+            }
+            await ensureAwakeAndLease(requestedTabId);
+            const res = await shellBridge.browserCdpCall({
+              tabId: requestedTabId,
+              method: cdpMethod,
+              params: params.params && typeof params.params === "object" ? (params.params as Record<string, unknown>) : undefined,
+              paramsJson: typeof params.paramsJson === "string" ? params.paramsJson : undefined,
+            });
+            await postResult(cmd.id, Boolean(res?.ok), res, res?.error);
+            return;
+          }
+
+          case "setFileInputFiles": {
+            const selector = typeof params.selector === "string" ? params.selector : undefined;
+            const files = Array.isArray(params.files)
+              ? params.files.filter((x): x is string => typeof x === "string")
+              : [];
+            if (!isNativeEngine || !shellBridge.browserSetFileInputFiles) {
+              await postResult(cmd.id, false, undefined, "Native CDP file upload unavailable");
+              return;
+            }
+            await ensureAwakeAndLease(requestedTabId);
+            const res = await shellBridge.browserSetFileInputFiles({
+              tabId: requestedTabId,
+              selector,
+              files,
+            });
+            await postResult(cmd.id, Boolean(res?.ok), res, res?.error);
+            return;
+          }
+
+          case "getA11yTree": {
+            if (!isNativeEngine || !shellBridge.browserGetA11yTree) {
+              await postResult(cmd.id, false, undefined, "Native CDP A11y tree unavailable");
+              return;
+            }
+            await ensureAwakeAndLease(requestedTabId);
+            const res = await shellBridge.browserGetA11yTree({
+              tabId: requestedTabId,
+              maxNodes: typeof params.maxNodes === "number" ? params.maxNodes : 200,
+            });
+            await postResult(cmd.id, Boolean(res?.ok), res, res?.error);
+            return;
+          }
+
+          case "captureFullScreenshot": {
+            if (!isNativeEngine || !shellBridge.browserCaptureFullScreenshot) {
+              await postResult(cmd.id, false, undefined, "Native CDP full screenshot unavailable");
+              return;
+            }
+            await ensureAwakeAndLease(requestedTabId);
+            const res = await shellBridge.browserCaptureFullScreenshot({
+              tabId: requestedTabId,
+              format: params.format === "jpeg" ? "jpeg" : "png",
+            });
+            await postResult(cmd.id, Boolean(res?.ok && res.dataUrl), res, res?.error);
+            return;
+          }
+
+          case "networkCapture": {
+            if (!isNativeEngine || !shellBridge.browserNetworkCapture) {
+              await postResult(cmd.id, false, undefined, "Native CDP network capture unavailable");
+              return;
+            }
+            await ensureAwakeAndLease(requestedTabId);
+            const act = params.action;
+            const action =
+              act === "start" || act === "stop" || act === "clear" || act === "export_har" ? act : "list";
+            const res = await shellBridge.browserNetworkCapture({
+              tabId: requestedTabId,
+              action,
+            });
+            await postResult(cmd.id, Boolean(res?.ok), res, res?.error);
+            return;
+          }
+
+          case "printToPdf": {
+            if (!isNativeEngine || !shellBridge.browserPrintToPdf) {
+              await postResult(cmd.id, false, undefined, "Native printToPdf unavailable");
+              return;
+            }
+            await ensureAwakeAndLease(requestedTabId);
+            const res = await shellBridge.browserPrintToPdf({
+              tabId: requestedTabId,
+              filePath: typeof params.filePath === "string" ? params.filePath : undefined,
+            });
+            await postResult(cmd.id, Boolean(res?.ok), res, res?.error);
+            return;
+          }
+
+          case "getCapabilities": {
+            const caps = (await shellBridge.browserGetCapabilities?.()) ?? {
+              engine: isNativeEngine ? "native" : "web",
+              cdp: false,
+            };
+            await postResult(cmd.id, true, caps);
+            return;
+          }
+
           default:
             await postResult(cmd.id, false, undefined, `Unknown command method: ${cmd.method}`);
         }
@@ -711,8 +839,77 @@ export function useGlobalBuiltinBrowserBridge(enabled = true): void {
       }
     };
 
+    const seenCmdIds = new Set<string>();
+    const dispatchOnce = (cmd: BridgeCommand | null | undefined) => {
+      if (!cmd || !cmd.id || cancelled) return;
+      if (seenCmdIds.has(cmd.id)) return;
+      seenCmdIds.add(cmd.id);
+      if (seenCmdIds.size > 400) {
+        const first = seenCmdIds.values().next().value;
+        if (first) seenCmdIds.delete(first);
+      }
+      void handleCommand(cmd);
+    };
+
+    let es: EventSource | null = null;
+    let sseConnected = false;
+    const connectStream = () => {
+      if (cancelled || typeof EventSource === "undefined") return;
+      try {
+        const curTabs = getSnapshotTabs();
+        const curActiveId = getSnapshotActiveId() || "";
+        const curActiveUrl = curTabs.find((t) => t.id === curActiveId)?.url || "";
+        const isNativeNow = getEngineFlag();
+        const qs = new URLSearchParams({
+          native: isNativeNow ? "1" : "0",
+          domRuntime: isNativeNow ? "1" : "0",
+          activeTabId: curActiveId,
+          activeTabUrl: /^https?:\/\//i.test(curActiveUrl) ? curActiveUrl : "",
+          tabCount: String(curTabs.length),
+        });
+        es = new EventSource(`/api/builtin-browser/stream?${qs.toString()}`);
+        es.addEventListener("ready", (ev) => {
+          sseConnected = true;
+          try {
+            const payload = JSON.parse((ev as MessageEvent).data) as { control?: BrowserControlSnapshot };
+            if (payload.control) setLatestControlSnapshot(payload.control);
+          } catch {
+            // ignore
+          }
+        });
+        es.addEventListener("heartbeat", (ev) => {
+          sseConnected = true;
+          try {
+            const payload = JSON.parse((ev as MessageEvent).data) as { control?: BrowserControlSnapshot };
+            if (payload.control) setLatestControlSnapshot(payload.control);
+          } catch {
+            // ignore
+          }
+        });
+        es.addEventListener("command", (ev) => {
+          try {
+            const payload = JSON.parse((ev as MessageEvent).data) as { command?: BridgeCommand };
+            dispatchOnce(payload.command);
+          } catch {
+            // ignore
+          }
+        });
+        es.onerror = () => {
+          sseConnected = false;
+        };
+      } catch {
+        sseConnected = false;
+      }
+    };
+    connectStream();
+
     const loop = async () => {
       while (!cancelled) {
+        if (sseConnected) {
+          // While real-time SSE stream is healthy, only send light heartbeat/fallback poll every 12s.
+          await new Promise((r) => setTimeout(r, 12_000));
+          if (cancelled || sseConnected) continue;
+        }
         abortCtrl = new AbortController();
         try {
           const curTabs = getSnapshotTabs();
@@ -743,9 +940,7 @@ export function useGlobalBuiltinBrowserBridge(enabled = true): void {
           if (data.control) {
             setLatestControlSnapshot(data.control);
           }
-          if (data.command && !cancelled) {
-            void handleCommand(data.command);
-          }
+          dispatchOnce(data.command);
         } catch {
           if (cancelled) break;
           await new Promise((r) => setTimeout(r, 2000));
@@ -757,6 +952,11 @@ export function useGlobalBuiltinBrowserBridge(enabled = true): void {
     return () => {
       cancelled = true;
       abortCtrl?.abort();
+      try {
+        es?.close();
+      } catch {
+        // ignore
+      }
       unsubSettings();
       window.removeEventListener("tedcub:browser-sleep-background", onGlobalSleepBg);
     };

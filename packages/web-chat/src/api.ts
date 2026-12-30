@@ -1678,13 +1678,24 @@ export const api = {
       method: "POST",
     }),
   openBuiltinBrowserExternal: (url: string) =>
-    jsonFetch<{ ok: boolean; url?: string; error?: string }>(
+    jsonFetch<{ ok: boolean; url?: string; openedCount?: number; error?: string }>(
       "/api/builtin-browser/open-external",
       {
         method: "POST",
         body: JSON.stringify({ url }),
       },
     ),
+  openBuiltinBrowserExternalBatch: (urls: string[]) =>
+    jsonFetch<{
+      ok: boolean;
+      openedCount?: number;
+      skippedCount?: number;
+      urls?: string[];
+      error?: string;
+    }>("/api/builtin-browser/open-external", {
+      method: "POST",
+      body: JSON.stringify({ urls }),
+    }),
   updateCliAccountPolicy: (
     provider: string,
     body: {
@@ -4425,9 +4436,20 @@ export type WorkflowNodeKind =
   | "decision"
   | "approval"
   | "tool_action"
-  | "output";
+  | "output"
+  | "parallel_fork"
+  | "merge_join"
+  | "loop_iterator"
+  | "delay_timer"
+  | "browser_action"
+  | "mcp_tool"
+  | "http_request"
+  | "code_script"
+  | "sub_workflow"
+  | "sticky_note";
 
 export type WorkflowEdgeBranch = "default" | "true" | "false" | "fallback";
+export type WorkflowNodeErrorPolicy = "stop" | "continue" | "fallback";
 
 export interface WorkflowNode {
   id: string;
@@ -4447,6 +4469,24 @@ export interface WorkflowNode {
   budgetUsd?: number;
   estimatedInputTokens?: number;
   estimatedOutputTokens?: number;
+  disabled?: boolean;
+  timeoutSec?: number;
+  retryCount?: number;
+  onError?: WorkflowNodeErrorPolicy;
+  inputMapping?: string;
+  outputKey?: string;
+  accountId?: string;
+  httpMethod?: "GET" | "POST" | "PUT" | "DELETE" | "PATCH";
+  httpUrl?: string;
+  scriptLang?: "js" | "ts" | "python" | "powershell";
+  delaySec?: number;
+  loopExpr?: string;
+  subWorkflowId?: string;
+  browserAction?: "navigate" | "extract_markdown" | "click" | "screenshot" | "eval";
+  mcpServer?: string;
+  width?: number;
+  height?: number;
+  notes?: string;
 }
 
 export interface WorkflowEdge {
