@@ -36,6 +36,7 @@
     "desktop:windows": "powershell -NoProfile -ExecutionPolicy Bypass -File shells/windows/build-app.ps1 -Launch",
     "deploy:win-local": "powershell -NoProfile -ExecutionPolicy Bypass -File shells/windows/hot-deploy.ps1",
     "package:windows:zip": "powershell -NoProfile -ExecutionPolicy Bypass -File shells/windows/build-zip.ps1",
+    "package:windows:exe": "powershell -NoProfile -ExecutionPolicy Bypass -File shells/windows/build-installer.ps1",
     "typecheck": "tsc --noEmit",
     "verify:gate": "node scripts/verify-agent-gates.mjs",
     "verify:gate:full": "node scripts/verify-agent-gates.mjs --full",

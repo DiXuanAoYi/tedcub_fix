@@ -1,4 +1,4 @@
-name: Build & Attach Windows Portable ZIP
+name: Build & Attach Windows Packages (ZIP + Setup EXE)
 
 on:
   push:
@@ -7,7 +7,11 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and attach Tedcub-Windows-x64.zip (e.g. v0.1.36)"
+        description: "Release tag to attach Tedcub-Windows-x64.zip & Tedcub-Windows-x64-Setup.exe (e.g. v1.7.1)"
+        required: false
+        type: string
+      ref:
+        description: "Optional git ref/branch to build from (defaults to tag if push-tag, or current branch on dispatch)"
         required: false
         type: string
 
@@ -25,11 +29,16 @@ jobs:
         id: target
         run: |
           $tag = "${{ inputs.tag }}"
+          $inputRef = "${{ inputs.ref }}"
           if ([string]::IsNullOrWhiteSpace($tag) -and "${{ github.ref }}".StartsWith("refs/tags/")) {
             $tag = "${{ github.ref_name }}"
           }
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          if (-not [string]::IsNullOrWhiteSpace($tag)) {
+          if (-not [string]::IsNullOrWhiteSpace($inputRef)) {
+            "ref=$inputRef" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } elseif ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            "ref=${{ github.sha }}" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } elseif (-not [string]::IsNullOrWhiteSpace($tag)) {
             "ref=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           } else {
             "ref=${{ github.sha }}" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
@@ -54,10 +63,15 @@ jobs:
       - name: Package Windows native WebView2 portable zip
         run: npm run package:windows:zip
 
-      - name: Compute SHA-256 & verify zip contents
+      - name: Package Windows x64 Setup EXE (Inno Setup)
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File shells/windows/build-installer.ps1 -SkipBuild
+
+      - name: Compute SHA-256 & verify zip + exe contents
         run: |
           $zip = "dist/windows/Tedcub-Windows-x64.zip"
+          $exe = "dist/windows/Tedcub-Windows-x64-Setup.exe"
           if (-not (Test-Path $zip)) { throw "Missing $zip" }
+          if (-not (Test-Path $exe)) { throw "Missing $exe" }
           $stageApp = "dist/windows-portable/app"
           foreach ($dep in @("hono", "@hono/node-server", "dotenv", "ws")) {
             $depPath = Join-Path $stageApp ("node_modules/" + $dep)
@@ -70,29 +84,35 @@ jobs:
           } finally {
             Pop-Location
           }
-          $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-          $size = (Get-Item $zip).Length
-          Write-Host "Built $zip ($size bytes, sha256=$sha)"
+          $zipSha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          $zipSize = (Get-Item $zip).Length
+          $exeSha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          $exeSize = (Get-Item $exe).Length
+          Write-Host "Built $zip ($zipSize bytes, sha256=$zipSha)"
+          Write-Host "Built $exe ($exeSize bytes, sha256=$exeSha)"
 
-      - name: Upload workflow artifact
+      - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
           name: Tedcub-Windows-x64
-          path: dist/windows/Tedcub-Windows-x64.zip
+          path: |
+            dist/windows/Tedcub-Windows-x64.zip
+            dist/windows/Tedcub-Windows-x64-Setup.exe
           if-no-files-found: error
 
-      - name: Attach Tedcub-Windows-x64.zip to GitHub Release
+      - name: Attach Windows ZIP & Setup EXE to GitHub Release
         if: steps.target.outputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = "${{ steps.target.outputs.tag }}"
           $zip = "dist/windows/Tedcub-Windows-x64.zip"
+          $exe = "dist/windows/Tedcub-Windows-x64-Setup.exe"
           $attached = $false
           for ($i = 1; $i -le 6; $i++) {
             gh release view $tag *> $null
             if ($LASTEXITCODE -eq 0) {
-              gh release upload $tag $zip --clobber
+              gh release upload $tag $zip $exe --clobber
               if ($LASTEXITCODE -eq 0) {
                 $attached = $true
                 break
