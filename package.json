@@ -1,8 +1,8 @@
 {
   "name": "tedcub",
-  "version": "1.4.0",
-  "tedcubBuild": "056",
-  "tedcubReleaseNote": "v1.3.0 (build 056)：100x 底层存储与渲染架构跃迁（SQLite O(N) 纯 JS 短词索引与 WAL 提速 522×、deepFreeze 不可变零拷贝缓存 listRooms 提速 3,491×、独立 TurnStreamStore 实现流式输出根组件零重渲染、rehype-raw/parse5 文档预览按需拆包瘦身 36.5%）；多账号防封与内置浏览器深度联动（独立代理中继与原地热切换、反回弹故障转移、半自动人机共驾、Browser SOP 录制回放）；入站 Webhook 触发器与全栈局域网/命令防火墙/SSRF/凭证安全加固（112 组 733 项测试全绿）",
+  "version": "1.5.0",
+  "tedcubBuild": "057",
+  "tedcubReleaseNote": "v1.5.0 (build 057)：内置浏览器 100x 三层零阻断视口引擎（SetWindowRgn 镂空不遮挡视频播放、预热零闪烁扩展弹窗、完整 Chrome/Edge 扩展中心与插件工作页兼容、彩色折叠标签分组、批量在外部浏览器打开、多标签一键打包发 AI）；Apple Dark & Obsidian Pro 殿堂级主题系统全端联动；可视化剧本 100x 增强（可拖拽伸缩双侧栏、框选/反选/中键缩放、操作录制转剧本与断点调试引擎）；全仓库零原生弹窗、SettingsWindow 9 面板懒加载瘦身 97%、全局搜索中心 (Ctrl+Shift+P)、工作区快照 (Ctrl+Alt+W)、快捷键冲突速查表 (Ctrl+/)、AES-256-GCM 加密备份与多账号/扩展风险审计引擎",
   "description": "Tedcub — Bring-Your-Own-AI SOP-native desktop chat OS powered by Pi Agent Core & SOP.md.",
   "license": "MIT",
   "private": true,
