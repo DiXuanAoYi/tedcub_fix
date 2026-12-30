@@ -1,8 +1,8 @@
 {
   "name": "tedcub",
-  "version": "1.7.0",
-  "tedcubBuild": "059",
-  "tedcubReleaseNote": "v1.7.0 (build 059)：100X 超越 Claude Code v2.1.88 六大 Agent OS 核心支柱全面落地——① DreamEngine 记忆自愈与 Dream Diff 收件箱（0-Token 熵增探针 + OS 实证探活 + 6 层防投毒二次门禁 + 原子快照一键时光倒流）；② Guardian Engine 混合风控引擎（Shell AST 复合链定级 + L1 前置快照自动放行 + 4 档作用域租约 + 人话影响说明）；③ Worktree Swarm Sandbox（托管 Git Worktree 池 + TTL 读写文件认领表 + 3-Way 合并预览与孤儿 GC）；④ Protected Dotfiles & Host Vault（5 大敏感域全平台硬金库 + Canonical 路径与 UNC 拦截）；⑤ Semantic Code Graph (LSP+)（内置 TS Compiler API 一跳语义名片/引用链/增量诊断/符号骨架，0-Token 暴露给全部 Agent）；⑥ KAIROS 零 Token 传感网 & 3 级挫败感熔断自救器；统一 Sidecar 微预算护栏（默认 50k/天，0 即纯确定性模式）与前端治理中心；同步升级内置上游 AgentLimb v0.9.8、pi-agent-core/pi-ai 1.12.0、SOP.md v0.3.14、cua-driver-rs 0.90.0",
+  "version": "1.7.1",
+  "tedcubBuild": "060",
+  "tedcubReleaseNote": "v1.7.1 (build 060)：热修复 v1.7.0 便携桌面端启动时因 `code-graph.ts` 静态导入 devDependency `typescript` 导致的 `ERR_MODULE_NOT_FOUND` 闪退问题——改为零静态依赖的运行时惰性加载（自动探测工作区 `node_modules/typescript`，未安装时平滑降级内置结构化引擎）",
   "description": "Tedcub — Bring-Your-Own-AI SOP-native desktop chat OS powered by Pi Agent Core & SOP.md.",
   "license": "MIT",
   "private": true,

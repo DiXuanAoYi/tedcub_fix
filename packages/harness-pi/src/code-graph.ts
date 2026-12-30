@@ -1,12 +1,15 @@
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
-import ts from "typescript";
+import type ts from "typescript";
 
 /**
  * Pillar 5: Semantic Code Graph (LSP+) — 100X beyond Claude Code raw LSP tools.
  *
- * Strictly 0-Token deterministic semantic engine powered by the built-in TypeScript Compiler API
- * (zero external LSP installation required!) with structural regex fallback for Python/Rust/Go/etc.
+ * Strictly 0-Token deterministic semantic engine.
+ * Lazily loads `typescript` from the target workspace's `node_modules` (or host runtime if present)
+ * with ZERO static boot-time dependency — so portable desktop builds without devDependencies
+ * never crash on startup and gracefully degrade to the built-in structural AST/regex engine.
  *
  * Exposes 4 high-leverage queries:
  *   1. `getCodeOutline`      — AST symbol skeleton without reading 3,000 lines
@@ -55,8 +58,42 @@ export interface CodeSymbolCard {
 
 const TS_EXT_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i;
 
+type TsModule = typeof ts;
+
+let cachedHostTs: TsModule | null | undefined;
+const workspaceTsCache = new Map<string, TsModule | null>();
+
+function loadTypeScript(workspaceRoot?: string): TsModule | null {
+  if (workspaceRoot) {
+    const key = normalizeRoot(workspaceRoot);
+    if (workspaceTsCache.has(key)) {
+      const hit = workspaceTsCache.get(key) ?? null;
+      if (hit) return hit;
+    } else {
+      try {
+        const req = createRequire(path.join(path.resolve(workspaceRoot), "package.json"));
+        const mod = req("typescript") as TsModule;
+        workspaceTsCache.set(key, mod);
+        return mod;
+      } catch {
+        workspaceTsCache.set(key, null);
+      }
+    }
+  }
+  if (cachedHostTs !== undefined) return cachedHostTs;
+  try {
+    const req = createRequire(import.meta.url);
+    cachedHostTs = req("typescript") as TsModule;
+    return cachedHostTs;
+  } catch {
+    cachedHostTs = null;
+    return null;
+  }
+}
+
 interface CachedLanguageService {
   workspaceRoot: string;
+  tsMod: TsModule;
   service: ts.LanguageService;
   fileVersions: Map<string, { version: number; mtimeMs: number }>;
   lastAccessMs: number;
@@ -69,18 +106,18 @@ function normalizeRoot(root: string): string {
   return path.resolve(root).replace(/\\/g, "/").toLowerCase();
 }
 
-function collectProjectFiles(workspaceRoot: string, seedFile?: string): string[] {
-  const tsconfigPath = ts.findConfigFile(
+function collectProjectFiles(tsMod: TsModule, workspaceRoot: string, seedFile?: string): string[] {
+  const tsconfigPath = tsMod.findConfigFile(
     seedFile ? path.dirname(seedFile) : workspaceRoot,
-    ts.sys.fileExists,
+    tsMod.sys.fileExists,
     "tsconfig.json",
   );
   if (tsconfigPath) {
-    const configFile = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
+    const configFile = tsMod.readConfigFile(tsconfigPath, tsMod.sys.readFile);
     if (!configFile.error) {
-      const parsed = ts.parseJsonConfigFileContent(
+      const parsed = tsMod.parseJsonConfigFileContent(
         configFile.config,
-        ts.sys,
+        tsMod.sys,
         path.dirname(tsconfigPath),
       );
       const files = parsed.fileNames.slice(0, 600);
@@ -90,7 +127,6 @@ function collectProjectFiles(workspaceRoot: string, seedFile?: string): string[]
       return files;
     }
   }
-  // Lightweight directory walk fallback (bounded to 300 TS/JS files)
   const out: string[] = [];
   const skip = new Set(["node_modules", "dist", "build", ".git", ".tedcub-worktrees"]);
   const walk = (dir: string, depth: number) => {
@@ -115,7 +151,13 @@ function collectProjectFiles(workspaceRoot: string, seedFile?: string): string[]
   return out;
 }
 
-function getOrCreateLanguageService(workspaceRoot: string, seedFile?: string): ts.LanguageService {
+function getOrCreateLanguageService(
+  workspaceRoot: string,
+  seedFile?: string,
+): { tsMod: TsModule; service: ts.LanguageService } | null {
+  const tsMod = loadTypeScript(workspaceRoot);
+  if (!tsMod) return null;
+
   const key = normalizeRoot(workspaceRoot);
   const existing = servicePool.get(key);
   if (existing) {
@@ -127,10 +169,9 @@ function getOrCreateLanguageService(workspaceRoot: string, seedFile?: string): t
         existing.fileVersions.set(abs, { version: 1, mtimeMs });
       }
     }
-    return existing.service;
+    return { tsMod: existing.tsMod, service: existing.service };
   }
 
-  // LRU eviction
   if (servicePool.size >= MAX_POOL_SIZE) {
     let oldestKey: string | null = null;
     let oldestTime = Infinity;
@@ -147,7 +188,7 @@ function getOrCreateLanguageService(workspaceRoot: string, seedFile?: string): t
   }
 
   const fileVersions = new Map<string, { version: number; mtimeMs: number }>();
-  const initialFiles = collectProjectFiles(workspaceRoot, seedFile);
+  const initialFiles = collectProjectFiles(tsMod, workspaceRoot, seedFile);
   for (const f of initialFiles) {
     try {
       fileVersions.set(path.resolve(f), { version: 1, mtimeMs: fs.statSync(f).mtimeMs });
@@ -178,37 +219,38 @@ function getOrCreateLanguageService(workspaceRoot: string, seedFile?: string): t
     },
     getScriptSnapshot: (fileName) => {
       if (!fs.existsSync(fileName)) return undefined;
-      return ts.ScriptSnapshot.fromString(fs.readFileSync(fileName, "utf8"));
+      return tsMod.ScriptSnapshot.fromString(fs.readFileSync(fileName, "utf8"));
     },
     getCurrentDirectory: () => workspaceRoot,
     getCompilationSettings: () => ({
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.NodeNext,
-      moduleResolution: ts.ModuleResolutionKind.NodeNext,
+      target: tsMod.ScriptTarget.ES2022,
+      module: tsMod.ModuleKind.NodeNext,
+      moduleResolution: tsMod.ModuleResolutionKind.NodeNext,
       allowJs: true,
       checkJs: false,
       strict: false,
       skipLibCheck: true,
       noEmit: true,
       esModuleInterop: true,
-      jsx: ts.JsxEmit.ReactJSX,
+      jsx: tsMod.JsxEmit.ReactJSX,
     }),
-    getDefaultLibFileName: (options) => ts.getDefaultLibFilePath(options),
-    fileExists: ts.sys.fileExists,
-    readFile: ts.sys.readFile,
-    readDirectory: ts.sys.readDirectory,
-    directoryExists: ts.sys.directoryExists,
-    getDirectories: ts.sys.getDirectories,
+    getDefaultLibFileName: (options) => tsMod.getDefaultLibFilePath(options),
+    fileExists: tsMod.sys.fileExists,
+    readFile: tsMod.sys.readFile,
+    readDirectory: tsMod.sys.readDirectory,
+    directoryExists: tsMod.sys.directoryExists,
+    getDirectories: tsMod.sys.getDirectories,
   };
 
-  const service = ts.createLanguageService(servicesHost, ts.createDocumentRegistry());
+  const service = tsMod.createLanguageService(servicesHost, tsMod.createDocumentRegistry());
   servicePool.set(key, {
     workspaceRoot,
+    tsMod,
     service,
     fileVersions,
     lastAccessMs: Date.now(),
   });
-  return service;
+  return { tsMod, service };
 }
 
 export function disposeCodeGraphPool(): void {
@@ -218,15 +260,49 @@ export function disposeCodeGraphPool(): void {
   servicePool.clear();
 }
 
-function hasExportModifier(node: ts.Node): boolean {
-  const mods = ts.canHaveModifiers(node) ? ts.getModifiers(node) : undefined;
-  return Boolean(mods?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
+function hasExportModifier(tsMod: TsModule, node: ts.Node): boolean {
+  const mods = tsMod.canHaveModifiers(node) ? tsMod.getModifiers(node) : undefined;
+  return Boolean(mods?.some((m) => m.kind === tsMod.SyntaxKind.ExportKeyword));
+}
+
+function buildStructuralOutline(lines: string[]): CodeOutlineSymbol[] {
+  const symbols: CodeOutlineSymbol[] = [];
+  const declRe =
+    /^(?:export\s+(?:default\s+)?|pub\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(class|struct|enum|trait|interface|type|function|def|fn|func|const)\s+([A-Za-z_][A-Za-z0-9_]*)/;
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i]!.trim();
+    const m = trimmed.match(declRe);
+    if (!m) continue;
+    const kw = m[1]!;
+    if (kw === "const" && !/^export\b/.test(trimmed)) continue;
+    const kind: CodeOutlineSymbol["kind"] =
+      kw === "class" || kw === "struct"
+        ? "class"
+        : kw === "interface" || kw === "trait"
+          ? "interface"
+          : kw === "type"
+            ? "type"
+            : kw === "enum"
+              ? "enum"
+              : kw === "const"
+                ? "const"
+                : "function";
+    symbols.push({
+      name: m[2]!,
+      kind,
+      line: i + 1,
+      endLine: i + 1,
+      exported: /^(?:export|pub)\b/.test(trimmed),
+      signature: trimmed.slice(0, 120),
+    });
+  }
+  return symbols;
 }
 
 /**
  * 1. `code_outline`: AST symbol skeleton without reading the full file.
  */
-export function getCodeOutline(filePath: string): {
+export function getCodeOutline(filePath: string, workspaceRoot?: string): {
   file: string;
   lineCount: number;
   symbols: CodeOutlineSymbol[];
@@ -239,39 +315,17 @@ export function getCodeOutline(filePath: string): {
   const content = fs.readFileSync(abs, "utf8");
   const lines = content.split(/\r?\n/);
 
-  if (!TS_EXT_RE.test(abs)) {
-    // Structural regex fallback for Python / Rust / Go / etc.
-    const symbols: CodeOutlineSymbol[] = [];
-    const pyRustGoRe =
-      /^(?:export\s+|pub\s+)?(?:async\s+)?(class|struct|enum|trait|interface|type|def|fn|func)\s+([A-Za-z_][A-Za-z0-9_]*)/;
-    for (let i = 0; i < lines.length; i += 1) {
-      const m = lines[i]!.trim().match(pyRustGoRe);
-      if (m) {
-        const kw = m[1]!;
-        const kind: CodeOutlineSymbol["kind"] =
-          kw === "class" || kw === "struct"
-            ? "class"
-            : kw === "interface" || kw === "trait"
-              ? "interface"
-              : kw === "type"
-                ? "type"
-                : kw === "enum"
-                  ? "enum"
-                  : "function";
-        symbols.push({
-          name: m[2]!,
-          kind,
-          line: i + 1,
-          endLine: i + 1,
-          exported: /^(?:export|pub)\b/.test(lines[i]!.trim()),
-          signature: lines[i]!.trim().slice(0, 120),
-        });
-      }
-    }
-    return { file: abs, lineCount: lines.length, symbols, engine: "structural-fallback" };
+  const tsMod = TS_EXT_RE.test(abs) ? loadTypeScript(workspaceRoot || path.dirname(abs)) : null;
+  if (!tsMod) {
+    return {
+      file: abs,
+      lineCount: lines.length,
+      symbols: buildStructuralOutline(lines),
+      engine: "structural-fallback",
+    };
   }
 
-  const sf = ts.createSourceFile(abs, content, ts.ScriptTarget.Latest, true);
+  const sf = tsMod.createSourceFile(abs, content, tsMod.ScriptTarget.Latest, true);
   const symbols: CodeOutlineSymbol[] = [];
 
   const pushSym = (
@@ -294,30 +348,35 @@ export function getCodeOutline(filePath: string): {
   };
 
   const visit = (node: ts.Node) => {
-    if (ts.isFunctionDeclaration(node) && node.name) {
-      pushSym(node, node.name.text, "function", hasExportModifier(node));
-    } else if (ts.isClassDeclaration(node) && node.name) {
-      pushSym(node, node.name.text, "class", hasExportModifier(node));
+    if (tsMod.isFunctionDeclaration(node) && node.name) {
+      pushSym(node, node.name.text, "function", hasExportModifier(tsMod, node));
+    } else if (tsMod.isClassDeclaration(node) && node.name) {
+      pushSym(node, node.name.text, "class", hasExportModifier(tsMod, node));
       for (const member of node.members) {
-        if (ts.isMethodDeclaration(member) && member.name) {
-          pushSym(member, `${node.name.text}.${member.name.getText(sf)}`, "method", hasExportModifier(node));
+        if (tsMod.isMethodDeclaration(member) && member.name) {
+          pushSym(
+            member,
+            `${node.name.text}.${member.name.getText(sf)}`,
+            "method",
+            hasExportModifier(tsMod, node),
+          );
         }
       }
       return;
-    } else if (ts.isInterfaceDeclaration(node)) {
-      pushSym(node, node.name.text, "interface", hasExportModifier(node));
-    } else if (ts.isTypeAliasDeclaration(node)) {
-      pushSym(node, node.name.text, "type", hasExportModifier(node));
-    } else if (ts.isEnumDeclaration(node)) {
-      pushSym(node, node.name.text, "enum", hasExportModifier(node));
-    } else if (ts.isVariableStatement(node) && hasExportModifier(node)) {
+    } else if (tsMod.isInterfaceDeclaration(node)) {
+      pushSym(node, node.name.text, "interface", hasExportModifier(tsMod, node));
+    } else if (tsMod.isTypeAliasDeclaration(node)) {
+      pushSym(node, node.name.text, "type", hasExportModifier(tsMod, node));
+    } else if (tsMod.isEnumDeclaration(node)) {
+      pushSym(node, node.name.text, "enum", hasExportModifier(tsMod, node));
+    } else if (tsMod.isVariableStatement(node) && hasExportModifier(tsMod, node)) {
       for (const decl of node.declarationList.declarations) {
-        if (ts.isIdentifier(decl.name)) {
+        if (tsMod.isIdentifier(decl.name)) {
           pushSym(node, decl.name.text, "const", true);
         }
       }
     }
-    ts.forEachChild(node, visit);
+    tsMod.forEachChild(node, visit);
   };
   visit(sf);
 
@@ -336,7 +395,9 @@ export function getCodeDiagnostics(params: {
     const abs = path.resolve(rawPath);
     if (!fs.existsSync(abs) || !TS_EXT_RE.test(abs)) continue;
     const root = params.workspaceRoot ? path.resolve(params.workspaceRoot) : path.dirname(abs);
-    const service = getOrCreateLanguageService(root, abs);
+    const ctx = getOrCreateLanguageService(root, abs);
+    if (!ctx) continue;
+    const { tsMod, service } = ctx;
     const diags = [
       ...service.getSyntacticDiagnostics(abs),
       ...service.getSemanticDiagnostics(abs),
@@ -348,9 +409,9 @@ export function getCodeDiagnostics(params: {
         file: abs,
         line: pos.line + 1,
         column: pos.character + 1,
-        severity: d.category === ts.DiagnosticCategory.Warning ? "warning" : "error",
+        severity: d.category === tsMod.DiagnosticCategory.Warning ? "warning" : "error",
         code: `TS${d.code}`,
-        message: ts.flattenDiagnosticMessageText(d.messageText, " "),
+        message: tsMod.flattenDiagnosticMessageText(d.messageText, " "),
       });
     }
   }
@@ -370,8 +431,9 @@ export function getCodeReferences(params: {
   const abs = path.resolve(params.filePath);
   if (!fs.existsSync(abs) || !TS_EXT_RE.test(abs)) return [];
   const root = params.workspaceRoot ? path.resolve(params.workspaceRoot) : path.dirname(abs);
-  const service = getOrCreateLanguageService(root, abs);
-  const program = service.getProgram();
+  const ctx = getOrCreateLanguageService(root, abs);
+  if (!ctx) return [];
+  const program = ctx.service.getProgram();
   const sf = program?.getSourceFile(abs);
   if (!sf) return [];
 
@@ -379,7 +441,7 @@ export function getCodeReferences(params: {
   const colIdx = Math.max(0, (params.column ?? 1) - 1);
   const offset = sf.getPositionOfLineAndCharacter(lineIdx, colIdx);
 
-  const refs = service.getReferencesAtPosition(abs, offset) || [];
+  const refs = ctx.service.getReferencesAtPosition(abs, offset) || [];
   const limit = Math.max(1, Math.min(100, params.limit ?? 30));
   const out: CodeReferenceItem[] = [];
 
@@ -412,7 +474,7 @@ export function getCodeSymbolCard(params: {
   if (!fs.existsSync(abs)) {
     throw new Error(`文件不存在：${abs}`);
   }
-  const outline = getCodeOutline(abs);
+  const outline = getCodeOutline(abs, params.workspaceRoot);
   const lines = fs.readFileSync(abs, "utf8").split(/\r?\n/);
 
   let targetSym: CodeOutlineSymbol | undefined;
@@ -432,7 +494,6 @@ export function getCodeSymbolCard(params: {
   const endLineNum = Math.min(lines.length, targetSym?.endLine ?? Math.min(lines.length, lineNum + 15));
   const snippetLines = lines.slice(Math.max(0, lineNum - 1), Math.min(endLineNum, lineNum + 24));
 
-  // Locate exact identifier column on lineNum for accurate TS reference lookup
   const lineText = lines[Math.max(0, lineNum - 1)] || "";
   const symName = targetSym?.name.split(".").pop() || String(params.symbolOrLine);
   const colIdx = symName ? Math.max(0, lineText.indexOf(symName)) + 1 : 1;
