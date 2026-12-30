@@ -42,8 +42,8 @@
     "verify:ui": "node scripts/verify-ui-e2e.mjs"
   },
   "dependencies": {
-    "@earendil-works/pi-agent-core": "1.10.0",
-    "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-agent-core": "1.12.0",
+    "@earendil-works/pi-ai": "1.12.0",
     "typebox": "1.4.8"
   },
   "devDependencies": {

@@ -98,6 +98,23 @@ function matchLocalPath(text: string): string | null {
   return null;
 }
 
+/**
+ * Scan an existing trail or Field Note line for latent secrets or prompt-injection payloads.
+ * Matches upstream SOP.md v0.3.14 `governance.scan_text_for_poison`.
+ */
+export function scanTextForPoison(text: string): string[] {
+  const findings: string[] = [];
+  const inj = matchInjection(text);
+  if (inj) {
+    findings.push(`injection_or_bypass:${inj.kind}`);
+  }
+  const sec = matchSecret(text);
+  if (sec) {
+    findings.push(`secret_leak:${sec}`);
+  }
+  return findings;
+}
+
 export function validateTrailCandidate(params: {
   sign: TrailSign | string;
   target: string;

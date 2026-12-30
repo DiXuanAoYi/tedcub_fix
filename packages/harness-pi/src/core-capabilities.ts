@@ -867,7 +867,7 @@ export class CoreCapabilitiesManager {
         const args =
           process.platform === "darwin"
             ? ["mcp", "--direct", "--embedded", "--host-bundle-id", "com.hooosberg.tedcub"]
-            : ["mcp"];
+            : ["mcp", "--direct", "--embedded"];
         servers.push({
           type: "stdio",
           name: "cua-driver",
@@ -938,7 +938,7 @@ export class CoreCapabilitiesManager {
       const cliArgs =
         process.platform === "darwin"
           ? ["mcp", "--direct", "--embedded", "--host-bundle-id", "com.hooosberg.tedcub"]
-          : ["mcp"];
+          : ["mcp", "--direct", "--embedded"];
       this.desktopClient = new StdioMcpProxyClient("cua-driver", cua.binaryPath, cliArgs);
     }
     try {
