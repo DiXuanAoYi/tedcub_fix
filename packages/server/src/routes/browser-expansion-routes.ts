@@ -4,6 +4,7 @@ import type { BrowserAdblockStore } from "../browser-adblock.js";
 import type { BrowserUserscriptsStore } from "../browser-userscripts.js";
 import type { BrowserPageWatchStore } from "../browser-page-watch.js";
 import type { BrowserArchiveStore } from "../browser-archive-store.js";
+import type { BrowserSessionVault } from "../browser-session-vault.js";
 import {
   BrowserNetworkMockStore,
   buildPageNetworkHookScript,
@@ -28,6 +29,7 @@ export interface BrowserExpansionRouteDeps {
   pageWatchStore: BrowserPageWatchStore;
   archiveStore: BrowserArchiveStore;
   networkMockStore: BrowserNetworkMockStore;
+  sessionVault?: BrowserSessionVault;
   isLocalDesktopRequest: (c: Context) => boolean;
 }
 
@@ -119,6 +121,7 @@ export function registerBrowserExpansionRoutes(app: Hono, deps: BrowserExpansion
     pageWatchStore,
     archiveStore,
     networkMockStore,
+    sessionVault,
     isLocalDesktopRequest,
   } = deps;
 
@@ -813,7 +816,7 @@ export function registerBrowserExpansionRoutes(app: Hono, deps: BrowserExpansion
     const payload = (await c.req.json().catch(() => ({}))) as JsonRpcRequest;
     const response = await handleBrowserMcpRpc(
       payload,
-      { builtinBrowserHub, archiveStore },
+      { builtinBrowserHub, archiveStore, sessionVault },
       {
         clientName: c.req.header("x-tedcub-mcp-client") || c.req.header("user-agent")?.slice(0, 40) || "external-mcp",
         bearerToken: c.req.header("authorization") || "",
@@ -841,7 +844,7 @@ export function registerBrowserExpansionRoutes(app: Hono, deps: BrowserExpansion
     const res = await callBrowserTool(
       toolName,
       toolArgs,
-      { builtinBrowserHub, archiveStore },
+      { builtinBrowserHub, archiveStore, sessionVault },
       {
         clientName: body.clientName || c.req.header("x-tedcub-mcp-client") || "http-rpc",
         bearerToken: c.req.header("authorization") || "",

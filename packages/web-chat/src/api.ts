@@ -597,6 +597,30 @@ export interface TokenOptimizationSummaryResponse {
   tokenOptimization: ActiveTokenOptimizationState;
 }
 
+export interface CoreHealthAlert {
+  id: string;
+  kind: "security_session_stale" | "provider_auth_required" | "provider_tls_broken";
+  severity: "warning" | "error";
+  provider?: LlmProviderMode;
+  model?: string;
+  title: string;
+  detail: string;
+  actionHint: string;
+  canRestartCore: boolean;
+  autoRestartScheduled: boolean;
+  detectedAtMs: number;
+  updatedAtMs: number;
+  occurrences: number;
+  dismissed: boolean;
+  diagnostics?: {
+    runningLoginSessionId?: string | null;
+    observedLoginSessionId?: string | null;
+    shellPidAlive?: boolean;
+    keychainProbeOk?: boolean;
+    keychainProbeError?: string;
+  };
+}
+
 export interface HealthInfo {
   ok: boolean;
   app?: {
@@ -605,8 +629,18 @@ export interface HealthInfo {
     build: string;
     displayVersion: string;
   };
+  capabilityVersions?: {
+    tedcub?: string | null;
+    sopCore?: string | null;
+    piSdk?: string | null;
+    cuaDriver?: string | null;
+    agentlimb?: string | null;
+    iosSimulator?: string | null;
+  };
   runtime?: {
     pid?: number;
+    shellSupervised?: boolean;
+    healthAlert?: CoreHealthAlert | null;
     startedAtMs?: number;
     prototypeRoot?: string;
     isDevMode?: boolean;
@@ -1059,6 +1093,7 @@ export interface GlobalTurnEventsHandlers {
   onPermissionRequest?: (request: PendingApprovalRequest) => void;
   onPermissionResolved?: (ev: { requestId: string; roomId?: string }) => void;
   onTrafficLightUpdated?: (snapshot: TrafficLightSnapshot) => void;
+  onCoreHealthAlert?: (alert: CoreHealthAlert | null) => void;
 }
 
 export interface WorkspaceTreeNode {
@@ -1724,6 +1759,26 @@ export const api = {
     }>("/api/dev/reload-core", {
       method: "POST",
     }),
+  recoverCore: (opts?: { force?: boolean; reason?: string }) =>
+    jsonFetch<{
+      ok: boolean;
+      restarting?: boolean;
+      forced?: boolean;
+      busy?: boolean;
+      activeTurnCount?: number;
+      error?: string;
+    }>("/api/runtime/recover-core", {
+      method: "POST",
+      body: JSON.stringify(opts || {}),
+    }),
+  dismissCoreHealthAlert: (alertId?: string) =>
+    jsonFetch<{ ok: boolean; dismissed: boolean; alert: CoreHealthAlert | null }>(
+      "/api/runtime/health-alert/dismiss",
+      {
+        method: "POST",
+        body: JSON.stringify(alertId ? { alertId } : {}),
+      },
+    ),
   getHub: () => jsonFetch<{ hub: SopHubSnapshot; sopCore: UpstreamCoreStatus }>("/api/hub"),
   syncSopCore: (source: "local" | "upstream") =>
     jsonFetch<{ ok: boolean; status: UpstreamCoreStatus; message: string }>("/api/sop/sync", {
@@ -2436,6 +2491,14 @@ export const api = {
         // Ignore malformed frame
       }
     };
+    const onCoreHealthAlert = (e: MessageEvent) => {
+      try {
+        const data = JSON.parse(e.data) as { alert?: CoreHealthAlert | null };
+        handlers.onCoreHealthAlert?.(data?.alert ?? null);
+      } catch {
+        // Ignore malformed frame
+      }
+    };
     es.addEventListener("turn_statuses_snapshot", onSnapshot as EventListener);
     es.addEventListener("turn_status", onTurnStatus as EventListener);
     es.addEventListener("scheduler_updated", onSchedulerUpdated as EventListener);
@@ -2448,6 +2511,7 @@ export const api = {
     es.addEventListener("permission_request", onPermissionRequest as EventListener);
     es.addEventListener("permission_resolved", onPermissionResolved as EventListener);
     es.addEventListener("traffic_light_updated", onTrafficLightUpdated as EventListener);
+    es.addEventListener("core_health_alert", onCoreHealthAlert as EventListener);
     return () => {
       es.removeEventListener("turn_statuses_snapshot", onSnapshot as EventListener);
       es.removeEventListener("turn_status", onTurnStatus as EventListener);
@@ -2461,6 +2525,7 @@ export const api = {
       es.removeEventListener("permission_request", onPermissionRequest as EventListener);
       es.removeEventListener("permission_resolved", onPermissionResolved as EventListener);
       es.removeEventListener("traffic_light_updated", onTrafficLightUpdated as EventListener);
+      es.removeEventListener("core_health_alert", onCoreHealthAlert as EventListener);
       es.close();
     };
   },

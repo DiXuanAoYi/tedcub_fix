@@ -6,9 +6,16 @@ import {
   normalizeRoomGoalState,
   resourceGate,
   type ChatSopEngine,
+  type CoreHealthMonitor,
   type EngineMode,
   type IosSimulatorPluginManager,
 } from "@chat-sop/harness-pi";
+import {
+  projectRoomForDetail,
+  projectRoomForList,
+  projectRoomsForList,
+  projectTurnWirePayload,
+} from "../room-projection.js";
 import type { ActiveTurnHub, ActiveTurnRun } from "../active-turns.js";
 import type { SchedulerRunner } from "../scheduler-runner.js";
 import type { SleepGuard } from "../sleep-guard.js";
@@ -26,6 +33,7 @@ export interface RoomsRouteDeps {
   schedulerRunner: SchedulerRunner;
   sleepGuard: SleepGuard;
   iosSimulatorPlugin: IosSimulatorPluginManager;
+  coreHealthMonitor?: CoreHealthMonitor;
   terminateRoomBackgroundWork: (
     roomId: string,
     reason: string,
@@ -68,7 +76,7 @@ export function registerRoomsRoutes(app: Hono, deps: RoomsRouteDeps): void {
 
 app.get("/api/rooms", (c) => {
   c.header("Cache-Control", "no-store");
-  return c.json({ rooms: kernel.listRooms(), personas: kernel.listPersonas() });
+  return c.json({ rooms: projectRoomsForList(kernel.listRooms()), personas: kernel.listPersonas() });
 });
 
 app.post("/api/rooms", async (c) => {
@@ -164,6 +172,7 @@ app.get("/api/rooms/turn-events", (c) => {
     let unsubRoomMessagesUpdated: (() => void) | null = null;
     let unsubAuthEvents: (() => void) | null = null;
     let unsubTrafficLight: (() => void) | null = null;
+    let unsubCoreHealth: (() => void) | null = null;
     const closeSubscriber = () => {
       if (closed) return;
       closed = true;
@@ -185,6 +194,8 @@ app.get("/api/rooms/turn-events", (c) => {
       unsubAuthEvents = null;
       unsubTrafficLight?.();
       unsubTrafficLight = null;
+      unsubCoreHealth?.();
+      unsubCoreHealth = null;
       resolveDone();
     };
 
@@ -241,6 +252,17 @@ app.get("/api/rooms/turn-events", (c) => {
         }),
       }),
     );
+    if (deps.coreHealthMonitor) {
+      enqueue(() =>
+        stream.writeSSE({
+          event: "core_health_alert",
+          data: JSON.stringify({
+            type: "core_health_alert",
+            alert: deps.coreHealthMonitor!.getVisibleAlert(),
+          }),
+        }),
+      );
+    }
 
     const heartbeat = setInterval(() => {
       enqueue(() => stream.write(": ping\n\n"));
@@ -252,7 +274,7 @@ app.get("/api/rooms/turn-events", (c) => {
           enqueue(() =>
             stream.writeSSE({
               event: "turn_status",
-              data: JSON.stringify(ev),
+              data: JSON.stringify(projectTurnWirePayload(ev)),
             }),
           );
         });
@@ -284,7 +306,7 @@ app.get("/api/rooms/turn-events", (c) => {
           enqueue(() =>
             stream.writeSSE({
               event: "room_updated",
-              data: JSON.stringify({ type: "room_updated", room }),
+              data: JSON.stringify({ type: "room_updated", room: projectRoomForList(room) }),
             }),
           );
         };
@@ -308,7 +330,11 @@ app.get("/api/rooms/turn-events", (c) => {
           enqueue(() =>
             stream.writeSSE({
               event: "room_messages_updated",
-              data: JSON.stringify({ type: "room_messages_updated", roomId: ev.roomId, room: ev.room }),
+              data: JSON.stringify({
+                type: "room_messages_updated",
+                roomId: ev.roomId,
+                room: ev.room ? projectRoomForList(ev.room) : undefined,
+              }),
             }),
           );
         };
@@ -346,6 +372,19 @@ app.get("/api/rooms/turn-events", (c) => {
             }),
           );
         });
+        if (deps.coreHealthMonitor) {
+          unsubCoreHealth = deps.coreHealthMonitor.subscribe((alert) => {
+            enqueue(() =>
+              stream.writeSSE({
+                event: "core_health_alert",
+                data: JSON.stringify({
+                  type: "core_health_alert",
+                  alert,
+                }),
+              }),
+            );
+          });
+        }
         await donePromise;
       }
     } finally {
@@ -368,6 +407,8 @@ app.get("/api/rooms/turn-events", (c) => {
       unsubAuthEvents = null;
       unsubTrafficLight?.();
       unsubTrafficLight = null;
+      unsubCoreHealth?.();
+      unsubCoreHealth = null;
       if (reqSignal) {
         reqSignal.removeEventListener("abort", closeSubscriber);
       }
@@ -379,9 +420,10 @@ app.get("/api/rooms/turn-events", (c) => {
 app.get("/api/rooms/:id", (c) => {
   const room = kernel.getRoom(c.req.param("id"));
   if (!room) return c.json({ error: "Room not found" }, 404);
-  const etag = computeEntityEtag(room.id, room.updatedAt, room);
+  const projected = projectRoomForDetail(room);
+  const etag = computeEntityEtag(room.id, room.updatedAt, projected);
   setConcurrencyHeaders(c, etag, room.updatedAt);
-  return c.json({ room, etag });
+  return c.json({ room: projected, etag });
 });
 
 app.patch("/api/rooms/:id", async (c) => {

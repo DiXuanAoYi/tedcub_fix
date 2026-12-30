@@ -184,7 +184,11 @@ import {
 import { BrowserOmniboxDropdown } from "./browser/BrowserOmniboxDropdown";
 import { buildOmniboxSuggestions, type OmniboxSuggestion } from "../utils/browser-omnibox";
 import { fetchServerBrowserState, pushServerBrowserState } from "../utils/browser-state-sync";
-import type { BrowserCookieImportActionOptions } from "./browser/BrowserSiteDataPopover";
+import type {
+  BrowserCookieExportFormat,
+  BrowserCookieImportActionOptions,
+} from "./browser/BrowserSiteDataPopover";
+import { browserSessionApi } from "../api/browser-session-api";
 import type { BrowserExtensionItem } from "./browser/BrowserExtensionsPopover";
 import { useBrowserWorkflowRecorder } from "../hooks/useBrowserWorkflowRecorder";
 const BrowserSiteDataPopover = lazy(() =>
@@ -241,6 +245,9 @@ import {
 import { BrowserAiControlBanner } from "./browser/BrowserAiControlBanner";
 import type { ChatAttachment } from "../api";
 import {
+  formatAsPlaywrightStorageState,
+  formatCookiesAsCurl,
+  formatCookiesAsHeader,
   formatCookiesAsJson,
   formatCookiesAsNetscape,
   inferPrimaryCookieUrl,
@@ -3413,6 +3420,7 @@ export function BrowserPaneTab({
   const handleImportCookies = async ({
     cookies,
     autoReloadOrOpen,
+    storageOrigins,
   }: BrowserCookieImportActionOptions): Promise<boolean> => {
     if (!isNativeEngine || cookies.length === 0) return false;
     const incognito = Boolean(activeTab.incognito);
@@ -3462,6 +3470,24 @@ export function BrowserPaneTab({
             : `导入失败：${errs[0]}`,
         );
         return false;
+      }
+
+      if (storageOrigins && storageOrigins.length > 0 && activeTab.id) {
+        const curHost = extractDomainFromUrl(activeTab.url);
+        const matchingOrigin = curHost
+          ? storageOrigins.find((o) => {
+              const oh = extractDomainFromUrl(o.origin);
+              return oh === curHost || (oh && curHost.endsWith(`.${oh}`));
+            })
+          : null;
+        if (matchingOrigin && matchingOrigin.localStorage.length > 0) {
+          const lsScript = `(() => {
+            const items = ${JSON.stringify(matchingOrigin.localStorage)};
+            for (const it of items) { try { localStorage.setItem(it.name, it.value); } catch {} }
+            return items.length;
+          })()`;
+          await shellBridge.browserExecScript?.({ tabId: activeTab.id, script: lsScript });
+        }
       }
 
       setCookieFeedbackTone(failed > 0 && imported === 0 ? "error" : "ok");
@@ -3517,7 +3543,7 @@ export function BrowserPaneTab({
     mode,
   }: {
     domain?: string;
-    format: "json" | "netscape";
+    format: BrowserCookieExportFormat;
     mode: "download" | "copy";
   }): Promise<boolean> => {
     if (!isNativeEngine) return false;
@@ -3535,28 +3561,64 @@ export function BrowserPaneTab({
         );
         return false;
       }
-      const text =
-        format === "json"
-          ? formatCookiesAsJson(records)
-          : formatCookiesAsNetscape(records);
+      let text = "";
+      if (format === "json") {
+        text = formatCookiesAsJson(records);
+      } else if (format === "netscape") {
+        text = formatCookiesAsNetscape(records);
+      } else if (format === "header") {
+        text = `Cookie: ${formatCookiesAsHeader(records)}`;
+      } else if (format === "curl") {
+        const targetUrl =
+          activeTab.url && /^https?:\/\//i.test(activeTab.url)
+            ? activeTab.url
+            : domain
+              ? `https://${domain}/`
+              : "https://example.com/";
+        text = formatCookiesAsCurl(records, targetUrl);
+      } else if (format === "playwright") {
+        let origins: Array<{ origin: string; localStorage: Array<{ name: string; value: string }> }> = [];
+        const curHost = extractDomainFromUrl(activeTab.url);
+        if (activeTab.id && curHost && (!domain || curHost === domain || curHost.endsWith(`.${domain}`))) {
+          try {
+            const lsRes = await shellBridge.browserExecScript?.({
+              tabId: activeTab.id,
+              script: `(() => { const out = []; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k !== null) out.push({ name: k, value: String(localStorage.getItem(k) ?? '') }); } return { origin: location.origin, localStorage: out }; })()`,
+            });
+            const data = lsRes?.result as { origin?: string; localStorage?: Array<{ name: string; value: string }> } | undefined;
+            if (data?.origin && Array.isArray(data.localStorage)) {
+              origins = [{ origin: data.origin, localStorage: data.localStorage }];
+            }
+          } catch {
+            // fallback to cookies-only storageState
+          }
+        }
+        text = formatAsPlaywrightStorageState(records, origins);
+      }
       if (mode === "copy") {
         await navigator.clipboard.writeText(text);
         setCookieFeedbackTone("ok");
         setCookieFeedback(
           isEn
-            ? `Copied ${records.length} cookie(s) as JSON.`
-            : `已复制 ${records.length} 条 Cookie（JSON）。`,
+            ? `Copied ${records.length} cookie(s) (${format}).`
+            : `已复制 ${records.length} 条 Cookie（${format}）。`,
         );
         return true;
       }
+      const isJsonLike = format === "json" || format === "playwright";
       const blob = new Blob([text], {
-        type: format === "json" ? "application/json;charset=utf-8" : "text/plain;charset=utf-8",
+        type: isJsonLike ? "application/json;charset=utf-8" : "text/plain;charset=utf-8",
       });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       const label = domain ? domain.replace(/[^a-z0-9.-]/gi, "_") : "all";
       a.href = url;
-      a.download = format === "json" ? `cookies-${label}.json` : `cookies-${label}.txt`;
+      a.download =
+        format === "playwright"
+          ? `storageState-${label}.json`
+          : format === "json"
+            ? `cookies-${label}.json`
+            : `cookies-${label}.txt`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -3575,6 +3637,49 @@ export function BrowserPaneTab({
           ? `Export failed: ${err instanceof Error ? err.message : String(err)}`
           : `导出失败：${err instanceof Error ? err.message : String(err)}`,
       );
+      return false;
+    } finally {
+      setCookieBusy(false);
+    }
+  };
+
+  const handleQuickSaveSessionSnapshot = async (domain: string): Promise<boolean> => {
+    if (!isNativeEngine || !domain) return false;
+    setCookieBusy(true);
+    try {
+      const records =
+        (await shellBridge.browserExportCookies?.({
+          domain,
+          incognito: Boolean(activeTab.incognito),
+        })) || [];
+      let lsEntries: Array<{ key: string; value: string }> = [];
+      const curHost = extractDomainFromUrl(activeTab.url);
+      if (activeTab.id && curHost && (curHost === domain || curHost.endsWith(`.${domain}`))) {
+        try {
+          const lsRes = await shellBridge.browserExecScript?.({
+            tabId: activeTab.id,
+            script: `(() => { const out = []; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k !== null) out.push({ key: k, value: String(localStorage.getItem(k) ?? '') }); } return out; })()`,
+          });
+          if (Array.isArray(lsRes?.result)) {
+            lsEntries = lsRes.result as Array<{ key: string; value: string }>;
+          }
+        } catch {
+          // ignore
+        }
+      }
+      await browserSessionApi.saveSnapshot({
+        name: `${domain} (${new Date().toLocaleTimeString()})`,
+        domain,
+        payload: {
+          origin: `https://${domain}`,
+          cookies: records,
+          localStorage: lsEntries,
+        },
+      });
+      return true;
+    } catch (err) {
+      setCookieFeedbackTone("error");
+      setCookieFeedback(err instanceof Error ? err.message : String(err));
       return false;
     } finally {
       setCookieBusy(false);
@@ -4081,6 +4186,8 @@ export function BrowserPaneTab({
           }
           onImportCookies={handleImportCookies}
           onExportCookies={handleExportCookies}
+          onOpenSessionStudio={() => powerActions.openPowerStudio("sessions")}
+          onQuickSaveSnapshot={handleQuickSaveSessionSnapshot}
           />
         </Suspense>
 

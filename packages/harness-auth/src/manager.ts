@@ -4,6 +4,7 @@ import path from "node:path";
 import {
   createPresetPolicy,
   evaluatePolicy,
+  migrateLegacyCommandRules,
   normalizeDirPath,
   normalizeWorkspaceGovernance,
 } from "./policy.js";
@@ -109,8 +110,21 @@ export class HarnessAuthManager {
       if (fs.existsSync(this.policyFilePath)) {
         const raw = fs.readFileSync(this.policyFilePath, "utf-8");
         const parsed = JSON.parse(raw) as Partial<HarnessAuthPolicy>;
-        const base = createPresetPolicy(parsed.preset || "readonly", defaultAllowedDirs);
-        return {
+        const activePreset = parsed.preset || "readonly";
+        const base = createPresetPolicy(activePreset, defaultAllowedDirs);
+        const rawCommandRules = Array.isArray(parsed.commandRules)
+          ? parsed.commandRules
+          : base.commandRules;
+        const migratedCommandRules = migrateLegacyCommandRules(rawCommandRules, activePreset);
+        const didMigrateRules =
+          Array.isArray(parsed.commandRules) &&
+          (migratedCommandRules.length !== rawCommandRules.length ||
+            migratedCommandRules.some(
+              (r, idx) =>
+                r.action !== rawCommandRules[idx]?.action ||
+                r.pattern !== rawCommandRules[idx]?.pattern,
+            ));
+        const loaded: HarnessAuthPolicy = {
           ...base,
           ...parsed,
           capabilities: {
@@ -120,14 +134,16 @@ export class HarnessAuthManager {
           allowedDirectories: Array.isArray(parsed.allowedDirectories)
             ? parsed.allowedDirectories
             : base.allowedDirectories,
-          commandRules: Array.isArray(parsed.commandRules)
-            ? parsed.commandRules
-            : base.commandRules,
+          commandRules: migratedCommandRules,
           deniedPaths: Array.isArray(parsed.deniedPaths)
             ? parsed.deniedPaths
             : base.deniedPaths,
           governance: normalizeWorkspaceGovernance(parsed.governance),
         };
+        if (didMigrateRules) {
+          this.savePolicy(loaded);
+        }
+        return loaded;
       }
     } catch {
       // Fall through to clean default policy
@@ -179,19 +195,35 @@ export class HarnessAuthManager {
   }
 
   applyPreset(preset: PermissionProfilePreset): HarnessAuthPolicy {
+    const PRESET_RANK: Record<PermissionProfilePreset, number> = {
+      readonly: 0,
+      workspace: 1,
+      "full-auto": 2,
+    };
+    const prevRank = PRESET_RANK[this.policy.preset];
     const next = createPresetPolicy(preset, this.policy.allowedDirectories);
     next.governance = normalizeWorkspaceGovernance(this.policy.governance);
     this.policy = next;
     this.savePolicy(next);
+    if (PRESET_RANK[preset] >= prevRank) {
+      this.reconcilePendingForRoom();
+    }
     return this.getPolicy();
   }
 
   updatePolicy(patch: Partial<HarnessAuthPolicy>): HarnessAuthPolicy {
+    const PRESET_RANK: Record<PermissionProfilePreset, number> = {
+      readonly: 0,
+      workspace: 1,
+      "full-auto": 2,
+    };
+    const prevPreset = this.policy.preset;
     const prevGovernance = normalizeWorkspaceGovernance(this.policy.governance);
     const base = patch.preset && patch.preset !== this.policy.preset
       ? createPresetPolicy(patch.preset, patch.allowedDirectories ?? this.policy.allowedDirectories)
       : this.policy;
 
+    const targetPreset = patch.preset ?? base.preset;
     const next: HarnessAuthPolicy = {
       ...base,
       ...patch,
@@ -202,13 +234,19 @@ export class HarnessAuthManager {
       allowedDirectories: Array.isArray(patch.allowedDirectories)
         ? Array.from(new Set(patch.allowedDirectories.map((d) => d.trim()).filter(Boolean)))
         : base.allowedDirectories,
-      commandRules: Array.isArray(patch.commandRules) ? patch.commandRules : base.commandRules,
+      commandRules: migrateLegacyCommandRules(
+        Array.isArray(patch.commandRules) ? patch.commandRules : base.commandRules,
+        targetPreset,
+      ),
       deniedPaths: Array.isArray(patch.deniedPaths) ? patch.deniedPaths : base.deniedPaths,
       governance: normalizeWorkspaceGovernance(patch.governance, prevGovernance),
       updatedAt: new Date().toISOString(),
     };
     this.policy = next;
     this.savePolicy(next);
+    if (PRESET_RANK[next.preset] >= PRESET_RANK[prevPreset]) {
+      this.reconcilePendingForRoom();
+    }
     return this.getPolicy();
   }
 
@@ -224,6 +262,7 @@ export class HarnessAuthManager {
         updatedAt: new Date().toISOString(),
       };
       this.savePolicy(this.policy);
+      this.reconcilePendingForRoom();
     }
     return this.getPolicy();
   }
@@ -288,6 +327,47 @@ export class HarnessAuthManager {
       this.sessionGrants.delete(roomId);
     }
     return cancelled;
+  }
+
+  /**
+   * Re-evaluates in-flight pending interactive approvals after a policy/preset upgrade
+   * (e.g. user switches a paused `workspace` room to `full-auto` while an approval card is open).
+   */
+  reconcilePendingForRoom(roomId?: string): { autoApproved: number; autoDenied: number } {
+    let autoApproved = 0;
+    let autoDenied = 0;
+    for (const [requestId, entry] of Array.from(this.pending.entries())) {
+      if (roomId && entry.request.roomId !== roomId) continue;
+      if (entry.request.capability === "orchestrate") continue;
+      const effectivePolicy = this.getEffectivePolicy(entry.request.roomId);
+      const roomKey = entry.request.roomId || "__global__";
+      const grants = this.sessionGrants.get(roomKey);
+      const reEval = evaluatePolicy(
+        effectivePolicy,
+        {
+          roomId: entry.request.roomId,
+          source: entry.request.source,
+          toolName: entry.request.toolName,
+          capability: entry.request.capability,
+          title: entry.request.title,
+          detail: entry.request.detail,
+          command: entry.request.command,
+          targetPaths: entry.request.targetPaths,
+        },
+        grants,
+        this.readOnlyAllowedDirectories,
+      );
+      if (reEval.action === "allow") {
+        if (this.resolveRequest(requestId, "allow_once")) {
+          autoApproved += 1;
+        }
+      } else if (reEval.action === "deny") {
+        if (this.resolveRequest(requestId, "deny")) {
+          autoDenied += 1;
+        }
+      }
+    }
+    return { autoApproved, autoDenied };
   }
 
   getAuditLog(limit = 30, roomId?: string): AuthAuditEntry[] {

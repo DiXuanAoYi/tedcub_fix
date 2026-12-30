@@ -516,6 +516,11 @@ export function buildWorkingContext(params: {
       ]
     : [];
 
+  const hasAdversarialCritiqueSop = Boolean(
+    hubSnapshot?.connected &&
+      hubSnapshot.nodes.some((n) => n.id === "global/adversarial-critique-and-ab-debate"),
+  );
+
   // Static Prefix (byte-frozen within an active segment; ordered strictly static -> segment-level -> per-turn
   // so cross-segment reusable blocks stay at the very front to maximize Prefix KV Cache reuse across ALL providers).
   const systemPrompt = fastPath
@@ -528,7 +533,7 @@ export function buildWorkingContext(params: {
             ...(hardInhibited.length > 0
               ? [`硬抑制目标 [x]（严禁自动触碰）：${Array.from(new Set(hardInhibited)).join("、")}`]
               : []),
-            "沟通原则：直接、准确、简洁作答（默认使用与用户一致的简体中文）。",
+            "沟通原则：直接、准确、简洁作答，保持客观判断、不顺毛迎合（默认使用与用户一致的简体中文）。",
             ...carryoverBatonSection,
           ]
         : [
@@ -541,7 +546,7 @@ export function buildWorkingContext(params: {
             ...(hardInhibited.length > 0
               ? [`Hard-inhibited [x] targets (NEVER touch automatically): ${Array.from(new Set(hardInhibited)).join(", ")}`]
               : []),
-            "Communication rule: Answer directly, accurately, and concisely in English.",
+            "Communication rule: Answer directly, accurately, concisely, and objectively without sycophancy in English.",
             ...carryoverBatonSection,
           ]
       ).join("\n")
@@ -556,6 +561,11 @@ export function buildWorkingContext(params: {
           ...hubSection,
           "",
           "沟通原则：像靠谱搭档一样直接、自然、简洁回复（默认使用与用户一致的语言，当前为简体中文）；如果本轮动态状态或 SOP 内核已激活匹配节点或 Field Notes，务必严格遵循其中的红线与实盘经验；如需翻查更早历史原话，可调用 tedcub_search_chat_history。",
+          `批判性协作与反迎合原则：始终保持独立判断与批判性眼光，绝不顺毛迎合或盲目附和用户与自己上一步的产出；发现前提偏差、体验隐患或更优方案时直接指出并给依据，一切完成判断优先锚定真实运行/测试/截图等确定性证据。请按任务复杂度与鲁棒性要求自行分层把控深度——简单问答点到为止、高效收口；遇到复杂设计、关键分叉、游戏/核心产品打磨，或用户觉得不够好/要求挑刺时，${
+            hasAdversarialCritiqueSop
+              ? "自主按需启用中央 SOP（global/adversarial-critique-and-ab-debate）中的进阶工具"
+              : "自主按需启用对抗评审进阶方法"
+          }：决策前做 A/B 正反辩论，交付后切换或拉起零辩解上下文的「冷眼挑刺验收角色」找茬并迭代修正至收敛（不机械凑轮次）。`,
           ...(fallbackWorkDir
             ? [
                 "文件收纳原则（弱引导）：仅当本会话未关联项目且用户未指定目录时，下载、生成或整理的可见文件默认收敛至保底总目录（可按会话主题或用途建一层简洁子目录并调用 register_asset 登记，避免散落桌面、下载根或 /tmp）；若用户已指定路径或项目目录，一律顺从用户。",
@@ -580,6 +590,11 @@ export function buildWorkingContext(params: {
           ...hubSection,
           "",
           "Communication rule: Reply directly, naturally, and concisely in English (always match the user's language — even if reference SOP files or notes are written in Chinese, translate/synthesize your answer into English unless the user explicitly writes in Chinese). Strictly follow any activated SOP rules or Field Notes in the dynamic turn state. Use tedcub_search_chat_history if you need earlier verbatim history.",
+          `Critical collaboration & anti-sycophancy principle: Maintain independent judgment and a critical eye — never flatter or blindly agree with the user or your own prior output; call out flawed assumptions, hidden risks, or better alternatives directly with evidence, and ground completion claims in deterministic runtime/test/screenshot signals rather than self-justification. Scale rigor adaptively by task complexity and robustness needs: keep simple Q&A crisp and concise; for complex engineering, key forks, game/product craft, or when the user isn't satisfied or asks for critique, ${
+            hasAdversarialCritiqueSop
+              ? "proactively draw from the central SOP toolkit (global/adversarial-critique-and-ab-debate)"
+              : "proactively apply adversarial review methods"
+          } — run A/B pro-vs-con debate before committing, and after implementation switch into or delegate a detached, fresh-context critic to hunt for flaws and iterate until solid (no rigid forced round counts).`,
           ...(fallbackWorkDir
             ? [
                 "File convergence rule (weak guidance): Only when this chat has no linked project and the user specifies no path, keep downloaded/generated files under the default convergence folder (you may create one clean topic/purpose subfolder and record it via register_asset — never scatter files across home root, Desktop, or /tmp); always follow explicit user paths when provided.",

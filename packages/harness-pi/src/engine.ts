@@ -187,6 +187,7 @@ import {
   buildAutoRecoveryTaskPayload,
   buildFinalRecoveryExhaustedWrapUp,
   classifyAutoRecoveryDecision,
+  shouldPreserveCliSessionOnChannelFailure,
 } from "./turn-recovery.js";
 import {
   evaluateGoalStopHook,
@@ -242,8 +243,11 @@ import {
 } from "./auto-bootstrap.js";
 import {
   ChannelHealthMonitor,
+  formatStructuredChannelError,
+  type ChannelErrorCode,
   type ChannelHealthStatus,
 } from "./channel-health.js";
+import type { CoreHealthAlert } from "./runtime-health.js";
 import {
   collectFallbackCandidates,
   rankFallbackCandidates,
@@ -2628,10 +2632,33 @@ export class ChatSopEngine {
   }
 
   private runtimeHost: RuntimeHost | null = null;
+  private channelHealthReporter: {
+    onAuthOrTlsFailure?: (input: {
+      provider: ProviderPluginId;
+      model: string;
+      code: ChannelErrorCode;
+      detail: string;
+    }) => Promise<CoreHealthAlert | null> | CoreHealthAlert | null;
+    onRecovered?: (provider: ProviderPluginId) => void;
+  } | null = null;
 
   /** Host runtime callbacks for registry host tools; shared by MCP (external agents) and pi (model APIs). */
   setRuntimeHost(host: RuntimeHost | null): void {
     this.runtimeHost = host;
+  }
+
+  setChannelHealthReporter(
+    reporter: {
+      onAuthOrTlsFailure?: (input: {
+        provider: ProviderPluginId;
+        model: string;
+        code: ChannelErrorCode;
+        detail: string;
+      }) => Promise<CoreHealthAlert | null> | CoreHealthAlert | null;
+      onRecovered?: (provider: ProviderPluginId) => void;
+    } | null,
+  ): void {
+    this.channelHealthReporter = reporter;
   }
 
   getRuntimeHost(): RuntimeHost | null {
@@ -5791,6 +5818,7 @@ export class ChatSopEngine {
         /\b(?:429|500|502|503|504|52\d)\b|upstream|connect error|disconnect|reset before headers|econnreset|etimedout|enotfound|econnrefused|socket hang up|fetch failed|network|tls|ssl|rate.?limit|overloaded|temporarily unavailable/i.test(
           cliErrLower,
         );
+      const preserveCliSessionOnChannelError = shouldPreserveCliSessionOnChannelFailure(cliRes.error);
 
       // Universal terminal-failure 0-tool wrap-up synthesis:
       // Whenever a long turn stops on timeout (`idle`/`tool_idle`/`max`/`loop_detected`) or non-network
@@ -5825,22 +5853,26 @@ export class ChatSopEngine {
           mode: "force_wrapup",
           abortReason: stopReason,
         });
-        this.kernel.clearSegmentCliSessionId(roomId, context.segmentId);
+        if (cliRes.timedOut || !preserveCliSessionOnChannelError) {
+          this.kernel.clearSegmentCliSessionId(roomId, context.segmentId);
+        }
         const prevRes = cliRes;
         let wrapText = "";
         let wrapDurationMs = 0;
         let wrapOutputTokens = 0;
         let wrapCacheReadTokens = 0;
         let wrapCacheWriteTokens = 0;
-        try {
-          const wrapRes = await runSelectedCli(`${buildFreshCliPrompt()}\n\n${wrapUpBaton}`, undefined, 0);
-          wrapText = (wrapRes.text || "").trim();
-          wrapDurationMs = wrapRes.durationMs || 0;
-          wrapOutputTokens = wrapRes.outputTokens || 0;
-          wrapCacheReadTokens = wrapRes.cacheReadTokens || 0;
-          wrapCacheWriteTokens = wrapRes.cacheWriteTokens || 0;
-        } catch {
-          // Fall through to deterministic local progress report
+        if (!preserveCliSessionOnChannelError) {
+          try {
+            const wrapRes = await runSelectedCli(`${buildFreshCliPrompt()}\n\n${wrapUpBaton}`, undefined, 0);
+            wrapText = (wrapRes.text || "").trim();
+            wrapDurationMs = wrapRes.durationMs || 0;
+            wrapOutputTokens = wrapRes.outputTokens || 0;
+            wrapCacheReadTokens = wrapRes.cacheReadTokens || 0;
+            wrapCacheWriteTokens = wrapRes.cacheWriteTokens || 0;
+          } catch {
+            // Fall through to deterministic local progress report
+          }
         }
         if (!wrapText && !prevRes.text.trim()) {
           wrapText = buildDeterministicFailureProgressReport({
@@ -5868,6 +5900,7 @@ export class ChatSopEngine {
         !cliRes.timedOut &&
         !cliRes.permissionDenied &&
         !isUpstreamNetworkBlip &&
+        !preserveCliSessionOnChannelError &&
         !turnSignal.aborted &&
         !cliRes.text.trim() &&
         !streamedRawText.trim()
@@ -7510,6 +7543,38 @@ export class ChatSopEngine {
           attemptLatencyMs,
           { confirmedOutage: confirmedOutageByProbes, secrets: [turnLlmConfig.apiKey] },
         );
+        if (this.channelHealthReporter?.onAuthOrTlsFailure) {
+          const structured = formatStructuredChannelError({
+            provider: turnLlmConfig.mode,
+            model: turnLlmConfig.model,
+            error: runError,
+          });
+          if (
+            structured.code === "AUTH_REQUIRED" ||
+            structured.code === "UNAUTHORIZED_401" ||
+            structured.code === "TLS_ERROR"
+          ) {
+            try {
+              const alert = await this.channelHealthReporter.onAuthOrTlsFailure({
+                provider: structured.provider,
+                model: structured.model,
+                code: structured.code,
+                detail: runError,
+              });
+              if (alert?.kind === "security_session_stale" && !runError.includes("安全会话变更")) {
+                const recoveryHint = alert.autoRestartScheduled
+                  ? "（检测到系统安全会话变更导致钥匙串失联，已排期全房空闲后自动重启核心恢复；也可点顶部「立即重启核心恢复」）"
+                  : "（检测到系统安全会话变更导致钥匙串失联，请点顶部「立即重启核心恢复」或重启 Tedcub）";
+                runError = `${runError} ${recoveryHint}`;
+                if (assistantText.startsWith("⚠️ ")) {
+                  assistantText = `⚠️ ${runError}`;
+                }
+              }
+            } catch {
+              // Never let health diagnostics mask the primary channel error
+            }
+          }
+        }
       }
 
       // 3) Automatic safety-net failover (temporary for transient/confirmed network blips; persistent only on hard outages)
@@ -7623,6 +7688,7 @@ export class ChatSopEngine {
     }
     if (!runError && !wasAborted && assistantText.length > 0 && turnModelInfo.provider !== "demo") {
       this.recordLastWorkingRoute(turnModelInfo.provider, turnModelInfo.model);
+      this.channelHealthReporter?.onRecovered?.(turnModelInfo.provider);
     }
 
     // Ghost-Message Firewall: if the room was deleted, cleared, or hidden mid-turn,

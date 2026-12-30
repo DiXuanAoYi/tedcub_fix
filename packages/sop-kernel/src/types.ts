@@ -275,6 +275,13 @@ export interface ChatMessage {
     fromRoomId?: string;
     fromPersonaName?: string;
     reason?: string;
+    /** True when the dispatch was queued while the target room was busy. */
+    queued?: boolean;
+    queuePosition?: number;
+    /** Number of consecutive queued dispatches merged into this continuation turn. */
+    mergedCount?: number;
+    queuedDispatchId?: string;
+    queuedDispatchIds?: string[];
     /** Manager-room bookkeeping lines written by tedcub_workspace (zero-token, never wake an AI). */
     workspaceEvent?: "dispatch_out" | "dispatch_receipt" | "workspace_result" | "dispatch_daily_override";
     /** Room the event relates to (the worker room for dispatch_out / receipt). */
@@ -408,6 +415,21 @@ export interface PendingSupervisorHandoffNotice {
   at: string;
 }
 
+export interface QueuedWorkspaceDispatch {
+  /** Unique queued dispatch id. */
+  id: string;
+  /** Manager room id that dispatched this instruction. */
+  fromRoomId: string;
+  /** Display name of the dispatching manager at enqueue time. */
+  fromPersonaName: string;
+  /** Standalone task instruction to execute once the worker room settles. */
+  instruction: string;
+  /** Optional one-line dispatch reason. */
+  reason?: string;
+  /** ISO timestamp when this dispatch was accepted into the FIFO queue. */
+  enqueuedAt: string;
+}
+
 export type RoomGoalStatus = "idle" | "active" | "paused" | "completed" | "stopped";
 
 export interface RoomGoalState {
@@ -456,10 +478,14 @@ export interface VirtualRoom {
   supervisorRoomId?: string;
   /** ISO timestamp of the latest supervisor assignment or handoff. */
   supervisorAssignedAt?: string;
+  /** ISO timestamp of the latest explicit supervisor handoff (distinguished from normal FIFO dispatch). */
+  supervisorHandoffAt?: string;
   /** Pending cross-turn dispatch report (persists across detached self_check hops until final settlement). */
   pendingDispatchReport?: PendingDispatchReport;
   /** One-shot handoff notice delivered silently on the worker's next turn (zero-blocking even when busy). */
   pendingHandoffNotice?: PendingSupervisorHandoffNotice;
+  /** FIFO queue of manager dispatches received while this room was busy (persisted in SQLite room_json). */
+  pendingDispatches?: QueuedWorkspaceDispatch[];
   pinned?: boolean;
   pinnedAt?: string;
   archived?: boolean;

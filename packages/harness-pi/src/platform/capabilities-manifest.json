@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "agentlimb": {
+    "version": "0.9.7",
+    "releaseTag": "v0.9.7",
+    "license": "MIT",
+    "repo": "https://github.com/hooosberg/AgentLimb",
+    "archiveName": "agentlimb-chrome.zip",
+    "archiveUrl": "https://github.com/hooosberg/AgentLimb/releases/download/v0.9.7/agentlimb-chrome.zip",
+    "archiveSha256": "da61043b1361820855a023089f2b20a06474ef1857364a688442929b4f65d70b",
+    "requiredVendorFiles": [
+      "host/mcp-server.mjs",
+      "host/bridge-server.mjs",
+      "kernel/control/host/tools.js",
+      "extension/manifest.json",
+      "tedcub-vendor-manifest.json"
+    ]
+  },
+  "cuaDriver": {
+    "version": "0.81.1",
+    "releaseTag": "cua-driver-rs-v0.81.1",
+    "license": "MIT",
+    "repo": "https://github.com/trycua/cua",
+    "artifacts": {
+      "darwin": {
+        "filename": "cua-driver-rs-0.81.1-darwin-universal-binary.tar.gz",
+        "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.81.1/cua-driver-rs-0.81.1-darwin-universal-binary.tar.gz",
+        "sha256": "34c931d2bc803cdc64ecc989844c1ee2775ab1591d4636aa69697b39211ffe67",
+        "executable": "cua-driver",
+        "companionFiles": [],
+        "requiredVendorFiles": [
+          "cua-driver",
+          "tedcub-vendor-manifest.json"
+        ]
+      },
+      "win32": {
+        "filename": "cua-driver-rs-0.81.1-windows-x86_64.zip",
+        "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.81.1/cua-driver-rs-0.81.1-windows-x86_64.zip",
+        "sha256": "0fa9ee5749b1ea4df5492f5aa283b89d714e24e8f0a3b76386f982b678ea6f7c",
+        "executable": "cua-driver.exe",
+        "companionFiles": [
+          "cua-driver-uia.exe",
+          "cua-cursor-theme.exe",
+          "cua_driver_sdk.dll"
+        ],
+        "requiredVendorFiles": [
+          "cua-driver.exe",
+          "cua-driver-uia.exe",
+          "cua-cursor-theme.exe",
+          "cua_driver_sdk.dll",
+          "tedcub-vendor-manifest.json"
+        ]
+      }
+    }
+  }
+}

@@ -329,6 +329,30 @@ export function AboutSettingsPanel({
               <p className="mt-1 font-mono text-[11px] text-slate-400">
                 {metaParts.join(" · ")}
               </p>
+              {health?.capabilityVersions && (
+                <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5 sm:justify-start">
+                  {health.capabilityVersions.sopCore && (
+                    <span className="rounded-md border border-slate-200/80 bg-white/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:border-white/10 dark:bg-white/5 dark:text-slate-300">
+                      sop-md v{health.capabilityVersions.sopCore}
+                    </span>
+                  )}
+                  {health.capabilityVersions.cuaDriver && (
+                    <span className="rounded-md border border-slate-200/80 bg-white/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:border-white/10 dark:bg-white/5 dark:text-slate-300">
+                      cua-driver v{health.capabilityVersions.cuaDriver}
+                    </span>
+                  )}
+                  {health.capabilityVersions.agentlimb && (
+                    <span className="rounded-md border border-slate-200/80 bg-white/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:border-white/10 dark:bg-white/5 dark:text-slate-300">
+                      AgentLimb v{health.capabilityVersions.agentlimb}
+                    </span>
+                  )}
+                  {health.capabilityVersions.iosSimulator && (
+                    <span className="rounded-md border border-slate-200/80 bg-white/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:border-white/10 dark:bg-white/5 dark:text-slate-300">
+                      iOS Sim v{health.capabilityVersions.iosSimulator}
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 

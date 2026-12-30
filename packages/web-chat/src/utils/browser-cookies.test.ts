@@ -1,12 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  decodeJwtPreview,
   detectCookieInputFormat,
+  evaluateCookiesHealth,
+  formatAsPlaywrightStorageState,
+  formatCookiesAsCurl,
+  formatCookiesAsHeader,
   formatCookiesAsJson,
   formatCookiesAsNetscape,
   inferPrimaryCookieUrl,
+  maskCookieValue,
   normalizeCookieDomainInput,
   parseExternalCookies,
+  parsePlaywrightStorageStateOrigins,
 } from "./browser-cookies";
 
 const NOW_SEC = 1_766_000_000;
@@ -165,4 +172,52 @@ test("infers primary URL and round-trips JSON / Netscape exports", () => {
   assert.equal(reNs.cookies.length, 1);
   assert.equal(reNs.cookies[0].httpOnly, true);
   assert.equal(reNs.cookies[0].value, "v1");
+});
+
+test("exports & parses Playwright storageState, Cookie Header, cURL, JWT & health", () => {
+  const mkJwt = (payload: Record<string, unknown>) => {
+    const enc = (o: Record<string, unknown>) =>
+      Buffer.from(JSON.stringify(o), "utf8").toString("base64url");
+    return `${enc({ alg: "HS256", typ: "JWT" })}.${enc(payload)}.sig`;
+  };
+  const jwtToken = mkJwt({ sub: "alice", exp: NOW_SEC + 1800 });
+  const records = [
+    {
+      name: "auth_jwt",
+      value: jwtToken,
+      domain: ".github.com",
+      path: "/",
+      secure: true,
+      httpOnly: true,
+      sameSite: "strict" as const,
+      isSession: false,
+      expires: NOW_SEC + 1800,
+      hostOnly: false,
+    },
+  ];
+
+  const pwJson = formatAsPlaywrightStorageState(records, [
+    { origin: "https://github.com", localStorage: [{ name: "theme", value: "dark" }] },
+  ]);
+  const origins = parsePlaywrightStorageStateOrigins(pwJson);
+  assert.equal(origins.length, 1);
+  assert.equal(origins[0].origin, "https://github.com");
+  assert.equal(origins[0].localStorage[0].name, "theme");
+
+  const header = formatCookiesAsHeader(records);
+  assert.match(header, /^auth_jwt=eyJ/);
+  const curl = formatCookiesAsCurl(records, "https://github.com/settings");
+  assert.match(curl, /^curl -H 'Cookie: auth_jwt=/);
+
+  const decoded = decodeJwtPreview(jwtToken, NOW_SEC);
+  assert.ok(decoded);
+  assert.equal(decoded.sub, "alice");
+  assert.equal(decoded.expiringSoon, true);
+  assert.equal(decoded.isExpired, false);
+
+  const health = evaluateCookiesHealth(records, NOW_SEC);
+  assert.equal(health.status, "expiring_soon");
+  assert.equal(health.jwtCount, 1);
+
+  assert.equal(maskCookieValue("abcdef123456"), "abc••••••456");
 });

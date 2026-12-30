@@ -20,7 +20,12 @@ export * from "./process-guard.js";
 export * from "./resource-gate.js";
 export * from "./sensory-membrane.js";
 export * from "./turn-progress-monitor.js";
-export { disposeIdleAgyAcpDaemons, disposeAgyAcpDaemonsForAccount } from "./agy-acp-client.js";
+export {
+  disposeIdleAgyAcpDaemons,
+  disposeAgyAcpDaemonsForAccount,
+  hasWarmAgyAcpDaemonForRoom,
+  isDaemonTaintingRpcError,
+} from "./agy-acp-client.js";
 export * from "./cli-account-manager.js";
 export * from "./cli-sandbox.js";
 export * from "./local-proxy-relay.js";
@@ -32,6 +37,7 @@ export * from "./external-cli.js";
 export * from "./summary.js";
 export * from "./room-auth.js";
 export * from "./channel-health.js";
+export * from "./runtime-health.js";
 export * from "./model-gateway.js";
 export * from "./context-plugins/index.js";
 export * from "./provider-routing.js";

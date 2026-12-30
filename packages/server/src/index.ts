@@ -23,6 +23,7 @@ import {
 import {
   ChatSopEngine,
   CoreCapabilitiesManager,
+  CoreHealthMonitor,
   detectInstalledExternalClis,
   disposeIdleAgyAcpDaemons,
   getPiCapabilitiesSnapshot,
@@ -73,6 +74,8 @@ import {
   TRUSTED_PROXY_IPS_ENV,
 } from "./lan-access.js";
 import { StaticCompressionCache } from "./static-compression.js";
+import { createApiCompressionMiddleware } from "./http-compression.js";
+import { projectTurnWirePayload } from "./room-projection.js";
 import { createLlmConfigStore } from "./llm-config.js";
 import { StandaloneProviderManager } from "./standalone-providers.js";
 import { AsrConfigStore } from "./asr-config.js";
@@ -144,7 +147,9 @@ import { registerCapabilitiesRoutes } from "./routes/capabilities-routes.js";
 import { registerBuiltinBrowserRoutes } from "./routes/builtin-browser-routes.js";
 import { registerBrowserExtensionsRoutes } from "./routes/browser-extensions-routes.js";
 import { registerBrowserExpansionRoutes } from "./routes/browser-expansion-routes.js";
+import { registerBrowserSessionRoutes } from "./routes/browser-session-routes.js";
 import { BrowserExtensionsManager } from "./browser-extensions.js";
+import { BrowserSessionVault } from "./browser-session-vault.js";
 import { BrowserAdblockStore } from "./browser-adblock.js";
 import { BrowserUserscriptsStore } from "./browser-userscripts.js";
 import { BrowserPageWatchStore } from "./browser-page-watch.js";
@@ -778,6 +783,9 @@ app.use(
   }),
 );
 
+// Streaming-safe Brotli/Gzip API response compression (>= 1 KB JSON/text; skips SSE & binary)
+app.use("/api/*", createApiCompressionMiddleware());
+
 // Reject tiny malformed or non-object JSON payloads (e.g. `null`, `[]`, primitives, `{bad`)
 // without buffering large uploads. Empty bodies pass through for action endpoints.
 app.use("/api/*", async (c, next) => {
@@ -823,6 +831,14 @@ function isLocalDesktopRequest(c: Context): boolean {
     originHeader: c.req.header("origin"),
     expectedPort: port,
     getHeader: (name) => c.req.header(name),
+  });
+}
+
+function isTrustedDesktopOrAuthenticatedRemote(c: Context): boolean {
+  if (isLocalDesktopRequest(c)) return true;
+  if (!lanAccess.getConfig().enabled) return false;
+  return lanAccess.isRequestAuthenticated({
+    cookieHeader: c.req.header("cookie"),
   });
 }
 
@@ -903,6 +919,7 @@ app.use("/api/*", async (c, next) => {
     reqPath !== "/api/lan/logout" &&
     reqPath !== "/api/runtime/trim-idle" &&
     reqPath !== "/api/runtime/system-wake" &&
+    reqPath !== "/api/runtime/shell-session" &&
     reqPath !== "/api/plugins/ios-simulator/tab-closed" &&
     reqPath !== "/api/plugins/ios-simulator/sleep" &&
     reqPath !== "/api/mcp";
@@ -1205,17 +1222,80 @@ function getActiveTokenOptimizationState(options?: { syncIfAuto?: boolean }) {
   };
 }
 
+const CORE_RESTART_EXIT_CODE = 75;
+const coreShellSupervised = process.env.TEDCUB_SHELL_SUPERVISED === "1";
+let coreRestartTimer: NodeJS.Timeout | null = null;
+
+const runtimeShellPid = (() => {
+  const n = Number(process.env.TEDCUB_SHELL_PID);
+  return Number.isInteger(n) && n > 0 ? n : null;
+})();
+const runtimeLoginSessionId =
+  process.env.TEDCUB_LOGIN_SESSION_ID?.trim() ||
+  (process.env.SECURITYSESSIONID?.trim() ? `sec-${process.env.SECURITYSESSIONID.trim()}` : null);
+
+function scheduleIdleHealthRecoveryRestart(reason: string): boolean {
+  if (!coreShellSupervised) return false;
+  if (coreRestartTimer) return true;
+  let idleStreak = 0;
+  coreRestartTimer = setInterval(() => {
+    const busy = activeTurnHub.listRunningRoomIds().length + engine.getActiveTurnCount();
+    idleStreak = busy === 0 ? idleStreak + 1 : 0;
+    if (idleStreak >= 2) {
+      if (coreRestartTimer) {
+        clearInterval(coreRestartTimer);
+        coreRestartTimer = null;
+      }
+      console.warn(`[CoreHealth] all rooms idle; auto-restarting core to recover (${reason})`);
+      handleGracefulShutdown(`health_recovery:${reason}`, CORE_RESTART_EXIT_CODE);
+    }
+  }, 1_000);
+  coreRestartTimer.unref();
+  return true;
+}
+
+const coreHealthMonitor = new CoreHealthMonitor({
+  runtimeLoginSessionId,
+  runtimeShellPid,
+  shellSupervised: coreShellSupervised,
+  onRequestAutoRestart: (reason) => scheduleIdleHealthRecoveryRestart(reason),
+});
+
+engine.setChannelHealthReporter({
+  onAuthOrTlsFailure: (input) => {
+    if (input.provider === "gemini-cli") {
+      disposeIdleAgyAcpDaemons(true);
+    }
+    return coreHealthMonitor.reportChannelAuthOrTlsFailure(input);
+  },
+  onRecovered: (provider) => coreHealthMonitor.reportChannelRecovered(provider),
+});
+
 app.get("/api/health", async (c) => {
   await engine.refreshOllamaStateIfStale(10_000);
   const hub = kernel.getHubSnapshot();
   const sopCore = kernel.getUpstreamCoreStatus();
   const authPolicy = engine.authManager.getPolicy();
   const tokenOptimization = getActiveTokenOptimizationState({ syncIfAuto: true });
+  const [coreCapSnap, iosSimSnap] = await Promise.all([
+    coreCapabilities.getStatus(false).catch(() => null),
+    iosSimulatorPlugin.getStatus({ probeEnv: false }).catch(() => null),
+  ]);
   return c.json({
     ok: true,
     app: appVersionMeta,
+    capabilityVersions: {
+      tedcub: appVersionMeta.displayVersion,
+      sopCore: sopCore.version,
+      piSdk: "0.73.1",
+      cuaDriver: coreCapSnap?.desktop.version ?? null,
+      agentlimb: coreCapSnap?.browser.version ?? null,
+      iosSimulator: iosSimSnap?.installed ? (iosSimSnap.commitSha?.slice(0, 7) ?? "installed") : null,
+    },
     runtime: {
       pid: process.pid,
+      shellSupervised: coreShellSupervised,
+      healthAlert: coreHealthMonitor.getVisibleAlert(),
       startedAtMs: serverStartedAtMs,
       prototypeRoot,
       dataDir: defaultDataDir,
@@ -1939,6 +2019,7 @@ registerRoomsRoutes(app, {
   schedulerRunner,
   sleepGuard,
   iosSimulatorPlugin,
+  coreHealthMonitor,
   terminateRoomBackgroundWork,
   streamAttachedRunResponse,
   emitRoomUpdated,
@@ -2004,9 +2085,84 @@ engine.setWorkspaceHost(workspaceHost);
 // An AI editing Tedcub's own backend must never kill/relaunch the app from inside its own turn.
 // Instead it asks for a deferred restart: pre-build first (refuse on errors → never brick the app),
 // then exit with code 75 once every room has been idle for 3s; the native shell respawns the core.
-const CORE_RESTART_EXIT_CODE = 75;
-const coreShellSupervised = process.env.TEDCUB_SHELL_SUPERVISED === "1";
-let coreRestartTimer: NodeJS.Timeout | null = null;
+
+app.post("/api/runtime/shell-session", async (c) => {
+  if (!isLocalDesktopRequest(c)) {
+    return c.json({ ok: false, error: "Loopback only" }, 403);
+  }
+  const body = (await c.req.json().catch(() => ({}))) as {
+    loginSessionId?: string;
+    shellPid?: number;
+    source?: string;
+  };
+  const result = await coreHealthMonitor.reportShellSession({
+    observedLoginSessionId:
+      typeof body.loginSessionId === "string" ? body.loginSessionId.trim() : null,
+    observedShellPid:
+      typeof body.shellPid === "number" && Number.isInteger(body.shellPid) ? body.shellPid : null,
+    source: typeof body.source === "string" ? body.source : "shell",
+  });
+  return c.json({ ok: true, ...result });
+});
+
+app.post("/api/runtime/health-alert/dismiss", async (c) => {
+  if (!isTrustedDesktopOrAuthenticatedRemote(c)) {
+    return c.json({ ok: false, error: "Authentication required" }, 403);
+  }
+  const body = (await c.req.json().catch(() => ({}))) as { alertId?: string };
+  const dismissed = coreHealthMonitor.dismiss(
+    typeof body.alertId === "string" ? body.alertId.trim() : undefined,
+  );
+  return c.json({ ok: true, dismissed, alert: coreHealthMonitor.getVisibleAlert() });
+});
+
+app.post("/api/runtime/recover-core", async (c) => {
+  if (!isTrustedDesktopOrAuthenticatedRemote(c)) {
+    return c.json({ ok: false, error: "Authentication required to trigger core recovery" }, 403);
+  }
+  if (!coreShellSupervised) {
+    return c.json(
+      {
+        ok: false,
+        error: "当前核心未由桌面壳托管启动，请手动退出并重启本地核心服务",
+      },
+      400,
+    );
+  }
+  const body = (await c.req.json().catch(() => ({}))) as { force?: boolean; reason?: string };
+  const force = Boolean(body.force);
+  const runningRoomIds = activeTurnHub.listRunningRoomIds();
+  const activeCount = runningRoomIds.length + engine.getActiveTurnCount();
+  if (activeCount > 0 && !force) {
+    return c.json(
+      {
+        ok: false,
+        busy: true,
+        activeTurnCount: activeCount,
+        error: "当前仍有对话正在执行；可等待空闲后自动恢复，或强制重启内核恢复",
+      },
+      409,
+    );
+  }
+  if (force && runningRoomIds.length > 0) {
+    for (const rid of runningRoomIds) {
+      try {
+        terminateRoomBackgroundWork(rid, "core_health_recovery_restart", { force: true });
+      } catch {
+        // best-effort stop before restarting core
+      }
+    }
+  }
+  const reason = typeof body.reason === "string" && body.reason.trim() ? body.reason.trim() : "user_recovery";
+  if (coreRestartTimer) {
+    clearInterval(coreRestartTimer);
+    coreRestartTimer = null;
+  }
+  setTimeout(() => {
+    handleGracefulShutdown(`recover_core:${reason}`, CORE_RESTART_EXIT_CODE);
+  }, 150);
+  return c.json({ ok: true, restarting: true, forced: force });
+});
 
 function runServerPrebuild(): Promise<{ ok: boolean; output: string }> {
   const script = path.join(prototypeRoot, "scripts", "build-server.mjs");
@@ -2198,6 +2354,7 @@ const browserUserscriptsStore = new BrowserUserscriptsStore(defaultDataDir);
 const browserPageWatchStore = new BrowserPageWatchStore(defaultDataDir);
 const browserArchiveStore = new BrowserArchiveStore(defaultDataDir);
 const browserNetworkMockStore = new BrowserNetworkMockStore(defaultDataDir);
+const browserSessionVault = new BrowserSessionVault(defaultDataDir);
 
 registerBuiltinBrowserRoutes(app, {
   builtinBrowserHub,
@@ -2212,6 +2369,12 @@ registerBrowserExpansionRoutes(app, {
   pageWatchStore: browserPageWatchStore,
   archiveStore: browserArchiveStore,
   networkMockStore: browserNetworkMockStore,
+  sessionVault: browserSessionVault,
+  isLocalDesktopRequest,
+});
+
+registerBrowserSessionRoutes(app, {
+  sessionVault: browserSessionVault,
   isLocalDesktopRequest,
 });
 
@@ -2898,6 +3061,10 @@ const httpServer = serve({ fetch: app.fetch, port, hostname: bindHost }, (info) 
   sopMaintenance.start();
   lanListenerManager.sync(lanAccess.getConfig().enabled);
   sleepGuard.sync();
+  const queuedDispatchesResumed = workspaceHost?.reconcileQueuedDispatches() ?? 0;
+  if (queuedDispatchesResumed > 0) {
+    console.log(`[WorkspaceDispatch] reconciled ${queuedDispatchesResumed} queued dispatch room(s) on startup`);
+  }
   const hub = kernel.getHubSnapshot();
   const core = kernel.getUpstreamCoreStatus();
   const authPolicy = engine.authManager.getPolicy();
@@ -2939,6 +3106,7 @@ function handleGracefulShutdown(signal: string, exitCode = 0): void {
     }
   }
   stopPeriodicWhitelistReaper();
+  workspaceHost?.dispose();
   schedulerRunner.stop();
   sopMaintenance.stop();
   lanListenerManager.dispose();

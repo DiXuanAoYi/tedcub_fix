@@ -311,6 +311,7 @@ export interface DesktopShellBridge {
   checkForUpdates?(): Promise<AppUpdateState | null>;
   installUpdate?(): Promise<AppUpdateState | null>;
   reloadApp?(): Promise<boolean>;
+  restartCore?(): Promise<boolean>;
   playNotificationSound?(payload: NativeSoundPlayPayload): Promise<boolean>;
   hasNativeBrowser?(): boolean;
   browserEnsureTab?(payload: NativeBrowserEnsureTabPayload): Promise<boolean>;
@@ -327,6 +328,8 @@ export interface DesktopShellBridge {
   browserClearAllData?(payload?: { incognito?: boolean }): Promise<boolean>;
   browserImportCookies?(payload: NativeBrowserImportCookiesPayload): Promise<NativeBrowserImportCookiesResult>;
   browserExportCookies?(payload?: { domain?: string; incognito?: boolean }): Promise<NativeBrowserCookieRecord[]>;
+  browserUpsertCookie?(payload: { cookie: NativeBrowserCookieRecord; incognito?: boolean }): Promise<NativeBrowserImportCookiesResult>;
+  browserDeleteCookies?(payload: { cookies: Array<{ name: string; domain?: string; path?: string }>; incognito?: boolean }): Promise<number>;
   browserExecScript?(payload: { tabId?: string; script: string }): Promise<{ url?: string; title?: string; result?: unknown } | null>;
   browserCaptureScreenshot?(payload?: { tabId?: string }): Promise<{ dataUrl?: string; url?: string; title?: string; byteLength?: number } | null>;
   browserGetLogs?(payload?: { tabId?: string; clear?: boolean }): Promise<{
@@ -669,6 +672,17 @@ export const shellBridge: DesktopShellBridge = {
     return false;
   },
 
+  async restartCore(): Promise<boolean> {
+    if (window.TedcubNativeShell?.restartCore) {
+      try {
+        return Boolean(await window.TedcubNativeShell.restartCore());
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  },
+
   async playNotificationSound(payload: NativeSoundPlayPayload): Promise<boolean> {
     if (window.TedcubNativeShell?.playNotificationSound) {
       try {
@@ -915,6 +929,49 @@ export const shellBridge: DesktopShellBridge = {
       }
     }
     return [];
+  },
+
+  async browserUpsertCookie(payload: {
+    cookie: NativeBrowserCookieRecord;
+    incognito?: boolean;
+  }): Promise<NativeBrowserImportCookiesResult> {
+    if (window.TedcubNativeShell?.browserUpsertCookie) {
+      try {
+        const res = await window.TedcubNativeShell.browserUpsertCookie(payload);
+        if (res && typeof res === "object") {
+          return {
+            imported: typeof res.imported === "number" ? res.imported : 0,
+            failed: typeof res.failed === "number" ? res.failed : 0,
+            errors: Array.isArray(res.errors) ? res.errors.map(String) : undefined,
+          };
+        }
+      } catch (err) {
+        return {
+          imported: 0,
+          failed: 1,
+          errors: [err instanceof Error ? err.message : String(err)],
+        };
+      }
+    }
+    return await shellBridge.browserImportCookies!({
+      cookies: [payload.cookie],
+      incognito: payload.incognito,
+    });
+  },
+
+  async browserDeleteCookies(payload: {
+    cookies: Array<{ name: string; domain?: string; path?: string }>;
+    incognito?: boolean;
+  }): Promise<number> {
+    if (window.TedcubNativeShell?.browserDeleteCookies) {
+      try {
+        const res = await window.TedcubNativeShell.browserDeleteCookies(payload);
+        return typeof res === "number" ? res : 0;
+      } catch {
+        return 0;
+      }
+    }
+    return 0;
   },
 
   async browserListDownloads(): Promise<NativeBrowserDownloadRecord[]> {

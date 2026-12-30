@@ -14,6 +14,70 @@ import { isHeaderSafeCredential, sanitizeErrorMessage } from "./error-redaction.
 
 export type ChannelCircuitState = "healthy" | "flaky" | "cooling" | "unavailable";
 
+export type ChannelErrorCode =
+  | "AUTH_REQUIRED"
+  | "UNAUTHORIZED_401"
+  | "FORBIDDEN_403"
+  | "BAD_REQUEST_400"
+  | "NOT_FOUND_404"
+  | "MODEL_RETIRED_410"
+  | "RATE_LIMITED_429"
+  | "UPSTREAM_502"
+  | "UPSTREAM_5XX"
+  | "TLS_ERROR"
+  | "SERVICE_NOT_RUNNING"
+  | "CLI_NOT_INSTALLED"
+  | "NETWORK_UNREACHABLE"
+  | "TIMEOUT"
+  | "UNKNOWN";
+
+export function formatStructuredChannelError(input: {
+  provider: ProviderPluginId;
+  model?: string;
+  error?: string;
+  timedOut?: boolean;
+}): {
+  provider: ProviderPluginId;
+  model: string;
+  code: ChannelErrorCode;
+  detail: string;
+} {
+  const raw = String(input.error || "").trim();
+  const low = raw.toLowerCase();
+  let code: ChannelErrorCode = "UNKNOWN";
+  if (
+    /x509|osstatus\s*-?\d+|certificate verify failed|failed to verify certificate|self[-\s]signed|unable to verify the first certificate|unknown authority|certificate has expired|hostname mismatch|securityd|errsecinternalcomponent/i.test(
+      low,
+    )
+  ) {
+    code = "TLS_ERROR";
+  } else if (
+    /authentication required|auth_required|silent sign-in failed|missing keychain unlock entry|not logged in|not logged into|please run \/login|未登录|未配置\s*api\s*key/i.test(
+      low,
+    )
+  ) {
+    code = "AUTH_REQUIRED";
+  } else if (/\b401\b|unauthorized|invalid[_\s-]?api[_\s-]?key|authentication failed|密钥无效/i.test(low)) {
+    code = "UNAUTHORIZED_401";
+  } else if (/\b403\b|forbidden|权限不足/i.test(low)) {
+    code = "FORBIDDEN_403";
+  } else if (/\b429\b|rate.?limit|too many requests/i.test(low)) {
+    code = "RATE_LIMITED_429";
+  } else if (/\b530\b|econnrefused|未运行|service_not_running/i.test(low)) {
+    code = "SERVICE_NOT_RUNNING";
+  } else if (/enoent|command not found|not installed|未安装/i.test(low)) {
+    code = "CLI_NOT_INSTALLED";
+  } else if (input.timedOut || /timed out|timeout/i.test(low)) {
+    code = "TIMEOUT";
+  }
+  return {
+    provider: input.provider,
+    model: input.model || "",
+    code,
+    detail: raw || "模型调用失败",
+  };
+}
+
 export type TurnFailureKind =
   | "policy_denied"
   | "user_abort"

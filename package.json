@@ -1,8 +1,8 @@
 {
   "name": "tedcub",
-  "version": "1.5.0",
-  "tedcubBuild": "057",
-  "tedcubReleaseNote": "v1.5.0 (build 057)：内置浏览器 100x 三层零阻断视口引擎（SetWindowRgn 镂空不遮挡视频播放、预热零闪烁扩展弹窗、完整 Chrome/Edge 扩展中心与插件工作页兼容、彩色折叠标签分组、批量在外部浏览器打开、多标签一键打包发 AI）；Apple Dark & Obsidian Pro 殿堂级主题系统全端联动；可视化剧本 100x 增强（可拖拽伸缩双侧栏、框选/反选/中键缩放、操作录制转剧本与断点调试引擎）；全仓库零原生弹窗、SettingsWindow 9 面板懒加载瘦身 97%、全局搜索中心 (Ctrl+Shift+P)、工作区快照 (Ctrl+Alt+W)、快捷键冲突速查表 (Ctrl+/)、AES-256-GCM 加密备份与多账号/扩展风险审计引擎",
+  "version": "1.6.0",
+  "tedcubBuild": "058",
+  "tedcubReleaseNote": "v1.6.0 (build 058)：合入上游 hooosberg/tedcub v0.1.48–v0.1.51 全部 8 项核心增强（SOP Windows 路径与 @mounts 兼容、CoreHealth 自愈与 Windows exit 75 托管重拉、三层权限边界与 Windows 路径加固、API Brotli/Gzip 压缩与 SQLite 关段自动压缩、持久 FIFO 主管派单队列、反奉承静态提示词骨架、AgentLimb v0.9.7 与远程访问文档）；内置浏览器【站点数据与 Cookie】10x 升级为浏览器级加密会话金库（AES-256-GCM 命名快照与 Diff、单条 Cookie CRUD/JWT 透视/脱敏掩码、CDP 全域清理与 30 秒误删撤销、Playwright storageState/cURL 导入导出、本机 Chrome/Edge 官方 CDP 会话同步、隐私守卫审计日志与 MCP 治理工具）；叠加 6 大平台引擎接入、存储治理与交互式 SOP 中枢",
   "description": "Tedcub — Bring-Your-Own-AI SOP-native desktop chat OS powered by Pi Agent Core & SOP.md.",
   "license": "MIT",
   "private": true,

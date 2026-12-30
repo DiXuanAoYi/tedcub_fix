@@ -107,6 +107,7 @@ import type {
   PendingDispatchReport,
   PendingSupervisorHandoffNotice,
   Persona,
+  QueuedWorkspaceDispatch,
   RewindMode,
   RewindPreviewResult,
   RewindResult,
@@ -1862,6 +1863,13 @@ export class SopKernel {
       }
     }
 
+    if (room.pendingDispatches?.length || room.pendingDispatchReport) {
+      room.pendingDispatches = undefined;
+      room.pendingDispatchReport = undefined;
+      room.updatedAt = now;
+      this.storage.saveRoom(room);
+    }
+
     const deleted = this.storage.deleteRoom(roomId);
     if (deleted) {
       this.invalidateToolGuardCacheForRoom(roomId);
@@ -1932,6 +1940,9 @@ export class SopKernel {
       currentSeg.closedAt = now;
       currentSeg.rolloverReason = "chat_cleared";
     }
+    // Dead prompt-cache snapshots on sealed segments are never read again; drop them immediately.
+    delete currentSeg.hotContextSnapshot;
+    delete currentSeg.hotContextDigest;
     const nextIdx = (room.segments[room.segments.length - 1]?.index || room.segments.length) + 1;
     const nextSegId = `seg_${String(nextIdx).padStart(3, "0")}`;
     room.segments.push({
@@ -1949,6 +1960,8 @@ export class SopKernel {
     room.userInitiatedDirect = false;
     room.pinned = false;
     room.pinnedAt = undefined;
+    room.pendingDispatches = undefined;
+    room.pendingDispatchReport = undefined;
     room.lastMessagePreview = undefined;
     room.latestTopicSummary = room.personas[0]?.role || "";
     room.runState = {
@@ -2011,6 +2024,13 @@ export class SopKernel {
           this.storage.saveRoom(nextRoom);
         }
       }
+    }
+
+    if (directRoom.pendingDispatches?.length || directRoom.pendingDispatchReport) {
+      directRoom.pendingDispatches = undefined;
+      directRoom.pendingDispatchReport = undefined;
+      directRoom.updatedAt = now;
+      this.storage.saveRoom(directRoom);
     }
 
     this.storage.deleteRoom(directRoom.id);
@@ -2284,8 +2304,10 @@ export class SopKernel {
       goalState?: RoomGoalState | null;
       supervisorRoomId?: string | null;
       supervisorAssignedAt?: string | null;
+      supervisorHandoffAt?: string | null;
       pendingDispatchReport?: PendingDispatchReport | null;
       pendingHandoffNotice?: PendingSupervisorHandoffNotice | null;
+      pendingDispatches?: QueuedWorkspaceDispatch[] | null;
     },
   ): VirtualRoom {
     const room = this.requireRoom(roomId);
@@ -2383,6 +2405,7 @@ export class SopKernel {
       if (patch.archived) {
         room.pinned = false;
         room.pinnedAt = undefined;
+        room.pendingDispatches = undefined;
         this.purgeScheduledTasksForRoom(roomId);
       }
     }
@@ -2405,6 +2428,12 @@ export class SopKernel {
           ? undefined
           : patch.supervisorAssignedAt.trim() || undefined;
     }
+    if (patch.supervisorHandoffAt !== undefined) {
+      room.supervisorHandoffAt =
+        patch.supervisorHandoffAt === null
+          ? undefined
+          : patch.supervisorHandoffAt.trim() || undefined;
+    }
     if (patch.pendingDispatchReport !== undefined) {
       room.pendingDispatchReport =
         patch.pendingDispatchReport === null
@@ -2416,6 +2445,12 @@ export class SopKernel {
         patch.pendingHandoffNotice === null
           ? undefined
           : structuredClone(patch.pendingHandoffNotice);
+    }
+    if (patch.pendingDispatches !== undefined) {
+      room.pendingDispatches =
+        patch.pendingDispatches === null || patch.pendingDispatches.length === 0
+          ? undefined
+          : structuredClone(patch.pendingDispatches);
     }
     room.updatedAt = now;
     this.storage.saveRoom(room);
@@ -2718,7 +2753,10 @@ export class SopKernel {
       kind: input.kind,
       addedAt: new Date().toISOString(),
     };
-    if ((input.kind === "file" || input.kind === "folder") && isNoisyAssetPath(input.location)) {
+    if (
+      (input.kind === "file" || input.kind === "folder") &&
+      isNoisyAssetPath(input.location, this.getProjectInferenceMountRoots())
+    ) {
       return asset;
     }
     room.assets.push(asset);
@@ -4100,6 +4138,9 @@ export class SopKernel {
     prevSeg.rolloverReason = reason;
     prevSeg.topicSummary = topicSummary;
     prevSeg.previewText = previewText;
+    // Dead prompt-cache snapshots on sealed segments are never read again (active segment freezes its own).
+    delete prevSeg.hotContextSnapshot;
+    delete prevSeg.hotContextDigest;
 
     const nextIndex = room.segments.length + 1;
     const nextSegId = `seg_${String(nextIndex).padStart(3, "0")}`;

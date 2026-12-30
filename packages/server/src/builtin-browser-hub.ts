@@ -232,7 +232,8 @@ export interface BuiltinBrowserBridgeCommand {
     | "printToPdf"
     | "getCapabilities"
     | "getLogs"
-    | "listCookieDomains";
+    | "listCookieDomains"
+  | "importCookies";
   params: Record<string, unknown>;
   createdAt: number;
 }

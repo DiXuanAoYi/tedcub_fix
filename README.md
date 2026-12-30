@@ -14,7 +14,7 @@
   <p>
     <a href="./README.en.md">English</a> ·
     <strong>简体中文</strong> ·
-    <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest">发版下载 (v1.4.0)</a> ·
+    <a href="https://github.com/DiXuanAoYi/tedcub_fix/releases/latest">发版下载 (v1.6.0)</a> ·
     <a href="https://github.com/hooosberg/tedcub">上游原项目 (hooosberg/tedcub)</a> ·
     <a href="https://github.com/hooosberg/SOP.md">SOP.md 底层协议仓</a> ·
     <a href="./THIRD_PARTY_NOTICES.md">第三方开源鸣谢</a>
@@ -33,7 +33,7 @@
 
 ---
 
-## 本分支核心增强与完整演进（`v0.1.38` – `v1.4.0`）
+## 本分支核心增强与完整演进（`v0.1.38` – `v1.6.0`）
 
 自 `v0.1.37` 从上游 [hooosberg/tedcub](https://github.com/hooosberg/tedcub) 分叉以来，本分支已完成 **10+ 个大版本迭代**，涵盖从多模型网关、实时语音、安全检验、原生多标签浏览器到 100x 平台化扩展的完整演进：
 
@@ -58,6 +58,13 @@
   - 内置浏览器 100x 全栈 14 项扩展（Adblock、油猴脚本、页面变更监控、SQLite FTS5 离线归档、网络 Mock、MCP 2.0 服务、选择元素评论/入对话、全局 `Ctrl/Cmd+点击` 后台开页、命令面板、Power Studio）。
   - 平台 100x 扩展：`packages/cli`、`packages/sdk`（TS & Python）、E2EE 同步、Eval 评测台、Universal Gateway、TurnTrace、预算策略、Workflow 调试器、`.tedcub` 一键打包。
   - **【优化】→【通用】** 新增 4 套双语 UI/UX 设计提示词（钛金极客 Obsidian Pro、苹果 Liquid Glass、Linear/Raycast、现代工业器物）与二级分类筛选胶囊栏，并修复 JumpRail 溢出问题。
+- **`v1.5.0`｜100x 零阻断内置浏览器、Apple/Obsidian 主题与全平台效率中枢**：
+  - 内置浏览器三层零阻断视口引擎（`SetWindowRgn` 镂空不遮挡视频播放、预热零闪烁扩展弹窗、完整 Chrome/Edge 扩展中心与插件工作页兼容、彩色折叠标签分组、批量在外部浏览器打开、多标签一键打包发 AI）。
+  - Apple Dark & Obsidian Pro 主题系统全端联动；可视化剧本可拖拽伸缩双侧栏、框选/反选/中键缩放、录制转剧本与断点调试；全仓库零原生弹窗、Settings 9 面板懒加载瘦身 97%、全局搜索中心、工作区快照、快捷键速查表、AES-256-GCM 加密备份。
+- **`v1.6.0`｜合入上游 `v0.1.51` 全量能力 + 10x 站点数据与加密会话金库**：
+  - 合入上游 `hooosberg/tedcub` `v0.1.48 → v0.1.51` 全部 8 项升级：SOP Windows YAML 路径解引号与 `@mounts` 豁免、`CoreHealth` 自愈与 Windows `exit 75` 托管自拉起、三层权限边界与 `full-auto` Tier 2 放行及 Windows 路径加固、API Brotli/Gzip 压缩与 SQLite 关段自动压缩、持久化 FIFO 主管派单队列、反奉承静态提示词骨架、AgentLimb `v0.9.7` 清单与版本徽标、双语远程访问指南。
+  - **【站点数据与 Cookie】10x 升级为加密会话金库**：原生 WebView2 Cookie 增删改与 CDP `Storage.clearDataForOrigin` 全域清理；AES-256-GCM 加密命名快照与状态 Diff；单条 Cookie CRUD、本地 JWT 载荷透视与掩码脱敏；Playwright `storageState.json` / `Cookie:` Header / `cURL` 导入导出；一键全清双确认 + 30 秒误删撤销；本机 Chrome/Edge 官方 localhost CDP 会话同步；隐私守卫（只读/黑名单/审计日志）与 `browser_session_*` 治理型 MCP 工具。
+  - 接入 6 大平台引擎、存储自动治理策略与交互式一键初始化 SOP 中枢。
 
 ---
 

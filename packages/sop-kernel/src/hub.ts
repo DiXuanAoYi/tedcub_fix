@@ -615,7 +615,7 @@ export function parseSimpleWorkspaceYaml(yaml: string): {
       if (!top) continue;
       const key = top[1];
       const rawVal = stripInlineYamlComment(top[2]);
-      const val = rawVal.replace(/^["']|["']$/g, "").trim();
+      const val = unquoteYamlScalar(rawVal);
       if (!rawVal) {
         section = key;
       } else {
@@ -629,7 +629,7 @@ export function parseSimpleWorkspaceYaml(yaml: string): {
             const inner = rawVal.slice(1, -1).trim();
             if (inner) {
               for (const part of inner.split(",")) {
-                const cleaned = part.trim().replace(/^["']|["']$/g, "").trim();
+                const cleaned = unquoteYamlScalar(part);
                 if (cleaned) result.extraRunsDirs.push(cleaned);
               }
             }
@@ -642,7 +642,7 @@ export function parseSimpleWorkspaceYaml(yaml: string): {
             const inner = rawVal.slice(1, -1).trim();
             if (inner) {
               for (const part of inner.split(",")) {
-                const cleaned = part.trim().replace(/^["']|["']$/g, "").trim();
+                const cleaned = unquoteYamlScalar(part);
                 if (cleaned) result.extendsList.push(cleaned);
               }
             }
@@ -654,7 +654,7 @@ export function parseSimpleWorkspaceYaml(yaml: string): {
           const inner = rawVal.slice(1, -1).trim();
           if (inner) {
             for (const part of inner.split(",")) {
-              const cleaned = part.trim().replace(/^["']|["']$/g, "").trim();
+              const cleaned = unquoteYamlScalar(part);
               if (cleaned) result.masters.push(cleaned);
             }
           }
@@ -667,19 +667,19 @@ export function parseSimpleWorkspaceYaml(yaml: string): {
     if (section === "masters") {
       const m = trimmed.match(/^-\s+(.+)$/);
       if (m?.[1]) {
-        const cleaned = stripInlineYamlComment(m[1]).replace(/^["']|["']$/g, "").trim();
+        const cleaned = unquoteYamlScalar(stripInlineYamlComment(m[1]));
         if (cleaned) result.masters.push(cleaned);
       }
     } else if (section === "extends") {
       const m = trimmed.match(/^-\s+(.+)$/);
       if (m?.[1]) {
-        const cleaned = stripInlineYamlComment(m[1]).replace(/^["']|["']$/g, "").trim();
+        const cleaned = unquoteYamlScalar(stripInlineYamlComment(m[1]));
         if (cleaned) result.extendsList.push(cleaned);
       }
     } else if (section === "extra_runs_dirs") {
       const m = trimmed.match(/^-\s+(.+)$/);
       if (m?.[1]) {
-        const cleaned = stripInlineYamlComment(m[1]).replace(/^["']|["']$/g, "").trim();
+        const cleaned = unquoteYamlScalar(stripInlineYamlComment(m[1]));
         if (cleaned) result.extraRunsDirs.push(cleaned);
       }
     } else if (section === "mounts" || section === "registry") {
@@ -692,6 +692,23 @@ export function parseSimpleWorkspaceYaml(yaml: string): {
   }
 
   return result;
+}
+
+function unquoteYamlScalar(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (typeof parsed === "string") return parsed.trim();
+    } catch {
+      // Fall through to simple unquote
+    }
+    return trimmed.slice(1, -1).replace(/\\\\/g, "\\").replace(/\\"/g, '"').trim();
+  }
+  if (trimmed.length >= 2 && trimmed.startsWith("'") && trimmed.endsWith("'")) {
+    return trimmed.slice(1, -1).replace(/''/g, "'").trim();
+  }
+  return trimmed;
 }
 
 function splitYamlKeyValue(line: string): [string, string] | null {
@@ -707,9 +724,9 @@ function splitYamlKeyValue(line: string): [string, string] | null {
       continue;
     }
     if (ch === ":" && (i + 1 === line.length || /\s/.test(line[i + 1]))) {
-      const key = line.slice(0, i).trim().replace(/^["']|["']$/g, "");
+      const key = unquoteYamlScalar(line.slice(0, i));
       const rawVal = line.slice(i + 1).trim();
-      const val = stripInlineYamlComment(rawVal).replace(/^["']|["']$/g, "").trim();
+      const val = unquoteYamlScalar(stripInlineYamlComment(rawVal));
       if (key && val) return [key, val];
       return null;
     }

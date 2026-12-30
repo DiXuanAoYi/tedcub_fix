@@ -9,6 +9,7 @@ import {
   type ChatMessage,
   type ExecutionStep,
   type GroupOriginExcerpt,
+  type CoreHealthAlert,
   type HealthInfo,
   type InteractivePromptPayload,
   type IosSimulatorPluginStatus,
@@ -39,6 +40,7 @@ import { AppLeftColumn } from "./components/AppLeftColumn";
 import { AppCenterColumn } from "./components/AppCenterColumn";
 import { AppRightColumn } from "./components/AppRightColumn";
 import { ActiveTasksPill } from "./components/ActiveTasksPill";
+import { CoreHealthAlertBanner } from "./components/CoreHealthAlertBanner";
 import { usePaneLayout } from "./hooks/usePaneLayout";
 import { useRightPaneTabs } from "./hooks/useRightPaneTabs";
 import { useSchedulerDomain } from "./hooks/useSchedulerDomain";
@@ -352,6 +354,8 @@ export default function App() {
 
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [liveTrafficLight, setLiveTrafficLight] = useState<HealthInfo["trafficLight"]>(undefined);
+  const [liveCoreHealthAlert, setLiveCoreHealthAlert] = useState<CoreHealthAlert | null | undefined>(undefined);
+  const [recoveringCore, setRecoveringCore] = useState(false);
   // Monotonic generation for `/api/health` polls: older responses must never overwrite a newer
   // health snapshot coming from a mutation response, SSE switch event or newer focus refresh.
   const healthGenerationRef = useRef(0);
@@ -1288,6 +1292,9 @@ export default function App() {
       },
       onTrafficLightUpdated: (snapshot) => {
         setLiveTrafficLight(snapshot);
+      },
+      onCoreHealthAlert: (alert) => {
+        setLiveCoreHealthAlert(alert);
       },
       onStatus: (ev) => {
         if (ev.room) {
@@ -4916,6 +4923,48 @@ export default function App() {
       )}
 
       <AppDialogHost />
+
+      <CoreHealthAlertBanner
+        alert={liveCoreHealthAlert !== undefined ? liveCoreHealthAlert : (health?.runtime?.healthAlert ?? null)}
+        recovering={recoveringCore}
+        onRestartCore={async () => {
+          if (recoveringCore) return;
+          setRecoveringCore(true);
+          try {
+            const res = await api.recoverCore({ reason: "health_banner_click" });
+            if (!res.ok && res.busy) {
+              const forceRes = await api.recoverCore({ force: true, reason: "health_banner_force" });
+              if (!forceRes.ok) {
+                await shellBridge.restartCore?.();
+              }
+            } else if (!res.ok) {
+              await shellBridge.restartCore?.();
+            }
+            setLiveCoreHealthAlert(null);
+          } catch {
+            try {
+              await shellBridge.restartCore?.();
+            } catch {
+              // ignore
+            }
+          } finally {
+            setTimeout(() => setRecoveringCore(false), 3500);
+          }
+        }}
+        onOpenModelSettings={() => {
+          setSettingsTab("model");
+          setShowSettingsWindow(true);
+        }}
+        onDismiss={async () => {
+          const cur = liveCoreHealthAlert !== undefined ? liveCoreHealthAlert : (health?.runtime?.healthAlert ?? null);
+          setLiveCoreHealthAlert(null);
+          try {
+            await api.dismissCoreHealthAlert(cur?.id);
+          } catch {
+            // ignore
+          }
+        }}
+      />
 
       <ActiveTasksPill
         runningRoomIds={backgroundRunningRoomIds}

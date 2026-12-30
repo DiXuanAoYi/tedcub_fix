@@ -1,6 +1,8 @@
 import type { SopKernel, VirtualRoom } from "@chat-sop/sop-kernel";
 import {
   DEFAULT_DISPATCH_DAILY_BUDGET,
+  drainQueuedDispatchesForRoom,
+  reconcileQueuedDispatches as reconcileQueuedDispatchesCore,
   type ChatSopEngine,
   type WorkspaceHost,
 } from "@chat-sop/harness-pi";
@@ -21,6 +23,13 @@ export interface WorkspaceHostDeps {
   emitRoomMessagesUpdated?: (roomId: string, room?: VirtualRoom) => void;
 }
 
+export interface WorkspaceHostController extends WorkspaceHost {
+  /** Startup self-healing: drains any persisted queued dispatches left before a core restart. */
+  reconcileQueuedDispatches(): number;
+  /** Cancels pending drain timers and detaches ActiveTurnHub listeners. */
+  dispose(): void;
+}
+
 function resolveDailyBudget(engine: ChatSopEngine): number {
   const raw = process.env.TEDCUB_DISPATCH_DAILY_BUDGET;
   if (raw !== undefined && raw.trim() !== "") {
@@ -34,15 +43,48 @@ function resolveDailyBudget(engine: ChatSopEngine): number {
   return DEFAULT_DISPATCH_DAILY_BUDGET;
 }
 
+const QUEUED_DISPATCH_DRAIN_DELAY_MS = 40;
+
 /**
  * Server-side implementation of the manager's workspace host (Layer 2S glue):
  * a dispatch is just "wake a room for one turn" (same primitive as scheduled execute tasks) tagged source="dispatch".
+ * When a target room is busy, dispatches persist in `room.pendingDispatches` and automatically drain
+ * after the active turn settles (via ActiveTurnHub global status events) without interrupting in-flight work.
  */
-export function createWorkspaceHost(deps: WorkspaceHostDeps): WorkspaceHost {
+export function createWorkspaceHost(deps: WorkspaceHostDeps): WorkspaceHostController {
   const { kernel, engine, activeTurnHub } = deps;
-  return {
+  const drainTimers = new Map<string, NodeJS.Timeout>();
+  let disposed = false;
+
+  const cancelDrainTimer = (roomId: string): void => {
+    const prev = drainTimers.get(roomId);
+    if (prev) {
+      clearTimeout(prev);
+      drainTimers.delete(roomId);
+    }
+  };
+
+  const scheduleDrain = (roomId: string, delayMs = QUEUED_DISPATCH_DRAIN_DELAY_MS): void => {
+    if (disposed || !roomId) return;
+    cancelDrainTimer(roomId);
+    const timer = setTimeout(() => {
+      drainTimers.delete(roomId);
+      if (disposed) return;
+      try {
+        drainQueuedDispatchesForRoom(kernel, roomId, host);
+      } catch {
+        // queued dispatch draining must never crash the server event loop
+      }
+    }, delayMs);
+    timer.unref?.();
+    drainTimers.set(roomId, timer);
+  };
+
+  const host: WorkspaceHostController = {
     dispatch(req) {
-      const model = engine.getActiveModelInfo().model;
+      const model =
+        engine.getRoomActiveModelInfo?.(req.targetRoomId).model ??
+        engine.getActiveModelInfo().model;
       const run = activeTurnHub.createRun(req.targetRoomId, req.text, undefined, model, {
         source: "dispatch",
       });
@@ -71,6 +113,9 @@ export function createWorkspaceHost(deps: WorkspaceHostDeps): WorkspaceHost {
         })
         .finally(() => {
           activeTurnHub.markRunSettled(run);
+          if (!disposed && kernel.getRoom(req.targetRoomId)?.pendingDispatches?.length) {
+            scheduleDrain(req.targetRoomId);
+          }
         });
     },
     isRoomBusy(roomId) {
@@ -88,10 +133,13 @@ export function createWorkspaceHost(deps: WorkspaceHostDeps): WorkspaceHost {
     },
     afterRoomMutation(roomId, kind) {
       if (kind === "archived") {
+        cancelDrainTimer(roomId);
         deps.terminateRoomBackgroundWork(roomId, "room_archived", { force: true });
       } else if (kind === "cleared") {
+        cancelDrainTimer(roomId);
         deps.terminateRoomBackgroundWork(roomId, "room_cleared", { force: true, clearSessionGrants: true });
       } else if (kind === "deleted") {
+        cancelDrainTimer(roomId);
         deps.terminateRoomBackgroundWork(roomId, "room_deleted", { force: true, clearSessionGrants: true });
       }
       const room = kernel.getRoom(roomId);
@@ -107,5 +155,32 @@ export function createWorkspaceHost(deps: WorkspaceHostDeps): WorkspaceHost {
     dailyBudget: () => resolveDailyBudget(engine),
     createdEmployeeDefaultPreset: () =>
       engine.authManager.getPolicy().governance?.createdEmployeeDefaultPreset ?? "inherit",
+    reconcileQueuedDispatches() {
+      if (disposed) return 0;
+      return reconcileQueuedDispatchesCore(kernel, host);
+    },
+    dispose() {
+      disposed = true;
+      unsubscribeGlobalStatus();
+      for (const timer of drainTimers.values()) {
+        clearTimeout(timer);
+      }
+      drainTimers.clear();
+    },
   };
+
+  const unsubscribeGlobalStatus = activeTurnHub.subscribeGlobalStatus((ev) => {
+    if (disposed) return;
+    if (ev.status !== "completed" && ev.status !== "aborted" && ev.status !== "error") return;
+    if (ev.abortReason === "room_force_aborted") {
+      cancelDrainTimer(ev.roomId);
+      return;
+    }
+    const room = kernel.getRoom(ev.roomId);
+    if (room && !room.deletedAt && !room.archived && room.pendingDispatches?.length) {
+      scheduleDrain(ev.roomId);
+    }
+  });
+
+  return host;
 }

@@ -1,7 +1,9 @@
+import crypto from "node:crypto";
 import type { CreatedEmployeePresetPolicy } from "@chat-sop/harness-auth";
 import {
   isPrimaryVisibleRoom,
   type Persona,
+  type QueuedWorkspaceDispatch,
   type SopKernel,
   type VirtualRoom,
 } from "@chat-sop/sop-kernel";
@@ -69,7 +71,7 @@ export interface WorkspaceToolParams {
 export const TEDCUB_WORKSPACE_TOOL: McpToolDefinition = {
   name: "tedcub_workspace",
   description:
-    "主管专用：管理整个 Tedcub 工作区。action=list 盘点全部房间（含闲置天数/是否运行中/直属主管/回收站数量，includeTrash=true 可同时列出回收站房间）；dispatch 单向派单给某个员工房（target=房间id/搭档名，instruction=能独立看懂的任务说明，reason=一句原因；立即返回受理，员工完工及后台复查收尾后会自动向当前直属主管留回执）；handoff 一键交接班底（支持 target/targets 批量与可选 toManager，不传默认交由自己接管；即使员工正在运行也零阻塞秒切直属主管与在途回执路由，不再骚扰原主管）；create 新建员工（新人一律是员工且自动归属你名下）；organize 整理房间（op=pin/unpin/rename）；trash 将普通员工房间从左侧栏隐藏并移入「设置 → 回收站」（100% 可恢复，支持 target 或 targets 批量数组；allow 档直接整批移入并留汇总回执，ask 档仅弹 1 张汇总确认卡）；restore 从回收站恢复普通员工房间（支持 target 或 targets 批量数组）。不能升职/降职任何人，不能动其他主管或群聊，严禁彻底清除（purge），也不要用 shell 直接调本机 /api。",
+    "主管专用：管理整个 Tedcub 工作区。action=list 盘点全部房间（含闲置天数/是否运行中/排队单数/直属主管/回收站数量，includeTrash=true 可同时列出回收站房间）；dispatch 单向派单给某个员工房（target=房间id/搭档名，instruction=能独立看懂的任务说明，reason=一句原因；立即返回受理——即使目标正在工作中也会非破坏式排入其持久化待办接续队列而不打断当前回合，同主管连续追加会自动合并为单次接续回合，对方当前回合结束后自动无缝执行并在完工及后台复查收尾后向当前直属主管留回执，无需再挂 tedcub_schedule(self_check) 轮询干等）；handoff 一键交接班底（支持 target/targets 批量与可选 toManager，不传默认交由自己接管；即使员工正在运行也零阻塞秒切直属主管与在途回执路由，不再骚扰原主管）；create 新建员工（新人一律是员工且自动归属你名下）；organize 整理房间（op=pin/unpin/rename）；trash 将普通员工房间从左侧栏隐藏并移入「设置 → 回收站」（100% 可恢复，支持 target 或 targets 批量数组；allow 档直接整批移入并留汇总回执，ask 档仅弹 1 张汇总确认卡）；restore 从回收站恢复普通员工房间（支持 target 或 targets 批量数组）。不能升职/降职任何人，不能动其他主管或群聊，严禁彻底清除（purge），也不要用 shell 直接调本机 /api。",
   inputSchema: {
     type: "object",
     properties: {
@@ -364,6 +366,182 @@ export function recordDispatchReceipt(
   return resolved;
 }
 
+const MAX_QUEUED_DISPATCHES_PER_ROOM = 50;
+
+function buildDispatchPromptText(batch: QueuedWorkspaceDispatch[], fromPersonaName: string): string {
+  if (batch.length === 1) {
+    const item = batch[0];
+    return [
+      `【来自 ${fromPersonaName} 的单向派单】${item.reason ? `原因：${item.reason}` : ""}`,
+      "",
+      item.instruction,
+      "",
+      "（这是单向派单：在本房间完成交付后直接结束即可，不需要回复派单人。如需回看需求来龙去脉，可查看派单人房间的聊天。）",
+    ].join("\n");
+  }
+  const sections = batch.map((item, idx) =>
+    `### 追加事项 ${idx + 1}${item.reason ? `（原因：${item.reason}）` : ""}\n${item.instruction}`,
+  );
+  return [
+    `【来自 ${fromPersonaName} 的连续追加单向派单（共 ${batch.length} 条，已按顺序合并接续）】`,
+    "",
+    ...sections,
+    "",
+    "（这是你忙碌期间收到的连续单向派单，系统已在你上一轮结束后自动合并接续。请一并完成交付后直接结束即可，不需要回复派单人。如需回看需求来龙去脉，可查看派单人房间的聊天。）",
+  ].join("\n");
+}
+
+function launchDispatchedBatch(
+  kernel: SopKernel,
+  target: VirtualRoom,
+  batch: QueuedWorkspaceDispatch[],
+  host: WorkspaceHost,
+): void {
+  if (batch.length === 0) return;
+  const first = batch[0];
+  const last = batch[batch.length - 1];
+  const fromRoomId = first.fromRoomId;
+  const fromRoom = kernel.getRoom(fromRoomId);
+  const fromPersonaName = (fromRoom ? primaryPersona(fromRoom)?.name || fromRoom.name : "") || last.fromPersonaName;
+  const dispatchIso = new Date().toISOString();
+  const dispatchStartMs = Date.parse(dispatchIso);
+  const earliestEnqueueMs = Date.parse(first.enqueuedAt);
+  const mergedReason = batch
+    .map((item) => item.reason?.trim())
+    .filter((v): v is string => Boolean(v))
+    .join("；");
+
+  const latestTargetBefore = kernel.getRoom(target.id) || target;
+  const isTargetEmployee =
+    (latestTargetBefore.kind || "direct") === "direct" && tierOfRoom(latestTargetBefore) === "user";
+  const currentSupRoom = latestTargetBefore.supervisorRoomId
+    ? kernel.getRoom(latestTargetBefore.supervisorRoomId)
+    : null;
+  const handoffAtMs = latestTargetBefore.supervisorHandoffAt
+    ? Date.parse(latestTargetBefore.supervisorHandoffAt)
+    : NaN;
+  const handedOffAfterEnqueue =
+    isValidSupervisorRoom(currentSupRoom) &&
+    currentSupRoom.id !== fromRoomId &&
+    Number.isFinite(handoffAtMs) &&
+    Number.isFinite(earliestEnqueueMs) &&
+    handoffAtMs >= earliestEnqueueMs;
+  const effectiveDispatchAtMs = handedOffAfterEnqueue ? earliestEnqueueMs : dispatchStartMs;
+  const reportOwnerRoomId = handedOffAfterEnqueue
+    ? currentSupRoom!.id
+    : fromRoomId;
+  const staleNotice =
+    !handedOffAfterEnqueue &&
+    latestTargetBefore.pendingHandoffNotice &&
+    latestTargetBefore.pendingHandoffNotice.toRoomId !== fromRoomId;
+
+  kernel.updateRoom(target.id, {
+    ...(isTargetEmployee && !handedOffAfterEnqueue
+      ? { supervisorRoomId: fromRoomId, supervisorAssignedAt: dispatchIso }
+      : {}),
+    ...(staleNotice ? { pendingHandoffNotice: null } : {}),
+    pendingDispatchReport: {
+      requestedByRoomId: reportOwnerRoomId,
+      dispatchAt: dispatchIso,
+      ...(mergedReason ? { reason: mergedReason } : {}),
+      awaitingSelfCheck: false,
+    },
+  });
+  grantRoomRead(kernel, target.id, fromRoomId);
+
+  const text = buildDispatchPromptText(batch, fromPersonaName);
+  host.dispatch({
+    fromRoomId,
+    fromPersonaName,
+    targetRoomId: target.id,
+    text,
+    meta: {
+      source: "dispatch",
+      fromRoomId,
+      fromPersonaName,
+      reason: mergedReason,
+      ...(batch.length > 1
+        ? { mergedCount: batch.length, queuedDispatchIds: batch.map((i) => i.id) }
+        : { queuedDispatchId: first.id }),
+    },
+    onSettled: (res) => {
+      const activeSelfCheck = res.ok && hasActiveSelfCheck(kernel, target.id);
+      recordDispatchReceipt(kernel, {
+        workerRoomId: target.id,
+        fallbackSupervisorRoomId: fromRoomId,
+        dispatchAtMs: effectiveDispatchAtMs,
+        ok: res.ok,
+        preview: res.preview,
+        phaseLabel: activeSelfCheck ? "detached_pending" : "initial",
+        host,
+      });
+      try {
+        const latestTarget = kernel.getRoom(target.id);
+        if (
+          latestTarget?.pendingDispatchReport &&
+          latestTarget.pendingDispatchReport.dispatchAt === dispatchIso
+        ) {
+          if (activeSelfCheck) {
+            kernel.updateRoom(target.id, {
+              pendingDispatchReport: {
+                ...latestTarget.pendingDispatchReport,
+                awaitingSelfCheck: true,
+              },
+            });
+          } else {
+            kernel.updateRoom(target.id, { pendingDispatchReport: null });
+          }
+        }
+      } catch {
+        // ignore non-fatal pendingDispatchReport state cleanup error
+      }
+    },
+  });
+}
+
+export function drainQueuedDispatchesForRoom(
+  kernel: SopKernel,
+  targetRoomId: string,
+  host: WorkspaceHost,
+): { drained: number; mergedCount: number } {
+  const room = kernel.getRoom(targetRoomId);
+  if (!room) return { drained: 0, mergedCount: 0 };
+  if (room.deletedAt || room.archived) {
+    if (room.pendingDispatches?.length) {
+      kernel.updateRoom(targetRoomId, { pendingDispatches: null });
+    }
+    return { drained: 0, mergedCount: 0 };
+  }
+  const queue = room.pendingDispatches;
+  if (!queue || queue.length === 0) return { drained: 0, mergedCount: 0 };
+  if (host.isRoomBusy(targetRoomId)) return { drained: 0, mergedCount: 0 };
+
+  const firstFromRoomId = queue[0].fromRoomId;
+  const batch: QueuedWorkspaceDispatch[] = [];
+  for (const item of queue) {
+    if (item.fromRoomId !== firstFromRoomId) break;
+    batch.push(item);
+  }
+  const remaining = queue.slice(batch.length);
+
+  kernel.updateRoom(targetRoomId, {
+    pendingDispatches: remaining.length > 0 ? remaining : null,
+  });
+  launchDispatchedBatch(kernel, room, batch, host);
+  host.afterRoomMutation?.(targetRoomId, "updated");
+  return { drained: 1, mergedCount: batch.length };
+}
+
+export function reconcileQueuedDispatches(kernel: SopKernel, host: WorkspaceHost): number {
+  let launched = 0;
+  for (const room of kernel.listRooms()) {
+    if (!room.pendingDispatches?.length) continue;
+    const res = drainQueuedDispatchesForRoom(kernel, room.id, host);
+    launched += res.drained;
+  }
+  return launched;
+}
+
 export async function executeWorkspaceTool(
   kernel: SopKernel,
   actorRoomId: string | undefined,
@@ -397,7 +575,13 @@ export async function executeWorkspaceTool(
             ? kernel.getRoom(r.supervisorRoomId)
             : null;
         const supTag = isValidSupervisorRoom(supRoom) ? `直属:${roomLabel(supRoom)}` : "";
-        const flags = [r.pinned ? "置顶" : "", host.isRoomBusy(r.id) ? "运行中" : "", supTag]
+        const queuedCount = r.pendingDispatches?.length ?? 0;
+        const flags = [
+          r.pinned ? "置顶" : "",
+          host.isRoomBusy(r.id) ? "运行中" : "",
+          queuedCount > 0 ? `排队${queuedCount}单` : "",
+          supTag,
+        ]
           .filter(Boolean)
           .join("/");
         return `- ${roomLabel(r)} | id=${r.id} | ${tier} | 闲置${idle}天${flags ? ` | ${flags}` : ""}`;
@@ -435,7 +619,6 @@ export async function executeWorkspaceTool(
     const wake = canWake(kernel, actorRoomId, target.id);
     if (!wake.ok || target.id === actorRoomId) return fail(wake.reason || "不能给自己派单（用 tedcub_schedule 设定时）。");
     if (!isPrimaryVisibleRoom(target) && !target.archived) return fail("该房间属于群内临时成员，请通过群聊流水线协作，不要直接派单。");
-    if (host.isRoomBusy(target.id)) return fail(`busy：「${roomLabel(target)}」正在工作中，请稍后再派。`);
     const budget = host.dailyBudget();
     if (budget <= 0) return fail("今日派单功能已被老板关闭（预算为 0）。");
     const todayDispatches = countDispatchesToday(kernel, actorRoomId);
@@ -445,98 +628,73 @@ export async function executeWorkspaceTool(
     const reason = String(params.reason || "").trim();
     const run = (): ToolRes => {
       const latestActor = kernel.getRoom(actorRoomId);
-      const latestTargetBefore = kernel.getRoom(target.id);
+      const latestTarget = kernel.getRoom(target.id);
       if (!latestActor || latestActor.deletedAt || tierOfRoom(latestActor) !== "sudo") {
         return fail("当前主管权限已失效，派单已取消。");
       }
-      if (!latestTargetBefore || latestTargetBefore.deletedAt) {
-        return fail(`目标「${roomLabel(target)}」已被移除，派单已取消。`);
+      if (!latestTarget || latestTarget.deletedAt || latestTarget.archived) {
+        return fail(`派单取消：「${roomLabel(target)}」已被移入回收站或归档。`);
       }
       const recheckWake = canWake(kernel, actorRoomId, target.id);
       if (!recheckWake.ok) {
         return fail(recheckWake.reason || "当前已无权向该目标派单。");
       }
-      if (host.isRoomBusy(target.id)) return fail(`busy：「${roomLabel(latestTargetBefore)}」正在工作中。`);
-      const targetName = roomLabel(latestTargetBefore);
-      const dispatchIso = new Date().toISOString();
-      const dispatchAtMs = Date.parse(dispatchIso);
-      const isTargetEmployee =
-        (latestTargetBefore.kind || "direct") === "direct" && tierOfRoom(latestTargetBefore) === "user";
-      const staleNotice =
-        latestTargetBefore.pendingHandoffNotice &&
-        latestTargetBefore.pendingHandoffNotice.toRoomId !== actorRoomId;
-      kernel.updateRoom(target.id, {
-        ...(isTargetEmployee
-          ? { supervisorRoomId: actorRoomId, supervisorAssignedAt: dispatchIso }
-          : {}),
-        ...(staleNotice ? { pendingHandoffNotice: null } : {}),
-        pendingDispatchReport: {
-          requestedByRoomId: actorRoomId,
-          dispatchAt: dispatchIso,
-          ...(reason ? { reason } : {}),
-          awaitingSelfCheck: false,
-        },
-      });
+      const targetName = roomLabel(latestTarget);
+      const nowIso = new Date().toISOString();
+      const item: QueuedWorkspaceDispatch = {
+        id: `qd_${crypto.randomBytes(4).toString("hex")}`,
+        fromRoomId: actorRoomId,
+        fromPersonaName: actorName,
+        instruction,
+        ...(reason ? { reason } : {}),
+        enqueuedAt: nowIso,
+      };
+      const existingQueue = latestTarget.pendingDispatches || [];
+      const shouldQueue = host.isRoomBusy(latestTarget.id) || existingQueue.length > 0;
+
+      if (!shouldQueue) {
+        recordEvent(
+          kernel,
+          actorRoomId,
+          `📨 已派单给 ${targetName}：${previewLine(instruction)}`,
+          {
+            workspaceEvent: "dispatch_out",
+            targetRoomId: latestTarget.id,
+            targetName,
+            reason,
+          },
+          host,
+        );
+        launchDispatchedBatch(kernel, latestTarget, [item], host);
+        return ok(`已受理：已派单给「${targetName}」，对方完工后会在直属主管房间留一行回执（不会唤醒你，需要时用 list 或查聊天查看）。`);
+      }
+
+      const nextQueue = [...existingQueue, item].slice(-MAX_QUEUED_DISPATCHES_PER_ROOM);
+      kernel.updateRoom(latestTarget.id, { pendingDispatches: nextQueue });
+      grantRoomRead(kernel, latestTarget.id, actorRoomId);
       recordEvent(
         kernel,
         actorRoomId,
-        `📨 已派单给 ${targetName}：${previewLine(instruction)}`,
+        `📨 已派单给 ${targetName}（目标运行中，已排入本轮收尾接续队列 #${nextQueue.length}）：${previewLine(instruction)}`,
         {
           workspaceEvent: "dispatch_out",
-          targetRoomId: target.id,
+          targetRoomId: latestTarget.id,
           targetName,
           reason,
+          queued: true,
+          queuePosition: nextQueue.length,
         },
         host,
       );
-      grantRoomRead(kernel, target.id, actorRoomId);
-      const text = [
-        `【来自 ${actorName} 的单向派单】${reason ? `原因：${reason}` : ""}`,
-        "",
-        instruction,
-        "",
-        "（这是单向派单：在本房间完成交付后直接结束即可，不需要回复派单人。如需回看需求来龙去脉，可查看派单人房间的聊天。）",
-      ].join("\n");
-      host.dispatch({
-        fromRoomId: actorRoomId,
-        fromPersonaName: actorName,
-        targetRoomId: target.id,
-        text,
-        meta: { source: "dispatch", fromRoomId: actorRoomId, fromPersonaName: actorName, reason },
-        onSettled: (res) => {
-          const activeSelfCheck = res.ok && hasActiveSelfCheck(kernel, target.id);
-          recordDispatchReceipt(kernel, {
-            workerRoomId: target.id,
-            fallbackSupervisorRoomId: actorRoomId,
-            dispatchAtMs,
-            ok: res.ok,
-            preview: res.preview,
-            phaseLabel: activeSelfCheck ? "detached_pending" : "initial",
-            host,
-          });
-          try {
-            const latestTarget = kernel.getRoom(target.id);
-            if (
-              latestTarget?.pendingDispatchReport &&
-              latestTarget.pendingDispatchReport.dispatchAt === dispatchIso
-            ) {
-              if (activeSelfCheck) {
-                kernel.updateRoom(target.id, {
-                  pendingDispatchReport: {
-                    ...latestTarget.pendingDispatchReport,
-                    awaitingSelfCheck: true,
-                  },
-                });
-              } else {
-                kernel.updateRoom(target.id, { pendingDispatchReport: null });
-              }
-            }
-          } catch {
-            // ignore non-fatal pendingDispatchReport state cleanup error
-          }
-        },
-      });
-      return ok(`已受理：已派单给「${targetName}」，对方完工后会在直属主管房间留一行回执（不会唤醒你，需要时用 list 或查聊天查看）。`);
+      host.afterRoomMutation?.(latestTarget.id, "updated");
+
+      if (!host.isRoomBusy(latestTarget.id)) {
+        drainQueuedDispatchesForRoom(kernel, latestTarget.id, host);
+      }
+
+      return ok(
+        `已受理并排入「${targetName}」的待办接续队列（当前排队第 ${nextQueue.length} 项）：不打断对方当前回合，本轮结束后将自动无缝接续执行（同主管连续追加会自动合并为单次接续回合），完工后会在直属主管房间留一行回执，无需再挂 tedcub_schedule(self_check) 轮询。`,
+      );
     };
 
     if (askMode || overDailyBudget) {
@@ -701,6 +859,7 @@ export async function executeWorkspaceTool(
         kernel.updateRoom(latest.id, {
           supervisorRoomId: newManager.id,
           supervisorAssignedAt: nowIso,
+          supervisorHandoffAt: nowIso,
           pendingHandoffNotice: {
             ...(prevSup ? { fromRoomId: prevSup.id } : {}),
             ...(prevSupName ? { fromName: prevSupName } : {}),

@@ -145,23 +145,23 @@ export function isSensitiveSecretPath(absPath: string): boolean {
 }
 
 /**
- * High-risk privileged / low-level commands that MUST NEVER auto-allow (even in `full-auto`
- * or after session grants), but CAN be approved one-shot (`rememberable: false`) by the user.
+ * High-risk privileged / low-level commands that require one-shot human confirmation (`ask`,
+ * `rememberable: false`) in `readonly` and `workspace` ("审批执行") modes, while auto-allowing
+ * in unattended `full-auto` ("全自动") mode.
  */
 export const CONFIRMABLE_HIGH_RISK_COMMAND_PATTERNS = new Set([
   "sudo *",
-  "mkfs*",
   "dd if=*",
   "git push --force*",
 ]);
 
 /**
- * Irreversible core disk/block-device commands that MUST ALWAYS require one-shot human
- * confirmation even when an in-memory room Task Lease is active.
+ * Irreversible physical disk formatting & raw block-device overwrite rules ("删盘硬拦截")
+ * that are ALWAYS hard-denied (`action: "deny"`) across ALL 3 presets (including `full-auto`).
  */
 export const CORE_IRREVERSIBLE_COMMAND_PATTERNS = new Set([
   "mkfs*",
-  "dd if=*",
+  "dd of=/dev/*",
 ]);
 
 export function isCoreIrreversibleCommandRule(rule: CommandRule): boolean {
@@ -171,18 +171,35 @@ export function isCoreIrreversibleCommandRule(rule: CommandRule): boolean {
 const LEGACY_HARD_DENY_NOTES = new Set([
   "",
   "默认禁止提权执行",
-  "禁止磁盘格式化",
   "禁止底层块写入",
   "禁止强制覆盖远端历史",
 ]);
 
+const LEGACY_MKFS_ASK_NOTES = new Set([
+  "",
+  "禁止磁盘格式化",
+  "磁盘格式化，需逐次人工二次确认",
+]);
+
+const BUILTIN_ASK_RULE_NOTES = new Set([
+  "",
+  "默认禁止提权执行",
+  "提权执行，需逐次人工二次确认",
+  "禁止底层块写入",
+  "底层块设备写入，需逐次人工二次确认",
+  "底层块复制（非物理盘目标），需逐次人工二次确认",
+  "禁止强制覆盖远端历史",
+  "强制覆盖远端历史，需逐次人工二次确认",
+]);
+
 export const DEFAULT_SAFE_COMMAND_RULES: CommandRule[] = [
-  { pattern: "rm -rf /*", action: "deny", note: "禁止根目录破坏性删除" },
-  { pattern: "rm -rf ~*", action: "deny", note: "禁止主目录破坏性删除" },
-  { pattern: "sudo *", action: "deny", note: "默认禁止提权执行" },
-  { pattern: "mkfs*", action: "deny", note: "禁止磁盘格式化" },
-  { pattern: "dd if=*", action: "deny", note: "禁止底层块写入" },
-  { pattern: "git push --force*", action: "deny", note: "禁止强制覆盖远端历史" },
+  { pattern: "rm -rf /*", action: "deny", note: "禁止根目录与系统目录破坏性删除" },
+  { pattern: "rm -rf ~*", action: "deny", note: "禁止主目录与核心资产根目录破坏性删除" },
+  { pattern: "mkfs*", action: "deny", note: "禁止物理磁盘与分区格式化（删盘硬拦截）" },
+  { pattern: "dd of=/dev/*", action: "deny", note: "禁止直接覆写底层物理块设备（删盘硬拦截）" },
+  { pattern: "sudo *", action: "ask", note: "提权执行，需逐次人工二次确认" },
+  { pattern: "dd if=*", action: "ask", note: "底层块复制（非物理盘目标），需逐次人工二次确认" },
+  { pattern: "git push --force*", action: "ask", note: "强制覆盖远端历史，需逐次人工二次确认" },
   // Auto-allow only exact, argument-less commands that cannot read arbitrary paths
   // (relative or variable-based), spawn helpers, or write anything. File-reading
   // commands such as cat/head/tail/wc/rg/grep/find and git log/diff must always go
@@ -198,28 +215,99 @@ export function isConfirmableHighRiskCommandRule(rule: CommandRule): boolean {
 }
 
 /**
- * Smoothly upgrades legacy persisted default command rules where `sudo *`, `mkfs*`, `dd if=*`,
- * and `git push --force*` were saved as hard `deny` into interactive one-shot confirmation (`ask`).
+ * Smoothly migrates persisted command rules across versions:
+ * 1) Upgrades legacy `mkfs*` (`ask` -> hard `deny`) and ensures `dd of=/dev/*` (`deny`) is present
+ *    so physical disk formatting & raw block-device overwrites are always hard-blocked across all modes;
+ * 2) Migrates legacy `sudo *`, `dd if=*`, `git push --force*` default `deny` notes into Tier 2 `ask`;
+ * 3) Strips built-in `ask` command rules when the active preset is `full-auto`.
  */
-export function migrateLegacyCommandRules(rules: CommandRule[]): CommandRule[] {
+export function migrateLegacyCommandRules(
+  rules: CommandRule[],
+  preset?: PermissionProfilePreset,
+): CommandRule[] {
   const defaultNotes = new Map(
     DEFAULT_SAFE_COMMAND_RULES.map((r) => [r.pattern.trim().toLowerCase(), r.note]),
   );
-  return rules.map((rule) => {
+  const migrated: CommandRule[] = [];
+  let hasMkfsDeny = false;
+  let hasRawDdDeny = false;
+
+  for (const rule of rules) {
     const key = rule.pattern.trim().toLowerCase();
+    const noteTrim = (rule.note || "").trim();
+
+    if (key === "mkfs*") {
+      hasMkfsDeny = true;
+      if (rule.action === "ask" && LEGACY_MKFS_ASK_NOTES.has(noteTrim)) {
+        migrated.push({
+          ...rule,
+          action: "deny",
+          note: defaultNotes.get("mkfs*") || "禁止物理磁盘与分区格式化（删盘硬拦截）",
+        });
+      } else {
+        migrated.push(rule);
+      }
+      continue;
+    }
+
+    if (key === "dd of=/dev/*") {
+      hasRawDdDeny = true;
+      migrated.push(rule);
+      continue;
+    }
+
+    if (
+      preset === "full-auto" &&
+      rule.action === "ask" &&
+      CONFIRMABLE_HIGH_RISK_COMMAND_PATTERNS.has(key) &&
+      BUILTIN_ASK_RULE_NOTES.has(noteTrim)
+    ) {
+      continue;
+    }
+
     if (
       rule.action === "deny" &&
       CONFIRMABLE_HIGH_RISK_COMMAND_PATTERNS.has(key) &&
-      LEGACY_HARD_DENY_NOTES.has((rule.note || "").trim())
+      LEGACY_HARD_DENY_NOTES.has(noteTrim)
     ) {
-      return {
+      if (preset === "full-auto") {
+        continue;
+      }
+      migrated.push({
         ...rule,
         action: "ask",
         note: defaultNotes.get(key) || rule.note,
-      };
+      });
+      continue;
     }
-    return rule;
-  });
+
+    migrated.push(rule);
+  }
+
+  const coreInserts: CommandRule[] = [];
+  if (!hasMkfsDeny) {
+    coreInserts.push({
+      pattern: "mkfs*",
+      action: "deny",
+      note: defaultNotes.get("mkfs*") || "禁止物理磁盘与分区格式化（删盘硬拦截）",
+    });
+  }
+  if (!hasRawDdDeny) {
+    coreInserts.push({
+      pattern: "dd of=/dev/*",
+      action: "deny",
+      note: defaultNotes.get("dd of=/dev/*") || "禁止直接覆写底层物理块设备（删盘硬拦截）",
+    });
+  }
+  if (coreInserts.length > 0) {
+    let insertIdx = 0;
+    while (insertIdx < migrated.length && migrated[insertIdx].action === "deny") {
+      insertIdx += 1;
+    }
+    migrated.splice(insertIdx, 0, ...coreInserts);
+  }
+
+  return migrated;
 }
 
 export function expandHomePath(p: string): string {
@@ -234,6 +322,12 @@ export function expandHomePath(p: string): string {
   }
   if (trimmed.startsWith("${HOME}/") || trimmed.startsWith("${HOME}\\")) {
     return path.join(os.homedir(), trimmed.slice(8));
+  }
+  const winHomeMatch = trimmed.match(
+    /^(?:%USERPROFILE%|\$env:USERPROFILE|\$\{env:USERPROFILE\})(?:[\\/](.*))?$/i,
+  );
+  if (winHomeMatch) {
+    return winHomeMatch[1] ? path.join(os.homedir(), winHomeMatch[1]) : os.homedir();
   }
   return trimmed;
 }
@@ -866,15 +960,23 @@ function tokenizeSimpleShellArgs(segment: string): string[] {
     if (ch === "\\" && i + 1 < segment.length) {
       const next = segment[i + 1];
       // Preserve literal Windows path separators (`C:\Windows`, `.\dist`, `..\tmp`, `%USERPROFILE%\Desktop`,
-      // `$env:USERPROFILE\foo`) while keeping POSIX backslash unescaping (`\rm`, `r\m`, `foo\ bar`) intact.
+      // `$env:USERPROFILE\foo`, `\\.\PhysicalDrive0`, `of=\\.\PhysicalDrive0`) while keeping POSIX backslash
+      // unescaping (`\rm`, `r\m`, `foo\ bar`) intact.
+      const isWinDevicePrefix =
+        (cur === "" || cur.endsWith("=")) &&
+        next === "\\" &&
+        (segment[i + 2] === "." || segment[i + 2] === "?") &&
+        segment[i + 3] === "\\";
       const isWinPathSep =
-        !/[\s"'`$;|&<>()]/.test(next) &&
-        (/^[a-zA-Z]:(?:\\.*)?$/.test(cur) ||
-          cur === "." ||
-          cur === ".." ||
-          cur.includes("\\") ||
-          /^%[^%]+%$/i.test(cur) ||
-          /^\$env:[a-z_][a-z0-9_]*$/i.test(cur));
+        isWinDevicePrefix ||
+        (!/[\s"'`$;|&<>()]/.test(next) &&
+          (/^[a-zA-Z]:(?:\\.*)?$/.test(cur) ||
+            /^(?:[a-zA-Z0-9_-]+=)[a-zA-Z]:(?:\\.*)?$/.test(cur) ||
+            cur === "." ||
+            cur === ".." ||
+            cur.includes("\\") ||
+            /^%[^%]+%$/i.test(cur) ||
+            /^\$env:[a-z_][a-z0-9_]*$/i.test(cur)));
       if (isWinPathSep) {
         cur += ch;
         continue;
@@ -2397,35 +2499,45 @@ const GIT_GLOBAL_VALUE_FLAGS = new Set([
   "--config-env",
 ]);
 
-function matchesStructuralHighRiskSegment(segment: string, patternKey: string): boolean {
-  const tokensNoSudoStrip = stripCommandWrappers(tokenizeSimpleShellArgs(segment), { stripSudo: false });
-  const headNoSudo = tokensNoSudoStrip[0]
-    ? path.basename(stripLeadingBackslash(tokensNoSudoStrip[0])).toLowerCase()
-    : "";
+const RAW_POSIX_BLOCK_DEVICE_RE =
+  /^\/dev\/(?:r?disk\d+(?:s\d+)?|(?:sd|hd|vd|xvd)[a-z]+\d*|nvme\d+(?:n\d+(?:p\d+)?)?|mmcblk\d+(?:p\d+)?|md\d+|dm-\d+|mapper\/[^/\s]+|k?mem|port)$/i;
+const RAW_WIN_PHYSICAL_DRIVE_RE =
+  /^(?:\\\\|\\|\/\/)[.?][\\/](?:physicaldrive\d+|harddisk\w+|volume\{[^}]+\}|cdrom\d+|[a-z]:)$/i;
 
-  if (patternKey === "sudo *") {
-    return headNoSudo === "sudo" || headNoSudo === "doas";
-  }
+export function isRawBlockDevicePath(rawPath: string): boolean {
+  const cleaned = rawPath.trim().replace(/^["']|["']$/g, "");
+  if (!cleaned) return false;
+  if (RAW_WIN_PHYSICAL_DRIVE_RE.test(cleaned)) return true;
+  if (!cleaned.startsWith("/dev/")) return false;
+  const normalized = path.posix.normalize(cleaned);
+  return RAW_POSIX_BLOCK_DEVICE_RE.test(normalized);
+}
 
+function matchesCatastrophicDiskWipeSegment(segment: string, patternKey: string): boolean {
   const tokens = stripCommandWrappers(tokenizeSimpleShellArgs(segment), { stripSudo: true });
   const head = tokens[0] ? path.basename(stripLeadingBackslash(tokens[0])).toLowerCase() : "";
 
-  if (patternKey === "dd if=*") {
-    return head === "dd" && tokens.slice(1).some((a) => /^(?:if|of)=/i.test(a));
-  }
   if (patternKey === "mkfs*") {
     const winHead = head.replace(/\.exe$/i, "");
-    if (/^(?:mkfs(?:\.[a-z0-9_-]+)?|wipefs|fdisk|gdisk|parted|diskpart|clear-disk|format-volume)$/i.test(winHead)) {
+    if (
+      /^(?:mkfs(?:\.[a-z0-9_-]+)?|mke2fs|newfs(?:_[a-z0-9]+)?|wipefs|fdisk|gdisk|sfdisk|cfdisk|parted|sgdisk|blkdiscard|diskpart|clear-disk|format-volume|initialize-disk|remove-partition)$/i.test(
+        winHead,
+      )
+    ) {
       return true;
     }
-    // Windows `format C:` / `format D: /FS:NTFS` (never flags `git log --format=...` or plain `format` without drive/fs)
+    if (
+      winHead === "mkswap" &&
+      tokens.slice(1).some((a) => !a.startsWith("-") && isRawBlockDevicePath(a))
+    ) {
+      return true;
+    }
     if (
       winHead === "format" &&
       tokens.slice(1).some((a) => /^[a-z]:$/i.test(a) || /^\/fs:/i.test(a))
     ) {
       return true;
     }
-    // macOS `diskutil` destructive disk-erase / repartition subcommands (never flags read-only `diskutil list`/`info`)
     if (head === "diskutil") {
       const sub = (tokens[1] || "").toLowerCase();
       if (
@@ -2440,12 +2552,68 @@ function matchesStructuralHighRiskSegment(segment: string, patternKey: string): 
       }
       if (sub === "apfs") {
         const apfsSub = (tokens[2] || "").toLowerCase();
-        if (apfsSub === "deletecontainer" || apfsSub === "deletevolume") {
+        if (
+          apfsSub === "deletecontainer" ||
+          apfsSub === "deletevolume" ||
+          apfsSub === "erasevolume"
+        ) {
           return true;
         }
       }
     }
     return false;
+  }
+
+  if (patternKey === "dd of=/dev/*") {
+    if (head === "dd") {
+      for (const arg of tokens.slice(1)) {
+        const ofMatch = arg.match(/^(?:of|--output)=(.+)$/i);
+        if (ofMatch?.[1] && isRawBlockDevicePath(ofMatch[1])) {
+          return true;
+        }
+      }
+    }
+    if (head === "shred" || head === "srm" || head === "tee" || head === "blkdiscard") {
+      if (tokens.slice(1).some((a) => !a.startsWith("-") && isRawBlockDevicePath(a))) {
+        return true;
+      }
+    }
+    if (head === "cp") {
+      const positional = tokens.slice(1).filter((a) => !a.startsWith("-"));
+      const dest = positional[positional.length - 1] || "";
+      if (dest && isRawBlockDevicePath(dest)) {
+        return true;
+      }
+    }
+    for (const m of segment.matchAll(/(?:^|[\s;|&])\d*>>?\|?\s*("[^"]+"|'[^']+'|[^\s;|&><()]+)/g)) {
+      if (m[1] && isRawBlockDevicePath(m[1])) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  return false;
+}
+
+function matchesStructuralHighRiskSegment(segment: string, patternKey: string): boolean {
+  if (CORE_IRREVERSIBLE_COMMAND_PATTERNS.has(patternKey)) {
+    return matchesCatastrophicDiskWipeSegment(segment, patternKey);
+  }
+  const tokensNoSudoStrip = stripCommandWrappers(tokenizeSimpleShellArgs(segment), { stripSudo: false });
+  const headNoSudo = tokensNoSudoStrip[0]
+    ? path.basename(stripLeadingBackslash(tokensNoSudoStrip[0])).toLowerCase()
+    : "";
+
+  if (patternKey === "sudo *") {
+    return headNoSudo === "sudo" || headNoSudo === "doas";
+  }
+
+  const tokens = stripCommandWrappers(tokenizeSimpleShellArgs(segment), { stripSudo: true });
+  const head = tokens[0] ? path.basename(stripLeadingBackslash(tokens[0])).toLowerCase() : "";
+
+  if (patternKey === "dd if=*") {
+    return head === "dd" && tokens.slice(1).some((a) => /^(?:if|of)=/i.test(a));
   }
   if (patternKey === "git push --force*") {
     if (head !== "git") return false;
@@ -2525,6 +2693,9 @@ function matchesCommandRule(command: string, rulePattern: string): boolean {
       )
     );
   }
+  if (CORE_IRREVERSIBLE_COMMAND_PATTERNS.has(trimmedPattern)) {
+    return expandedSegs.some((seg) => matchesCatastrophicDiskWipeSegment(seg, trimmedPattern));
+  }
   if (CONFIRMABLE_HIGH_RISK_COMMAND_PATTERNS.has(trimmedPattern)) {
     const rx = wildcardToRegex(rulePattern);
     return (
@@ -2557,25 +2728,35 @@ function matchesGlobOrPrefix(targetPath: string, pattern: string): boolean {
     const normalizedPattern = trimmed.startsWith("~")
       ? expandHomePath(trimmed)
       : trimmed;
-    if (normalizedPattern.startsWith("**/")) {
-      const suffix = normalizedPattern.slice(3);
+    const slashTarget = normTarget.replace(/\\/g, "/");
+    const slashPattern = normalizedPattern.replace(/\\/g, "/");
+    if (slashPattern.startsWith("**/")) {
+      const suffix = slashPattern.slice(3);
       const rx = wildcardToRegex(suffix);
-      return rx.test(path.basename(normTarget)) || rx.test(normTarget);
+      return (
+        rx.test(path.basename(normTarget)) ||
+        rx.test(slashTarget) ||
+        wildcardToRegex(`*/${suffix}`).test(slashTarget)
+      );
     }
-    return wildcardToRegex(normalizedPattern).test(normTarget);
+    return wildcardToRegex(slashPattern).test(slashTarget);
   }
 
   const normPat = normalizeDirPath(trimmed);
   if (CASE_INSENSITIVE_FS) {
     const tLow = normTarget.toLowerCase();
     const pLow = normPat.toLowerCase();
-    return tLow === pLow || tLow.startsWith(`${pLow}${path.sep}`);
+    const prefix = pLow.endsWith(path.sep) ? pLow : `${pLow}${path.sep}`;
+    return tLow === pLow || tLow.startsWith(prefix);
   }
-  return normTarget === normPat || normTarget.startsWith(`${normPat}${path.sep}`);
+  const prefix = normPat.endsWith(path.sep) ? normPat : `${normPat}${path.sep}`;
+  return normTarget === normPat || normTarget.startsWith(prefix);
 }
 
 const RELATIVE_SENSITIVE_CANDIDATE_RE =
-  /(?:^|\/)(?:\.env(?:\.[a-z0-9._-]+)?|id_rsa(?:\.[a-z0-9._-]+)?|[^/\s]+\.pem|\.(?:ssh|aws|kube|gnupg)(?:\/.*)?)$/i;
+  /(?:^|[\\/])(?:\.env(?:\.[a-z0-9._-]+)?|id_rsa(?:\.[a-z0-9._-]+)?|[^/\\\s]+\.pem|\.(?:ssh|aws|kube|gnupg)(?:[\\/].*)?)$/i;
+const WIN_ABS_PATH_RE = /^(?:[a-zA-Z]:[\\/]|\\\\[^\\/\s]+[\\/][^\\/\s]+)/;
+const WIN_HOME_PREFIX_RE = /^(?:%USERPROFILE%|\$env:USERPROFILE|\$\{env:USERPROFILE\})(?:$|[\\/])/i;
 
 function pushExtractedCandidate(results: Set<string>, raw: string): void {
   const cleaned = raw.trim().replace(/^["']|["']$/g, "");
@@ -2583,27 +2764,34 @@ function pushExtractedCandidate(results: Set<string>, raw: string): void {
   if (
     cleaned.startsWith("/") ||
     cleaned.startsWith("~/") ||
+    cleaned.startsWith("~\\") ||
     cleaned.startsWith("$HOME/") ||
+    cleaned.startsWith("$HOME\\") ||
     cleaned.startsWith("${HOME}/") ||
+    cleaned.startsWith("${HOME}\\") ||
     cleaned === "~" ||
     cleaned === "$HOME" ||
-    cleaned === "${HOME}"
+    cleaned === "${HOME}" ||
+    WIN_HOME_PREFIX_RE.test(cleaned) ||
+    WIN_ABS_PATH_RE.test(cleaned)
   ) {
     results.add(expandHomePath(cleaned));
     return;
   }
-  // Handle flags glued to a path, e.g. `-i~/.ssh/id_rsa`, `--env-file=.env`, `KEY=/path/.env`
+  // Handle flags glued to a path, e.g. `-i~/.ssh/id_rsa`, `--env-file=.env`, `KEY=/path/.env`, `PATH=C:\Users\...`
   const eqIdx = cleaned.indexOf("=");
   if (eqIdx >= 0 && eqIdx < cleaned.length - 1) {
     pushExtractedCandidate(results, cleaned.slice(eqIdx + 1));
     return;
   }
-  const gluedHomeMatch = cleaned.match(/^-[a-zA-Z]((?:~\/|\/|\$HOME\/|\$\{HOME\}\/).+)$/);
+  const gluedHomeMatch = cleaned.match(
+    /^-[a-zA-Z]((?:~[\\/]|\/|\$HOME[\\/]|\$\{HOME\}[\\/]|[a-zA-Z]:[\\/]|%USERPROFILE%[\\/]).+)$/i,
+  );
   if (gluedHomeMatch?.[1]) {
     results.add(expandHomePath(gluedHomeMatch[1]));
     return;
   }
-  // Extract relative sensitive-looking filenames (e.g. `.env`, `./.env.local`, `./certs/server.pem`, `id_rsa`)
+  // Extract relative sensitive-looking filenames (e.g. `.env`, `./.env.local`, `.\.env`, `./certs/server.pem`, `id_rsa`)
   if (!cleaned.startsWith("-") && RELATIVE_SENSITIVE_CANDIDATE_RE.test(cleaned)) {
     results.add(cleaned);
   }
@@ -2657,10 +2845,14 @@ export function extractPathsFromText(text?: string): string[] {
 function isInsideAllowedDirectories(targetPath: string, allowedDirs: string[]): boolean {
   if (allowedDirs.length === 0) return false;
   const normTarget = normalizeDirPath(targetPath);
+  if (!normTarget) return false;
+  const cmpTarget = CASE_INSENSITIVE_FS ? normTarget.toLowerCase() : normTarget;
   return allowedDirs.some((dir) => {
     const normAllowed = normalizeDirPath(dir);
     if (!normAllowed) return false;
-    return normTarget === normAllowed || normTarget.startsWith(`${normAllowed}${path.sep}`);
+    const cmpAllowed = CASE_INSENSITIVE_FS ? normAllowed.toLowerCase() : normAllowed;
+    const prefix = cmpAllowed.endsWith(path.sep) ? cmpAllowed : `${cmpAllowed}${path.sep}`;
+    return cmpTarget === cmpAllowed || cmpTarget.startsWith(prefix);
   });
 }
 
@@ -3914,10 +4106,16 @@ function evaluatePolicyImpl(
     };
   }
 
-  // 3. Sensitive path firewall (`deniedPaths`) & confirmable high-risk commands (`sudo *`, `dd if=*`, `mkfs*`, `git push --force*`)
-  // NEVER auto-allowed (even in `full-auto` or after normal session grants).
-  const matchedSensitivePatterns: string[] = [];
+  // 3. Tier 2 Interactive High-Risk & Sensitive Gates:
+  // Enforced in `readonly` ("只读观察") and `workspace` ("审批执行") presets — even after normal
+  // tool/capability `allow_session` grants — while cleanly bypassed in `full-auto` ("全自动",
+  // `approvalPolicy === "never"`), where only Step 1 core disk/root catastrophic wipes are hard-blocked
+  // and all other actions run unattended with zero approval popups.
+  const enforceTier2InteractiveGates =
+    policy.preset !== "full-auto" && policy.approvalPolicy !== "never";
   const tempApprovedSensitivePaths = new Set<string>();
+  if (enforceTier2InteractiveGates) {
+  const matchedSensitivePatterns: string[] = [];
   for (const p of targetPaths) {
     const pathMatchedPatterns: string[] = [];
     for (const pat of policy.deniedPaths) {
@@ -4095,6 +4293,7 @@ function evaluatePolicyImpl(
         remoteHost: remoteAnalysis.remoteHost,
       };
     }
+  }
   }
 
   // 4. External directory boundary check (MUST run BEFORE generic tool `sessionGrants` so

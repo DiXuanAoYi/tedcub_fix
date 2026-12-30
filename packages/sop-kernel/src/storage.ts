@@ -280,6 +280,7 @@ export class LocalSopStorage {
     this.db.exec("PRAGMA foreign_keys = OFF;");
     this.initSchema();
     this.migrateLegacyJsonIfNeeded();
+    this.compactClosedSegmentSnapshotsIfNeeded();
 
     if (!fs.existsSync(this.trailsPath)) {
       const header = [
@@ -1359,8 +1360,72 @@ export class LocalSopStorage {
     return room ? structuredClone(room) : null;
   }
 
+  private pruneClosedSegmentSnapshots(room: VirtualRoom): boolean {
+    if (!Array.isArray(room.segments) || room.segments.length === 0) return false;
+    let mutated = false;
+    for (const seg of room.segments) {
+      if (seg.segmentId === room.activeSegmentId) continue;
+      if (!seg.closedAt) continue;
+      if (seg.hotContextSnapshot !== undefined) {
+        delete seg.hotContextSnapshot;
+        mutated = true;
+      }
+      if (seg.hotContextDigest !== undefined) {
+        delete seg.hotContextDigest;
+        mutated = true;
+      }
+    }
+    return mutated;
+  }
+
+  /**
+   * Idempotent startup compaction: strips dead `hotContextSnapshot`/`hotContextDigest`
+   * blobs from already-closed historical segments inside `rooms.room_json` while keeping
+   * the active segment's frozen snapshot and all `carryoverBaton` / messages untouched.
+   */
+  private compactClosedSegmentSnapshotsIfNeeded(): void {
+    try {
+      const candidateRows = this.db
+        .prepare(
+          `SELECT id, room_json FROM rooms
+           WHERE room_json LIKE '%"hotContextSnapshot"%'
+              OR room_json LIKE '%"hotContextDigest"%'`,
+        )
+        .all() as Array<{ id: string; room_json: string }>;
+      if (candidateRows.length === 0) return;
+
+      const updates: Array<{ id: string; json: string }> = [];
+      for (const row of candidateRows) {
+        try {
+          const parsed = JSON.parse(row.room_json) as VirtualRoom;
+          if (this.pruneClosedSegmentSnapshots(parsed)) {
+            updates.push({ id: row.id, json: JSON.stringify(parsed) });
+          }
+        } catch {
+          // ignore malformed row
+        }
+      }
+      if (updates.length === 0) return;
+
+      const stmt = this.db.prepare("UPDATE rooms SET room_json = ? WHERE id = ?");
+      this.db.exec("BEGIN");
+      try {
+        for (const item of updates) {
+          stmt.run(item.json, item.id);
+        }
+        this.db.exec("COMMIT");
+      } catch (err) {
+        this.db.exec("ROLLBACK");
+        throw err;
+      }
+    } catch {
+      // non-fatal compaction guard
+    }
+  }
+
   saveRoom(room: VirtualRoom): void {
     const normalized = this.normalizeRoom({ ...room });
+    this.pruneClosedSegmentSnapshots(normalized);
     const now = new Date().toISOString();
     const jsonStr = JSON.stringify(normalized);
     const previewToStore =
@@ -1441,6 +1506,8 @@ export class LocalSopStorage {
     existing.archivedAt = undefined;
     existing.clearedAt = undefined;
     existing.clearedTs = undefined;
+    existing.pendingDispatches = undefined;
+    existing.pendingDispatchReport = undefined;
     if (existing.kind === "direct") {
       existing.userInitiatedDirect = true;
     }

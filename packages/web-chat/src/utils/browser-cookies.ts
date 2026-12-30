@@ -670,3 +670,264 @@ export function formatCookiesAsNetscape(
   }
   return `${lines.join("\n")}\n`;
 }
+
+export function formatCookiesAsHeader(
+  cookies: ReadonlyArray<Pick<NativeBrowserCookieRecord, "name" | "value">>,
+): string {
+  return cookies
+    .filter((c) => c.name && c.name.trim())
+    .map((c) => `${c.name.trim()}=${String(c.value ?? "").replace(/[\r\n\0]/g, "")}`)
+    .join("; ");
+}
+
+export function formatCookiesAsCurl(
+  cookies: ReadonlyArray<Pick<NativeBrowserCookieRecord, "name" | "value">>,
+  targetUrl: string,
+): string {
+  const header = formatCookiesAsHeader(cookies);
+  const safeUrl = (targetUrl || "https://example.com/").replace(/'/g, "'\\''");
+  const safeHeader = header.replace(/'/g, "'\\''");
+  return `curl -H 'Cookie: ${safeHeader}' '${safeUrl}'`;
+}
+
+export interface PlaywrightStorageOrigin {
+  origin: string;
+  localStorage: Array<{ name: string; value: string }>;
+}
+
+export interface PlaywrightStorageState {
+  cookies: Array<{
+    name: string;
+    value: string;
+    domain: string;
+    path: string;
+    expires: number;
+    httpOnly: boolean;
+    secure: boolean;
+    sameSite: "Strict" | "Lax" | "None";
+  }>;
+  origins: PlaywrightStorageOrigin[];
+}
+
+export function formatAsPlaywrightStorageState(
+  cookies: ReadonlyArray<NativeBrowserCookieRecord>,
+  origins: ReadonlyArray<PlaywrightStorageOrigin> = [],
+): string {
+  const pwCookies = cookies.map((c) => {
+    const rawSameSite = (c.sameSite || "lax").toLowerCase();
+    const sameSite: "Strict" | "Lax" | "None" =
+      rawSameSite === "strict" ? "Strict" : rawSameSite === "none" ? "None" : "Lax";
+    const expires =
+      c.isSession || c.expires === null || c.expires === undefined || !Number.isFinite(c.expires)
+        ? -1
+        : Math.floor(c.expires);
+    return {
+      name: c.name,
+      value: c.value,
+      domain: c.domain,
+      path: c.path || "/",
+      expires,
+      httpOnly: Boolean(c.httpOnly),
+      secure: Boolean(c.secure),
+      sameSite,
+    };
+  });
+  const state: PlaywrightStorageState = {
+    cookies: pwCookies,
+    origins: origins.map((o) => ({
+      origin: o.origin,
+      localStorage: o.localStorage.map((e) => ({ name: e.name, value: e.value })),
+    })),
+  };
+  return JSON.stringify(state, null, 2);
+}
+
+export function parsePlaywrightStorageStateOrigins(raw: string): PlaywrightStorageOrigin[] {
+  const trimmed = (raw || "").trim();
+  if (!trimmed.startsWith("{")) return [];
+  try {
+    const parsed = JSON.parse(trimmed) as { origins?: unknown };
+    if (!Array.isArray(parsed?.origins)) return [];
+    const out: PlaywrightStorageOrigin[] = [];
+    for (const item of parsed.origins) {
+      if (!item || typeof item !== "object") continue;
+      const obj = item as { origin?: unknown; localStorage?: unknown };
+      if (typeof obj.origin !== "string" || !obj.origin.trim()) continue;
+      const ls: Array<{ name: string; value: string }> = [];
+      if (Array.isArray(obj.localStorage)) {
+        for (const kv of obj.localStorage) {
+          if (kv && typeof kv === "object") {
+            const k = (kv as { name?: unknown; key?: unknown }).name ?? (kv as { key?: unknown }).key;
+            const v = (kv as { value?: unknown }).value;
+            if (typeof k === "string" && k) {
+              ls.push({ name: k, value: typeof v === "string" ? v : String(v ?? "") });
+            }
+          }
+        }
+      }
+      out.push({ origin: obj.origin.trim(), localStorage: ls });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export interface DecodedJwtPreview {
+  header: Record<string, unknown>;
+  payload: Record<string, unknown>;
+  exp: number | null;
+  iat: number | null;
+  sub?: string;
+  iss?: string;
+  isExpired: boolean;
+  expiringSoon: boolean;
+  remainingSec: number | null;
+}
+
+function decodeBase64UrlUtf8(seg: string): string {
+  const b64 = seg.replace(/-/g, "+").replace(/_/g, "/");
+  const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+  const bin = atob(padded);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+export function decodeJwtPreview(
+  rawValue: string,
+  nowSec = Math.floor(Date.now() / 1000),
+): DecodedJwtPreview | null {
+  if (typeof rawValue !== "string") return null;
+  const trimmed = rawValue.trim().replace(/^Bearer\s+/i, "");
+  if (trimmed.length < 24 || trimmed.length > 8192) return null;
+  const parts = trimmed.split(".");
+  if (parts.length !== 3 || !parts[0].startsWith("eyJ")) return null;
+  try {
+    const header = JSON.parse(decodeBase64UrlUtf8(parts[0])) as Record<string, unknown>;
+    const payload = JSON.parse(decodeBase64UrlUtf8(parts[1])) as Record<string, unknown>;
+    if (!header || typeof header !== "object" || !payload || typeof payload !== "object") {
+      return null;
+    }
+    const exp =
+      typeof payload.exp === "number" && Number.isFinite(payload.exp) && payload.exp > 0
+        ? Math.floor(payload.exp)
+        : null;
+    const iat =
+      typeof payload.iat === "number" && Number.isFinite(payload.iat) && payload.iat > 0
+        ? Math.floor(payload.iat)
+        : null;
+    const remainingSec = exp !== null ? exp - nowSec : null;
+    return {
+      header,
+      payload,
+      exp,
+      iat,
+      sub: typeof payload.sub === "string" ? payload.sub : undefined,
+      iss: typeof payload.iss === "string" ? payload.iss : undefined,
+      isExpired: remainingSec !== null && remainingSec <= 0,
+      expiringSoon: remainingSec !== null && remainingSec > 0 && remainingSec <= 24 * 3600,
+      remainingSec,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export interface ClientSessionHealthSummary {
+  status: "healthy" | "expiring_soon" | "expired" | "empty";
+  totalCount: number;
+  expiredCount: number;
+  expiringSoonCount: number;
+  earliestExpiry: number | null;
+  jwtCount: number;
+  expiredJwtCount: number;
+}
+
+export function evaluateCookiesHealth(
+  cookies: ReadonlyArray<NativeBrowserCookieRecord>,
+  nowSec = Math.floor(Date.now() / 1000),
+): ClientSessionHealthSummary {
+  let expiredCount = 0;
+  let expiringSoonCount = 0;
+  let earliestExpiry: number | null = null;
+  let jwtCount = 0;
+  let expiredJwtCount = 0;
+  let expiringSoonJwtCount = 0;
+
+  for (const c of cookies) {
+    if (!c.isSession && typeof c.expires === "number" && Number.isFinite(c.expires) && c.expires > 0) {
+      if (c.expires <= nowSec) {
+        expiredCount += 1;
+      } else {
+        if (earliestExpiry === null || c.expires < earliestExpiry) {
+          earliestExpiry = c.expires;
+        }
+        if (c.expires - nowSec <= 24 * 3600) {
+          expiringSoonCount += 1;
+        }
+      }
+    }
+    const jwt = decodeJwtPreview(c.value, nowSec);
+    if (jwt) {
+      jwtCount += 1;
+      if (jwt.isExpired) expiredJwtCount += 1;
+      else if (jwt.expiringSoon) expiringSoonJwtCount += 1;
+      if (jwt.exp !== null && jwt.exp > nowSec && (earliestExpiry === null || jwt.exp < earliestExpiry)) {
+        earliestExpiry = jwt.exp;
+      }
+    }
+  }
+
+  let status: ClientSessionHealthSummary["status"] = "healthy";
+  if (cookies.length === 0) {
+    status = "empty";
+  } else if (expiredCount === cookies.length || expiredJwtCount > 0) {
+    status = "expired";
+  } else if (expiredCount > 0 || expiringSoonCount > 0 || expiringSoonJwtCount > 0) {
+    status = "expiring_soon";
+  }
+
+  return {
+    status,
+    totalCount: cookies.length,
+    expiredCount,
+    expiringSoonCount,
+    earliestExpiry,
+    jwtCount,
+    expiredJwtCount,
+  };
+}
+
+export function maskCookieValue(value: string): string {
+  const s = String(value ?? "");
+  if (!s) return "";
+  if (s.length <= 6) return "•".repeat(Math.max(4, s.length));
+  return `${s.slice(0, 3)}${"•".repeat(Math.min(10, Math.max(4, s.length - 6)))}${s.slice(-3)}`;
+}
+
+export function formatRelativeExpiry(
+  expSec: number | null | undefined,
+  isEn: boolean,
+  nowSec = Math.floor(Date.now() / 1000),
+): string {
+  if (expSec === null || expSec === undefined) {
+    return isEn ? "Session" : "会话级";
+  }
+  const diff = expSec - nowSec;
+  if (diff <= 0) return isEn ? "Expired" : "已过期";
+  if (diff < 3600) {
+    const mins = Math.max(1, Math.floor(diff / 60));
+    return isEn ? `${mins}m left` : `${mins} 分钟后过期`;
+  }
+  if (diff < 86400) {
+    const hrs = Math.floor(diff / 3600);
+    return isEn ? `${hrs}h left` : `${hrs} 小时后过期`;
+  }
+  const days = Math.floor(diff / 86400);
+  if (days < 365) return isEn ? `${days}d left` : `${days} 天后过期`;
+  const yrs = (days / 365).toFixed(1);
+  return isEn ? `${yrs}y left` : `${yrs} 年后过期`;
+}

@@ -722,6 +722,20 @@ export function useGlobalBuiltinBrowserBridge(enabled = true): void {
             return;
           }
 
+          case "importCookies": {
+            if (!isNativeEngine || !shellBridge.browserImportCookies) {
+              await postResult(cmd.id, false, undefined, "Native browserImportCookies unavailable");
+              return;
+            }
+            const cookies = Array.isArray(params.cookies) ? params.cookies : [];
+            const res = await shellBridge.browserImportCookies({
+              cookies: cookies as Parameters<NonNullable<typeof shellBridge.browserImportCookies>>[0]["cookies"],
+              incognito: Boolean(params.incognito),
+            });
+            await postResult(cmd.id, true, res);
+            return;
+          }
+
           case "cdpCall": {
             const cdpMethod = typeof params.method === "string" ? params.method : "";
             if (!isNativeEngine || !shellBridge.browserCdpCall) {

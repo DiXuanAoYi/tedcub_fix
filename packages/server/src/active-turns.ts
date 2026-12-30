@@ -708,6 +708,9 @@ export class ActiveTurnHub {
     }
     const run = this.runsByRoom.get(roomId);
     if (!run) return false;
+    if (!run.abortReason) {
+      run.abortReason = "room_force_aborted";
+    }
     if (!run.abortController.signal.aborted) {
       run.abortController.abort(new Error("room_force_aborted"));
     }

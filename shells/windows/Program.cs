@@ -422,11 +422,14 @@ Object.defineProperty(window, '__tedcubGetLogs', {
         private double _anchorCssH;
         private double _lastLoggedBrowserDpiScale = -1;
 
+        private const int CoreRestartExitCode = 75;
+
         private Process _spawnedServer;
         private IntPtr _serverJobHandle = IntPtr.Zero;
         private string _appearanceMode = "system";
         private string _lastSystemAppearance = "light";
         private bool _isClosing;
+        private bool _isRestartingCore;
 
         public TedcubMainForm(string appVersion, string appBuild)
         {
@@ -1320,10 +1323,22 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                 }
                 if (_spawnedServer != null && _spawnedServer.HasExited)
                 {
+                    int earlyExitCode = 0;
+                    try { earlyExitCode = _spawnedServer.ExitCode; } catch { }
+                    if (earlyExitCode == CoreRestartExitCode && !_isClosing)
+                    {
+                        TerminateSpawnedServer();
+                        string retrySpawnErr;
+                        if (TrySpawnLocalCoreServer(out retrySpawnErr))
+                        {
+                            await Task.Delay(250);
+                            continue;
+                        }
+                    }
                     string logPath = GetCoreLogPath();
                     string tail = ReadFileTail(logPath, 1200);
                     ShowSplashScreen(
-                        "Tedcub 核心服务提前退出 (code=" + _spawnedServer.ExitCode + ")",
+                        "Tedcub 核心服务提前退出 (code=" + earlyExitCode + ")",
                         "Tedcub core server exited unexpectedly",
                         string.IsNullOrEmpty(tail) ? ("日志路径：" + logPath) : tail
                     );
@@ -1514,6 +1529,8 @@ Object.defineProperty(window, '__tedcubGetLogs', {
 
                 psi.EnvironmentVariables["PORT"] = _port.ToString();
                 psi.EnvironmentVariables["TEDCUB_DATA_DIR"] = appDataDir;
+                psi.EnvironmentVariables["TEDCUB_SHELL_SUPERVISED"] = "1";
+                psi.EnvironmentVariables["TEDCUB_SHELL_PID"] = Process.GetCurrentProcess().Id.ToString();
                 if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("TEDCUB_USER_DOCUMENTS_DIR")))
                 {
                     string docsDir = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
@@ -1545,6 +1562,25 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                     {
                         try { File.AppendAllText(logPath, "[stderr] " + ev.Data + Environment.NewLine, Encoding.UTF8); } catch { }
                     }
+                };
+                proc.Exited += delegate(object s, EventArgs ev)
+                {
+                    if (_isClosing || _isRestartingCore) return;
+                    if (!object.ReferenceEquals(_spawnedServer, proc)) return;
+                    int code = 0;
+                    try { code = proc.ExitCode; } catch { return; }
+                    if (code != CoreRestartExitCode) return;
+                    try
+                    {
+                        if (!IsDisposed && IsHandleCreated)
+                        {
+                            BeginInvoke((MethodInvoker)delegate
+                            {
+                                var _ = RestartLocalCoreForRecoveryAsync(false);
+                            });
+                        }
+                    }
+                    catch { }
                 };
 
                 proc.Start();
@@ -1741,6 +1777,17 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                         ResolveBridge(id, true, ok);
                         return;
                     }
+                    case "restartCore":
+                    {
+                        if (_isClosing || _isRestartingCore)
+                        {
+                            ResolveBridge(id, true, false);
+                            return;
+                        }
+                        ResolveBridge(id, true, true);
+                        var _ = RestartLocalCoreForRecoveryAsync(true);
+                        return;
+                    }
                     case "getSystemAppearance":
                     {
                         string current = GetSystemAppearance();
@@ -1859,6 +1906,28 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                         string domain = GetStringArg(args, "domain");
                         bool incognito = GetBoolArg(args, "incognito", false);
                         HandleBrowserExportCookiesAsync(id, domain, incognito);
+                        return;
+                    }
+                    case "browserUpsertCookie":
+                    {
+                        bool incognito = GetBoolArg(args, "incognito", false);
+                        Dictionary<string, object> cookieObj = null;
+                        if (args.ContainsKey("cookie") && args["cookie"] is Dictionary<string, object>)
+                        {
+                            cookieObj = (Dictionary<string, object>)args["cookie"];
+                        }
+                        HandleBrowserUpsertCookieAsync(id, cookieObj, incognito);
+                        return;
+                    }
+                    case "browserDeleteCookies":
+                    {
+                        bool incognito = GetBoolArg(args, "incognito", false);
+                        System.Collections.IEnumerable targets = null;
+                        if (args.ContainsKey("cookies") && args["cookies"] is System.Collections.IEnumerable && !(args["cookies"] is string))
+                        {
+                            targets = (System.Collections.IEnumerable)args["cookies"];
+                        }
+                        HandleBrowserDeleteCookiesAsync(id, targets, incognito);
                         return;
                     }
                     case "browserExecScript":
@@ -3783,9 +3852,11 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                         }
                     }
                 }
+                CoreWebView2 cdpCore = null;
                 foreach (BrowserTabHost th in _browserTabs.Values)
                 {
                     if (th.Incognito != incognito) continue;
+                    if (cdpCore == null && th.Core != null) cdpCore = th.Core;
                     Uri tabUri;
                     if (Uri.TryCreate(th.Core.Source ?? "", UriKind.Absolute, out tabUri))
                     {
@@ -3795,6 +3866,19 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                         {
                             try { await th.Core.ExecuteScriptAsync("try{localStorage.clear();sessionStorage.clear();}catch(e){}"); } catch { }
                         }
+                    }
+                }
+                if (cdpCore != null)
+                {
+                    string[] origins = new string[] { "https://" + target, "http://" + target };
+                    foreach (string origin in origins)
+                    {
+                        try
+                        {
+                            string cdpParams = "{\"origin\":\"" + origin.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\",\"storageTypes\":\"all\"}";
+                            await cdpCore.CallDevToolsProtocolMethodAsync("Storage.clearDataForOrigin", cdpParams);
+                        }
+                        catch { }
                     }
                 }
                 ResolveBridge(id, true, deleted);
@@ -4013,6 +4097,60 @@ Object.defineProperty(window, '__tedcubGetLogs', {
             catch (Exception ex)
             {
                 LogShell("browserExportCookies failed: " + ex.Message);
+                ResolveBridge(id, false, ex.Message);
+            }
+        }
+
+        private void HandleBrowserUpsertCookieAsync(int id, Dictionary<string, object> cookieObj, bool incognito)
+        {
+            if (cookieObj == null)
+            {
+                ResolveBridge(id, false, "Missing cookie payload");
+                return;
+            }
+            List<object> single = new List<object>();
+            single.Add(cookieObj);
+            HandleBrowserImportCookiesAsync(id, single, incognito);
+        }
+
+        private async void HandleBrowserDeleteCookiesAsync(int id, System.Collections.IEnumerable targets, bool incognito)
+        {
+            try
+            {
+                CoreWebView2Profile profile = incognito ? _incognitoBrowserProfile : _persistentBrowserProfile;
+                if (profile == null || targets == null)
+                {
+                    ResolveBridge(id, true, 0);
+                    return;
+                }
+                IReadOnlyList<CoreWebView2Cookie> allCookies = await profile.CookieManager.GetCookiesAsync("");
+                int deleted = 0;
+                foreach (object rawObj in targets)
+                {
+                    Dictionary<string, object> item = rawObj as Dictionary<string, object>;
+                    if (item == null) continue;
+                    string tName = GetStringArg(item, "name");
+                    string tDomain = GetStringArg(item, "domain").Trim().TrimStart('.').ToLowerInvariant();
+                    string tPath = GetStringArg(item, "path");
+                    if (string.IsNullOrEmpty(tName)) continue;
+                    foreach (CoreWebView2Cookie c in allCookies)
+                    {
+                        string cDomain = (c.Domain ?? "").Trim().TrimStart('.').ToLowerInvariant();
+                        string cPath = string.IsNullOrEmpty(c.Path) ? "/" : c.Path;
+                        if (string.Equals(c.Name, tName, StringComparison.Ordinal) &&
+                            (string.IsNullOrEmpty(tDomain) || string.Equals(cDomain, tDomain, StringComparison.OrdinalIgnoreCase)) &&
+                            (string.IsNullOrEmpty(tPath) || string.Equals(cPath, tPath, StringComparison.Ordinal)))
+                        {
+                            profile.CookieManager.DeleteCookie(c);
+                            deleted++;
+                        }
+                    }
+                }
+                ResolveBridge(id, true, deleted);
+            }
+            catch (Exception ex)
+            {
+                LogShell("browserDeleteCookies failed: " + ex.Message);
                 ResolveBridge(id, false, ex.Message);
             }
         }
@@ -6885,6 +7023,38 @@ Object.defineProperty(window, '__tedcubGetLogs', {
                 if (items.Count >= limit) break;
             }
             return items;
+        }
+
+        private async Task RestartLocalCoreForRecoveryAsync(bool showSplash)
+        {
+            if (_isClosing || _isRestartingCore) return;
+            _isRestartingCore = true;
+            try
+            {
+                if (showSplash && _webView != null && _webView.CoreWebView2 != null)
+                {
+                    ShowSplashScreen(
+                        "正在重启本地核心服务…",
+                        "Restarting Tedcub local core (~3s)…"
+                    );
+                }
+                TerminateSpawnedServer();
+                for (int w = 0; w < 20; w++)
+                {
+                    if (_isClosing) return;
+                    if (!await IsCoreHealthyAsync()) break;
+                    await Task.Delay(200);
+                }
+                await EnsureCoreAndNavigateAsync();
+            }
+            catch (Exception ex)
+            {
+                LogShell("RestartLocalCoreForRecoveryAsync failed: " + ex);
+            }
+            finally
+            {
+                _isRestartingCore = false;
+            }
         }
 
         private void OnFormClosing(object sender, FormClosingEventArgs e)

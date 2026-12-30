@@ -3,10 +3,12 @@ import { HOST_DEFAULT_ACCOUNT_ID, cliAccountManager, maskCliAccountProxyUrl } fr
 import { EXTERNAL_CLI_PLUGIN_IDS } from "@chat-sop/provider-plugins";
 import type { BuiltinBrowserHub } from "./builtin-browser-hub.js";
 import type { BrowserArchiveStore } from "./browser-archive-store.js";
+import type { BrowserSessionVault } from "./browser-session-vault.js";
 
 export interface BrowserMcpDeps {
   builtinBrowserHub: BuiltinBrowserHub;
   archiveStore: BrowserArchiveStore;
+  sessionVault?: BrowserSessionVault;
 }
 
 export interface BrowserMcpSecurityState {
@@ -37,6 +39,8 @@ const READ_ONLY_MCP_TOOLS = new Set([
   "browser_list_profiles",
   "browser_search_archive",
   "browser_multi_tab_extract",
+  "browser_session_status",
+  "browser_list_session_snapshots",
 ]);
 
 const mcpSecurityState: BrowserMcpSecurityState = {
@@ -287,6 +291,42 @@ export const BROWSER_MCP_TOOLS = [
       required: ["query"],
     },
   },
+  {
+    name: "browser_session_status",
+    description:
+      "Check login/session health and cookie count for a domain without ever exposing plaintext cookie values. Respects Privacy Guard protected domains.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        domain: { type: "string", description: "Target hostname (e.g. github.com)" },
+      },
+      required: ["domain"],
+    },
+  },
+  {
+    name: "browser_list_session_snapshots",
+    description:
+      "List named Session Vault snapshots (metadata & expiry health only; plaintext tokens are never returned).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        domain: { type: "string", description: "Optional domain filter" },
+      },
+    },
+  },
+  {
+    name: "browser_apply_session_snapshot",
+    description:
+      "Restore a named Session Vault snapshot into the built-in browser. Blocked for Privacy Guard protected domains and in read-only mode.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        snapshotId: { type: "string", description: "Snapshot ID from browser_list_session_snapshots" },
+        incognito: { type: "boolean", description: "Apply into incognito profile (default false)" },
+      },
+      required: ["snapshotId"],
+    },
+  },
 ] as const;
 
 function listIsolatedProfiles(): Array<{
@@ -488,6 +528,117 @@ export async function callBrowserTool(
       },
       20_000,
     );
+  }
+
+  if (toolName === "browser_session_status") {
+    const domain = String(args.domain || "").trim().toLowerCase().replace(/^\.+/, "");
+    if (!domain) return { ok: false, error: "domain is required", statusCode: 400 };
+    if (deps.sessionVault?.isDomainProtected(domain)) {
+      deps.sessionVault.recordAudit({
+        actor: "mcp",
+        action: "session_status_blocked",
+        domain,
+        allowed: false,
+        detail: `Client ${meta.clientName || "external"} blocked by Privacy Guard`,
+      });
+      return {
+        ok: false,
+        error: `Domain ${domain} is protected by Privacy Guard.`,
+        statusCode: 403,
+      };
+    }
+    const domainsRes = await deps.builtinBrowserHub.sendCommand("listCookieDomains", { incognito: false }, 10_000);
+    const domainList = Array.isArray(domainsRes.data)
+      ? (domainsRes.data as Array<{ domain?: string; cookieCount?: number; hasSessionCookie?: boolean }>)
+      : [];
+    const matched = domainList.filter((d) => {
+      const clean = String(d.domain || "").toLowerCase().replace(/^\.+/, "");
+      return clean === domain || clean.endsWith(`.${domain}`);
+    });
+    const totalCookies = matched.reduce((sum, item) => sum + (Number(item.cookieCount) || 0), 0);
+    const snapshots = deps.sessionVault ? deps.sessionVault.listSnapshots(domain) : [];
+    deps.sessionVault?.recordAudit({
+      actor: "mcp",
+      action: "session_status_read",
+      domain,
+      allowed: true,
+      detail: `${totalCookies} live cookies, ${snapshots.length} vault snapshot(s)`,
+    });
+    return {
+      ok: true,
+      data: {
+        domain,
+        hasLiveCookies: totalCookies > 0,
+        liveCookieCount: totalCookies,
+        hasSessionCookie: matched.some((m) => Boolean(m.hasSessionCookie)),
+        vaultSnapshots: snapshots.map((s) => ({
+          id: s.id,
+          name: s.name,
+          cookieCount: s.cookieCount,
+          localStorageCount: s.localStorageCount,
+          health: s.health.status,
+          earliestExpiry: s.health.earliestExpiry,
+        })),
+      },
+    };
+  }
+
+  if (toolName === "browser_list_session_snapshots") {
+    if (!deps.sessionVault) {
+      return { ok: true, data: [] };
+    }
+    const domain = typeof args.domain === "string" ? args.domain : undefined;
+    const snapshots = deps.sessionVault.listSnapshots(domain).map((s) => ({
+      id: s.id,
+      name: s.name,
+      domain: s.domain,
+      tags: s.tags,
+      cookieCount: s.cookieCount,
+      localStorageCount: s.localStorageCount,
+      protectedByGuard: deps.sessionVault!.isDomainProtected(s.domain),
+      health: s.health.status,
+      earliestExpiry: s.health.earliestExpiry,
+      updatedAt: s.updatedAt,
+    }));
+    return { ok: true, data: snapshots };
+  }
+
+  if (toolName === "browser_apply_session_snapshot") {
+    if (!deps.sessionVault) {
+      return { ok: false, error: "Session Vault is unavailable", statusCode: 503 };
+    }
+    const snapshotId = String(args.snapshotId || "").trim();
+    if (!snapshotId) return { ok: false, error: "snapshotId is required", statusCode: 400 };
+    try {
+      const { meta: snapMeta, payload } = deps.sessionVault.getSnapshotPayload(snapshotId, "mcp");
+      const importRes = await deps.builtinBrowserHub.sendCommand(
+        "importCookies",
+        {
+          cookies: payload.cookies,
+          incognito: Boolean(args.incognito),
+        },
+        15_000,
+      );
+      if (!importRes.ok) {
+        return { ok: false, error: importRes.error || "Failed to apply session cookies" };
+      }
+      return {
+        ok: true,
+        data: {
+          applied: true,
+          snapshotId: snapMeta.id,
+          name: snapMeta.name,
+          domain: snapMeta.domain,
+          cookieCount: payload.cookies.length,
+        },
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+        statusCode: 403,
+      };
+    }
   }
 
   // DOM interaction & extraction tools via BuiltinBrowserHub.executeTool

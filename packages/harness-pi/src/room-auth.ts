@@ -112,10 +112,24 @@ export function resolveEffectiveRoomAuth(
   const mergedDeniedPaths = Array.from(
     new Set([...basePolicy.deniedPaths, ...(defaultPolicy.deniedPaths || [])]),
   );
-  const mergedCommandRules =
-    Array.isArray(defaultPolicy.commandRules) && defaultPolicy.commandRules.length > 0
-      ? [...defaultPolicy.commandRules]
-      : basePolicy.commandRules;
+  // Global security baselines:
+  // - Hard-deny (`action === "deny"`) rules are ALWAYS inherited across all 3 presets (including `full-auto`).
+  // - Tier 2 interactive high-risk (`ask`) rules are inherited ONLY by `readonly` and `workspace`, never `full-auto`.
+  const existingRuleKeys = new Set(
+    basePolicy.commandRules.map((r) => `${r.pattern.trim().toLowerCase()}::${r.action}`),
+  );
+  const mergedCommandRules = [...basePolicy.commandRules];
+  for (const r of defaultPolicy.commandRules || []) {
+    const shouldInherit =
+      r.action === "deny" || (preset !== "full-auto" && r.action === "ask");
+    if (shouldInherit) {
+      const key = `${r.pattern.trim().toLowerCase()}::${r.action}`;
+      if (!existingRuleKeys.has(key)) {
+        existingRuleKeys.add(key);
+        mergedCommandRules.push(r);
+      }
+    }
+  }
 
   const effectivePolicy: HarnessAuthPolicy = {
     ...basePolicy,
@@ -218,17 +232,28 @@ export function updateRoomAuthState(
   }
 
   if (patch.reset) {
+    const prevResetPreset: RoomAuthPreset =
+      (room.authState ?? (room.parentGroupId ? kernel.getRoom(room.parentGroupId)?.authState : undefined))
+        ?.preset || defaultPolicy.preset;
+    const targetResetPreset: RoomAuthPreset = patch.preset || defaultPolicy.preset;
+    const RESET_RANK: Record<RoomAuthPreset, number> = { readonly: 0, workspace: 1, "full-auto": 2 };
     authManager.clearSessionGrants(roomId);
+    if (RESET_RANK[targetResetPreset] < RESET_RANK[prevResetPreset]) {
+      authManager.cancelPendingForRoom(roomId);
+    }
     // Reset restores safe defaults but never silently demotes a manager (promotion is a separate boss decision).
     const keepOrchestrate = room.authState?.capabilities?.orchestrate;
     const updated = kernel.updateRoom(roomId, {
       authState: {
-        preset: patch.preset || defaultPolicy.preset,
+        preset: targetResetPreset,
         ...(keepOrchestrate ? { capabilities: { orchestrate: keepOrchestrate } } : {}),
         autoBindFocusDir: true,
         updatedAt: now,
       },
     });
+    if (RESET_RANK[targetResetPreset] >= RESET_RANK[prevResetPreset]) {
+      authManager.reconcilePendingForRoom(roomId);
+    }
     const snapshot = resolveEffectiveRoomAuth(kernel, defaultPolicy, updated.id)!;
     return { room: updated, snapshot };
   }
@@ -245,6 +270,7 @@ export function updateRoomAuthState(
     "full-auto": 2,
   };
   const presetDowngraded = presetChanged && PRESET_RANK[nextPreset] < PRESET_RANK[prevPreset];
+  const presetUpgraded = presetChanged && PRESET_RANK[nextPreset] > PRESET_RANK[prevPreset];
   const keptOrchestrate = base?.capabilities?.orchestrate;
   let nextCapabilities: Partial<Record<RoomAuthCapability, RoomAuthAction>> | undefined =
     presetChanged
@@ -319,6 +345,9 @@ export function updateRoomAuthState(
   };
 
   const updated = kernel.updateRoom(roomId, { authState: nextState });
+  if (presetUpgraded || patch.capabilities || patch.addDirectory || patch.allowedDirectories) {
+    authManager.reconcilePendingForRoom(roomId);
+  }
   const snapshot = resolveEffectiveRoomAuth(kernel, defaultPolicy, updated.id)!;
   return { room: updated, snapshot };
 }

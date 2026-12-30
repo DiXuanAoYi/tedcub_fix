@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Archive,
   Code2,
+  Cookie,
   Copy,
   Eye,
   FolderKanban,
@@ -52,9 +53,11 @@ import {
   STOP_SOP_RECORDER_SCRIPT,
 } from "../../utils/browser-page-scripts";
 import { shellBridge } from "../../shell-bridge";
+import { BrowserSessionStudioPanel } from "./BrowserSessionStudioPanel";
 
 export type PowerStudioTabId =
   | "adblock"
+  | "sessions"
   | "userscripts"
   | "network"
   | "research"
@@ -85,6 +88,7 @@ export interface BrowserPowerStudioModalProps {
 
 const STUDIO_TABS: Array<{ id: PowerStudioTabId; zh: string; en: string; icon: React.ReactNode }> = [
   { id: "adblock", zh: "拦截与权限", en: "Shield & Perms", icon: <Shield className="h-3.5 w-3.5" /> },
+  { id: "sessions", zh: "站点与会话", en: "Site & Vault", icon: <Cookie className="h-3.5 w-3.5" /> },
   { id: "userscripts", zh: "油猴脚本", en: "Userscripts", icon: <Code2 className="h-3.5 w-3.5" /> },
   { id: "network", zh: "网络 & Mock", en: "Network", icon: <Network className="h-3.5 w-3.5" /> },
   { id: "research", zh: "多标签矩阵", en: "AI Matrix", icon: <Table2 className="h-3.5 w-3.5" /> },
@@ -1566,6 +1570,15 @@ export const BrowserPowerStudioModal: React.FC<BrowserPowerStudioModalProps> = (
                 )}
               </div>
             </div>
+          )}
+
+          {tab === "sessions" && (
+            <BrowserSessionStudioPanel
+              isEn={isEn}
+              activeTab={activeTab}
+              onExecInTab={onExecInTab}
+              onNotify={onNotify}
+            />
           )}
         </div>
       </div>
