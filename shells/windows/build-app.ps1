@@ -164,6 +164,11 @@ if (Test-Path $IcoPath) {
 }
 $CscArgs += $TempCs
 $CscArgs += $GeneratedCs
+Get-ChildItem -Path $ShellDir -Filter "*.cs" -File | Where-Object {
+  $_.Name -ne "Program.cs" -and $_.Name -ne "GeneratedNativeBridge.cs" -and -not $_.Name.StartsWith(".")
+} | ForEach-Object {
+  $CscArgs += $_.FullName
+}
 
 Write-Host "[tedcub-win] Compiling $ExeOut..."
 & $CscPath @CscArgs

@@ -234,6 +234,7 @@ interface SharedTabBarProps {
   ) => void;
   onClearSelectedTabs?: () => void;
   onOpenSelectedExternal?: () => void;
+  onPackSelectedToAi?: () => void;
   onCloseTab: (tabId: string) => void;
   onOpenNewTab: (url?: string, options?: { incognito?: boolean; forceNew?: boolean; fromCtrlClick?: boolean }) => void;
   onOpenContextMenu: (ev: BrowserTabBarContextMenuEvent) => void;
@@ -465,6 +466,7 @@ export function BrowserHorizontalTabStrip({
   onTabClick,
   onClearSelectedTabs,
   onOpenSelectedExternal,
+  onPackSelectedToAi,
   onCloseTab,
   onOpenNewTab,
   onOpenContextMenu,
@@ -896,6 +898,20 @@ export function BrowserHorizontalTabStrip({
                 {isEn ? `External (${selectedTabIds.length})` : `外部打开 (${selectedTabIds.length})`}
               </span>
             </button>
+            {onPackSelectedToAi && (
+              <button
+                type="button"
+                onClick={onPackSelectedToAi}
+                title={
+                  isEn
+                    ? `Pack ${selectedTabIds.length} selected tabs as AI research context`
+                    : `将选中的 ${selectedTabIds.length} 个标签打包为 AI 跨页研究上下文`
+                }
+                className="inline-flex items-center gap-1 border-l border-blue-500/30 pl-1.5 hover:text-indigo-700"
+              >
+                <span>{isEn ? "Pack AI" : "打包发AI"}</span>
+              </button>
+            )}
             {onClearSelectedTabs && (
               <button
                 type="button"
@@ -968,6 +984,7 @@ export function BrowserVerticalTabSidebar({
   onTabClick,
   onClearSelectedTabs,
   onOpenSelectedExternal,
+  onPackSelectedToAi,
   onCloseTab,
   onOpenNewTab,
   onOpenContextMenu,
@@ -1615,6 +1632,20 @@ export function BrowserVerticalTabSidebar({
               </span>
             )}
           </button>
+          {onPackSelectedToAi && !collapsed && (
+            <button
+              type="button"
+              onClick={onPackSelectedToAi}
+              title={
+                isEn
+                  ? `Pack ${selectedTabIds.length} selected tabs as AI research context`
+                  : `将选中的 ${selectedTabIds.length} 个标签打包为 AI 跨页研究上下文`
+              }
+              className="inline-flex shrink-0 items-center justify-center rounded bg-indigo-600 px-2 py-1 font-medium text-white transition hover:bg-indigo-700"
+            >
+              {isEn ? "AI" : "发AI"}
+            </button>
+          )}
           {onClearSelectedTabs && (
             <button
               type="button"

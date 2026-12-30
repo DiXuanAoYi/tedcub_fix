@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { Suspense, lazy, useEffect } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   Activity,
@@ -27,20 +27,48 @@ import type { UiPluginId, UiPluginStateMap } from "../plugins";
 import type { AppUpdateState } from "../shell-bridge";
 import type { SettingsSubTabState } from "../workspace-state";
 import { useAppPreferences } from "../preferences";
-import { AboutSettingsPanel } from "./AboutSettingsPanel";
-import { ArchiveManagerDialog } from "./ArchiveManagerDialog";
-import { BrowserSettingsSection } from "./BrowserSettingsSection";
-import { GeneralSettingsPanel } from "./GeneralSettingsPanel";
-import { LanSettingsSection } from "./LanSettingsSection";
-import { LlmSettingsDialog } from "./LlmSettingsDialog";
 import type {
   ContextSaveResult,
   LlmHealthMutationPatch,
   LlmSettingsSavePayload,
 } from "./llm-settings-form";
-import { PermissionsSettingsPanel } from "./PermissionsSettingsPanel";
-import { PluginsDialog } from "./PluginsDialog";
-import { SystemDashboardPanel, type DashboardSubTab } from "./SystemDashboardPanel";
+import type { DashboardSubTab } from "./SystemDashboardPanel";
+
+const AboutSettingsPanel = lazy(() =>
+  import("./AboutSettingsPanel").then((m) => ({ default: m.AboutSettingsPanel })),
+);
+const ArchiveManagerDialog = lazy(() =>
+  import("./ArchiveManagerDialog").then((m) => ({ default: m.ArchiveManagerDialog })),
+);
+const BrowserSettingsSection = lazy(() =>
+  import("./BrowserSettingsSection").then((m) => ({ default: m.BrowserSettingsSection })),
+);
+const GeneralSettingsPanel = lazy(() =>
+  import("./GeneralSettingsPanel").then((m) => ({ default: m.GeneralSettingsPanel })),
+);
+const LanSettingsSection = lazy(() =>
+  import("./LanSettingsSection").then((m) => ({ default: m.LanSettingsSection })),
+);
+const LlmSettingsDialog = lazy(() =>
+  import("./LlmSettingsDialog").then((m) => ({ default: m.LlmSettingsDialog })),
+);
+const PermissionsSettingsPanel = lazy(() =>
+  import("./PermissionsSettingsPanel").then((m) => ({ default: m.PermissionsSettingsPanel })),
+);
+const PluginsDialog = lazy(() =>
+  import("./PluginsDialog").then((m) => ({ default: m.PluginsDialog })),
+);
+const SystemDashboardPanel = lazy(() =>
+  import("./SystemDashboardPanel").then((m) => ({ default: m.SystemDashboardPanel })),
+);
+
+function SettingsTabFallback() {
+  return (
+    <div className="flex flex-1 items-center justify-center p-10 text-[12px] text-slate-400">
+      Loading…
+    </div>
+  );
+}
 
 export type SettingsTabId =
   | "general"
@@ -302,7 +330,7 @@ export function SettingsWindow({
           className="tedcub-dialog-content tedcub-safe-top tedcub-safe-bottom fixed left-1/2 top-1/2 z-50 flex h-[100dvh] w-screen max-w-none -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-none border-0 border-slate-200/90 bg-white shadow-2xl outline-none md:h-[82vh] md:max-h-[720px] md:w-[94vw] md:max-w-[920px] md:rounded-2xl md:border"
         >
           {/* Left Navigation Sidebar */}
-          <nav className="hidden w-[216px] shrink-0 flex-col border-r border-slate-200/80 bg-[#f5f7fa] py-3 md:flex">
+          <nav className="hidden w-[216px] shrink-0 flex-col border-r border-slate-200/80 bg-[var(--tc-surface-subtle,#f5f7fa)] py-3 md:flex">
             <div className="mb-2.5 space-y-2 px-4 pt-0.5">
               <Dialog.Title className="px-1 text-[14px] font-semibold tracking-tight text-slate-900">
                 {t("settings.title")}
@@ -436,7 +464,7 @@ export function SettingsWindow({
             </div>
 
             {/* Mobile Horizontal Tab Strip */}
-            <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-slate-200/70 bg-[#f5f7fa] px-3 py-2 md:hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-slate-200/70 bg-[var(--tc-surface-subtle,#f5f7fa)] px-3 py-2 md:hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               {SETTINGS_NAV_ITEMS.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
@@ -460,95 +488,99 @@ export function SettingsWindow({
 
             {/* Active Setting View */}
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-              {activeTab === "general" && <GeneralSettingsPanel health={health} />}
+              <Suspense fallback={<SettingsTabFallback />}>
+                {activeTab === "general" && <GeneralSettingsPanel health={health} />}
 
-              {activeTab === "browser" && (
-                <div className="p-6">
-                  <BrowserSettingsSection />
+                {activeTab === "browser" && (
+                  <div className="p-6">
+                    <BrowserSettingsSection />
+                  </div>
+                )}
+
+                {/* Kept mounted once visited across tab switches so unsaved model/context drafts survive. */}
+                <div className={activeTab === "model" ? "contents" : "hidden"}>
+                  {activeTab === "model" && (
+                    <LlmSettingsDialog
+                      open={open}
+                      onOpenChange={onOpenChange}
+                      health={health}
+                      onSave={onSaveLlmAndContext}
+                      onRefreshHealth={onRefreshHealth ?? onRefreshAll}
+                      embedded
+                    />
+                  )}
                 </div>
-              )}
 
-              {/* Kept mounted across tab switches so unsaved model/context drafts survive. */}
-              <div className={activeTab === "model" ? "contents" : "hidden"}>
-                <LlmSettingsDialog
-                  open={open}
-                  onOpenChange={onOpenChange}
-                  health={health}
-                  onSave={onSaveLlmAndContext}
-                  onRefreshHealth={onRefreshHealth ?? onRefreshAll}
-                  embedded
-                />
-              </div>
+                {activeTab === "capabilities" && (
+                  <PluginsDialog
+                    open={open}
+                    onOpenChange={onOpenChange}
+                    pluginStates={pluginStates}
+                    onTogglePlugin={onTogglePlugin}
+                    onIosSimulatorStatusChange={onIosSimulatorStatusChange}
+                    onOpenIosSimulatorTab={onOpenIosSimulatorTab}
+                    onOpenKernelDashboard={() => {
+                      setDashboardSubTab("kernel");
+                      onTabChange("dashboard");
+                    }}
+                    onOpenPermissionsTab={() => {
+                      onTabChange("permissions");
+                    }}
+                    onStartAiGuide={onStartAiGuide}
+                    embedded
+                  />
+                )}
 
-              {activeTab === "capabilities" && (
-                <PluginsDialog
-                  open={open}
-                  onOpenChange={onOpenChange}
-                  pluginStates={pluginStates}
-                  onTogglePlugin={onTogglePlugin}
-                  onIosSimulatorStatusChange={onIosSimulatorStatusChange}
-                  onOpenIosSimulatorTab={onOpenIosSimulatorTab}
-                  onOpenKernelDashboard={() => {
-                    setDashboardSubTab("kernel");
-                    onTabChange("dashboard");
-                  }}
-                  onOpenPermissionsTab={() => {
-                    onTabChange("permissions");
-                  }}
-                  onStartAiGuide={onStartAiGuide}
-                  embedded
-                />
-              )}
+                {activeTab === "permissions" && (
+                  <PermissionsSettingsPanel
+                    active={open && activeTab === "permissions"}
+                    health={health}
+                    onPolicyUpdated={onAuthPolicyUpdated}
+                    onRoomUpdated={onRoomUpdated}
+                  />
+                )}
 
-              {activeTab === "permissions" && (
-                <PermissionsSettingsPanel
-                  active={open && activeTab === "permissions"}
-                  health={health}
-                  onPolicyUpdated={onAuthPolicyUpdated}
-                  onRoomUpdated={onRoomUpdated}
-                />
-              )}
+                {activeTab === "remote" && <LanSettingsSection />}
 
-              {activeTab === "remote" && <LanSettingsSection />}
+                {activeTab === "archive" && (
+                  <ArchiveManagerDialog
+                    open={open}
+                    onOpenChange={onOpenChange}
+                    onRestoredFromTrash={onRestoredFromTrash}
+                    onAllChatsCleared={onAllChatsCleared}
+                    activeChatCount={activeChatCount}
+                    embedded
+                  />
+                )}
 
-              {activeTab === "archive" && (
-                <ArchiveManagerDialog
-                  open={open}
-                  onOpenChange={onOpenChange}
-                  onRestoredFromTrash={onRestoredFromTrash}
-                  onAllChatsCleared={onAllChatsCleared}
-                  activeChatCount={activeChatCount}
-                  embedded
-                />
-              )}
+                {activeTab === "dashboard" && (
+                  <SystemDashboardPanel
+                    open={open}
+                    activeSubTab={dashboardSubTab}
+                    onSubTabChange={setDashboardSubTab}
+                    room={room}
+                    health={health}
+                    hub={hub}
+                    trails={trails}
+                    traces={traces}
+                    pluginStates={pluginStates}
+                    onRefreshAll={onRefreshAll}
+                    onForceRollover={onForceRollover}
+                    onClearTraces={onClearTraces}
+                    onSynced={onSynced}
+                    onStartAiGuide={onStartAiGuide}
+                    onOpenSopMemoryFullscreen={onOpenSopMemoryFullscreen}
+                  />
+                )}
 
-              {activeTab === "dashboard" && (
-                <SystemDashboardPanel
-                  open={open}
-                  activeSubTab={dashboardSubTab}
-                  onSubTabChange={setDashboardSubTab}
-                  room={room}
-                  health={health}
-                  hub={hub}
-                  trails={trails}
-                  traces={traces}
-                  pluginStates={pluginStates}
-                  onRefreshAll={onRefreshAll}
-                  onForceRollover={onForceRollover}
-                  onClearTraces={onClearTraces}
-                  onSynced={onSynced}
-                  onStartAiGuide={onStartAiGuide}
-                  onOpenSopMemoryFullscreen={onOpenSopMemoryFullscreen}
-                />
-              )}
-
-              {activeTab === "about" && (
-                <AboutSettingsPanel
-                  health={health}
-                  updateState={appUpdateState}
-                  onUpdateStateChange={onAppUpdateStateChange}
-                />
-              )}
+                {activeTab === "about" && (
+                  <AboutSettingsPanel
+                    health={health}
+                    updateState={appUpdateState}
+                    onUpdateStateChange={onAppUpdateStateChange}
+                  />
+                )}
+              </Suspense>
             </div>
           </div>
         </Dialog.Content>

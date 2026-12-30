@@ -109,6 +109,20 @@ const ExpansionCenterModal = lazy(() =>
 const EvolutionInboxModal = lazy(() =>
   import("./components/EvolutionInboxModal").then((m) => ({ default: m.EvolutionInboxModal })),
 );
+const UniversalSearchModal = lazy(() =>
+  import("./components/UniversalSearchModal").then((m) => ({ default: m.UniversalSearchModal })),
+);
+const ShortcutCheatsheetModal = lazy(() =>
+  import("./components/ShortcutCheatsheetModal").then((m) => ({
+    default: m.ShortcutCheatsheetModal,
+  })),
+);
+const WorkspaceSnapshotsModal = lazy(() =>
+  import("./components/WorkspaceSnapshotsModal").then((m) => ({
+    default: m.WorkspaceSnapshotsModal,
+  })),
+);
+import { AppDialogHost } from "./components/AppDialogHost";
 import { evolutionProbes } from "./utils/evolution-probes";
 const LanAuthGate = lazy(() =>
   import("./components/LanAuthGate").then((m) => ({ default: m.LanAuthGate })),
@@ -3617,11 +3631,14 @@ export default function App() {
   const [paletteView, setPaletteView] = useState<CommandPaletteView>("actions");
   const [expansionModal, setExpansionModal] = useState<{ open: boolean; tab: "hub" | "trace" | "eval" | "gateway" | "sync" | "search" }>({ open: false, tab: "hub" });
   const [evolutionInboxOpen, setEvolutionInboxOpen] = useState(false);
+  const [universalSearchOpen, setUniversalSearchOpen] = useState(false);
+  const [shortcutSheetOpen, setShortcutSheetOpen] = useState(false);
+  const [workspaceSnapshotsOpen, setWorkspaceSnapshotsOpen] = useState(false);
   // Always-on AI built-in browser bridge (stays connected even when right pane is collapsed).
   useGlobalBuiltinBrowserBridge(true);
   const [usageDashOpen, setUsageDashOpen] = useState(false);
 
-  // Passive local runtime self-evolution probes (errors, long tasks, rage-clicks, theme contrast)
+  // Passive local runtime self-evolution probes + global P2 modal shortcuts
   useEffect(() => {
     const stopProbes = evolutionProbes.start();
     const onOpenEvo = () => setEvolutionInboxOpen(true);
@@ -3629,6 +3646,15 @@ export default function App() {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "e") {
         e.preventDefault();
         setEvolutionInboxOpen((v) => !v);
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "p") {
+        e.preventDefault();
+        setUniversalSearchOpen((v) => !v);
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === "/") {
+        e.preventDefault();
+        setShortcutSheetOpen((v) => !v);
+      } else if ((e.ctrlKey || e.metaKey) && e.altKey && e.key.toLowerCase() === "w") {
+        e.preventDefault();
+        setWorkspaceSnapshotsOpen((v) => !v);
       }
     };
     window.addEventListener("tedcub:open-evolution-inbox", onOpenEvo);
@@ -4827,6 +4853,68 @@ export default function App() {
           />
         </Suspense>
       )}
+
+      {universalSearchOpen && (
+        <Suspense fallback={null}>
+          <UniversalSearchModal
+            open={universalSearchOpen}
+            onOpenChange={setUniversalSearchOpen}
+            rooms={rooms}
+            onSelectRoom={(rid) => setActiveRoomId(rid)}
+            onOpenSettingsTab={(tab) => {
+              setSettingsTab(tab);
+              setShowSettingsWindow(true);
+            }}
+            onOpenShortcuts={() => setShortcutSheetOpen(true)}
+            onOpenWorkspaceSnapshots={() => setWorkspaceSnapshotsOpen(true)}
+          />
+        </Suspense>
+      )}
+
+      {shortcutSheetOpen && (
+        <Suspense fallback={null}>
+          <ShortcutCheatsheetModal
+            open={shortcutSheetOpen}
+            onOpenChange={setShortcutSheetOpen}
+          />
+        </Suspense>
+      )}
+
+      {workspaceSnapshotsOpen && (
+        <Suspense fallback={null}>
+          <WorkspaceSnapshotsModal
+            open={workspaceSnapshotsOpen}
+            onOpenChange={setWorkspaceSnapshotsOpen}
+            currentRoomId={selectedRoom?.id ?? null}
+            currentRoomTitle={selectedRoom?.name}
+            getCurrentBrowserTabs={() => {
+              try {
+                const raw = window.localStorage.getItem("tedcub.builtinBrowser.tabs.v1");
+                const parsed = raw ? JSON.parse(raw) : [];
+                return Array.isArray(parsed)
+                  ? parsed.map((t: any) => ({
+                      url: String(t?.url || ""),
+                      title: String(t?.title || ""),
+                      pinned: Boolean(t?.pinned),
+                      groupId: t?.groupId ?? null,
+                      profileId: t?.profileId ?? null,
+                    }))
+                  : [];
+              } catch {
+                return [];
+              }
+            }}
+            onRestoreSnapshot={(snap) => {
+              if (snap.activeRoomId) setActiveRoomId(snap.activeRoomId);
+              window.dispatchEvent(
+                new CustomEvent("tedcub:restore-workspace-snapshot", { detail: snap }),
+              );
+            }}
+          />
+        </Suspense>
+      )}
+
+      <AppDialogHost />
 
       {usageDashOpen && (
         <Suspense fallback={null}>

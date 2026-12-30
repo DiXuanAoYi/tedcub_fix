@@ -17,12 +17,16 @@ import type { BrowserTabRecord } from "../../utils/browser-tabs";
 import type { BrowserBookmarkRecord } from "../../utils/browser-bookmarks";
 import type { BrowserHistoryEntry } from "../../utils/browser-history";
 
+export type BrowserCommandPaletteCategory = "all" | "tab" | "bookmark" | "history" | "action";
+
 export interface BrowserCommandPaletteAction {
   id: string;
   label: string;
   sublabel?: string;
   category: "tab" | "bookmark" | "history" | "action";
   playingAudio?: boolean;
+  tabId?: string;
+  pinned?: boolean;
   onRun: () => void;
 }
 
@@ -33,8 +37,10 @@ export interface BrowserCommandPaletteProps {
   activeTabId: string;
   bookmarks: BrowserBookmarkRecord[];
   history: BrowserHistoryEntry[];
+  initialCategory?: BrowserCommandPaletteCategory;
   onClose: () => void;
   onSelectTab: (tabId: string) => void;
+  onCloseTab?: (tabId: string) => void;
   onOpenUrl: (url: string, background?: boolean) => void;
   onNewTab: () => void;
   onOpenPowerStudio: (tab?: string) => void;
@@ -52,8 +58,10 @@ export const BrowserCommandPalette: React.FC<BrowserCommandPaletteProps> = ({
   activeTabId,
   bookmarks,
   history,
+  initialCategory = "all",
   onClose,
   onSelectTab,
+  onCloseTab,
   onOpenUrl,
   onNewTab,
   onOpenPowerStudio,
@@ -64,16 +72,18 @@ export const BrowserCommandPalette: React.FC<BrowserCommandPaletteProps> = ({
   onSaveReadLater,
 }) => {
   const [query, setQuery] = useState("");
+  const [category, setCategory] = useState<BrowserCommandPaletteCategory>(initialCategory);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setQuery("");
+    setCategory(initialCategory);
     setSelectedIdx(0);
     const id = window.setTimeout(() => inputRef.current?.focus(), 20);
     return () => window.clearTimeout(id);
-  }, [open]);
+  }, [open, initialCategory]);
 
   const items = useMemo<BrowserCommandPaletteAction[]>(() => {
     const q = query.trim().toLowerCase();
@@ -171,6 +181,8 @@ export const BrowserCommandPalette: React.FC<BrowserCommandPaletteProps> = ({
       out.push({
         id: `tab-${t.id}`,
         category: "tab",
+        tabId: t.id,
+        pinned: Boolean(t.pinned),
         label: t.title || t.url,
         sublabel: `${t.id === activeTabId ? (isEn ? "Active · " : "当前 · ") : ""}${t.url}`,
         playingAudio: Boolean(t.isPlayingAudio),
@@ -221,9 +233,11 @@ export const BrowserCommandPalette: React.FC<BrowserCommandPaletteProps> = ({
       });
     }
 
-    return out.slice(0, 28);
+    const filteredByCat = category === "all" ? out : out.filter((x) => x.category === category);
+    return filteredByCat.slice(0, 40);
   }, [
     query,
+    category,
     tabs,
     activeTabId,
     bookmarks,
@@ -310,6 +324,37 @@ export const BrowserCommandPalette: React.FC<BrowserCommandPaletteProps> = ({
           </button>
         </div>
 
+        <div
+          className="flex items-center gap-1 border-b px-3 py-1.5 text-[11px]"
+          style={{ borderColor: "var(--tc-border)" }}
+        >
+          {(
+            [
+              ["all", isEn ? "All" : "全部"],
+              ["tab", isEn ? `Tabs (${tabs.length})` : `标签页 (${tabs.length})`],
+              ["bookmark", isEn ? "Bookmarks" : "收藏"],
+              ["history", isEn ? "History" : "历史"],
+              ["action", isEn ? "Commands" : "命令"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => {
+                setCategory(id);
+                setSelectedIdx(0);
+              }}
+              className="rounded-lg px-2 py-0.5 font-medium transition"
+              style={{
+                backgroundColor: category === id ? "rgba(59,130,246,0.16)" : "transparent",
+                color: category === id ? "var(--tc-accent, #3b82f6)" : "var(--tc-ink-muted, var(--tc-ink))",
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
         <div className="max-h-[56vh] overflow-y-auto p-1.5">
           {items.length === 0 ? (
             <div className="py-8 text-center text-[12px] opacity-60">
@@ -319,47 +364,64 @@ export const BrowserCommandPalette: React.FC<BrowserCommandPaletteProps> = ({
             items.map((item, idx) => {
               const active = idx === selectedIdx;
               return (
-                <button
+                <div
                   key={item.id}
-                  type="button"
                   onMouseEnter={() => setSelectedIdx(idx)}
-                  onClick={() => runItem(item)}
-                  className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition"
+                  className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left transition"
                   style={{
-                    backgroundColor: active ? "var(--tc-hover))" : "transparent",
+                    backgroundColor: active ? "var(--tc-hover, rgba(148,163,184,0.14))" : "transparent",
                     color: "var(--tc-ink)",
                   }}
                 >
-                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-current/15 opacity-80">
-                    {item.category === "tab" ? (
-                      <Globe className="h-3.5 w-3.5" />
-                    ) : item.category === "bookmark" ? (
-                      <Bookmark className="h-3.5 w-3.5" />
-                    ) : item.category === "history" ? (
-                      <Clock className="h-3.5 w-3.5" />
-                    ) : item.id === "act-translate" ? (
-                      <Languages className="h-3.5 w-3.5" />
-                    ) : item.id === "act-pip" ? (
-                      <PictureInPicture2 className="h-3.5 w-3.5" />
-                    ) : item.id === "act-export-md" || item.id === "act-export-pdf" ? (
-                      <FileDown className="h-3.5 w-3.5" />
-                    ) : item.id === "act-new-tab" ? (
-                      <Plus className="h-3.5 w-3.5" />
-                    ) : (
-                      <Sparkles className="h-3.5 w-3.5" />
-                    )}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 truncate text-[12.5px] font-medium">
-                      <span className="truncate">{item.label}</span>
-                      {item.playingAudio && (
-                        <Volume2 className="h-3 w-3 shrink-0 text-emerald-500" />
+                  <button
+                    type="button"
+                    onClick={() => runItem(item)}
+                    className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                  >
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-current/15 opacity-80">
+                      {item.category === "tab" ? (
+                        <Globe className="h-3.5 w-3.5" />
+                      ) : item.category === "bookmark" ? (
+                        <Bookmark className="h-3.5 w-3.5" />
+                      ) : item.category === "history" ? (
+                        <Clock className="h-3.5 w-3.5" />
+                      ) : item.id === "act-translate" ? (
+                        <Languages className="h-3.5 w-3.5" />
+                      ) : item.id === "act-pip" ? (
+                        <PictureInPicture2 className="h-3.5 w-3.5" />
+                      ) : item.id === "act-export-md" || item.id === "act-export-pdf" ? (
+                        <FileDown className="h-3.5 w-3.5" />
+                      ) : item.id === "act-new-tab" ? (
+                        <Plus className="h-3.5 w-3.5" />
+                      ) : (
+                        <Sparkles className="h-3.5 w-3.5" />
+                      )}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 truncate text-[12.5px] font-medium">
+                        <span className="truncate">{item.label}</span>
+                        {item.playingAudio && (
+                          <Volume2 className="h-3 w-3 shrink-0 text-emerald-500" />
+                        )}
+                      </div>
+                      {item.sublabel && (
+                        <div className="truncate text-[11px] opacity-60">{item.sublabel}</div>
                       )}
                     </div>
-                    {item.sublabel && (
-                      <div className="truncate text-[11px] opacity-60">{item.sublabel}</div>
-                    )}
-                  </div>
+                  </button>
+                  {item.category === "tab" && item.tabId && !item.pinned && onCloseTab && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onCloseTab(item.tabId!);
+                      }}
+                      title={isEn ? "Close tab" : "关闭标签"}
+                      className="shrink-0 rounded p-1 opacity-55 transition hover:bg-rose-500/15 hover:text-rose-500 hover:opacity-100"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
                   <span className="shrink-0 rounded-md border border-current/15 px-1.5 py-0.5 text-[10px] opacity-65">
                     {item.category === "tab"
                       ? isEn ? "Tab" : "标签"
@@ -369,7 +431,7 @@ export const BrowserCommandPalette: React.FC<BrowserCommandPaletteProps> = ({
                           ? isEn ? "History" : "历史"
                           : isEn ? "Command" : "命令"}
                   </span>
-                </button>
+                </div>
               );
             })
           )}
@@ -377,7 +439,7 @@ export const BrowserCommandPalette: React.FC<BrowserCommandPaletteProps> = ({
 
         <div
           className="flex items-center justify-between border-t px-3.5 py-1.5 text-[10.5px] opacity-65"
-          style={{ borderColor: "var(--tc-border))" }}
+          style={{ borderColor: "var(--tc-border)" }}
         >
           <span className="inline-flex items-center gap-1">
             <Command className="h-3 w-3" />

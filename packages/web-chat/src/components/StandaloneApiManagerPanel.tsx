@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { appConfirm } from "../utils/app-dialog";
 import {
   ArrowDown,
   ArrowUp,
@@ -368,7 +369,7 @@ export function StandaloneApiManagerPanel({
   };
 
   const handleDelete = async (id: string, name: string) => {
-    if (!window.confirm(isZh ? `确认删除独立 API「${name}」吗？` : `Delete "${name}"?`)) return;
+    if (!(await appConfirm(isZh ? `确认删除独立 API「${name}」吗？` : `Delete "${name}"?`, { danger: true }))) return;
     setSaving(true);
     try {
       const res = await fetch(`/api/config/llm/standalone/${encodeURIComponent(id)}`, { method: "DELETE" });

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { appConfirm } from "../utils/app-dialog";
 import {
   Download,
   ExternalLink,
@@ -133,7 +134,7 @@ export function AndroidEmulatorCard({ isZh }: { isZh: boolean }) {
   };
 
   const handleUninstall = async () => {
-    if (!window.confirm(isZh ? "确认卸载已下载的安卓模拟器按需组件吗？" : "Uninstall Android emulator runtime?")) return;
+    if (!(await appConfirm(isZh ? "确认卸载已下载的安卓模拟器按需组件吗？" : "Uninstall Android emulator runtime?", { danger: true }))) return;
     setBusy(true);
     try {
       const res = await fetch("/api/plugins/android-emulator", { method: "DELETE" });

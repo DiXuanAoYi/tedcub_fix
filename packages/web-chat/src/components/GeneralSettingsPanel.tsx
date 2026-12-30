@@ -1,4 +1,12 @@
-import React from "react";
+import React, { useState } from "react";
+import { appPrompt } from "../utils/app-dialog";
+import {
+  applyLocalSettingsSnapshot,
+  collectLocalSettingsSnapshot,
+  decryptBackupPayload,
+  encryptBackupPayload,
+  type EncryptedBackupEnvelope,
+} from "../utils/encrypted-backup";
 import {
   Check,
   Globe,
@@ -468,6 +476,119 @@ export function GeneralSettingsPanel({ health }: { health?: HealthInfo | null } 
 
       {/* Global GitHub Download Mirrors */}
       <GithubMirrorsSettingsSection />
+
+      <div className="border-t border-slate-100" />
+
+      {/* Encrypted Full-State Snapshot Backup & Restore */}
+      <EncryptedBackupSettingsSection isZh={language === "zh-CN"} />
     </div>
+  );
+}
+
+function EncryptedBackupSettingsSection({ isZh }: { isZh: boolean }) {
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const handleExport = async () => {
+    const pass = await appPrompt(
+      isZh
+        ? "请输入加密口令（至少 4 位），将使用 AES-256-GCM 导出收藏、主题、工作区快照与偏好设置："
+        : "Enter an encryption passphrase (min 4 chars) to export AES-256-GCM encrypted backup:",
+      "",
+      { title: isZh ? "导出加密备份" : "Export Encrypted Backup" },
+    );
+    if (!pass) return;
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const payload = {
+        exportedAt: new Date().toISOString(),
+        localStorage: collectLocalSettingsSnapshot(),
+      };
+      const envelope = await encryptBackupPayload(payload, pass);
+      const blob = new Blob([JSON.stringify(envelope, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `tedcub-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setStatusMsg(isZh ? "已成功导出 AES-256-GCM 加密备份文件。" : "Encrypted backup exported.");
+    } catch (err) {
+      setStatusMsg((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleImportFile = async (file: File) => {
+    const pass = await appPrompt(
+      isZh ? "请输入备份文件的解密口令：" : "Enter passphrase to decrypt backup:",
+      "",
+      { title: isZh ? "恢复加密备份" : "Restore Encrypted Backup" },
+    );
+    if (!pass) return;
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const raw = await file.text();
+      const envelope = JSON.parse(raw) as EncryptedBackupEnvelope;
+      const decoded = await decryptBackupPayload(envelope, pass);
+      const count = applyLocalSettingsSnapshot(
+        (decoded.localStorage as Record<string, unknown>) || {},
+      );
+      setStatusMsg(
+        isZh
+          ? `已恢复 ${count} 项本地配置与快照，刷新页面即可全部生效。`
+          : `Restored ${count} setting entries. Reload to apply.`,
+      );
+    } catch (err) {
+      setStatusMsg(
+        isZh
+          ? `解密或恢复失败：${(err as Error).message}`
+          : `Decrypt/restore failed: ${(err as Error).message}`,
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="space-y-2.5">
+      <div>
+        <h3 className="text-[13px] font-semibold text-slate-900">
+          {isZh ? "加密快照备份与一键恢复 (AES-256-GCM)" : "Encrypted Snapshot Backup & Restore"}
+        </h3>
+        <p className="mt-0.5 text-[11.5px] text-slate-500">
+          {isZh
+            ? "使用口令派生 AES-256-GCM 密钥，加密导出/恢复主题皮肤、收藏夹、工作区快照与浏览器扩展偏好。"
+            : "Export or restore themes, bookmarks, workspace snapshots, and preferences with AES-256-GCM encryption."}
+        </p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void handleExport()}
+          className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-[12px] font-medium text-slate-800 transition hover:bg-slate-50 disabled:opacity-50"
+        >
+          {isZh ? "导出加密备份 (.json)" : "Export Encrypted Backup"}
+        </button>
+        <label className="cursor-pointer rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-[12px] font-medium text-slate-800 transition hover:bg-slate-50">
+          <span>{isZh ? "导入并解密恢复…" : "Import & Restore…"}</span>
+          <input
+            type="file"
+            accept=".json,application/json"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void handleImportFile(f);
+              e.target.value = "";
+            }}
+          />
+        </label>
+      </div>
+      {statusMsg && <div className="text-[11.5px] text-indigo-600">{statusMsg}</div>}
+    </section>
   );
 }

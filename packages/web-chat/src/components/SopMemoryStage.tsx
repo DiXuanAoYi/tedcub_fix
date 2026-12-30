@@ -127,7 +127,7 @@ export const SopMemoryStage = React.memo(function SopMemoryStage({
           </button>
         </div>
 
-        {/* Top Switcher (Neural Loop / Memory & Rules / SOP Graph) + Refresh */}
+        {/* Top Switcher (SOP Graph [Live/Demo] / Memory & Rules) + Refresh */}
         <div className="flex shrink-0 items-center gap-1.5">
           <div
             role="tablist"
@@ -137,16 +137,16 @@ export const SopMemoryStage = React.memo(function SopMemoryStage({
             <button
               type="button"
               role="tab"
-              aria-selected={effectiveTab === "loop"}
-              onClick={() => onTabChange("loop")}
+              aria-selected={effectiveTab === "topology" || effectiveTab === "loop"}
+              onClick={() => onTabChange(sopTopologyEnabled ? "topology" : "loop")}
               className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 font-medium transition max-md:px-2 ${
-                effectiveTab === "loop"
+                effectiveTab === "topology" || effectiveTab === "loop"
                   ? "bg-white text-slate-900 shadow-xs"
                   : "text-slate-500 hover:text-slate-800"
               }`}
             >
-              <Activity className="h-3.5 w-3.5 shrink-0 max-sm:hidden" />
-              <span>{isZh ? "神经回路" : "Neural Loop"}</span>
+              <GitBranch className="h-3.5 w-3.5 shrink-0 max-sm:hidden" />
+              <span>{isZh ? "神经拓扑" : "Neural Topology"}</span>
             </button>
 
             <button
@@ -168,24 +168,35 @@ export const SopMemoryStage = React.memo(function SopMemoryStage({
                 </span>
               </span>
             </button>
+          </div>
 
-            {sopTopologyEnabled && (
+          {(effectiveTab === "topology" || effectiveTab === "loop") && sopTopologyEnabled && (
+            <div className="inline-flex items-center rounded-lg border border-slate-200/90 bg-slate-50 p-0.5 text-[11px]">
               <button
                 type="button"
-                role="tab"
-                aria-selected={effectiveTab === "topology"}
                 onClick={() => onTabChange("topology")}
-                className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 font-medium transition max-md:px-2 ${
+                className={`rounded-md px-2 py-0.5 font-medium transition ${
                   effectiveTab === "topology"
-                    ? "bg-white text-slate-900 shadow-xs"
+                    ? "bg-white text-slate-900 shadow-2xs"
                     : "text-slate-500 hover:text-slate-800"
                 }`}
               >
-                <GitBranch className="h-3.5 w-3.5 shrink-0 max-sm:hidden" />
-                <span>{isZh ? "SOP 图谱" : "SOP Graph"}</span>
+                {isZh ? "实时运行态" : "Live Graph"}
               </button>
-            )}
-          </div>
+              <button
+                type="button"
+                onClick={() => onTabChange("loop")}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition ${
+                  effectiveTab === "loop"
+                    ? "bg-white text-slate-900 shadow-2xs"
+                    : "text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                <Activity className="h-3 w-3" />
+                {isZh ? "原理演示态" : "Neural Demo"}
+              </button>
+            </div>
+          )}
 
           <button
             type="button"

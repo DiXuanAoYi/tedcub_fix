@@ -27,6 +27,7 @@ import {
   type CliProviderAccountsPublicState,
 } from "../api";
 import { useAppPreferences } from "../preferences";
+import { appConfirm } from "../utils/app-dialog";
 import {
   formatAgyPct,
   formatAgyResetShort,
@@ -1099,15 +1100,14 @@ export function CliAccountsManagerPanel({ provider, isZh }: { provider: string; 
               type="button"
               disabled={busy}
               onClick={() => {
-                if (
-                  window.confirm(
-                    isZh
-                      ? `删除账号「${a.label}」？（同时清理本地隔离目录）`
-                      : `Delete "${a.label}" and wipe its isolated profile?`,
-                  )
-                ) {
-                  void run(() => api.deleteCliAccount(provider, a.id, true));
-                }
+                void appConfirm(
+                  isZh
+                    ? `删除账号「${a.label}」？（同时清理本地隔离目录）`
+                    : `Delete "${a.label}" and wipe its isolated profile?`,
+                  { danger: true },
+                ).then((ok) => {
+                  if (ok) void run(() => api.deleteCliAccount(provider, a.id, true));
+                });
               }}
               className="inline-flex items-center gap-1 rounded border border-rose-200 px-1.5 py-0.5 text-[10.5px] text-rose-600 hover:bg-rose-50 disabled:opacity-50"
             >

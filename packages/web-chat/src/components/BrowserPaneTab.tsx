@@ -250,6 +250,7 @@ import {
   type BrowserTabBarContextMenuEvent,
   type BrowserTabLayoutMode,
 } from "./browser/BrowserTabBars";
+import { buildMultiTabResearchPrompt } from "../utils/browser-ai-pack";
 
 const BROWSER_LAYOUT_STORAGE_KEY = "tedcub.builtinBrowser.layout.v1";
 const BROWSER_VTAB_COLLAPSED_KEY = "tedcub.builtinBrowser.vtabCollapsed.v1";
@@ -5075,6 +5076,25 @@ export function BrowserPaneTab({
           onTabClick={handleTabBarClick}
           onClearSelectedTabs={() => setSelectedTabIds([])}
           onOpenSelectedExternal={() => void handleOpenExternalBrowser()}
+          onPackSelectedToAi={() => {
+            const picked = state.tabs.filter((t) => selectedTabIds.includes(t.id));
+            const prompt = buildMultiTabResearchPrompt(
+              picked.map((t) => ({ id: t.id, title: t.title || t.url, url: t.url })),
+              { isEn },
+            );
+            if (!prompt) {
+              showActionToast(isEn ? "No valid http(s) tabs selected" : "所选标签中没有有效网页地址", "info");
+              return;
+            }
+            onCiteToPartner?.({ text: prompt });
+            setSelectedTabIds([]);
+            showActionToast(
+              isEn
+                ? `Packed ${picked.length} tabs into AI chat composer`
+                : `已将 ${picked.length} 个标签页打包发送到 AI 输入框`,
+              "ok",
+            );
+          }}
           onCloseTab={handleCloseTab}
           onOpenNewTab={handleOpenNewTab}
           onOpenContextMenu={setContextMenu}
@@ -5163,6 +5183,25 @@ export function BrowserPaneTab({
             onTabClick={handleTabBarClick}
             onClearSelectedTabs={() => setSelectedTabIds([])}
             onOpenSelectedExternal={() => void handleOpenExternalBrowser()}
+            onPackSelectedToAi={() => {
+              const picked = state.tabs.filter((t) => selectedTabIds.includes(t.id));
+              const prompt = buildMultiTabResearchPrompt(
+                picked.map((t) => ({ id: t.id, title: t.title || t.url, url: t.url })),
+                { isEn },
+              );
+              if (!prompt) {
+                showActionToast(isEn ? "No valid http(s) tabs selected" : "所选标签中没有有效网页地址", "info");
+                return;
+              }
+              onCiteToPartner?.({ text: prompt });
+              setSelectedTabIds([]);
+              showActionToast(
+                isEn
+                  ? `Packed ${picked.length} tabs into AI chat composer`
+                  : `已将 ${picked.length} 个标签页打包发送到 AI 输入框`,
+                "ok",
+              );
+            }}
             onCloseTab={handleCloseTab}
             onOpenNewTab={handleOpenNewTab}
             onOpenContextMenu={setContextMenu}

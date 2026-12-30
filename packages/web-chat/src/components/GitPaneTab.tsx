@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
+import { appConfirm } from "../utils/app-dialog";
 import {
   AlertTriangle,
   ArrowDown,
@@ -260,7 +261,7 @@ export function GitPaneTab({ dir, roomId, isEn = false, onOpenArtifact }: GitPan
   };
 
   const handleDiscard = async (file: GitFileChange) => {
-    if (!window.confirm(isEn ? `Discard local changes in ${file.path}?` : `确认撤销 ${file.path} 的未提交修改吗？（不可恢复）`)) return;
+    if (!(await appConfirm(isEn ? `Discard local changes in ${file.path}?` : `确认撤销 ${file.path} 的未提交修改吗？（不可恢复）`, { danger: true }))) return;
     setBusyOp("discard");
     try {
       const res = await fetch("/api/git/discard", {

@@ -12,6 +12,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { shellBridge } from "../shell-bridge";
+import { appConfirm } from "../utils/app-dialog";
 
 export interface RoomWorkspaceSnapshot {
   roomId: string;
@@ -140,7 +141,7 @@ export function WorkspaceCapsule({
   };
 
   const handleClearTemp = async () => {
-    if (!window.confirm(isEn ? "Clear all files in this room's temp sandbox?" : "确认清空当前房间的临时实验空间吗？")) return;
+    if (!(await appConfirm(isEn ? "Clear all files in this room's temp sandbox?" : "确认清空当前房间的临时实验空间吗？", { danger: true }))) return;
     setBusy(true);
     setNotice(null);
     try {

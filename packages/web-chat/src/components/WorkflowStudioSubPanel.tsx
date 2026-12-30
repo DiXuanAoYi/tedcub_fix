@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { appConfirm, appPrompt } from "../utils/app-dialog";
 import {
   Activity,
   AlarmClock,
@@ -295,17 +296,17 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
   }, []);
 
   const selectWorkflow = useCallback(
-    (wf: WorkflowPlaybook) => {
+    async (wf: WorkflowPlaybook) => {
       if (
         dirty &&
         draft &&
         !draft.builtin &&
         wf.id !== draft.id &&
-        !window.confirm(
+        !(await appConfirm(
           isEn
             ? `Discard unsaved changes to "${draft.name}"?`
             : `当前剧本「${draft.name}」有未保存修改，确定放弃修改并切换吗？`,
-        )
+        ))
       ) {
         return;
       }
@@ -516,11 +517,11 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
       dirty &&
       draft &&
       !draft.builtin &&
-      !window.confirm(
+      !(await appConfirm(
         isEn
           ? `Discard unsaved changes to "${draft.name}"?`
           : `当前剧本「${draft.name}」有未保存修改，确定放弃修改并新建吗？`,
-      )
+      ))
     ) {
       return;
     }
@@ -553,7 +554,7 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
 
   const handleDelete = async () => {
     if (!draft || draft.builtin) return;
-    if (!window.confirm(isEn ? `Delete "${draft.name}"?` : `确认删除剧本「${draft.name}」？`)) return;
+    if (!(await appConfirm(isEn ? `Delete "${draft.name}"?` : `确认删除剧本「${draft.name}」？`, { danger: true }))) return;
     try {
       await api.deleteWorkflow(draft.id);
       const remaining = workflows.filter((w) => w.id !== draft.id);
@@ -1284,11 +1285,12 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
                     type="button"
                     onClick={async () => {
                       if (!draft) return;
-                      const cronInput = window.prompt(
+                      const cronInput = await appPrompt(
                         isEn
                           ? `Schedule "${draft.name}" — enter 5-field cron expression (e.g. "0 9 * * *" for daily 9:00 AM):`
                           : `为剧本「${draft.name}」创建定时自动运行任务，请输入 5 段 Cron 表达式（例如每天 09:00 为 "0 9 * * *"）：`,
                         "0 9 * * *",
+                        { title: isEn ? "Schedule Playbook" : "定时运行剧本" },
                       );
                       if (!cronInput || !cronInput.trim()) return;
                       try {
