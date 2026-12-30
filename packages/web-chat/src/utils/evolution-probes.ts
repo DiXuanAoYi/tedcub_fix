@@ -21,6 +21,83 @@ export interface EvolutionProposal {
 
 const STORAGE_KEY = "tedcub.evolution.proposals.v1";
 const MAX_PROPOSALS = 80;
+const COLD_BOOT_WINDOW_MS = 8000;
+
+export interface LongTaskClassificationInput {
+  name: string;
+  duration: number;
+  timeOriginElapsedMs: number;
+  route?: string;
+  lastAction?: string | null;
+}
+
+export interface LongTaskProposalSpec {
+  fingerprint: string;
+  category: "perf";
+  severity: EvolutionSeverity;
+  title: string;
+  titleEn: string;
+  evidence: string;
+  recommendation: string;
+  recommendationEn: string;
+  promptForAi: string;
+}
+
+/**
+ * Classifies a PerformanceLongTaskTiming entry into a deduplicated, actionable proposal,
+ * or returns null for noise (third-party cross-origin iframes or sub-threshold jank).
+ */
+export function classifyLongTask(input: LongTaskClassificationInput): LongTaskProposalSpec | null {
+  const { name, duration, timeOriginElapsedMs, route = "/", lastAction } = input;
+  // Third-party cross-origin iframes are not Tedcub main-thread code; skip to prevent false alarms.
+  if (name && name.startsWith("cross-origin")) {
+    return null;
+  }
+  const rounded = Math.round(duration);
+  if (rounded < 220) return null;
+
+  const triggerPart = lastAction ? `, trigger=${lastAction}` : "";
+  if (timeOriginElapsedMs < COLD_BOOT_WINDOW_MS) {
+    if (rounded < 350) return null;
+    return {
+      fingerprint: "perf:cold-boot",
+      category: "perf",
+      severity: rounded >= 800 ? "P1" : "P2",
+      title: `应用冷启动长任务 (${rounded}ms)`,
+      titleEn: `Cold-boot long task (${rounded}ms)`,
+      evidence: `duration=${rounded}ms, phase=cold-boot(${Math.round(timeOriginElapsedMs)}ms), name=${name || "self"}, route=${route}`,
+      recommendation: "排查首屏挂载时的同步初始化、大体积本地存储解析或重组件同步渲染，将非关键副作用延后到 requestIdleCallback 或 React.lazy 分包。",
+      recommendationEn: "Defer non-critical mount effects and heavy localStorage parsing to requestIdleCallback or React.lazy chunks.",
+      promptForAi: `应用冷启动阶段监测到主线程长任务 ${rounded}ms（启动后 ${Math.round(timeOriginElapsedMs)}ms，页面 ${route}），请排查首屏挂载阻塞并优化。`,
+    };
+  }
+
+  const isSevere = rounded >= 500;
+  return {
+    fingerprint: isSevere ? "perf:longtask:severe" : "perf:longtask:moderate",
+    category: "perf",
+    severity: isSevere ? "P1" : "P2",
+    title: isSevere ? `主线程严重卡顿 (${rounded}ms)` : `主线程卡顿 (${rounded}ms)`,
+    titleEn: isSevere ? `Severe main-thread jank (${rounded}ms)` : `Main-thread jank (${rounded}ms)`,
+    evidence: `duration=${rounded}ms, name=${name || "self"}${triggerPart}, route=${route}`,
+    recommendation: "排查大列表同步渲染、高频状态更新或未包裹 startTransition 的视图切换，考虑虚拟列表 / useMemo / 延后空闲任务。",
+    recommendationEn: "Profile heavy synchronous renders or view switches; consider virtualization, useMemo, or startTransition.",
+    promptForAi: `交互运行中监测到主线程${isSevere ? "严重" : ""}卡顿 ${rounded}ms（${lastAction ? `触发操作：${lastAction}，` : ""}页面 ${route}），请帮我排查并优化渲染性能瓶颈。`,
+  };
+}
+
+export function sanitizeLoadedProposals(raw: EvolutionProposal[]): EvolutionProposal[] {
+  return raw
+    .filter((p) => {
+      if (!p || typeof p.fingerprint !== "string") return false;
+      // Drop legacy false positives from third-party cross-origin iframes.
+      if (typeof p.evidence === "string" && p.evidence.includes("cross-origin-")) return false;
+      // Drop legacy 100ms-bucketed longtask cards superseded by perf:cold-boot / perf:longtask:moderate|severe.
+      if (/^perf:longtask:\d+$/.test(p.fingerprint)) return false;
+      return true;
+    })
+    .slice(0, MAX_PROPOSALS);
+}
 
 type Listener = (proposals: EvolutionProposal[]) => void;
 
@@ -61,6 +138,7 @@ class EvolutionProbeEngine {
   private listeners = new Set<Listener>();
   private started = false;
   private clickHistory: Array<{ targetKey: string; ts: number }> = [];
+  private lastUserAction: { label: string; ts: number } | null = null;
 
   constructor() {
     this.load();
@@ -72,7 +150,15 @@ class EvolutionProbeEngine {
       if (!raw) return;
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
-        this.proposals = parsed.slice(0, MAX_PROPOSALS);
+        const cleaned = sanitizeLoadedProposals(parsed);
+        this.proposals = cleaned;
+        if (cleaned.length !== parsed.length) {
+          try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(cleaned));
+          } catch {
+            // ignore quota errors
+          }
+        }
       }
     } catch {
       this.proposals = [];
@@ -266,6 +352,7 @@ class EvolutionProbeEngine {
       const key = (btn.getAttribute("aria-label") || btn.textContent || btn.tagName).trim().slice(0, 40);
       if (!key) return;
       const now = Date.now();
+      this.lastUserAction = { label: `点击「${key}」`, ts: now };
       this.clickHistory.push({ targetKey: key, ts: now });
       this.clickHistory = this.clickHistory.filter((c) => now - c.ts <= 1600);
       const hits = this.clickHistory.filter((c) => c.targetKey === key).length;
@@ -293,19 +380,22 @@ class EvolutionProbeEngine {
     try {
       if (typeof PerformanceObserver !== "undefined") {
         perfObserver = new PerformanceObserver((list) => {
+          const nowMs = Date.now();
+          const recentAction =
+            this.lastUserAction && nowMs - this.lastUserAction.ts <= 3000
+              ? this.lastUserAction.label
+              : null;
+          const elapsed = typeof performance !== "undefined" ? performance.now() : COLD_BOOT_WINDOW_MS;
           for (const entry of list.getEntries()) {
-            if (entry.duration >= 180) {
-              this.record({
-                fingerprint: `perf:longtask:${Math.round(entry.duration / 100) * 100}`,
-                category: "perf",
-                severity: entry.duration >= 400 ? "P1" : "P2",
-                title: `主线程卡顿 Long Task (${Math.round(entry.duration)}ms)`,
-                titleEn: `Main-thread Long Task (${Math.round(entry.duration)}ms)`,
-                evidence: `duration=${Math.round(entry.duration)}ms, name=${entry.name}, route=${window.location.hash || "/"}`,
-                recommendation: "排查大列表同步渲染或高频状态更新，考虑拆分为增量渲染 / useMemo / requestIdleCallback。",
-                recommendationEn: "Profile heavy synchronous renders or large list reconciliation and memoize/virtualize.",
-                promptForAi: `运行中监测到主线程 Long Task 卡顿 ${Math.round(entry.duration)}ms（页面 ${window.location.hash || "/"}），请帮我排查并优化渲染性能瓶颈。`,
-              });
+            const spec = classifyLongTask({
+              name: entry.name || "self",
+              duration: entry.duration,
+              timeOriginElapsedMs: elapsed,
+              route: window.location.hash || "/",
+              lastAction: recentAction,
+            });
+            if (spec) {
+              this.record(spec);
             }
           }
         });

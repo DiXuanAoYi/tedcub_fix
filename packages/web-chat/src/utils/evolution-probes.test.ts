@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { contrastRatio, evolutionProbes, parseRgbColor } from "./evolution-probes";
+import {
+  classifyLongTask,
+  contrastRatio,
+  evolutionProbes,
+  parseRgbColor,
+  sanitizeLoadedProposals,
+  type EvolutionProposal,
+} from "./evolution-probes";
 
 test("parseRgbColor and WCAG contrastRatio compute accurately", () => {
   const black = parseRgbColor("rgb(0, 0, 0)");
@@ -45,4 +52,71 @@ test("evolutionProbes deduplicates by fingerprint and tracks status transitions"
   evolutionProbes.setStatus(p1.id, "ignored");
   assert.equal(evolutionProbes.list().find((x) => x.id === p1.id)?.status, "ignored");
   evolutionProbes.clearAll();
+});
+
+test("classifyLongTask filters cross-origin iframes, separates cold-boot, and merges interactive buckets", () => {
+  // 1) Third-party cross-origin iframe must be ignored
+  assert.equal(
+    classifyLongTask({ name: "cross-origin-descendant", duration: 3199, timeOriginElapsedMs: 25000 }),
+    null,
+  );
+  // 2) Sub-threshold interactive task ignored
+  assert.equal(
+    classifyLongTask({ name: "self", duration: 190, timeOriginElapsedMs: 15000 }),
+    null,
+  );
+  // 3) Cold boot < 8s aggregates into single perf:cold-boot fingerprint
+  const boot = classifyLongTask({ name: "self", duration: 520, timeOriginElapsedMs: 2400 });
+  assert.ok(boot);
+  assert.equal(boot.fingerprint, "perf:cold-boot");
+  assert.equal(boot.severity, "P2");
+
+  // 4) Interactive 220-499ms -> moderate, >=500ms -> severe, with trigger context
+  const mod = classifyLongTask({
+    name: "self",
+    duration: 310,
+    timeOriginElapsedMs: 12000,
+    lastAction: "点击「设置」",
+  });
+  assert.ok(mod);
+  assert.equal(mod.fingerprint, "perf:longtask:moderate");
+  assert.match(mod.evidence, /trigger=点击「设置」/);
+
+  const sev = classifyLongTask({
+    name: "self",
+    duration: 640,
+    timeOriginElapsedMs: 18000,
+  });
+  assert.ok(sev);
+  assert.equal(sev.fingerprint, "perf:longtask:severe");
+  assert.equal(sev.severity, "P1");
+});
+
+test("sanitizeLoadedProposals prunes legacy cross-origin and 100ms-bucketed noise", () => {
+  const mk = (fingerprint: string, evidence: string): EvolutionProposal => ({
+    id: "evo_1",
+    fingerprint,
+    category: "perf",
+    severity: "P1",
+    title: "t",
+    titleEn: "t",
+    evidence,
+    recommendation: "r",
+    recommendationEn: "r",
+    promptForAi: "p",
+    occurrences: 1,
+    status: "open",
+    createdAt: "2026-12-30T00:00:00Z",
+    updatedAt: "2026-12-30T00:00:00Z",
+  });
+  const cleaned = sanitizeLoadedProposals([
+    mk("perf:longtask:3200", "duration=3199ms, name=cross-origin-descendant, route=/"),
+    mk("perf:longtask:500", "duration=539ms, name=self, route=/"),
+    mk("rejection:No built-in browser tab is available", "No built-in browser tab is available"),
+    mk("perf:longtask:severe", "duration=620ms, name=self, route=/"),
+  ]);
+  assert.deepEqual(
+    cleaned.map((x) => x.fingerprint),
+    ["rejection:No built-in browser tab is available", "perf:longtask:severe"],
+  );
 });

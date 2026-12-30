@@ -1,4 +1,4 @@
-import { type Dispatch, type RefObject, type SetStateAction } from "react";
+import { startTransition, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { type ChatMessage, type ExecutionStep, type InteractivePromptPayload, type PendingApprovalRequest, type Persona, type SegmentResponse, type VirtualRoom } from "../api";
 import { type LiveReviewState } from "../components/GroupReviewStage";
 import { type LiveTaskPlanState } from "../components/TaskPlanTray";
@@ -142,52 +142,56 @@ export function useRoomSelection(options: UseRoomSelectionOptions) {
     const hydratedCachedMsgs =
       optMsg && !hasOptAlready ? [...baseCachedMsgs, optMsg] : baseCachedMsgs;
 
-    if (cachedSeg) {
-      setMessagesRoomId(roomId);
-      setMessages(hydratedCachedMsgs);
-      syncSegmentPaginationState(roomId, cachedSeg);
-    } else {
-      setMessagesRoomId(roomId);
-      setMessages(optMsg ? [optMsg] : []);
-      setViewingSegmentRoomId(null);
-      setOldestPrevSegId(null);
-      setHasMoreOlderMessages(false);
-      setOlderCursor(null);
-      setNextSegId(null);
-      setViewingSegmentId(null);
-      setViewingSegmentTopic(undefined);
-    }
-    setActiveRoomId(roomId);
     if (cachedLive) {
       activeTurnRoomIdRef.current = roomId;
       activeTurnRunIdRef.current = cachedLive.runId;
-      setStopping(false);
-      if (cachedLive.kind === "group_review") {
-        setSending(false);
-        setReviewRunning(true);
-        setLiveReview(cachedLive.review);
-        setStreamingText("");
-        setStreamingSteps([]);
-        setPendingApprovals([]);
-        setStreamingPersona(null);
-        setStreamingStartedAt(null);
-        setLiveTaskPlan(null);
-        setLiveInteractivePrompt(null);
-      } else {
-        setReviewRunning(false);
-        setLiveReview(null);
-        setSending(true);
-        setStreamingStartedAt(cachedLive.startedAt || Date.now());
-        setStreamingSteps(cachedLive.steps);
-        setStreamingText(cachedLive.text);
-        setStreamingPersona(cachedLive.persona);
-        setPendingApprovals(cachedLive.pendingApprovals);
-        setLiveTaskPlan(cachedLive.plan);
-        setLiveInteractivePrompt(cachedLive.interactivePrompt);
-      }
-    } else {
-      setLiveReview(null);
     }
+    startTransition(() => {
+      if (cachedSeg) {
+        setMessagesRoomId(roomId);
+        setMessages(hydratedCachedMsgs);
+        syncSegmentPaginationState(roomId, cachedSeg);
+      } else {
+        setMessagesRoomId(roomId);
+        setMessages(optMsg ? [optMsg] : []);
+        setViewingSegmentRoomId(null);
+        setOldestPrevSegId(null);
+        setHasMoreOlderMessages(false);
+        setOlderCursor(null);
+        setNextSegId(null);
+        setViewingSegmentId(null);
+        setViewingSegmentTopic(undefined);
+      }
+      setActiveRoomId(roomId);
+      if (cachedLive) {
+        setStopping(false);
+        if (cachedLive.kind === "group_review") {
+          setSending(false);
+          setReviewRunning(true);
+          setLiveReview(cachedLive.review);
+          setStreamingText("");
+          setStreamingSteps([]);
+          setPendingApprovals([]);
+          setStreamingPersona(null);
+          setStreamingStartedAt(null);
+          setLiveTaskPlan(null);
+          setLiveInteractivePrompt(null);
+        } else {
+          setReviewRunning(false);
+          setLiveReview(null);
+          setSending(true);
+          setStreamingStartedAt(cachedLive.startedAt || Date.now());
+          setStreamingSteps(cachedLive.steps);
+          setStreamingText(cachedLive.text);
+          setStreamingPersona(cachedLive.persona);
+          setPendingApprovals(cachedLive.pendingApprovals);
+          setLiveTaskPlan(cachedLive.plan);
+          setLiveInteractivePrompt(cachedLive.interactivePrompt);
+        }
+      } else {
+        setLiveReview(null);
+      }
+    });
     setShowSummaryBaton(false);
     setShowSearch(false);
     setMobileSidebarOpen(false);

@@ -477,6 +477,7 @@ export function BrowserPaneTab({
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const iframeRefs = useRef<Record<string, HTMLIFrameElement | null>>({});
   const ensuredNativeTabsRef = useRef<Set<string>>(new Set());
+  const readyNativeTabsRef = useRef<Set<string>>(new Set());
   const aiLeasesRef = useRef<Map<string, number>>(new Map());
   const lastHandledReqKeyRef = useRef<string | undefined>(openRequestKey);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -583,7 +584,7 @@ export function BrowserPaneTab({
     async (tabId: string, force = false) => {
       if (!isNativeEngine || !tabId || !shellBridge.browserCaptureScreenshot) return;
       const tab = stateRef.current.tabs.find((t) => t.id === tabId);
-      if (!tab || isNewTabUrl(tab.url) || !ensuredNativeTabsRef.current.has(tabId)) return;
+      if (!tab || isNewTabUrl(tab.url) || !readyNativeTabsRef.current.has(tabId)) return;
       const now = Date.now();
       const prevAt = lastSnapshotCaptureAtRef.current[tabId] || 0;
       if (!force && now - prevAt < 650) return;
@@ -614,15 +615,25 @@ export function BrowserPaneTab({
 
   const prewarmActiveSnapshot = useCallback(() => {
     if (!isNativeEngine) return;
-    if (primaryTabRef.current && !isNewTabUrl(primaryTabRef.current.url)) {
-      void captureTabSnapshot(primaryTabRef.current.id);
-    }
-    if (
-      splitStateRef.current.layout !== "none" &&
-      secondaryTabRef.current &&
-      !isNewTabUrl(secondaryTabRef.current.url)
-    ) {
-      void captureTabSnapshot(secondaryTabRef.current.id);
+    const run = () => {
+      if (primaryTabRef.current && !isNewTabUrl(primaryTabRef.current.url)) {
+        void captureTabSnapshot(primaryTabRef.current.id);
+      }
+      if (
+        splitStateRef.current.layout !== "none" &&
+        secondaryTabRef.current &&
+        !isNewTabUrl(secondaryTabRef.current.url)
+      ) {
+        void captureTabSnapshot(secondaryTabRef.current.id);
+      }
+    };
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+    };
+    if (typeof w.requestIdleCallback === "function") {
+      w.requestIdleCallback(run, { timeout: 600 });
+    } else {
+      window.setTimeout(run, 120);
     }
   }, [isNativeEngine, captureTabSnapshot]);
 
@@ -667,6 +678,23 @@ export function BrowserPaneTab({
     onToast: showActionToast,
   });
 
+  const safeExecTabScript = useCallback(
+    (tabId: string, script: string): Promise<void> => {
+      if (
+        !isNativeEngine ||
+        !tabId ||
+        !shellBridge.browserExecScript ||
+        !readyNativeTabsRef.current.has(tabId)
+      ) {
+        return Promise.resolve();
+      }
+      return shellBridge
+        .browserExecScript({ tabId, script })
+        .then(() => undefined, () => undefined);
+    },
+    [isNativeEngine],
+  );
+
   const syncNativeTabMuted = useCallback(
     async (tabId: string, muted: boolean) => {
       if (!isNativeEngine || !tabId) return;
@@ -679,14 +707,14 @@ export function BrowserPaneTab({
           // fall back to script injection
         }
       }
-      if (ensuredNativeTabsRef.current.has(tabId)) {
-        void shellBridge.browserExecScript?.({
+      if (readyNativeTabsRef.current.has(tabId)) {
+        void safeExecTabScript(
           tabId,
-          script: `document.querySelectorAll('audio,video').forEach(function(m){try{m.muted=${muted};}catch(e){}});`,
-        });
+          `document.querySelectorAll('audio,video').forEach(function(m){try{m.muted=${muted};}catch(e){}});`,
+        );
       }
     },
-    [isNativeEngine],
+    [isNativeEngine, safeExecTabScript],
   );
 
   const applyTabZoom = useCallback(
@@ -701,28 +729,31 @@ export function BrowserPaneTab({
       if (tabId === activeTabIdRef.current) {
         setZoomLevel(clamped);
       }
-      if (isNativeEngine && !isNewTabUrl(url) && ensuredNativeTabsRef.current.has(tabId)) {
+      if (isNativeEngine && !isNewTabUrl(url) && readyNativeTabsRef.current.has(tabId)) {
         const ext = getExtendedNativeBridge();
         if (ext.browserSetTabZoom) {
-          void ext.browserSetTabZoom({ tabId, zoomFactor: clamped }).then((ok) => {
-            if (!ok) {
-              void shellBridge.browserExecScript?.({
-                tabId,
-                script: `document.documentElement.style.zoom = ${JSON.stringify(clamped === 1 ? "" : String(clamped))};`,
-              });
-            }
-            window.setTimeout(() => void captureTabSnapshot(tabId, true), 90);
-          });
+          void ext
+            .browserSetTabZoom({ tabId, zoomFactor: clamped })
+            .catch(() => false)
+            .then((ok) => {
+              if (!ok) {
+                void safeExecTabScript(
+                  tabId,
+                  `document.documentElement.style.zoom = ${JSON.stringify(clamped === 1 ? "" : String(clamped))};`,
+                );
+              }
+              window.setTimeout(() => void captureTabSnapshot(tabId, true), 90);
+            });
         } else {
-          void shellBridge.browserExecScript?.({
+          void safeExecTabScript(
             tabId,
-            script: `document.documentElement.style.zoom = ${JSON.stringify(clamped === 1 ? "" : String(clamped))};`,
-          });
+            `document.documentElement.style.zoom = ${JSON.stringify(clamped === 1 ? "" : String(clamped))};`,
+          );
           window.setTimeout(() => void captureTabSnapshot(tabId, true), 90);
         }
       }
     },
-    [isNativeEngine, captureTabSnapshot],
+    [isNativeEngine, captureTabSnapshot, safeExecTabScript],
   );
 
   const ensureNativeTab = useCallback(
@@ -749,14 +780,18 @@ export function BrowserPaneTab({
             ...(currentProxyServer ? { proxyServer: currentProxyServer } : {}),
           })
           ?.then((ok) => {
-            if (tab.muted) {
+            if (ok) {
+              readyNativeTabsRef.current.add(tab.id);
+            }
+            if (ok && tab.muted) {
               void syncNativeTabMuted(tab.id, true);
             }
-            if (domZoom !== 1) {
-              void ext.browserSetTabZoom?.({ tabId: tab.id, zoomFactor: domZoom });
+            if (ok && domZoom !== 1) {
+              void ext.browserSetTabZoom?.({ tabId: tab.id, zoomFactor: domZoom }).catch(() => false);
             }
             return ok;
-          }) ?? Promise.resolve(false)
+          })
+          .catch(() => false) ?? Promise.resolve(false)
       );
     },
     [isNativeEngine, syncNativeTabMuted],
@@ -779,6 +814,7 @@ export function BrowserPaneTab({
             incognito: Boolean(tab.incognito),
           });
           woke = Boolean(res?.ok);
+          if (woke) readyNativeTabsRef.current.add(tabId);
         }
       } catch {
         woke = false;
@@ -1052,7 +1088,7 @@ export function BrowserPaneTab({
       // Sync live SetWindowRgn cutout rects whenever floating overlays appear, resize, or disappear
       syncNativeViewportRef.current();
     };
-    checkModal();
+    rafId = requestAnimationFrame(checkModal);
     const mo = new MutationObserver((records) => {
       if (rafId) return;
       if (!hasRelevantModalMutation(records, modalOpenRef.current, modalAncestorsRef.current)) {
@@ -1246,6 +1282,7 @@ export function BrowserPaneTab({
         if (detail.tabId && stateRef.current.tabs.some((t) => t.id === detail.tabId)) {
           setState((prev) => closeBrowserTab(prev, detail.tabId, isEn).state);
           ensuredNativeTabsRef.current.delete(detail.tabId);
+          readyNativeTabsRef.current.delete(detail.tabId);
           void shellBridge.browserCloseTab?.(detail.tabId);
         }
         return;
@@ -1969,7 +2006,7 @@ export function BrowserPaneTab({
   // Apply zoom level and mute state to native WebView2/WKWebView active tab whenever changed.
   useEffect(() => {
     if (!isNativeEngine || isNewTabUrl(activeTab.url)) return;
-    if (!ensuredNativeTabsRef.current.has(activeTab.id)) return;
+    if (!readyNativeTabsRef.current.has(activeTab.id)) return;
     const synced = lastNativeZoomSyncRef.current;
     if (synced && synced.tabId === activeTab.id && Math.abs(synced.zoomFactor - zoomLevel) < 0.001) {
       lastNativeZoomSyncRef.current = null;
@@ -1978,25 +2015,28 @@ export function BrowserPaneTab({
     const clamped = Math.max(0.25, Math.min(5.0, zoomLevel));
     const ext = getExtendedNativeBridge();
     if (ext.browserSetTabZoom) {
-      void ext.browserSetTabZoom({ tabId: activeTab.id, zoomFactor: clamped }).then((ok) => {
-        if (!ok) {
-          void shellBridge.browserExecScript?.({
-            tabId: activeTab.id,
-            script: `document.documentElement.style.zoom = ${JSON.stringify(clamped === 1 ? "" : String(clamped))};`,
-          });
-        }
-      });
+      void ext
+        .browserSetTabZoom({ tabId: activeTab.id, zoomFactor: clamped })
+        .catch(() => false)
+        .then((ok) => {
+          if (!ok) {
+            void safeExecTabScript(
+              activeTab.id,
+              `document.documentElement.style.zoom = ${JSON.stringify(clamped === 1 ? "" : String(clamped))};`,
+            );
+          }
+        });
     } else {
-      void shellBridge.browserExecScript?.({
-        tabId: activeTab.id,
-        script: `document.documentElement.style.zoom = ${JSON.stringify(clamped === 1 ? "" : String(clamped))};`,
-      });
+      void safeExecTabScript(
+        activeTab.id,
+        `document.documentElement.style.zoom = ${JSON.stringify(clamped === 1 ? "" : String(clamped))};`,
+      );
     }
-  }, [isNativeEngine, activeTab.id, activeTab.url, zoomLevel]);
+  }, [isNativeEngine, activeTab.id, activeTab.url, zoomLevel, safeExecTabScript]);
 
   useEffect(() => {
     if (!isNativeEngine || isNewTabUrl(activeTab.url)) return;
-    if (!ensuredNativeTabsRef.current.has(activeTab.id)) return;
+    if (!readyNativeTabsRef.current.has(activeTab.id)) return;
     void syncNativeTabMuted(activeTab.id, Boolean(activeTab.muted));
   }, [isNativeEngine, activeTab.id, activeTab.url, activeTab.muted, syncNativeTabMuted]);
 
@@ -2059,13 +2099,18 @@ export function BrowserPaneTab({
           ensuredNativeTabsRef.current.add(tabId);
           const pid = activeProfileIdRef.current;
           const pxy = pid && pid !== "default" ? profileProxyMapRef.current.get(pid) : undefined;
-          void shellBridge.browserEnsureTab?.({
-            tabId,
-            url: targetTab.url,
-            incognito: Boolean(targetTab.incognito),
-            ...(pid && pid !== "default" ? { profileId: pid } : {}),
-            ...(pxy ? { proxyServer: pxy } : {}),
-          });
+          void shellBridge
+            .browserEnsureTab?.({
+              tabId,
+              url: targetTab.url,
+              incognito: Boolean(targetTab.incognito),
+              ...(pid && pid !== "default" ? { profileId: pid } : {}),
+              ...(pxy ? { proxyServer: pxy } : {}),
+            })
+            ?.then((ok) => {
+              if (ok) readyNativeTabsRef.current.add(tabId);
+            })
+            .catch(() => undefined);
         }
       }
     },
@@ -2078,6 +2123,7 @@ export function BrowserPaneTab({
       setState(next);
       if (closedTab && isNativeEngine) {
         ensuredNativeTabsRef.current.delete(closedTab.id);
+        readyNativeTabsRef.current.delete(closedTab.id);
         void shellBridge.browserCloseTab?.(closedTab.id);
       }
     },
@@ -2091,6 +2137,7 @@ export function BrowserPaneTab({
       if (isNativeEngine) {
         for (const id of closedIds) {
           ensuredNativeTabsRef.current.delete(id);
+          readyNativeTabsRef.current.delete(id);
           void shellBridge.browserCloseTab?.(id);
         }
       }
@@ -2105,6 +2152,7 @@ export function BrowserPaneTab({
       if (isNativeEngine) {
         for (const id of closedIds) {
           ensuredNativeTabsRef.current.delete(id);
+          readyNativeTabsRef.current.delete(id);
           void shellBridge.browserCloseTab?.(id);
         }
       }
@@ -2411,6 +2459,7 @@ export function BrowserPaneTab({
       if (isNativeEngine) {
         for (const id of closedIds) {
           ensuredNativeTabsRef.current.delete(id);
+          readyNativeTabsRef.current.delete(id);
           void shellBridge.browserCloseTab?.(id);
         }
       }
