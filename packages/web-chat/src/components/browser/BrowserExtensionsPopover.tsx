@@ -44,6 +44,7 @@ import {
   type BrowserExtensionPrefs,
 } from "../../utils/browser-extensions-prefs";
 import { useHoverIntentPopover } from "./useHoverIntentPopover";
+import { auditExtensionPermissions } from "../../utils/extension-audit";
 
 export type ExtensionPlatform = "chrome" | "edge" | "github" | "local";
 export type DiscoverPlatform = "all" | "chrome" | "edge" | "github";
@@ -1165,6 +1166,13 @@ export const BrowserExtensionsPopover: React.FC<BrowserExtensionsPopoverProps> =
     const sidePanelUrl = resolveExtensionPageUrl(ext.nativeId, ext.sidePanelPage);
     const fallbackActionUrl = resolveExtensionActionUrl(ext, "options");
     const allPerms = [...(ext.permissions || []), ...(ext.hostPermissions || [])];
+    const auditReport = auditExtensionPermissions({
+      id: ext.id,
+      name: ext.name,
+      permissions: ext.permissions,
+      hostPermissions: ext.hostPermissions,
+    });
+    const auditByPerm = new Map(auditReport.items.map((item) => [item.permission, item]));
 
     return (
       <div
@@ -1194,6 +1202,38 @@ export const BrowserExtensionsPopover: React.FC<BrowserExtensionsPopoverProps> =
               <span className={`text-[9.5px] px-1.5 py-0.5 rounded border font-medium ${badge.tone}`}>
                 {badge.label}
               </span>
+              {allPerms.length > 0 && (
+                <span
+                  className={`inline-flex items-center gap-0.5 text-[9.5px] px-1.5 py-0.5 rounded border font-medium ${
+                    auditReport.overallRisk === "high"
+                      ? "bg-[var(--tc-warn-bg)] text-[var(--tc-warn-ink)] border-[var(--tc-border-strong)]"
+                      : auditReport.overallRisk === "medium"
+                        ? "bg-[var(--tc-surface-elevated)] text-[var(--tc-ink)] border-[var(--tc-border-strong)]"
+                        : "bg-[var(--tc-surface)] text-[var(--tc-ink-muted)] border-[var(--tc-border)]"
+                  }`}
+                  title={auditReport.items
+                    .filter((i) => i.risk !== "low")
+                    .map((i) => `${i.permission}: ${isEn ? i.reasonEn : i.reasonZh}`)
+                    .join("\n") || (isEn ? "Low permission risk" : "权限风险较低")}
+                >
+                  {auditReport.overallRisk === "high" ? (
+                    <ShieldAlert className="w-2.5 h-2.5 shrink-0" />
+                  ) : (
+                    <ShieldCheck className="w-2.5 h-2.5 shrink-0" />
+                  )}
+                  {auditReport.overallRisk === "high"
+                    ? isEn
+                      ? `High Risk ${auditReport.score}`
+                      : `高危 ${auditReport.score}`
+                    : auditReport.overallRisk === "medium"
+                      ? isEn
+                        ? `Med Risk ${auditReport.score}`
+                        : `中风险 ${auditReport.score}`
+                      : isEn
+                        ? "Safe"
+                        : "低风险"}
+                </span>
+              )}
               {isPinned && (
                 <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-[var(--tc-hover)] text-[var(--tc-accent)] font-medium">
                   {isEn ? "Pinned" : "已固定"}
@@ -1418,10 +1458,12 @@ export const BrowserExtensionsPopover: React.FC<BrowserExtensionsPopoverProps> =
                   ) : (
                     <div className="flex flex-wrap gap-1">
                       {allPerms.slice(0, 14).map((p) => {
-                        const risky = isHighRiskPermission(p);
+                        const auditItem = auditByPerm.get(p);
+                        const risky = auditItem ? auditItem.risk === "high" : isHighRiskPermission(p);
                         return (
                           <span
                             key={p}
+                            title={auditItem ? (isEn ? auditItem.reasonEn : auditItem.reasonZh) : p}
                             className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded font-mono text-[9.5px] border ${
                               risky
                                 ? "bg-[var(--tc-warn-bg)] text-[var(--tc-warn-ink)] border-[var(--tc-border-strong)]"

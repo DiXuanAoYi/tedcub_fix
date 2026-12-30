@@ -44,6 +44,18 @@ import { createWorkspaceHost } from "./workspace-host.js";
 import { SchedulerRunner } from "./scheduler-runner.js";
 import { SleepGuard } from "./sleep-guard.js";
 import { createSopMaintenanceManager } from "./sop-maintenance.js";
+import { initStandardSopHub, resolveDefaultSopHubDir } from "./sop-hub-init.js";
+import {
+  appendSopFieldNote,
+  createSopHubNode,
+  readSopHubFile,
+  writeSopHubFile,
+} from "./sop-hub-ops.js";
+import {
+  inspectStorageOverview,
+  runStorageCleanup,
+  type CleanupAction,
+} from "./storage-governance.js";
 import { SquadPipelineRunner } from "./squad-runner.js";
 import {
   isAllowedLocalOrLanOrigin,
@@ -1288,7 +1300,177 @@ app.get("/api/sop/topology", (c) => {
   return c.json({
     report,
     maintenanceConfig: sopMaintenance.getConfig(),
+    defaultHubDir: resolveDefaultSopHubDir(defaultDataDir),
   });
+});
+
+app.post("/api/sop/hub/init", async (c) => {
+  if (!isLocalDesktopRequest(c)) {
+    return c.json({ error: "Only local desktop can initialize SOP hub" }, 403);
+  }
+  const body = (await c.req.json().catch(() => ({}))) as {
+    dir?: string;
+    workspaceMountPath?: string | null;
+  };
+  const targetDir =
+    typeof body.dir === "string" && body.dir.trim()
+      ? path.resolve(body.dir.trim())
+      : resolveDefaultSopHubDir(defaultDataDir);
+  const currentWsRoot = kernel.getContextConfig().workspaceRootDir;
+  const initResult = initStandardSopHub(targetDir, {
+    workspaceMountPath:
+      typeof body.workspaceMountPath === "string" && body.workspaceMountPath.trim()
+        ? body.workspaceMountPath.trim()
+        : currentWsRoot,
+  });
+  kernel.updateContextConfig({ sopHubDir: initResult.hubDir });
+  const report = sopMaintenance.inspectOnly();
+  return c.json({
+    ok: true,
+    ...initResult,
+    report,
+    maintenanceConfig: sopMaintenance.getConfig(),
+  });
+});
+
+app.get("/api/sop/file", (c) => {
+  const hubDir = kernel.getContextConfig().sopHubDir;
+  if (!hubDir) {
+    return c.json({ error: "SOP hub is not mounted" }, 400);
+  }
+  const relPath = c.req.query("path") || "";
+  try {
+    const file = readSopHubFile(hubDir, relPath);
+    return c.json({ ok: true, file });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
+app.post("/api/sop/file", async (c) => {
+  if (!isLocalDesktopRequest(c)) {
+    return c.json({ error: "Only local desktop can edit SOP hub files" }, 403);
+  }
+  const hubDir = kernel.getContextConfig().sopHubDir;
+  if (!hubDir) {
+    return c.json({ error: "SOP hub is not mounted" }, 400);
+  }
+  const body = (await c.req.json().catch(() => ({}))) as { path?: string; content?: string };
+  if (typeof body.path !== "string" || typeof body.content !== "string") {
+    return c.json({ error: "path and content are required" }, 400);
+  }
+  try {
+    const file = writeSopHubFile(hubDir, body.path, body.content);
+    const report = sopMaintenance.inspectOnly();
+    return c.json({ ok: true, file, report });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
+app.post("/api/sop/backprop", async (c) => {
+  if (!isLocalDesktopRequest(c)) {
+    return c.json({ error: "Only local desktop can append SOP field notes" }, 403);
+  }
+  const hubDir = kernel.getContextConfig().sopHubDir;
+  if (!hubDir) {
+    return c.json({ error: "SOP hub is not mounted" }, 400);
+  }
+  const body = (await c.req.json().catch(() => ({}))) as {
+    path?: string;
+    note?: string;
+    author?: string;
+    outcome?: "success" | "partial" | "failed" | "lesson";
+    target?: string;
+  };
+  if (typeof body.path !== "string" || typeof body.note !== "string" || !body.note.trim()) {
+    return c.json({ error: "path and non-empty note are required" }, 400);
+  }
+  try {
+    const result = appendSopFieldNote(hubDir, {
+      relativePath: body.path,
+      note: body.note,
+      author: body.author,
+      outcome: body.outcome,
+      target: body.target,
+    });
+    const report = sopMaintenance.inspectOnly();
+    return c.json({ ok: true, ...result, report });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
+app.post("/api/sop/node", async (c) => {
+  if (!isLocalDesktopRequest(c)) {
+    return c.json({ error: "Only local desktop can create SOP nodes" }, 403);
+  }
+  const hubDir = kernel.getContextConfig().sopHubDir;
+  if (!hubDir) {
+    return c.json({ error: "SOP hub is not mounted" }, 400);
+  }
+  const body = (await c.req.json().catch(() => ({}))) as {
+    kind?: "master" | "shared";
+    slug?: string;
+    title?: string;
+    summary?: string;
+    sharedDeps?: string[];
+  };
+  if ((body.kind !== "master" && body.kind !== "shared") || !body.slug || !body.title) {
+    return c.json({ error: "kind ('master' | 'shared'), slug, and title are required" }, 400);
+  }
+  try {
+    const created = createSopHubNode(hubDir, {
+      kind: body.kind,
+      slug: body.slug,
+      title: body.title,
+      summary: body.summary,
+      sharedDeps: Array.isArray(body.sharedDeps) ? body.sharedDeps : undefined,
+    });
+    const report = sopMaintenance.inspectOnly();
+    return c.json({ ok: true, ...created, report });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
+app.get("/api/storage/overview", (c) => {
+  if (!isLocalDesktopRequest(c)) {
+    return c.json({ error: "Only local desktop can inspect local storage" }, 403);
+  }
+  const overview = inspectStorageOverview(defaultDataDir);
+  return c.json({ ok: true, overview });
+});
+
+app.post("/api/storage/cleanup", async (c) => {
+  if (!isLocalDesktopRequest(c)) {
+    return c.json({ error: "Only local desktop can run storage cleanup" }, 403);
+  }
+  const body = (await c.req.json().catch(() => ({}))) as {
+    action?: CleanupAction;
+    rewindKeepDays?: number;
+    rewindKeepFiles?: number;
+    capturesKeepCount?: number;
+  };
+  const validActions = new Set<CleanupAction>([
+    "rewind-prune",
+    "captures-prune",
+    "diagnostics-prune",
+    "orphan-extensions",
+    "sqlite-optimize",
+    "all-safe",
+  ]);
+  const action = body.action && validActions.has(body.action) ? body.action : "all-safe";
+  try {
+    const result = runStorageCleanup(defaultDataDir, action, {
+      rewindKeepDays: typeof body.rewindKeepDays === "number" ? body.rewindKeepDays : undefined,
+      rewindKeepFiles: typeof body.rewindKeepFiles === "number" ? body.rewindKeepFiles : undefined,
+      capturesKeepCount: typeof body.capturesKeepCount === "number" ? body.capturesKeepCount : undefined,
+    });
+    return c.json({ ok: true, ...result });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+  }
 });
 
 app.get("/api/sop/maintenance-config", (c) => {

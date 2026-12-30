@@ -186,6 +186,7 @@ import { buildOmniboxSuggestions, type OmniboxSuggestion } from "../utils/browse
 import { fetchServerBrowserState, pushServerBrowserState } from "../utils/browser-state-sync";
 import type { BrowserCookieImportActionOptions } from "./browser/BrowserSiteDataPopover";
 import type { BrowserExtensionItem } from "./browser/BrowserExtensionsPopover";
+import { useBrowserWorkflowRecorder } from "../hooks/useBrowserWorkflowRecorder";
 const BrowserSiteDataPopover = lazy(() =>
   import("./browser/BrowserSiteDataPopover").then((m) => ({ default: m.BrowserSiteDataPopover })),
 );
@@ -339,6 +340,8 @@ export function BrowserPaneTab({
     () => state.tabs.find((t) => t.id === state.activeTabId) || state.tabs[0],
     [state.tabs, state.activeTabId],
   );
+  const { isRecording: isRecordingWorkflow, recordedStepCount, toggleRecording: handleToggleWorkflowRecording } =
+    useBrowserWorkflowRecorder(activeTab.url, activeTab.title || "");
 
   const primaryTab = useMemo<BrowserTabRecord>(() => {
     if (splitState.layout === "none") return activeTab;
@@ -1826,7 +1829,7 @@ export function BrowserPaneTab({
     let cancelled = false;
     void shellBridge.browserExecScript({ tabId, script: INSTALL_SELECTION_AI_BAR_SCRIPT }).catch(() => {});
     const poll = window.setInterval(async () => {
-      if (cancelled || activeTabIdRef.current !== tabId) return;
+      if (cancelled || document.hidden || activeTabIdRef.current !== tabId) return;
       try {
         const res = await shellBridge.browserExecScript?.({
           tabId,
@@ -1875,7 +1878,7 @@ export function BrowserPaneTab({
     if (!splitSyncScroll || !isNativeEngine || splitState.layout === "none" || !secondaryTab) return;
     let lastRatio = -1;
     const timer = window.setInterval(async () => {
-      if (!shellBridge.browserExecScript) return;
+      if (document.hidden || !shellBridge.browserExecScript) return;
       const srcId = splitState.focusedPane === "secondary" ? secondaryTab.id : primaryTab.id;
       const dstId = splitState.focusedPane === "secondary" ? primaryTab.id : secondaryTab.id;
       if (!srcId || !dstId || srcId === dstId) return;
@@ -4828,6 +4831,44 @@ export function BrowserPaneTab({
             </div>
           </div>
         )}
+
+        <button
+          type="button"
+          onClick={() => {
+            const res = handleToggleWorkflowRecording();
+            showActionToast(
+              res.started
+                ? isEn
+                  ? "Recording browser steps for Workflow Studio…"
+                  : "已开始录制浏览器步骤（完成后可在可视化剧本中一键导入）"
+                : isEn
+                  ? `Recorded ${res.stepCount} step(s). Open Workflow Studio → Import Rec.`
+                  : `录制完成（共 ${res.stepCount} 步），可在「可视化剧本 → 导入录制」一键编译`,
+              "ok",
+            );
+          }}
+          title={
+            isRecordingWorkflow
+              ? isEn
+                ? `Stop recording (${recordedStepCount} steps captured)`
+                : `停止录制（已捕获 ${recordedStepCount} 步）`
+              : isEn
+                ? "Record browser flow to Visual Workflow"
+                : "录制浏览器操作并生成可视化剧本"
+          }
+          className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-1.5 text-[11px] font-medium transition cursor-pointer ${
+            isRecordingWorkflow
+              ? "border-rose-500/60 bg-rose-500/15 text-rose-500"
+              : "border-transparent text-[var(--tc-ink-muted)] hover:bg-[var(--tc-hover)] hover:text-[var(--tc-ink)]"
+          }`}
+        >
+          <span
+            className={`h-2 w-2 rounded-full ${
+              isRecordingWorkflow ? "animate-pulse bg-rose-500" : "bg-current opacity-65"
+            }`}
+          />
+          {isRecordingWorkflow ? `${recordedStepCount}` : isEn ? "Rec" : "录制"}
+        </button>
 
         <Suspense fallback={<span className="inline-block h-7 w-7 shrink-0" />}>
           <BrowserExtensionsPopover

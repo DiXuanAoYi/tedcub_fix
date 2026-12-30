@@ -70,10 +70,17 @@ export function useSchedulerDomain({
         .catch(() => {});
     };
     syncSchedules();
-    const timer = window.setInterval(syncSchedules, 60_000);
+    const timer = window.setInterval(() => {
+      if (!document.hidden) syncSchedules();
+    }, 60_000);
+    const onVisible = () => {
+      if (!document.hidden) syncSchedules();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [lanReady, schedulerEnabled, scheduleRefreshSeq]);
 

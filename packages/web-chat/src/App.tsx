@@ -38,6 +38,7 @@ import { AppOverlays } from "./components/AppOverlays";
 import { AppLeftColumn } from "./components/AppLeftColumn";
 import { AppCenterColumn } from "./components/AppCenterColumn";
 import { AppRightColumn } from "./components/AppRightColumn";
+import { ActiveTasksPill } from "./components/ActiveTasksPill";
 import { usePaneLayout } from "./hooks/usePaneLayout";
 import { useRightPaneTabs } from "./hooks/useRightPaneTabs";
 import { useSchedulerDomain } from "./hooks/useSchedulerDomain";
@@ -4915,6 +4916,18 @@ export default function App() {
       )}
 
       <AppDialogHost />
+
+      <ActiveTasksPill
+        runningRoomIds={backgroundRunningRoomIds}
+        rooms={rooms}
+        activeRoomId={activeRoomId}
+        isZh={uiZh}
+        onSelectRoom={(roomId) => {
+          setActiveRail("chats");
+          setActiveRoomId(roomId);
+        }}
+        onOpenMissionControl={() => setActiveRail("mission" as typeof activeRail)}
+      />
 
       {usageDashOpen && (
         <Suspense fallback={null}>

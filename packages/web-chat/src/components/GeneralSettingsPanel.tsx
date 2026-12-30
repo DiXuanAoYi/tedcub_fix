@@ -34,6 +34,7 @@ import { NextStepSettingsSection } from "./NextStepSettingsSection";
 import { AsrSettingsSection } from "./AsrSettingsSection";
 import { GithubMirrorsSettingsSection } from "./GithubMirrorsSettingsSection";
 import { WebSearchSettingsSection } from "./WebSearchSettingsSection";
+import { StorageGovernanceSection } from "./StorageGovernanceSection";
 
 export function GeneralSettingsPanel({ health }: { health?: HealthInfo | null } = {}) {
   const [codeCollapseMode, setCodeCollapseMode] = React.useState<string>(() =>
@@ -476,6 +477,11 @@ export function GeneralSettingsPanel({ health }: { health?: HealthInfo | null } 
 
       {/* Global GitHub Download Mirrors */}
       <GithubMirrorsSettingsSection />
+
+      <div className="border-t border-slate-100" />
+
+      {/* Local Storage Governance & Safe Cleanup */}
+      <StorageGovernanceSection isZh={language === "zh-CN"} />
 
       <div className="border-t border-slate-100" />
 

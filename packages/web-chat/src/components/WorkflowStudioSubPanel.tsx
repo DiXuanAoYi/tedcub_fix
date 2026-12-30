@@ -77,6 +77,26 @@ import {
   type DryRunTraceStep,
   type SubgraphClipboard,
 } from "../utils/workflow-canvas-ops";
+import {
+  canRedo,
+  canUndo,
+  createUndoStack,
+  pushUndoSnapshot,
+  redoStackStep,
+  undoStackStep,
+  type UndoStackState,
+} from "../utils/undo-stack";
+import {
+  computeNodeIoDiff,
+  computeRetrySubgraph,
+  toggleBreakpoint,
+} from "../utils/workflow-debugger";
+import {
+  compileRecordedStepsToWorkflow,
+  type RecordedBrowserStep,
+} from "../utils/workflow-recorder";
+
+const RECORDED_STEPS_STORAGE_KEY = "tedcub.workflow.recordedSteps.v1";
 
 interface WorkflowStudioSubPanelProps {
   isEn: boolean;
@@ -162,10 +182,24 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
   const [categoryFilter, setCategoryFilter] = useState<WorkflowTemplateCategory | "all">("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
-  // Local editable draft
+  // Local editable draft + bounded immutable Undo/Redo stack
   const [draft, setDraft] = useState<WorkflowPlaybook | null>(null);
-  const [undoPast, setUndoPast] = useState<WorkflowPlaybook[]>([]);
-  const [undoFuture, setUndoFuture] = useState<WorkflowPlaybook[]>([]);
+  const [undoStack, setUndoStack] = useState<UndoStackState<WorkflowPlaybook | null>>(() =>
+    createUndoStack<WorkflowPlaybook | null>(null, 40),
+  );
+  const [breakpoints, setBreakpoints] = useState<Set<string>>(() => new Set());
+  const [retrySubgraphIds, setRetrySubgraphIds] = useState<string[]>([]);
+  const [showIoDiff, setShowIoDiff] = useState(false);
+  const [recordedStepCount, setRecordedStepCount] = useState<number>(() => {
+    try {
+      const raw = window.localStorage.getItem(RECORDED_STEPS_STORAGE_KEY);
+      if (!raw) return 0;
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.length : 0;
+    } catch {
+      return 0;
+    }
+  });
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [validation, setValidation] = useState<WorkflowValidationResult | null>(null);
@@ -409,38 +443,113 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
   const mutateDraft = useCallback((updater: (prev: WorkflowPlaybook) => WorkflowPlaybook) => {
     setDraft((prev) => {
       if (!prev) return prev;
-      setUndoPast((hist) => [...hist.slice(-39), structuredClone(prev)]);
-      setUndoFuture([]);
-      return updater(prev);
+      const next = updater(prev);
+      setUndoStack((st) => pushUndoSnapshot(st.present ? st : createUndoStack(structuredClone(prev), 40), structuredClone(next)));
+      return next;
     });
     setDirty(true);
   }, []);
 
   const handleUndo = useCallback(() => {
-    setUndoPast((hist) => {
-      if (hist.length === 0) return hist;
-      const previous = hist[hist.length - 1];
-      setDraft((cur) => {
-        if (cur) setUndoFuture((fut) => [structuredClone(cur), ...fut.slice(0, 39)]);
-        return previous;
-      });
-      setDirty(true);
-      return hist.slice(0, -1);
+    setUndoStack((st) => {
+      if (!canUndo(st)) return st;
+      const stepped = undoStackStep(st);
+      if (stepped.present) {
+        setDraft(structuredClone(stepped.present));
+        setDirty(true);
+      }
+      return stepped;
     });
   }, []);
 
   const handleRedo = useCallback(() => {
-    setUndoFuture((fut) => {
-      if (fut.length === 0) return fut;
-      const next = fut[0];
-      setDraft((cur) => {
-        if (cur) setUndoPast((hist) => [...hist.slice(-39), structuredClone(cur)]);
-        return next;
-      });
-      setDirty(true);
-      return fut.slice(1);
+    setUndoStack((st) => {
+      if (!canRedo(st)) return st;
+      const stepped = redoStackStep(st);
+      if (stepped.present) {
+        setDraft(structuredClone(stepped.present));
+        setDirty(true);
+      }
+      return stepped;
     });
   }, []);
+
+  useEffect(() => {
+    const syncRecorded = () => {
+      try {
+        const raw = window.localStorage.getItem(RECORDED_STEPS_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        setRecordedStepCount(Array.isArray(parsed) ? parsed.length : 0);
+      } catch {
+        setRecordedStepCount(0);
+      }
+    };
+    window.addEventListener("storage", syncRecorded);
+    window.addEventListener("tedcub:browser-workflow-recorded", syncRecorded);
+    return () => {
+      window.removeEventListener("storage", syncRecorded);
+      window.removeEventListener("tedcub:browser-workflow-recorded", syncRecorded);
+    };
+  }, []);
+
+  const handleImportRecordedWorkflow = useCallback(async () => {
+    try {
+      const raw = window.localStorage.getItem(RECORDED_STEPS_STORAGE_KEY);
+      const parsed: RecordedBrowserStep[] = raw ? JSON.parse(raw) : [];
+      if (!Array.isArray(parsed) || parsed.length === 0) {
+        toast.info(isEn ? "No recorded browser actions found yet." : "暂无浏览器录制步骤，请先在内置浏览器中点击「录制」。");
+        return;
+      }
+      const name = await appPrompt(
+        isEn ? "Name for the recorded browser workflow:" : "为浏览器录制的剧本命名：",
+        isEn ? `Recorded Flow (${parsed.length} steps)` : `浏览器录制剧本 (${parsed.length}步)`,
+        { title: isEn ? "Import Browser Recording" : "导入浏览器录制剧本" },
+      );
+      if (!name) return;
+      const compiled = compileRecordedStepsToWorkflow(name, parsed);
+      const nodes: WorkflowNode[] = compiled.nodes.map((n) => ({
+        id: n.id,
+        kind: (n.type === "trigger"
+          ? "trigger"
+          : n.type === "agent"
+            ? "agent"
+            : n.type === "output"
+              ? "end"
+              : "tool") as WorkflowNodeKind,
+        title: n.label,
+        subtitle: typeof n.config.url === "string" && n.config.url ? n.config.url : undefined,
+        prompt: typeof n.config.prompt === "string" ? n.config.prompt : undefined,
+        toolHint: typeof n.config.actionKind === "string" ? `browser.${n.config.actionKind}` : undefined,
+        x: n.x,
+        y: n.y,
+      }));
+      const edges: WorkflowEdge[] = compiled.edges.map((e) => ({
+        id: e.id,
+        source: e.source,
+        target: e.target,
+        label: e.label,
+      }));
+      const { workflow: created } = await api.createWorkflow({
+        name: compiled.name,
+        description: compiled.description,
+        tags: ["browser-recorded"],
+        nodes,
+        edges,
+      });
+      setWorkflows((prev) => [created, ...prev]);
+      setSelectedId(created.id);
+      setDraft(structuredClone(created));
+      setUndoStack(createUndoStack<WorkflowPlaybook | null>(structuredClone(created), 40));
+      setDirty(false);
+      toast.success(
+        isEn
+          ? `Imported ${parsed.length} recorded browser steps into "${created.name}"`
+          : `已将 ${parsed.length} 个浏览器录制步骤编译为剧本「${created.name}」`,
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  }, [isEn]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -449,12 +558,12 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if (e.key.toLowerCase() === "z" && !e.shiftKey) {
-        if (undoPast.length > 0) {
+        if (canUndo(undoStack)) {
           e.preventDefault();
           handleUndo();
         }
       } else if ((e.key.toLowerCase() === "z" && e.shiftKey) || e.key.toLowerCase() === "y") {
-        if (undoFuture.length > 0) {
+        if (canRedo(undoStack)) {
           e.preventDefault();
           handleRedo();
         }
@@ -462,7 +571,7 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [handleRedo, handleUndo, undoFuture.length, undoPast.length]);
+  }, [handleRedo, handleUndo, undoStack]);
 
   const handleSave = async () => {
     if (!draft) return;
@@ -1372,7 +1481,27 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
             <div className="flex items-center gap-1">
               <button
                 type="button"
-                disabled={undoPast.length === 0}
+                onClick={() => void handleImportRecordedWorkflow()}
+                title={
+                  isEn
+                    ? "Compile recorded browser actions into a workflow"
+                    : "将内置浏览器录制的操作步骤一键编译为可视化剧本"
+                }
+                className="mr-1 inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition hover:opacity-90"
+                style={{
+                  borderColor: recordedStepCount > 0 ? "var(--tc-accent)" : "var(--tc-border)",
+                  color: recordedStepCount > 0 ? "var(--tc-accent)" : "var(--tc-ink-muted)",
+                  backgroundColor: "var(--tc-surface-subtle)",
+                }}
+              >
+                <Globe className="h-3 w-3" />
+                {isEn
+                  ? `Import Rec${recordedStepCount > 0 ? ` (${recordedStepCount})` : ""}`
+                  : `导入录制${recordedStepCount > 0 ? ` (${recordedStepCount})` : ""}`}
+              </button>
+              <button
+                type="button"
+                disabled={!canUndo(undoStack)}
                 onClick={handleUndo}
                 title={isEn ? "Undo (Ctrl+Z)" : "撤销 (Ctrl+Z)"}
                 className="rounded border px-1.5 py-1 disabled:opacity-35"
@@ -1382,7 +1511,7 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
               </button>
               <button
                 type="button"
-                disabled={undoFuture.length === 0}
+                disabled={!canRedo(undoStack)}
                 onClick={handleRedo}
                 title={isEn ? "Redo (Ctrl+Shift+Z)" : "重做 (Ctrl+Shift+Z)"}
                 className="mr-1 rounded border px-1.5 py-1 disabled:opacity-35"
@@ -1475,13 +1604,125 @@ export const WorkflowStudioSubPanel: React.FC<WorkflowStudioSubPanelProps> = ({
               </div>
 
               <div className="flex items-center gap-2">
+                {selectedNodeId && (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = toggleBreakpoint(breakpoints, selectedNodeId);
+                        setBreakpoints(next);
+                        toast.info(
+                          next.has(selectedNodeId)
+                            ? isEn
+                              ? "Breakpoint set on selected node"
+                              : "已在选中节点设置调试断点"
+                            : isEn
+                              ? "Breakpoint removed"
+                              : "已取消该节点断点",
+                        );
+                      }}
+                      className={`rounded border px-1.5 py-0.5 text-[10.5px] transition ${
+                        breakpoints.has(selectedNodeId)
+                          ? "border-rose-500/50 bg-rose-500/15 text-rose-600"
+                          : "border-slate-200 text-slate-600 hover:bg-slate-100"
+                      }`}
+                    >
+                      {breakpoints.has(selectedNodeId)
+                        ? isEn
+                          ? "● Breakpoint"
+                          : "● 已设断点"
+                        : isEn
+                          ? "○ Breakpoint"
+                          : "○ 设断点"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const sub = computeRetrySubgraph(
+                          draft.nodes.map((n) => n.id),
+                          draft.edges.map((e) => ({ source: e.source, target: e.target })),
+                          selectedNodeId,
+                        );
+                        setRetrySubgraphIds(sub);
+                        handleSelectNodes(sub);
+                        toast.info(
+                          isEn
+                            ? `Retry subgraph from here: ${sub.length} node(s) selected`
+                            : `已定位从当前节点起的重试子图（共 ${sub.length} 个下游节点）`,
+                        );
+                      }}
+                      className="rounded border border-slate-200 px-1.5 py-0.5 text-[10.5px] text-slate-600 hover:bg-slate-100"
+                      title={
+                        isEn
+                          ? "Select downstream subgraph for partial retry"
+                          : "选中从当前节点出发的全部下游重试子图"
+                      }
+                    >
+                      {isEn
+                        ? `Retry Subgraph${retrySubgraphIds.length > 0 ? ` (${retrySubgraphIds.length})` : ""}`
+                        : `重试子图${retrySubgraphIds.length > 0 ? ` (${retrySubgraphIds.length})` : ""}`}
+                    </button>
+                  </div>
+                )}
                 {dryRunActive && dryRunSteps.length > 0 && (
-                  <div className="flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-0.5 text-[10.5px] text-emerald-700">
+                  <div className="relative flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-0.5 text-[10.5px] text-emerald-700">
+                    {breakpoints.has(dryRunSteps[dryRunCursor]?.nodeId || "") && (
+                      <span className="rounded bg-rose-500/20 px-1 text-[9.5px] font-bold text-rose-600">
+                        BP
+                      </span>
+                    )}
                     <span className="font-semibold">
                       {isEn ? "Dry-Run" : "仿真"} {dryRunCursor + 1}/{dryRunSteps.length}:
                     </span>
-                    <span className="max-w-[180px] truncate">{dryRunSteps[dryRunCursor]?.title}</span>
+                    <span className="max-w-[160px] truncate">{dryRunSteps[dryRunCursor]?.title}</span>
                     <span className="opacity-70">({dryRunSteps[dryRunCursor]?.note})</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowIoDiff((v) => !v)}
+                      className="rounded border border-emerald-500/30 px-1 text-[9.5px] hover:bg-emerald-500/20"
+                    >
+                      IO Diff
+                    </button>
+                    {showIoDiff && (() => {
+                      const prevStep = dryRunSteps[Math.max(0, dryRunCursor - 1)];
+                      const curStep = dryRunSteps[dryRunCursor];
+                      const lines = computeNodeIoDiff(
+                        prevStep ? `${prevStep.title}\n${prevStep.note}` : "",
+                        curStep ? `${curStep.title}\n${curStep.note}` : "",
+                      );
+                      return (
+                        <div
+                          className="absolute top-7 right-0 z-30 w-64 rounded-lg border p-2 text-[10px] shadow-lg"
+                          style={{
+                            backgroundColor: "var(--tc-surface-elevated)",
+                            borderColor: "var(--tc-border-strong)",
+                            color: "var(--tc-ink)",
+                          }}
+                        >
+                          <div className="mb-1 flex items-center justify-between font-semibold">
+                            <span>{isEn ? "Step I/O Diff" : "节点输入输出对比"}</span>
+                            <button type="button" onClick={() => setShowIoDiff(false)}>×</button>
+                          </div>
+                          <div className="space-y-0.5 font-mono">
+                            {lines.map((l, idx) => (
+                              <div
+                                key={idx}
+                                className={
+                                  l.kind === "added"
+                                    ? "text-emerald-500"
+                                    : l.kind === "removed"
+                                      ? "text-rose-500"
+                                      : "opacity-75"
+                                }
+                              >
+                                {l.kind === "added" ? "+ " : l.kind === "removed" ? "- " : "  "}
+                                {l.text}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })()}
                     <button
                       type="button"
                       onClick={() => {

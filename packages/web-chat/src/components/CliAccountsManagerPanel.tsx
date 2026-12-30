@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { queueTerminalCommand } from "../terminal-bus";
+import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
+import { evaluateAccountProfilesHealth } from "../utils/account-health";
 import {
   Activity,
   AlertTriangle,
@@ -147,9 +149,31 @@ export function CliAccountsManagerPanel({ provider, isZh }: { provider: string; 
   useEffect(() => {
     if (!open) return;
     void load();
-    const t = setInterval(() => void load(), 5000);
-    return () => clearInterval(t);
   }, [open, load]);
+
+  useVisibilityInterval(() => {
+    void load();
+  }, open ? 20_000 : null);
+
+  const accountHealthMap = useMemo(() => {
+    const accounts = state?.accounts ?? [];
+    const results = evaluateAccountProfilesHealth(
+      accounts.map((a) => ({
+        id: a.id,
+        label: a.label,
+        proxyServer: a.isDefaultHost ? "host-default" : a.proxyConfigured ? (a.proxyDisplay || "configured") : undefined,
+        exitIp: probeFeedback?.accountId === a.id ? probeFeedback.exitHealth?.exitIp : undefined,
+        latencyMs: probeFeedback?.accountId === a.id ? probeFeedback.exitHealth?.latencyMs : null,
+        timezone: probeFeedback?.accountId === a.id ? probeFeedback.exitHealth?.hostTimezone : undefined,
+        expectedTimezone: probeFeedback?.accountId === a.id ? probeFeedback.exitHealth?.timezone : undefined,
+        riskAlerts24h:
+          (a.healthStatus === "blocked" ? 2 : a.healthStatus === "cooling" ? 1 : 0) +
+          (a.totalRateLimits && a.totalRateLimits > 0 ? Math.min(2, a.totalRateLimits) : 0),
+      })),
+      !isZh,
+    );
+    return new Map(results.map((r) => [r.id, r]));
+  }, [state?.accounts, probeFeedback, isZh]);
 
   const hasActiveLiveCooldown = Object.values(liveVerifyCooldowns).some((v) => v > 0);
   useEffect(() => {
@@ -558,6 +582,37 @@ export function CliAccountsManagerPanel({ provider, isZh }: { provider: string; 
             {isZh ? h.zh : h.en}
             {a.healthStatus === "cooling" ? ` ${a.cooldownRemainingSec}s` : ""}
           </span>
+          {(() => {
+            const health = accountHealthMap.get(a.id);
+            if (!health) return null;
+            const healthCls =
+              health.status === "critical"
+                ? isDark
+                  ? "border-rose-500/40 bg-rose-950/60 text-rose-200"
+                  : "border-rose-300 bg-rose-50 text-rose-700"
+                : health.status === "warning"
+                  ? isDark
+                    ? "border-amber-500/40 bg-amber-950/60 text-amber-200"
+                    : "border-amber-300 bg-amber-50 text-amber-800"
+                  : isDark
+                    ? "border-emerald-500/35 bg-emerald-950/50 text-emerald-200"
+                    : "border-emerald-200 bg-emerald-50 text-emerald-700";
+            return (
+              <span
+                className={`inline-flex items-center gap-0.5 rounded border px-1 text-[9.5px] tabular-nums ${healthCls}`}
+                title={
+                  health.issues.length > 0
+                    ? health.issues.join("\n")
+                    : isZh
+                      ? "账号隔离与风控健康度良好"
+                      : "Account isolation & risk posture healthy"
+                }
+              >
+                <Activity className="h-2.5 w-2.5" />
+                {isZh ? `健康 ${health.score}` : `Health ${health.score}`}
+              </span>
+            );
+          })()}
           {a.proxyConfigured && a.proxyDisplay && (
             <span
               className="inline-flex items-center gap-0.5 rounded bg-teal-50 px-1 text-[9.5px] text-teal-700"

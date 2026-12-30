@@ -366,10 +366,17 @@ ${text}` : text);
         });
     };
     load();
-    const timer = window.setInterval(load, 60000);
+    const timer = window.setInterval(() => {
+      if (!document.hidden) load();
+    }, 60000);
+    const onVisible = () => {
+      if (!document.hidden) load();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [enableMentions, currentRoomId]);
 

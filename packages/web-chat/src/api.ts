@@ -1765,9 +1765,23 @@ export const api = {
       body: JSON.stringify({ unitRef, title, note }),
     }),
   getSopTopology: () =>
-    jsonFetch<{ report: SopTopologyReport; maintenanceConfig: SopMaintenanceConfig }>(
-      "/api/sop/topology",
-    ),
+    jsonFetch<{
+      report: SopTopologyReport;
+      maintenanceConfig: SopMaintenanceConfig;
+      defaultHubDir?: string;
+    }>("/api/sop/topology"),
+  initSopHub: (payload?: { dir?: string; workspaceMountPath?: string | null }) =>
+    jsonFetch<{
+      ok: boolean;
+      hubDir: string;
+      createdFiles: string[];
+      skippedFiles: string[];
+      report: SopTopologyReport;
+      maintenanceConfig: SopMaintenanceConfig;
+    }>("/api/sop/hub/init", {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+    }),
   getSopMaintenanceConfig: () =>
     jsonFetch<{ config: SopMaintenanceConfig }>("/api/sop/maintenance-config"),
   updateSopMaintenanceConfig: (

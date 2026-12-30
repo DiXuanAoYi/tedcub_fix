@@ -5,17 +5,24 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Edit3,
   FolderCheck,
+  FolderOpen,
   GitBranch,
   Link2Off,
   Loader2,
   Maximize2,
   Minimize2,
+  Play,
+  Plus,
   RefreshCw,
+  Save,
   Search,
+  Send,
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
+import { sopHubOpsApi, type SopBackpropOutcome } from "../api/sop-ops";
 import {
   api,
   type Persona,
@@ -26,6 +33,8 @@ import {
   type SopTopologyReport,
 } from "../api";
 import { useAppPreferences } from "../preferences";
+import { shellBridge } from "../shell-bridge";
+import { appPrompt } from "../utils/app-dialog";
 import { ProgressiveListFooter } from "./ProgressiveListFooter";
 
 export interface SopTopologyTabProps {
@@ -84,6 +93,8 @@ export function SopTopologyTab({
   const [config, setConfig] = useState<SopMaintenanceConfig | null>(null);
   const [personas, setPersonas] = useState<Persona[]>([]);
   const [loading, setLoading] = useState(false);
+  const [hubActionBusy, setHubActionBusy] = useState(false);
+  const [defaultHubDir, setDefaultHubDir] = useState("");
   const [checking, setChecking] = useState(false);
   const [dispatchingAi, setDispatchingAi] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
@@ -91,6 +102,13 @@ export function SopTopologyTab({
   const [inlineMsg, setInlineMsg] = useState<string | null>(null);
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [editingNodePath, setEditingNodePath] = useState<string | null>(null);
+  const [editorContent, setEditorContent] = useState("");
+  const [editorLoading, setEditorLoading] = useState(false);
+  const [editorSaving, setEditorSaving] = useState(false);
+  const [backpropNote, setBackpropNote] = useState("");
+  const [backpropOutcome, setBackpropOutcome] = useState<SopBackpropOutcome>("lesson");
+  const [backpropBusy, setBackpropBusy] = useState(false);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [showMounts, setShowMounts] = useState(false);
   const [onlyIssues, setOnlyIssues] = useState(false);
@@ -143,6 +161,7 @@ export function SopTopologyTab({
       ]);
       setReport(topoRes.report);
       setConfig(topoRes.maintenanceConfig);
+      if (topoRes.defaultHubDir) setDefaultHubDir(topoRes.defaultHubDir);
       const sortedPersonas = [...(personaRes.personas || [])].sort((a, b) => {
         const ac = a.inContacts ? 0 : 1;
         const bc = b.inContacts ? 0 : 1;
@@ -163,6 +182,194 @@ export function SopTopologyTab({
     setInlineMsg(null);
     void loadData();
   }, [active, refreshSignal, loadData]);
+
+  const handleInitBuiltinHub = async () => {
+    setHubActionBusy(true);
+    setError(null);
+    try {
+      const res = await api.initSopHub();
+      setReport(res.report);
+      setConfig(res.maintenanceConfig);
+      const msg = isZh
+        ? `已初始化并挂载标准 SOP 中枢：${res.hubDir}（新建 ${res.createdFiles.length} 个文件，保留 ${res.skippedFiles.length} 个已有文件）`
+        : `Initialized & mounted standard SOP hub: ${res.hubDir} (${res.createdFiles.length} created, ${res.skippedFiles.length} kept)`;
+      setInlineMsg(msg);
+      onNotify?.(msg, true);
+    } catch (err) {
+      const msg = (err as Error).message || (isZh ? "初始化内置中枢失败" : "Failed to initialize SOP hub");
+      setError(msg);
+      onNotify?.(msg, false);
+    } finally {
+      setHubActionBusy(false);
+    }
+  };
+
+  const handleSwitchHubDir = async () => {
+    setHubActionBusy(true);
+    setError(null);
+    try {
+      let picked: string | null = null;
+      if (shellBridge.pickDirectory) {
+        picked = await shellBridge.pickDirectory(
+          isZh ? "选择 SOP 中枢目录（含 sop-workspace.yaml 或 SOP.md）" : "Select SOP Hub Directory",
+        );
+      } else {
+        picked = await appPrompt(
+          isZh
+            ? "请输入包含 sop-workspace.yaml 或 SOP.md 的本机目录路径："
+            : "Enter local directory path containing sop-workspace.yaml or SOP.md:",
+          report?.hubDir || defaultHubDir || "",
+          {
+            title: isZh ? "切换 SOP 中枢目录" : "Switch SOP Hub Directory",
+            placeholder: defaultHubDir || "~/Projects/sop-hub",
+          },
+        );
+      }
+      const trimmed = (picked || "").trim();
+      if (!trimmed) return;
+      await api.updateContextConfig({ sopHubDir: trimmed });
+      await loadData();
+      const msg = isZh ? `已切换 SOP 中枢目录：${trimmed}` : `Switched SOP hub directory: ${trimmed}`;
+      setInlineMsg(msg);
+      onNotify?.(msg, true);
+    } catch (err) {
+      const msg = (err as Error).message || (isZh ? "切换中枢目录失败" : "Failed to switch SOP hub directory");
+      setError(msg);
+      onNotify?.(msg, false);
+    } finally {
+      setHubActionBusy(false);
+    }
+  };
+
+  const handleOpenNodeEditor = async (relPath: string) => {
+    setEditorLoading(true);
+    setError(null);
+    try {
+      const res = await sopHubOpsApi.readFile(relPath);
+      setEditingNodePath(res.file.path);
+      setEditorContent(res.file.content);
+    } catch (err) {
+      setError((err as Error).message || (isZh ? "读取 SOP 文件失败" : "Failed to read SOP file"));
+    } finally {
+      setEditorLoading(false);
+    }
+  };
+
+  const handleSaveNodeEditor = async () => {
+    if (!editingNodePath) return;
+    setEditorSaving(true);
+    setError(null);
+    try {
+      const res = await sopHubOpsApi.saveFile(editingNodePath, editorContent);
+      if (res.report) setReport(res.report);
+      const msg = isZh ? `已保存 ${editingNodePath} 并完成图谱重检` : `Saved ${editingNodePath} & re-audited graph`;
+      setInlineMsg(msg);
+      onNotify?.(msg, true);
+    } catch (err) {
+      setError((err as Error).message || (isZh ? "保存 SOP 文件失败" : "Failed to save SOP file"));
+    } finally {
+      setEditorSaving(false);
+    }
+  };
+
+  const handleBackpropFieldNote = async (node: SopTopologyNode) => {
+    const clean = backpropNote.trim();
+    if (!clean) return;
+    setBackpropBusy(true);
+    setError(null);
+    try {
+      const res = await sopHubOpsApi.appendFieldNote({
+        path: node.relPath,
+        note: clean,
+        outcome: backpropOutcome,
+        target: node.id,
+      });
+      if (res.report) setReport(res.report);
+      setBackpropNote("");
+      if (editingNodePath === node.relPath) {
+        const refreshed = await sopHubOpsApi.readFile(node.relPath);
+        setEditorContent(refreshed.file.content);
+      }
+      const msg = isZh
+        ? `已将经验反传至 ${node.relPath}（并写入 trails.log）`
+        : `Backpropagated Field Note to ${node.relPath} (+ trails.log)`;
+      setInlineMsg(msg);
+      onNotify?.(msg, true);
+    } catch (err) {
+      setError((err as Error).message || (isZh ? "反传经验失败" : "Failed to append Field Note"));
+    } finally {
+      setBackpropBusy(false);
+    }
+  };
+
+  const handleCreateSopNode = async (kind: "master" | "shared") => {
+    const slug = await appPrompt(
+      isZh
+        ? `输入新 ${kind === "master" ? "主流程 (Master)" : "共用底座 (Shared)"} 的英文 slug（小写字母/数字/连字符，如 release-check）：`
+        : `Enter slug for new ${kind} SOP node (lowercase letters/digits/hyphens):`,
+      "",
+      {
+        title: isZh
+          ? kind === "master"
+            ? "新建主流程 (Master SOP)"
+            : "新建共用技能底座 (Shared SOP)"
+          : `Create New ${kind.toUpperCase()} Node`,
+        placeholder: kind === "master" ? "daily-audit" : "code-review-gate",
+      },
+    );
+    if (!slug?.trim()) return;
+    const title = await appPrompt(
+      isZh ? "输入节点显示标题：" : "Enter display title:",
+      slug.trim(),
+      {
+        title: isZh ? "节点标题" : "Node Title",
+      },
+    );
+    if (!title?.trim()) return;
+    setHubActionBusy(true);
+    setError(null);
+    try {
+      const sharedIds = (report?.nodes || [])
+        .filter((n) => n.kind === "shared")
+        .slice(0, 1)
+        .map((n) => n.id.replace(/^shared\//, "").replace(/\/SHARED\.md$/i, ""));
+      const res = await sopHubOpsApi.createNode({
+        kind,
+        slug: slug.trim().toLowerCase(),
+        title: title.trim(),
+        sharedDeps: kind === "master" ? sharedIds : undefined,
+      });
+      if (res.report) setReport(res.report);
+      const msg = isZh
+        ? `已创建 ${res.relativePath} 并注册到 sop-workspace.yaml`
+        : `Created ${res.relativePath} & registered in sop-workspace.yaml`;
+      setInlineMsg(msg);
+      onNotify?.(msg, true);
+    } catch (err) {
+      setError((err as Error).message || (isZh ? "创建节点失败" : "Failed to create node"));
+    } finally {
+      setHubActionBusy(false);
+    }
+  };
+
+  const handleRunNodeInChat = (node: SopTopologyNode) => {
+    const prompt = isZh
+      ? `请按 SOP 中枢节点「${node.title}」（${node.relPath}）的标准流程执行本次任务。先读取该 SOP 文件及其引用的共享规范，再逐步推进并在结束后总结可反传的 Field Notes。`
+      : `Execute this task following SOP Hub node "${node.title}" (${node.relPath}). Read the SOP and its referenced shared units first, then proceed step-by-step and summarize any Field Notes to backpropagate.`;
+    if (onStartAiGuide) {
+      onStartAiGuide(prompt, node.title, config?.targetPersonaId ?? null);
+    } else {
+      window.dispatchEvent(
+        new CustomEvent("tedcub:run-sop-prompt", {
+          detail: { prompt, title: node.title, relPath: node.relPath },
+        }),
+      );
+    }
+    onNotify?.(
+      isZh ? `已在聊天室启动 SOP 流程「${node.title}」` : `Launched SOP "${node.title}" in chat`,
+      true,
+    );
+  };
 
   const handleUpdateConfig = async (
     patch: Partial<
@@ -412,26 +619,178 @@ export function SopTopologyTab({
   const diag = report?.diagnostics;
 
   const renderNodeDetailCard = (node: SopTopologyNode) => (
-    <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 text-[11.5px]">
+    <div
+      className="rounded-xl border p-3.5 text-[11.5px]"
+      style={{
+        borderColor: "var(--tc-border)",
+        backgroundColor: "var(--tc-surface-subtle)",
+        color: "var(--tc-ink)",
+      }}
+    >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
-          <div className="font-semibold text-slate-900">{node.title}</div>
-          <div className="mt-0.5 break-all font-mono text-[10.5px] text-slate-500">
+          <div className="font-semibold" style={{ color: "var(--tc-ink)" }}>{node.title}</div>
+          <div className="mt-0.5 break-all font-mono text-[10.5px]" style={{ color: "var(--tc-ink-muted)" }}>
             {node.uri}
           </div>
         </div>
         <button
           type="button"
-          onClick={() => setSelectedNodeId(null)}
-          className="rounded-md px-1.5 py-0.5 text-[10.5px] text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+          onClick={() => {
+            setSelectedNodeId(null);
+            setEditingNodePath(null);
+          }}
+          className="rounded-md px-1.5 py-0.5 text-[10.5px] opacity-75 hover:opacity-100"
+          style={{ color: "var(--tc-ink-muted)" }}
         >
           {isZh ? "关闭" : "Close"}
         </button>
       </div>
-      <div className="mt-1.5 break-all font-mono text-[10.5px] text-slate-500">
+      <div className="mt-1.5 break-all font-mono text-[10.5px]" style={{ color: "var(--tc-ink-muted)" }}>
         {node.relPath}
       </div>
-      <div className="mt-2.5 flex flex-wrap gap-3 text-[11px] text-slate-600">
+
+      {/* Interactive Closed-Loop Actions */}
+      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => handleRunNodeInChat(node)}
+          className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium text-white transition hover:opacity-90"
+          style={{ backgroundColor: "var(--tc-accent)" }}
+        >
+          <Play className="h-3 w-3" />
+          {isZh ? "一键在聊天室运行" : "Run in Chat"}
+        </button>
+        <button
+          type="button"
+          disabled={editorLoading}
+          onClick={() => {
+            if (editingNodePath === node.relPath) {
+              setEditingNodePath(null);
+            } else {
+              void handleOpenNodeEditor(node.relPath);
+            }
+          }}
+          className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition hover:opacity-90 disabled:opacity-50"
+          style={{
+            borderColor: "var(--tc-border)",
+            backgroundColor: "var(--tc-surface)",
+            color: "var(--tc-ink)",
+          }}
+        >
+          {editorLoading ? <Loader2 className="h-3 w-3 animate-spin" /> : <Edit3 className="h-3 w-3" />}
+          {editingNodePath === node.relPath
+            ? isZh
+              ? "收起编辑器"
+              : "Hide Editor"
+            : isZh
+              ? "在线编辑 SOP"
+              : "Edit SOP"}
+        </button>
+      </div>
+
+      {/* Inline SOP Markdown Editor */}
+      {editingNodePath === node.relPath && (
+        <div
+          className="mt-2.5 space-y-2 rounded-lg border p-2.5"
+          style={{
+            borderColor: "var(--tc-border)",
+            backgroundColor: "var(--tc-surface)",
+          }}
+        >
+          <textarea
+            value={editorContent}
+            onChange={(e) => setEditorContent(e.target.value)}
+            rows={10}
+            className="w-full resize-y rounded-md border p-2 font-mono text-[11px] leading-relaxed outline-none"
+            style={{
+              borderColor: "var(--tc-border)",
+              backgroundColor: "var(--tc-surface-subtle)",
+              color: "var(--tc-ink)",
+            }}
+          />
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setEditingNodePath(null)}
+              className="rounded-md border px-2.5 py-1 text-[11px]"
+              style={{ borderColor: "var(--tc-border)", color: "var(--tc-ink-muted)" }}
+            >
+              {isZh ? "取消" : "Cancel"}
+            </button>
+            <button
+              type="button"
+              disabled={editorSaving}
+              onClick={() => void handleSaveNodeEditor()}
+              className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-50"
+              style={{ backgroundColor: "var(--tc-accent)" }}
+            >
+              {editorSaving ? <Loader2 className="h-3 w-3 animate-spin" /> : <Save className="h-3 w-3" />}
+              {isZh ? "保存并重检图谱" : "Save & Re-audit"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Quick Backprop Field Note */}
+      <div
+        className="mt-2.5 rounded-lg border p-2"
+        style={{
+          borderColor: "var(--tc-border)",
+          backgroundColor: "var(--tc-surface)",
+        }}
+      >
+        <div className="mb-1 text-[10.5px] font-medium" style={{ color: "var(--tc-ink-muted)" }}>
+          {isZh ? "经验反传（追加到 ## Field Notes + trails.log）" : "Backprop Field Note (+ trails.log)"}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <select
+            value={backpropOutcome}
+            onChange={(e) => setBackpropOutcome(e.target.value as SopBackpropOutcome)}
+            className="rounded-md border px-1.5 py-1 text-[10.5px] outline-none"
+            style={{
+              borderColor: "var(--tc-border)",
+              backgroundColor: "var(--tc-surface-subtle)",
+              color: "var(--tc-ink)",
+            }}
+          >
+            <option value="lesson">{isZh ? "经验" : "Lesson"}</option>
+            <option value="success">{isZh ? "成功" : "Success"}</option>
+            <option value="partial">{isZh ? "部分" : "Partial"}</option>
+            <option value="failed">{isZh ? "踩坑" : "Failed"}</option>
+          </select>
+          <input
+            type="text"
+            value={backpropNote}
+            onChange={(e) => setBackpropNote(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                void handleBackpropFieldNote(node);
+              }
+            }}
+            placeholder={isZh ? "记录本次踩坑/最佳实践，回车一键写入…" : "Record a lesson or pitfall and press Enter…"}
+            className="min-w-[160px] flex-1 rounded-md border px-2 py-1 text-[11px] outline-none"
+            style={{
+              borderColor: "var(--tc-border)",
+              backgroundColor: "var(--tc-surface-subtle)",
+              color: "var(--tc-ink)",
+            }}
+          />
+          <button
+            type="button"
+            disabled={backpropBusy || !backpropNote.trim()}
+            onClick={() => void handleBackpropFieldNote(node)}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10.5px] font-medium text-white disabled:opacity-45"
+            style={{ backgroundColor: "var(--tc-accent)" }}
+          >
+            {backpropBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}
+            {isZh ? "反传" : "Append"}
+          </button>
+        </div>
+      </div>
+
+      <div className="mt-2.5 flex flex-wrap gap-3 text-[11px]" style={{ color: "var(--tc-ink-muted)" }}>
         <span>
           {isZh ? "入度" : "In"}: <b>{node.inDegree}</b>
         </span>
@@ -537,7 +896,54 @@ export function SopTopologyTab({
             )}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {!report?.connected && (
+              <button
+                type="button"
+                disabled={hubActionBusy || loading}
+                onClick={() => void handleInitBuiltinHub()}
+                className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-slate-800 disabled:opacity-50"
+              >
+                {hubActionBusy ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3 w-3" />
+                )}
+                <span>{isZh ? "一键初始化内置中枢" : "Init Built-in Hub"}</span>
+              </button>
+            )}
+            {report?.connected && (
+              <>
+                <button
+                  type="button"
+                  disabled={hubActionBusy || loading}
+                  onClick={() => void handleCreateSopNode("master")}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>{isZh ? "新建主流程" : "New Master"}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={hubActionBusy || loading}
+                  onClick={() => void handleCreateSopNode("shared")}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>{isZh ? "新建共用底座" : "New Shared"}</span>
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              disabled={hubActionBusy || loading}
+              onClick={() => void handleSwitchHubDir()}
+              title={report?.hubDir || defaultHubDir || undefined}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
+            >
+              <FolderOpen className="h-3 w-3" />
+              <span>{isZh ? "切换中枢目录" : "Switch Hub"}</span>
+            </button>
             {!isFullscreen && onOpenFullscreen && (
               <button
                 type="button"
@@ -1101,9 +1507,63 @@ export function SopTopologyTab({
         </div>
       ) : (
         <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-5 text-center text-[11.5px] text-slate-500">
-          {isZh
-            ? "当前未挂载外部 SOP 中枢目录。可在「设置 → 模型与通道 → 高级设置」中指定 SOP 工作区路径。"
-            : "No external SOP hub connected. Configure your SOP workspace path in Settings → Model & Providers → Advanced."}
+          <div>
+            {isZh
+              ? "当前未挂载外部 SOP 中枢目录。可一键初始化标准内置中枢，或手动选择已有中枢目录。"
+              : "No SOP hub connected. Initialize the standard built-in hub in one click or select an existing hub directory."}
+          </div>
+          {defaultHubDir && (
+            <div className="mt-1.5 font-mono text-[10.5px] text-slate-400">
+              {isZh ? "默认中枢路径：" : "Default hub path: "}
+              {defaultHubDir}
+            </div>
+          )}
+          <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              disabled={hubActionBusy || loading}
+              onClick={() => void handleInitBuiltinHub()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-[11.5px] font-medium text-white transition hover:bg-slate-800 disabled:opacity-50"
+            >
+              {hubActionBusy ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5" />
+              )}
+              <span>{isZh ? "一键初始化内置中枢" : "Init Built-in Hub"}</span>
+            </button>
+            {report?.connected && (
+              <>
+                <button
+                  type="button"
+                  disabled={hubActionBusy || loading}
+                  onClick={() => void handleCreateSopNode("master")}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>{isZh ? "新建主流程" : "New Master"}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={hubActionBusy || loading}
+                  onClick={() => void handleCreateSopNode("shared")}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>{isZh ? "新建共用底座" : "New Shared"}</span>
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              disabled={hubActionBusy || loading}
+              onClick={() => void handleSwitchHubDir()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11.5px] font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+            >
+              <FolderOpen className="h-3.5 w-3.5" />
+              <span>{isZh ? "选择已有中枢目录" : "Select Hub Directory"}</span>
+            </button>
+          </div>
         </div>
       )}
 

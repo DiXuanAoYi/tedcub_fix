@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
+import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
 import {
   api,
   type ApprovalDecision,
@@ -103,13 +104,9 @@ export const MissionControlStage = React.memo(function MissionControlStage({
     void loadSnapshot(true);
   }, [loadSnapshot]);
 
-  useEffect(() => {
-    if (!autoPoll) return;
-    const timer = window.setInterval(() => {
-      void loadSnapshot(true);
-    }, 4000);
-    return () => window.clearInterval(timer);
-  }, [autoPoll, loadSnapshot]);
+  useVisibilityInterval(() => {
+    void loadSnapshot(true);
+  }, autoPoll ? 4000 : null);
 
   const handleAbortRun = async (runId: string) => {
     setBusyId(`abort:${runId}`);
