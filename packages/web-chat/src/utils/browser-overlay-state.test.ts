@@ -132,13 +132,20 @@ describe("Browser overlay SSOT & SetWindowRgn cutout property tests", () => {
 
       const clipped = clipCutoutRects(vp, raw);
       for (const r of clipped) {
-        assert.ok(r.width > 0 && r.height > 0, "clipped cutout must be non-degenerate");
-        assert.ok(r.x >= vp.x && r.y >= vp.y, "clipped cutout must not escape top-left");
+        assert.ok(r.width > 0 && r.height > 0, "cutout must be non-degenerate");
+        // Must intersect viewport
         assert.ok(
-          r.x + r.width <= vp.x + vp.width && r.y + r.height <= vp.y + vp.height,
-          "clipped cutout must not escape bottom-right",
+          r.x + r.width > vp.x && r.x < vp.x + vp.width && r.y + r.height > vp.y && r.y < vp.y + vp.height,
+          "cutout must intersect viewport",
         );
         const radius = r.radius ?? 0;
+        if (radius === 0) {
+          assert.ok(r.x >= vp.x && r.y >= vp.y, "unrounded clipped cutout must not escape top-left");
+          assert.ok(
+            r.x + r.width <= vp.x + vp.width && r.y + r.height <= vp.y + vp.height,
+            "unrounded clipped cutout must not escape bottom-right",
+          );
+        }
         assert.ok(
           radius >= 0 && radius <= Math.floor(Math.min(r.width, r.height) / 2),
           "cutout radius must be clamped to half of min dimension",

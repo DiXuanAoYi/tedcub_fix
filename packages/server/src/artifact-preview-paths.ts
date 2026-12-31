@@ -59,6 +59,10 @@ export const ARTIFACT_MIME_MAP: Record<string, string> = {
   ".xls": "application/vnd.ms-excel",
   ".glb": "model/gltf-binary",
   ".gltf": "model/gltf+json",
+  ".obj": "text/plain; charset=utf-8",
+  ".stl": "model/stl",
+  ".ply": "application/octet-stream",
+  ".off": "text/plain; charset=utf-8",
   ".html": "text/html; charset=utf-8",
   ".htm": "text/html; charset=utf-8",
   ".md": "text/markdown; charset=utf-8",
@@ -89,7 +93,7 @@ export const PREVIEW_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".we
 export const PREVIEW_VIDEO_EXTS = new Set([".mp4", ".mov", ".webm", ".m4v", ".ogv"]);
 export const PREVIEW_AUDIO_EXTS = new Set([".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"]);
 export const PREVIEW_SPREADSHEET_EXTS = new Set([".xlsx", ".xls", ".csv", ".tsv"]);
-export const PREVIEW_MODEL3D_EXTS = new Set([".glb", ".gltf"]);
+export const PREVIEW_MODEL3D_EXTS = new Set([".glb", ".gltf", ".obj", ".stl", ".ply", ".off"]);
 
 export function isUnderDir(target: string, dir: string): boolean {
   const rel = path.relative(path.resolve(dir), path.resolve(target));

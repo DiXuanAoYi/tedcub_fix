@@ -1,8 +1,8 @@
 {
   "name": "tedcub",
-  "version": "1.7.2",
-  "tedcubBuild": "061",
-  "tedcubReleaseNote": "v1.7.2 (build 061)：修复删除对话/群聊/撤回中止轮次时原地修改冻结缓存对象导致的 Internal server error（TypeError: Cannot add property closedAt），并修复内置浏览器超级工作台「探测本机浏览器」无反馈及弹窗内 Toast 被遮挡问题",
+  "version": "1.8.0",
+  "tedcubBuild": "062",
+  "tedcubReleaseNote": "v1.8.0 (build 062)：100X 全栈 3D 工作室 V3（Blender 5.2 LTS 13 大支柱 + 14 项游戏美术社区工艺 + 三视图云端底模优先协议）、外部 3D API 新人 1 分钟向导与连通探针、Sculta（原 Forma）/ Bob 可选无头 MCP 槽位、Three.js 高精度程序化与物理公式建模工作流、3D 展览台升级（GLB/GLTF/OBJ/STL/PLY/OFF 多格式 + 地面/L型圆角展台 + 模型线框同屏 + 仅四边面开关），以及修复任务控制中心空白、内置浏览器浮窗圆角黑三角与自进化误报",
   "description": "Tedcub — Bring-Your-Own-AI SOP-native desktop chat OS powered by Pi Agent Core & SOP.md.",
   "license": "MIT",
   "private": true,

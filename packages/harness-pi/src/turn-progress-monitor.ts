@@ -44,7 +44,7 @@ const EXTERNAL_TARGET_ERR_RE =
   /\b(?:401|403|404|429|500|502|503|504|52\d)\b|captcha|turnstile|recaptcha|hcaptcha|cloudflare|anti-?bot|rate[\s_-]?limit|too many requests|econnrefused|econnreset|etimedout|enotfound|ehostunreach|socket hang up|fetch failed|tls|ssl|upstream|service unavailable|bad gateway|network error|反爬|验证码|限流|人机验证/i;
 
 const AGENT_PROTOCOL_ERR_RE =
-  /unknown tool|invalid (?:argument|arguments|param|parameter|schema|json|regex)|missing required|expected (?:string|number|boolean|object|array)|target (?:content )?not found|must exactly match|not a valid|unrecognized option|unknown flag|参数错误|缺少必填|格式无效/i;
+  /unknown tool|is not enabled(?: for server)?|invalid_args|invalid (?:argument|arguments|param|parameter|schema|json|regex)|missing required|expected (?:string|number|boolean|object|array)|target (?:content )?not found|must exactly match|not a valid|unrecognized option|unknown flag|参数错误|缺少必填|格式无效/i;
 
 const HOST_CAPABILITY_ERR_RE =
   /permission denied|operation not permitted|eacces|eperm|tcc|accessibility|screen recording|command not found|enoent|no such file or directory|disk full|enospc|resource gate|slot busy|host busy|权限不足|无辅助功能权限|磁盘空间/i;

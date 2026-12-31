@@ -331,6 +331,10 @@ class EvolutionProbeEngine {
 
     const onRejection = (ev: PromiseRejectionEvent) => {
       const reason = String((ev.reason as Error)?.message || ev.reason || "Unhandled rejection").slice(0, 140);
+      // Ignore transient local network disconnects / aborted requests (e.g. during core hot-restart).
+      if (/^(?:Failed to fetch|Load failed|NetworkError|The user aborted a request|AbortError)/i.test(reason.trim())) {
+        return;
+      }
       this.record({
         fingerprint: `rejection:${reason.slice(0, 60)}`,
         category: "error",

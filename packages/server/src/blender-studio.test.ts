@@ -6,14 +6,17 @@ import path from "node:path";
 import test from "node:test";
 import { Hono } from "hono";
 import {
+  BLENDER_CINEMA_LIGHTING_PRESETS,
   BLENDER_LIGHTING_PRESETS,
   BLENDER_MATERIAL_PRESETS,
+  BLENDER_PBR_MATERIAL_PRESETS,
   buildBlenderBridgeAddonSource,
   buildTedcubPreludeSource,
 } from "./blender-bridge-addon.js";
 import {
   BlenderStudioPluginManager,
   normalizeBlenderExecutableInput,
+  validateAmbientCgUrl,
   validateComfyUiEndpoint,
   validatePolyHavenUrl,
 } from "./blender-studio-plugin.js";
@@ -278,6 +281,13 @@ test("blender-studio: list_presets, comfyui provider status, model3d classificat
       "/api/plugins/blender-studio/diagnostics",
       "/api/plugins/blender-studio/optimize",
       "/api/plugins/blender-studio/polyhaven",
+      "/api/plugins/blender-studio/ambientcg",
+      "/api/plugins/blender-studio/game-export",
+      "/api/plugins/blender-studio/render-sequence",
+      "/api/plugins/blender-studio/vfx-export",
+      "/api/plugins/blender-studio/sim-dataset",
+      "/api/plugins/blender-studio/sim-export-robotics",
+      "/api/plugins/blender-studio/breakdown-sheet",
       "/api/plugins/blender-studio/annotation-raycast",
       "/api/plugins/blender-studio/jobs/bj_1/rerun-params",
     ]) {
@@ -288,6 +298,229 @@ test("blender-studio: list_presets, comfyui provider status, model3d classificat
       });
       assert.equal(res.status, 403, `${route} must require local desktop request`);
     }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("blender-studio: 100x V3 prelude covers all 13 pillars, 14 V3 additions, and ambientCG guard", () => {
+  assert.equal(BLENDER_CINEMA_LIGHTING_PRESETS.length, 7);
+  assert.equal(BLENDER_PBR_MATERIAL_PRESETS.length, 16);
+
+  assert.equal(
+    validateAmbientCgUrl("https://ambientcg.com/api/v2/full_json?q=metal").hostname,
+    "ambientcg.com",
+  );
+  assert.throws(() => validateAmbientCgUrl("http://ambientcg.com/api/v2/full_json"));
+  assert.throws(() => validateAmbientCgUrl("https://evil.example.com/a.zip"));
+
+  const addon = buildBlenderBridgeAddonSource(9876);
+  assert.ok(addon.includes('cmd == "sculpt_stroke"'));
+  assert.ok(addon.includes('cmd == "sculpt_voxel_remesh"'));
+  assert.ok(addon.includes("sculpt_brush_type"));
+
+  const prelude = buildTedcubPreludeSource({ jobDir: "/tmp/bj_100x" });
+  const requiredFns = [
+    // Pillar 0
+    "tc_compat_get_fcurves",
+    "tc_compat_set_sculpt_brush",
+    "tc_compat_eevee_engine",
+    "tc_compat_set_metric_scene",
+    "tc_guard_save_checkpoint",
+    "tc_guard_restore_checkpoint",
+    "tc_guard_spatial_audit",
+    "tc_guard_vram_safe_render",
+    "tc_env_mount_reference",
+    // Pillar 1 & 2
+    "tc_sculpt_metaball_base",
+    "tc_sculpt_voxel_union",
+    "tc_sculpt_apply_strokes",
+    "tc_sculpt_alpha_stamp",
+    "tc_loft_sections",
+    "tc_sweep_profile",
+    "tc_lathe_profile",
+    "tc_hardsurface_finish",
+    "tc_boolean_panel_cut",
+    "tc_geo_break_symmetry",
+    "tc_geo_add_decal_patch",
+    // Pillar 3 & 4
+    "tc_make_pbr_material",
+    "tc_mat_enable_micro_displacement",
+    "tc_mat_height_lerp",
+    "tc_mat_rgb_mask_id",
+    "tc_mat_eye_multilayer",
+    "tc_mat_skin_three_zone",
+    "tc_mat_triplanar_blend",
+    "tc_npr_cel_shader",
+    "tc_npr_transfer_face_normals",
+    "tc_npr_inverted_hull_outline",
+    "tc_setup_lookdev_stage",
+    "tc_add_scale_mannequin",
+    "tc_create_terrain",
+    "tc_env_scatter_geonodes",
+    "tc_env_foliage_normal_transfer",
+    "tc_setup_atmosphere",
+    // Pillar 5
+    "tc_game_quad_retopo",
+    "tc_game_smart_uv",
+    "tc_game_generate_lods",
+    "tc_game_coacd_collision",
+    "tc_bake_and_export_game_asset",
+    // Pillar 8, 9, 10
+    "tc_light_add_physical",
+    "tc_light_add_indoor_portal",
+    "tc_light_setup_cinema",
+    "tc_light_tyndall_volume",
+    "tc_light_enable_caustics",
+    "tc_render_setup_cinema_comp",
+    "tc_render_configure_passes",
+    "tc_render_breakdown_sheet",
+    "tc_cine_create_camera",
+    "tc_cine_compose_shot",
+    "tc_cine_animate_rig",
+    "tc_cine_render_sequence",
+    "tc_rig_humanoid",
+    "tc_rig_creature",
+    "tc_rig_mechanical",
+    "tc_groom_hair_curves",
+    "tc_groom_curves_to_cards",
+    "tc_anim_setup_arkit52",
+    "tc_anim_lipsync_audio",
+    "tc_anim_procedural_action",
+    // Pillar 11 & 12
+    "tc_vfx_particles",
+    "tc_vfx_fluid_smoke",
+    "tc_vfx_fluid_liquid",
+    "tc_phys_rigid_body",
+    "tc_phys_fracture_simple",
+    "tc_phys_cloth",
+    "tc_vfx_mesh_trail",
+    "tc_vfx_dissolve_rim",
+    "tc_vfx_export_vat",
+    "tc_vfx_export_flipbook",
+    "tc_sim_generate_dataset",
+    "tc_sim_export_robotics",
+  ];
+  for (const fn of requiredFns) {
+    assert.ok(prelude.includes(`def ${fn}(`), `missing 100X prelude helper ${fn}`);
+  }
+});
+
+test("blender-studio: external 3D providers expose beginner metadata and connection test route", async () => {
+  const dir = makeTempDir("tedcub-blender-ext3d-");
+  const http = await import("node:http");
+  const mockServer = http.createServer((req, res) => {
+    if (req.url === "/system_stats") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ devices: [{ name: "Mock RTX 4090", vram_total: 24 * 1024 ** 3 }] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>((resolve) => mockServer.listen(0, "127.0.0.1", () => resolve()));
+  const addr = mockServer.address() as net.AddressInfo;
+
+  try {
+    const mgr = new BlenderStudioPluginManager(dir);
+    const status = await mgr.getStatus();
+    const tripo = status.external3dProviders.find((p) => p.id === "tripo");
+    const comfy = status.external3dProviders.find((p) => p.id === "comfyui");
+    assert.equal(tripo?.mode, "cloud");
+    assert.equal(tripo?.requiresLocalGpu, false);
+    assert.equal(tripo?.recommended, true);
+    assert.ok(tripo?.signupUrl.includes("tripo3d.ai"));
+    assert.ok(tripo?.defaultEndpoint.startsWith("https://"));
+    assert.equal(comfy?.mode, "local");
+    assert.equal(comfy?.requiresLocalGpu, true);
+
+    const app = new Hono();
+    registerBlenderStudioRoutes(app, { blenderStudioPlugin: mgr });
+
+    // Missing API key returns clear 400 message
+    const missingKeyRes = await app.request("/api/plugins/blender-studio/external-3d/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider: "tripo" }),
+    });
+    assert.equal(missingKeyRes.status, 400);
+    const missingJson = (await missingKeyRes.json()) as { ok: boolean; message: string };
+    assert.equal(missingJson.ok, false);
+    assert.ok(missingJson.message.includes("API Key"));
+
+    // Live mock ComfyUI /system_stats succeeds with GPU info
+    const comfyRes = await app.request("/api/plugins/blender-studio/external-3d/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider: "comfyui", endpoint: `http://127.0.0.1:${addr.port}` }),
+    });
+    assert.equal(comfyRes.status, 200);
+    const comfyJson = (await comfyRes.json()) as { ok: boolean; message: string };
+    assert.equal(comfyJson.ok, true);
+    assert.ok(comfyJson.message.includes("Mock RTX 4090"));
+  } finally {
+    mockServer.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("blender-studio: Sculta and Bob optional MCP slots detect, mount, toggle, and uninstall", async () => {
+  const dir = makeTempDir("tedcub-blender-headless3d-");
+  const { LocalPluginManager } = await import("./local-plugin-manager.js");
+  try {
+    const fakeSculta = path.join(dir, process.platform === "win32" ? "sculta-mcp.exe" : "sculta-mcp");
+    fs.writeFileSync(fakeSculta, "fake-binary", "utf8");
+
+    const mgr = new BlenderStudioPluginManager(dir);
+    const localPluginManager = new LocalPluginManager(dir);
+    const app = new Hono();
+    registerBlenderStudioRoutes(app, { blenderStudioPlugin: mgr, localPluginManager });
+
+    // Detect custom native Sculta binary
+    const detectRes = await app.request("/api/plugins/blender-studio/headless-3d/detect", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ engine: "sculta", customPath: fakeSculta }),
+    });
+    assert.equal(detectRes.status, 200);
+    const detectJson = (await detectRes.json()) as {
+      ok: boolean;
+      engine: { detected: boolean; detectionMode: string; detectedPath: string };
+    };
+    assert.equal(detectJson.ok, true);
+    assert.equal(detectJson.engine.detected, true);
+    assert.equal(detectJson.engine.detectionMode, "native");
+    assert.equal(detectJson.engine.detectedPath, fakeSculta);
+
+    // Mount & enable Sculta MCP slot
+    const mountRes = await app.request("/api/plugins/blender-studio/headless-3d/mount", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ engine: "sculta", enabled: true }),
+    });
+    assert.equal(mountRes.status, 200);
+    const mountedPlugin = localPluginManager.get("sculta-3d-mcp");
+    assert.ok(mountedPlugin, "sculta-3d-mcp plugin must be installed");
+    assert.equal(mountedPlugin.enabled, true);
+    assert.equal(mountedPlugin.manifest.capabilities?.mcpServers?.[0]?.command, fakeSculta);
+
+    // Disable Sculta MCP slot
+    const disableRes = await app.request("/api/plugins/blender-studio/headless-3d/mount", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ engine: "sculta", enabled: false }),
+    });
+    assert.equal(disableRes.status, 200);
+    assert.equal(localPluginManager.get("sculta-3d-mcp")?.enabled, false);
+
+    // Uninstall Sculta MCP slot
+    const uninstallRes = await app.request("/api/plugins/blender-studio/headless-3d/mount", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ engine: "sculta", uninstall: true }),
+    });
+    assert.equal(uninstallRes.status, 200);
+    assert.equal(localPluginManager.get("sculta-3d-mcp"), null);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

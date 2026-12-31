@@ -5,6 +5,13 @@
  * 3. Built-in procedural presets (zero external API dependencies)
  */
 
+import { buildPreludeCoreCompatSource } from "./blender/prelude-core-compat.js";
+import { buildPreludeSculptGeoSource } from "./blender/prelude-sculpt-geo.js";
+import { buildPreludeMaterialsEnvSource } from "./blender/prelude-materials-env.js";
+import { buildPreludeGamePipelineSource } from "./blender/prelude-game-pipeline.js";
+import { buildPreludeCinemaRigSource } from "./blender/prelude-cinema-rig.js";
+import { buildPreludeVfxSimSource } from "./blender/prelude-vfx-sim.js";
+
 export const BLENDER_BRIDGE_ADDON_FILENAME = "tedcub_blender_bridge.py";
 export const DEFAULT_BLENDER_LIVE_PORT = 9876;
 
@@ -71,6 +78,35 @@ export const BLENDER_MATERIAL_PRESETS: BlenderMaterialPresetMeta[] = [
   { id: "polished_marble", label: "抛光大理石", labelEn: "Polished Marble", color: [0.86, 0.85, 0.83], metallic: 0.0, roughness: 0.12 },
   { id: "car_paint", label: "汽车金属漆", labelEn: "Car Paint", color: [0.76, 0.12, 0.16], metallic: 0.65, roughness: 0.18 },
 ];
+
+export const BLENDER_CINEMA_LIGHTING_PRESETS = [
+  { id: "rembrandt", label: "伦勃朗经典布光", labelEn: "Rembrandt", description: "45° 主光三角光斑 + 柔和冷补光 + 轮廓逆光" },
+  { id: "chiaroscuro", label: "明暗法戏剧硬光", labelEn: "Chiaroscuro", description: "强硬聚光主光 + 高反差暗影 + 冷色轮廓" },
+  { id: "teal_orange", label: "好莱坞青橙对比", labelEn: "Teal & Orange", description: "3400K 暖橙主光 × 9500K 青蓝补光与轮廓光" },
+  { id: "golden_hour_rim", label: "黄金时刻逆光", labelEn: "Golden Hour Rim", description: "低角度 3200K 暖阳逆光 + 天空冷漫反射" },
+  { id: "automotive_strip_tunnel", label: "汽车展厅光带隧道", labelEn: "Automotive Strip Tunnel", description: "多条顶部连续柔光灯带，专出超跑车漆流线高光" },
+  { id: "gobo_dramatic", label: "Gobo 百叶窗投影", labelEn: "Gobo Dramatic", description: "程序化条纹遮光片硬光，电影悬疑叙事氛围" },
+  { id: "sci_fi_practical", label: "科幻实用光源", labelEn: "Sci-Fi Practical", description: "7200K 冷调环境主光 + 2800K 局部暖色实用点光" },
+] as const;
+
+export const BLENDER_PBR_MATERIAL_PRESETS = [
+  "car_paint_metallic",
+  "carbon_fiber",
+  "anodized_titanium",
+  "worn_painted_metal",
+  "chrome_mirror",
+  "rubber_tire",
+  "alien_chitin",
+  "organic_skin_sss",
+  "stylized_handpainted",
+  "weathered_concrete",
+  "mossy_stone",
+  "aged_wood_planks",
+  "quilted_leather",
+  "neon_emissive_trim",
+  "hologram_fresnel",
+  "energy_crystal",
+] as const;
 
 export function buildBlenderBridgeAddonSource(defaultPort = DEFAULT_BLENDER_LIVE_PORT): string {
   const safePort = Number.isInteger(defaultPort) && defaultPort > 1024 && defaultPort < 65535
@@ -326,6 +362,68 @@ def _handle_command(cmd, params):
             "location": [round(float(x), 4) for x in loc],
             "normal": [round(float(x), 4) for x in normal],
         }
+    if cmd == "sculpt_voxel_remesh":
+        obj_name = str(params.get("object_name", "")).strip()
+        obj = bpy.data.objects.get(obj_name) if obj_name else bpy.context.active_object
+        if obj is None or obj.type != "MESH":
+            raise ValueError("Target mesh object not found for sculpt_voxel_remesh")
+        voxel_size = max(0.002, float(params.get("voxel_size", 0.02)))
+        bpy.ops.object.select_all(action="DESELECT")
+        obj.select_set(True)
+        bpy.context.view_layer.objects.active = obj
+        rm = obj.modifiers.new("LiveVoxelRemesh", "REMESH")
+        rm.mode = "VOXEL"
+        rm.voxel_size = voxel_size
+        rm.use_smooth_shade = True
+        bpy.ops.object.modifier_apply(modifier=rm.name)
+        return {"object": obj.name, "voxel_size": voxel_size, "verts": len(obj.data.vertices)}
+    if cmd == "sculpt_stroke":
+        obj_name = str(params.get("object_name", "")).strip()
+        obj = bpy.data.objects.get(obj_name) if obj_name else bpy.context.active_object
+        if obj is None or obj.type != "MESH":
+            raise ValueError("Target mesh object not found for sculpt_stroke")
+        tool_name = str(params.get("brush", "CLAY_STRIPS")).upper()
+        stroke_pts = params.get("points") or []
+        radius = float(params.get("radius", 35.0))
+        strength = float(params.get("strength", 0.45))
+        area = next((a for a in bpy.context.screen.areas if a.type == "VIEW_3D"), None)
+        region = next((r for r in area.regions if r.type == "WINDOW"), None) if area else None
+        if area is None or region is None:
+            raise RuntimeError("No VIEW_3D/WINDOW context available for live sculpt_stroke")
+        bpy.ops.object.select_all(action="DESELECT")
+        obj.select_set(True)
+        bpy.context.view_layer.objects.active = obj
+        with bpy.context.temp_override(area=area, region=region):
+            bpy.ops.object.mode_set(mode="SCULPT")
+            brush = bpy.context.tool_settings.sculpt.brush
+            if brush is not None:
+                for attr in ("sculpt_brush_type", "sculpt_tool"):
+                    if hasattr(brush, attr):
+                        try:
+                            setattr(brush, attr, tool_name)
+                            break
+                        except Exception:
+                            pass
+                brush.strength = strength
+            stroke_items = []
+            for idx, pt in enumerate(stroke_pts):
+                stroke_items.append({
+                    "name": f"pt_{idx}",
+                    "location": tuple(pt),
+                    "mouse": (float(idx * 4), float(idx * 4)),
+                    "mouse_event": (0.0, 0.0),
+                    "pressure": 1.0,
+                    "size": radius,
+                    "pen_flip": False,
+                    "x_tilt": 0.0,
+                    "y_tilt": 0.0,
+                    "time": float(idx) * 0.02,
+                    "is_start": idx == 0,
+                })
+            if stroke_items:
+                bpy.ops.sculpt.brush_stroke(stroke=stroke_items)
+            bpy.ops.object.mode_set(mode="OBJECT")
+        return {"object": obj.name, "brush": tool_name, "points": len(stroke_pts)}
     raise ValueError(f"Unknown command: {cmd}")
 
 
@@ -1215,7 +1313,13 @@ def tc_save_params_schema(schema, values=None, filename="params_schema.json"):
     with open(out_path, "w", encoding="utf-8") as fh:
         _tc_json.dump(payload, fh, ensure_ascii=False, indent=2)
     return out_path
-`;
+` +
+    buildPreludeCoreCompatSource() +
+    buildPreludeSculptGeoSource() +
+    buildPreludeMaterialsEnvSource() +
+    buildPreludeGamePipelineSource() +
+    buildPreludeCinemaRigSource() +
+    buildPreludeVfxSimSource();
 }
 
 export function buildPresetScript(options: {

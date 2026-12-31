@@ -2415,8 +2415,8 @@ registerAgent2ApiRoutes(app, {
 // On-Demand Android Emulator Extension Routes
 registerAndroidEmulatorRoutes(app, { androidEmulatorPlugin, isLocalDesktopRequest });
 
-// Built-in Blender AI Studio Extension Routes (headless bpy + live bridge + 3D API slots)
-registerBlenderStudioRoutes(app, { blenderStudioPlugin, isLocalDesktopRequest });
+// Built-in Blender AI Studio Extension Routes (headless bpy + live bridge + 3D API slots + Sculta/Bob MCP slots)
+registerBlenderStudioRoutes(app, { blenderStudioPlugin, localPluginManager, isLocalDesktopRequest });
 
 // True File Diff endpoint (reuses file-rewind backup snapshots)
 // Explicit Room Workspace & Isolated Temp Sandbox Routes

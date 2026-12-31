@@ -7,8 +7,10 @@ import path from "node:path";
 import { promisify } from "node:util";
 import {
   BLENDER_BRIDGE_ADDON_FILENAME,
+  BLENDER_CINEMA_LIGHTING_PRESETS,
   BLENDER_LIGHTING_PRESETS,
   BLENDER_MATERIAL_PRESETS,
+  BLENDER_PBR_MATERIAL_PRESETS,
   buildBlenderBridgeAddonSource,
   buildPresetScript,
   buildTedcubPreludeSource,
@@ -25,7 +27,33 @@ const execFileAsync = promisify(execFile);
 export type BlenderRenderEngine = "CYCLES" | "EEVEE";
 export type BlenderCyclesDevice = "AUTO" | "OPTIX" | "CUDA" | "CPU";
 export type External3DProviderId = "tripo" | "hunyuan3d" | "meshy" | "comfyui" | "custom";
-export type ComfyUiWorkflowId = "hunyuan3d_2_1" | "trellis_2";
+export type Headless3DEngineId = "sculta" | "bob";
+
+export interface Headless3DEngineConfig {
+  customPath?: string;
+}
+
+export interface Headless3DEngineStatus {
+  id: Headless3DEngineId;
+  pluginId: "sculta-3d-mcp" | "bob-3d-mcp";
+  label: string;
+  taglineZh: string;
+  taglineEn: string;
+  repoUrl: string;
+  installCmdWin: string;
+  installCmdUnix: string;
+  detected: boolean;
+  detectionMode: "native" | "npx" | "missing";
+  detectedPath: string | null;
+  customPath: string | null;
+  mcpMounted: boolean;
+  mcpEnabled: boolean;
+  commandPreview: string;
+  mcpCommand?: string;
+  mcpArgs?: string[];
+  mcpEnv?: Record<string, string>;
+}
+export type ComfyUiWorkflowId = "hunyuan3d_2_1" | "trellis_2" | "partpacker" | "hunyuan3d_paint_2_1";
 
 export interface BlenderParamFieldSchema {
   key: string;
@@ -52,10 +80,19 @@ export interface External3DProviderConfig {
 export interface External3DProviderStatus {
   id: External3DProviderId;
   label: string;
+  mode: "cloud" | "local" | "custom";
+  requiresLocalGpu: boolean;
+  recommended: boolean;
+  supportsMultiView: boolean;
   enabled: boolean;
   configured: boolean;
   endpoint: string;
+  defaultEndpoint: string;
   docsUrl: string;
+  signupUrl: string;
+  freeTierHintZh: string;
+  freeTierHintEn: string;
+  keyPlaceholder: string;
 }
 
 export interface BlenderStudioConfig {
@@ -66,6 +103,7 @@ export interface BlenderStudioConfig {
   livePort: number;
   assetsDir: string | null;
   external3dProviders: Partial<Record<External3DProviderId, External3DProviderConfig>>;
+  headless3dEngines?: Partial<Record<Headless3DEngineId, Headless3DEngineConfig>>;
 }
 
 export interface BlenderJobRecord {
@@ -79,7 +117,14 @@ export interface BlenderJobRecord {
     | "audit"
     | "optimize"
     | "rerun_params"
-    | "generate_3d";
+    | "generate_3d"
+    | "paint_3d_texture"
+    | "game_export"
+    | "render_sequence"
+    | "vfx_export"
+    | "sim_dataset"
+    | "sim_export_robotics"
+    | "breakdown_sheet";
   title: string;
   status: "ok" | "error";
   createdAt: string;
@@ -134,37 +179,90 @@ export interface BlenderStudioStatus {
   lightingPresets: BlenderLightingPresetMeta[];
   materialPresets: BlenderMaterialPresetMeta[];
   external3dProviders: External3DProviderStatus[];
+  headless3dEngines?: Headless3DEngineStatus[];
   recentJobs: BlenderJobRecord[];
 }
 
 export const EXTERNAL_3D_PROVIDER_META: Record<
   External3DProviderId,
-  { label: string; defaultEndpoint: string; docsUrl: string }
+  {
+    label: string;
+    mode: "cloud" | "local" | "custom";
+    requiresLocalGpu: boolean;
+    recommended: boolean;
+    supportsMultiView: boolean;
+    defaultEndpoint: string;
+    docsUrl: string;
+    signupUrl: string;
+    freeTierHintZh: string;
+    freeTierHintEn: string;
+    keyPlaceholder: string;
+  }
 > = {
   tripo: {
     label: "Tripo 3D",
+    mode: "cloud",
+    requiresLocalGpu: false,
+    recommended: true,
+    supportsMultiView: true,
     defaultEndpoint: "https://api.tripo3d.ai/v2/openapi/task",
     docsUrl: "https://platform.tripo3d.ai/docs",
-  },
-  hunyuan3d: {
-    label: "Hunyuan3D",
-    defaultEndpoint: "",
-    docsUrl: "https://cloud.tencent.com/product/hunyuan3d",
+    signupUrl: "https://platform.tripo3d.ai/api-keys",
+    freeTierHintZh: "弱显卡首选 · 注册即送免费额度 · 支持三视图/单图转高精度 .glb（云端算力，0 显存占用）",
+    freeTierHintEn: "Best for low-spec PCs · Free starter credits · Cloud Image/Multi-view to .glb (0 local VRAM)",
+    keyPlaceholder: "tsk_...",
   },
   meshy: {
     label: "Meshy",
+    mode: "cloud",
+    requiresLocalGpu: false,
+    recommended: true,
+    supportsMultiView: true,
     defaultEndpoint: "https://api.meshy.ai/openapi/v2/text-to-3d",
     docsUrl: "https://docs.meshy.ai/",
+    signupUrl: "https://app.meshy.ai/api",
+    freeTierHintZh: "云端免显卡 · 注册送免费额度 · 文生/图生 3D 与自动 PBR 贴图",
+    freeTierHintEn: "Cloud (0 local GPU) · Free starter credits · Text/Image to 3D with auto PBR textures",
+    keyPlaceholder: "msy_...",
+  },
+  hunyuan3d: {
+    label: "Hunyuan3D（腾讯混元 3D）",
+    mode: "cloud",
+    requiresLocalGpu: false,
+    recommended: false,
+    supportsMultiView: true,
+    defaultEndpoint: "",
+    docsUrl: "https://cloud.tencent.com/product/hunyuan3d",
+    signupUrl: "https://console.cloud.tencent.com/hunyuan3d",
+    freeTierHintZh: "云端免显卡 · 角色/国风/机甲三视图还原度高（需填入腾讯云 API 网关或兼容转发地址）",
+    freeTierHintEn: "Cloud (0 local GPU) · High fidelity for multi-view characters (requires gateway/proxy URL)",
+    keyPlaceholder: "Bearer API Key",
   },
   comfyui: {
     label: "ComfyUI 3D (Local)",
+    mode: "local",
+    requiresLocalGpu: true,
+    recommended: false,
+    supportsMultiView: true,
     defaultEndpoint: "http://127.0.0.1:8188",
     docsUrl: "https://github.com/Tencent-Hunyuan/Hunyuan3D-2",
+    signupUrl: "https://github.com/comfyanonymous/ComfyUI",
+    freeTierHintZh: "仅限高配本机 · 需 NVIDIA 独显（最低 8GB，推荐 12–16GB+ 显存），本地免费无限生成",
+    freeTierHintEn: "Local GPU required · NVIDIA 8GB min / 12-16GB+ recommended · Free unlimited local runs",
+    keyPlaceholder: "本地无需 API Key",
   },
   custom: {
     label: "Custom HTTP",
+    mode: "custom",
+    requiresLocalGpu: false,
+    recommended: false,
+    supportsMultiView: true,
     defaultEndpoint: "",
     docsUrl: "",
+    signupUrl: "",
+    freeTierHintZh: "兼容自建或第三方中转站（POST JSON，Bearer Key 鉴权）",
+    freeTierHintEn: "Any custom/proxy HTTP 3D generation endpoint (Bearer token)",
+    keyPlaceholder: "API Key / Token",
   },
 };
 
@@ -188,6 +286,18 @@ export function validateComfyUiEndpoint(rawUrl: string): URL {
   const host = parsed.hostname.toLowerCase();
   if (host.startsWith("169.254.") || host === "metadata.google.internal") {
     throw new Error("禁止访问云元数据地址");
+  }
+  return parsed;
+}
+
+export function validateAmbientCgUrl(rawUrl: string): URL {
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol !== "https:") {
+    throw new Error("ambientCG 请求仅允许 HTTPS 协议");
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host !== "ambientcg.com" && host !== "www.ambientcg.com" && !host.endsWith(".ambientcg.com")) {
+    throw new Error(`不允许的 ambientCG 域名: ${host}`);
   }
   return parsed;
 }
@@ -522,6 +632,8 @@ export class BlenderStudioPluginManager {
         assetsDir: typeof raw.assetsDir === "string" && raw.assetsDir.trim() ? raw.assetsDir.trim() : null,
         external3dProviders:
           raw.external3dProviders && typeof raw.external3dProviders === "object" ? raw.external3dProviders : {},
+        headless3dEngines:
+          raw.headless3dEngines && typeof raw.headless3dEngines === "object" ? raw.headless3dEngines : {},
       };
     } catch {
       return defaults;
@@ -585,6 +697,19 @@ export class BlenderStudioPluginManager {
         };
       }
       next.external3dProviders = merged;
+    }
+    if (patch.headless3dEngines && typeof patch.headless3dEngines === "object") {
+      const merged: Partial<Record<Headless3DEngineId, Headless3DEngineConfig>> = {
+        ...(current.headless3dEngines || {}),
+      };
+      for (const id of ["sculta", "bob"] as Headless3DEngineId[]) {
+        const incoming = patch.headless3dEngines[id];
+        if (!incoming) continue;
+        merged[id] = {
+          customPath: typeof incoming.customPath === "string" ? incoming.customPath.trim() || undefined : merged[id]?.customPath,
+        };
+      }
+      next.headless3dEngines = merged;
     }
 
     fs.mkdirSync(this.pluginDir, { recursive: true });
@@ -719,7 +844,7 @@ export class BlenderStudioPluginManager {
   }
 
   getExternal3dStatus(cfg: BlenderStudioConfig): External3DProviderStatus[] {
-    return (["tripo", "hunyuan3d", "meshy", "comfyui", "custom"] as External3DProviderId[]).map((id) => {
+    return (["tripo", "meshy", "hunyuan3d", "comfyui", "custom"] as External3DProviderId[]).map((id) => {
       const meta = EXTERNAL_3D_PROVIDER_META[id];
       const entry = cfg.external3dProviders[id];
       const endpoint = entry?.endpoint || meta.defaultEndpoint;
@@ -728,12 +853,198 @@ export class BlenderStudioPluginManager {
       return {
         id,
         label: meta.label,
+        mode: meta.mode,
+        requiresLocalGpu: meta.requiresLocalGpu,
+        recommended: meta.recommended,
+        supportsMultiView: meta.supportsMultiView,
         enabled: Boolean(entry?.enabled),
         configured,
         endpoint,
+        defaultEndpoint: meta.defaultEndpoint,
         docsUrl: meta.docsUrl,
+        signupUrl: meta.signupUrl,
+        freeTierHintZh: meta.freeTierHintZh,
+        freeTierHintEn: meta.freeTierHintEn,
+        keyPlaceholder: meta.keyPlaceholder,
       };
     });
+  }
+
+  async testExternal3DProvider(input: {
+    provider: External3DProviderId;
+    endpoint?: string;
+    apiKey?: string;
+  }): Promise<{ ok: boolean; statusCode?: number; latencyMs: number; message: string; balance?: number }> {
+    const started = Date.now();
+    const cfg = this.readConfig();
+    const meta = EXTERNAL_3D_PROVIDER_META[input.provider];
+    const saved = cfg.external3dProviders[input.provider];
+    const endpoint = (input.endpoint?.trim() || saved?.endpoint || meta.defaultEndpoint || "").trim();
+    const apiKey = (input.apiKey?.trim() || saved?.apiKey || "").trim();
+
+    if (input.provider === "comfyui") {
+      if (!endpoint) {
+        return { ok: false, latencyMs: Date.now() - started, message: "请先填写本地 ComfyUI 地址（默认 http://127.0.0.1:8188）" };
+      }
+      try {
+        const base = validateComfyUiEndpoint(endpoint);
+        const resp = await fetch(new URL("/system_stats", base).toString(), {
+          signal: AbortSignal.timeout(5_000),
+        });
+        const latencyMs = Date.now() - started;
+        if (!resp.ok) {
+          return {
+            ok: false,
+            statusCode: resp.status,
+            latencyMs,
+            message: `ComfyUI 地址可达但返回 HTTP ${resp.status}，请确认 ComfyUI 服务运行正常。`,
+          };
+        }
+        const stats = (await resp.json().catch(() => ({}))) as Record<string, any>;
+        const deviceName = stats?.devices?.[0]?.name ? ` · GPU: ${stats.devices[0].name}` : "";
+        const vramGb =
+          typeof stats?.devices?.[0]?.vram_total === "number"
+            ? ` (${(stats.devices[0].vram_total / 1024 ** 3).toFixed(1)} GB VRAM)`
+            : "";
+        return {
+          ok: true,
+          statusCode: resp.status,
+          latencyMs,
+          message: `本地 ComfyUI 连接成功（${latencyMs}ms${deviceName}${vramGb}）`,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          latencyMs: Date.now() - started,
+          message: `无法连接本地 ComfyUI（${endpoint}）：${(err as Error)?.message || "请先启动 ComfyUI"}`,
+        };
+      }
+    }
+
+    if (!apiKey) {
+      return {
+        ok: false,
+        latencyMs: Date.now() - started,
+        message: `请先粘贴 ${meta.label} 的 API Key，再点击测试连接。`,
+      };
+    }
+
+    if (!endpoint) {
+      return {
+        ok: false,
+        latencyMs: Date.now() - started,
+        message: `请先填写 ${meta.label} 的 API Endpoint 地址。`,
+      };
+    }
+
+    try {
+      const parsed = validateComfyUiEndpoint(endpoint);
+      if (input.provider === "tripo") {
+        const balanceUrl = new URL("/v2/openapi/user/balance", parsed.origin).toString();
+        const resp = await fetch(balanceUrl, {
+          method: "GET",
+          headers: { Authorization: `Bearer ${apiKey}` },
+          signal: AbortSignal.timeout(10_000),
+        });
+        const latencyMs = Date.now() - started;
+        const json = (await resp.json().catch(() => ({}))) as Record<string, any>;
+        if (resp.ok && (json?.code === 0 || json?.data)) {
+          const bal = typeof json?.data?.balance === "number" ? json.data.balance : undefined;
+          return {
+            ok: true,
+            statusCode: resp.status,
+            latencyMs,
+            balance: bal,
+            message:
+              bal !== undefined
+                ? `Tripo 3D 连接成功（${latencyMs}ms · 当前剩余点数：${bal}）`
+                : `Tripo 3D 连接成功（${latencyMs}ms · Key 验证通过）`,
+          };
+        }
+        if (resp.status === 401 || resp.status === 403) {
+          return {
+            ok: false,
+            statusCode: resp.status,
+            latencyMs,
+            message: "Tripo API Key 无效或未授权（401/403），请前往 Tripo 控制台重新复制 tsk_ 开头的 Key。",
+          };
+        }
+        return {
+          ok: false,
+          statusCode: resp.status,
+          latencyMs,
+          message: `Tripo 返回异常状态 ${resp.status}：${String(json?.message || json?.error || "请检查 Key 或网络代理")}`,
+        };
+      }
+
+      if (input.provider === "meshy") {
+        const probeUrl = new URL("/openapi/v2/text-to-3d?page_num=1&page_size=1", parsed.origin).toString();
+        const resp = await fetch(probeUrl, {
+          method: "GET",
+          headers: { Authorization: `Bearer ${apiKey}` },
+          signal: AbortSignal.timeout(10_000),
+        });
+        const latencyMs = Date.now() - started;
+        if (resp.ok) {
+          return {
+            ok: true,
+            statusCode: resp.status,
+            latencyMs,
+            message: `Meshy 连接成功（${latencyMs}ms · API Key 鉴权通过）`,
+          };
+        }
+        if (resp.status === 401 || resp.status === 403) {
+          return {
+            ok: false,
+            statusCode: resp.status,
+            latencyMs,
+            message: "Meshy API Key 无效（401/403），请前往 Meshy 控制台重新复制 msy_ 开头的 Key。",
+          };
+        }
+        if (resp.status === 402) {
+          return {
+            ok: false,
+            statusCode: resp.status,
+            latencyMs,
+            message: "Meshy 账号额度不足（402），Key 有效但需在官网领取或充值额度。",
+          };
+        }
+        return {
+          ok: false,
+          statusCode: resp.status,
+          latencyMs,
+          message: `Meshy 返回 HTTP ${resp.status}，请检查网络或代理设置。`,
+        };
+      }
+
+      // hunyuan3d / custom: lightweight reachability check without consuming credits
+      const resp = await fetch(parsed.toString(), {
+        method: "OPTIONS",
+        headers: { Authorization: `Bearer ${apiKey}` },
+        signal: AbortSignal.timeout(8_000),
+      });
+      const latencyMs = Date.now() - started;
+      if (resp.status < 500 && resp.status !== 401 && resp.status !== 403) {
+        return {
+          ok: true,
+          statusCode: resp.status,
+          latencyMs,
+          message: `${meta.label} 网关可达（HTTP ${resp.status} · ${latencyMs}ms）`,
+        };
+      }
+      return {
+        ok: false,
+        statusCode: resp.status,
+        latencyMs,
+        message: `${meta.label} 返回 HTTP ${resp.status}，请核对 Endpoint 地址与 API Key。`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        latencyMs: Date.now() - started,
+        message: `无法连接 ${meta.label}：${(err as Error)?.message || "网络超时，国内网络可能需要代理"}`,
+      };
+    }
   }
 
   private ffmpegCache: { ok: boolean; ts: number } | null = null;
@@ -771,12 +1082,192 @@ export class BlenderStudioPluginManager {
   }
 
   async sendLiveCommand(
-    command: "ping" | "scene_info" | "execute_python" | "viewport_screenshot" | "import_model" | "render_current" | "raycast_screen_point",
+    command: "ping" | "scene_info" | "execute_python" | "viewport_screenshot" | "import_model" | "render_current" | "raycast_screen_point" | "sculpt_stroke" | "sculpt_voxel_remesh",
     params: Record<string, unknown> = {},
     timeoutMs = 30_000,
   ): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string; traceback?: string }> {
     const cfg = this.readConfig();
     return sendTcpJsonCommand(cfg.livePort, command, params, timeoutMs);
+  }
+
+  private async findExecutableInPath(names: string[]): Promise<string | null> {
+    const cmd = process.platform === "win32" ? "where.exe" : "which";
+    for (const name of names) {
+      try {
+        const { stdout } = await execFileAsync(cmd, [name], { timeout: 2500, windowsHide: true });
+        const first = stdout
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .find((s) => s && fs.existsSync(s));
+        if (first) return first;
+      } catch {
+        // try next
+      }
+    }
+    return null;
+  }
+
+  async detectHeadless3DEngine(
+    id: Headless3DEngineId,
+    options?: {
+      customPathOverride?: string;
+      mountedState?: { mounted: boolean; enabled: boolean };
+    },
+  ): Promise<Headless3DEngineStatus> {
+    const cfg = this.readConfig();
+    const assetsDir = cfg.assetsDir || this.defaultAssetsDir;
+    const savedCustom = cfg.headless3dEngines?.[id]?.customPath || null;
+    const customPath = (options?.customPathOverride?.trim() || savedCustom || "").trim() || null;
+    const home = os.homedir();
+    const mounted = Boolean(options?.mountedState?.mounted);
+    const enabled = Boolean(options?.mountedState?.enabled);
+
+    if (id === "sculta") {
+      const nativeCandidates = [
+        ...(customPath ? [customPath] : []),
+        path.join(home, ".local", "bin", process.platform === "win32" ? "sculta-mcp.exe" : "sculta-mcp"),
+        path.join(home, ".cargo", "bin", process.platform === "win32" ? "sculta-mcp.exe" : "sculta-mcp"),
+      ];
+      let detectedPath: string | null = nativeCandidates.find((p) => p && fs.existsSync(p)) || null;
+      if (!detectedPath) {
+        detectedPath = await this.findExecutableInPath(
+          process.platform === "win32" ? ["sculta-mcp.exe", "sculta-mcp"] : ["sculta-mcp"],
+        );
+      }
+
+      if (detectedPath) {
+        const args = ["--root", assetsDir];
+        return {
+          id: "sculta",
+          pluginId: "sculta-3d-mcp",
+          label: "Sculta（原 Forma）",
+          taglineZh: "纯 Rust ~1.5MB 无头硬表面/CAD 引擎 · 0 显卡毫秒启动 · 直出 STEP/STL/3MF/GLB",
+          taglineEn: "Pure-Rust ~1.5MB headless CAD/hard-surface engine · 0 GPU · STEP/STL/3MF/GLB",
+          repoUrl: "https://github.com/wrong-nebula/sculta",
+          installCmdWin: "irm https://raw.githubusercontent.com/wrong-nebula/sculta/main/scripts/install.ps1 | iex",
+          installCmdUnix: "curl -fsSL https://raw.githubusercontent.com/wrong-nebula/sculta/main/scripts/install.sh | sh",
+          detected: true,
+          detectionMode: "native",
+          detectedPath,
+          customPath,
+          mcpMounted: mounted,
+          mcpEnabled: enabled,
+          commandPreview: `"${detectedPath}" --root "${assetsDir}"`,
+          mcpCommand: detectedPath,
+          mcpArgs: args,
+        };
+      }
+
+      const npxPath = await this.findExecutableInPath(process.platform === "win32" ? ["npx.cmd", "npx"] : ["npx"]);
+      const npxCmd = npxPath ? (process.platform === "win32" ? "npx.cmd" : "npx") : "npx";
+      const npxArgs = ["-y", "-p", "sculta-3d", "sculta-mcp", "--root", assetsDir];
+      return {
+        id: "sculta",
+        pluginId: "sculta-3d-mcp",
+        label: "Sculta（原 Forma）",
+        taglineZh: "纯 Rust ~1.5MB 无头硬表面/CAD 引擎 · 0 显卡毫秒启动 · 支持免安装 npx 或原生二进制",
+        taglineEn: "Pure-Rust ~1.5MB headless CAD engine · 0 GPU · Zero-install npx or native binary",
+        repoUrl: "https://github.com/wrong-nebula/sculta",
+        installCmdWin: "irm https://raw.githubusercontent.com/wrong-nebula/sculta/main/scripts/install.ps1 | iex",
+        installCmdUnix: "curl -fsSL https://raw.githubusercontent.com/wrong-nebula/sculta/main/scripts/install.sh | sh",
+        detected: Boolean(npxPath),
+        detectionMode: npxPath ? "npx" : "missing",
+        detectedPath: npxPath,
+        customPath,
+        mcpMounted: mounted,
+        mcpEnabled: enabled,
+        commandPreview: `${npxCmd} -y -p sculta-3d sculta-mcp --root "${assetsDir}"`,
+        mcpCommand: npxPath ? npxCmd : undefined,
+        mcpArgs: npxPath ? npxArgs : undefined,
+      };
+    }
+
+    // Bob (bndrwe/bob)
+    const bobCandidates = [
+      ...(customPath ? [customPath] : []),
+      path.join(home, ".local", "bin", "bob-mcp.py"),
+      path.join(home, "bob", "bob-mcp.py"),
+    ];
+    let bobScript = bobCandidates.find((p) => p && fs.existsSync(p)) || null;
+    if (!bobScript) {
+      bobScript = await this.findExecutableInPath(process.platform === "win32" ? ["bob-mcp.py", "bob.exe"] : ["bob-mcp.py", "bob"]);
+    }
+    const pyBin = await this.findExecutableInPath(
+      process.platform === "win32" ? ["py.exe", "python.exe", "python3.exe"] : ["python3", "python"],
+    );
+    const isPyScript = Boolean(bobScript && bobScript.toLowerCase().endsWith(".py"));
+    const ready = Boolean(bobScript && (!isPyScript || pyBin));
+    const mcpCommand = !ready
+      ? undefined
+      : isPyScript
+        ? process.platform === "win32" && pyBin?.toLowerCase().endsWith("py.exe")
+          ? "py"
+          : pyBin || "python3"
+        : bobScript || undefined;
+    const mcpArgs = !ready
+      ? undefined
+      : isPyScript
+        ? mcpCommand === "py"
+          ? ["-3", bobScript!]
+          : [bobScript!]
+        : [];
+    const bobOutDir = path.join(assetsDir, "bob");
+    return {
+      id: "bob",
+      pluginId: "bob-3d-mcp",
+      label: "Bob 3D（自带路径追踪 + 自纠错）",
+      taglineZh: "~1.2MB 单文件无头建模+路径追踪渲染器 · 0 显卡 · 自动几何流形诊断反馈给 AI 自修",
+      taglineEn: "~1.2MB single-binary 3D modeling + path-tracer · 0 GPU · Auto geometry diagnostics for AI self-repair",
+      repoUrl: "https://github.com/bndrwe/bob",
+      installCmdWin: "git clone https://github.com/bndrwe/bob && 将 bob-mcp.py 放入 %USERPROFILE%\\.local\\bin\\",
+      installCmdUnix: "git clone https://github.com/bndrwe/bob && cp bob/tools/bob-mcp.py ~/.local/bin/",
+      detected: ready,
+      detectionMode: ready ? "native" : "missing",
+      detectedPath: bobScript,
+      customPath,
+      mcpMounted: mounted,
+      mcpEnabled: enabled,
+      commandPreview:
+        ready && mcpCommand
+          ? `${mcpCommand} ${(mcpArgs || []).join(" ")} (BOB_MCP_DIR="${bobOutDir}")`
+          : `py -3 "${path.join(home, ".local", "bin", "bob-mcp.py")}"`,
+      mcpCommand,
+      mcpArgs,
+      mcpEnv: { BOB_MCP_DIR: bobOutDir },
+    };
+  }
+
+  buildHeadless3DMcpManifest(status: Headless3DEngineStatus): Record<string, unknown> {
+    if (!status.detected || !status.mcpCommand) {
+      throw new Error(
+        status.id === "sculta"
+          ? "未检测到 sculta-mcp 或 npx，请先安装 Node.js 或执行 Sculta 安装命令后再挂载。"
+          : "未检测到 bob-mcp.py（或 Python 3），请先下载 Bob 并将 bob-mcp.py 路径填入下方输入框后再挂载。",
+      );
+    }
+    return {
+      manifestVersion: 1,
+      id: status.pluginId,
+      name: status.label,
+      version: "1.0.0",
+      description: status.taglineZh,
+      author: "Tedcub 3D Slot",
+      homepage: status.repoUrl,
+      permissions: ["mcp:stdio"],
+      capabilities: {
+        mcpServers: [
+          {
+            id: status.id,
+            label: status.label,
+            description: status.taglineZh,
+            transport: "stdio",
+            command: status.mcpCommand,
+            args: status.mcpArgs || [],
+            ...(status.mcpEnv ? { env: status.mcpEnv } : {}),
+          },
+        ],
+      },
+    };
   }
 
   async getStatus(forceRescan = false): Promise<BlenderStudioStatus> {
@@ -1417,7 +1908,7 @@ tc_emit_result({"optimize": _opt, "stats": tc_scene_stats()})
     prompt?: string;
     imagePath?: string;
     workflow?: ComfyUiWorkflowId;
-  }): Promise<{ ok: boolean; configured: boolean; message: string; endpoint?: string; job?: BlenderJobRecord }> {
+  }): Promise<{ ok: boolean; configured: boolean; message: string; endpoint?: string; taskId?: string; glbFile?: string; job?: BlenderJobRecord }> {
     const cfg = this.readConfig();
     const meta = EXTERNAL_3D_PROVIDER_META[input.provider];
     const pCfg = cfg.external3dProviders[input.provider];
@@ -1446,12 +1937,15 @@ tc_emit_result({"optimize": _opt, "stats": tc_scene_stats()})
             message: `ComfyUI 服务可达但返回异常状态 ${statsResp.status}，请确认本地 ComfyUI 已启动。`,
           };
         }
-        const workflowId: ComfyUiWorkflowId = input.workflow === "trellis_2" ? "trellis_2" : "hunyuan3d_2_1";
+        const workflowId: ComfyUiWorkflowId =
+          input.workflow === "trellis_2" || input.workflow === "partpacker" || input.workflow === "hunyuan3d_paint_2_1"
+            ? input.workflow
+            : "hunyuan3d_2_1";
         return {
           ok: true,
           configured: true,
           endpoint,
-          message: `已连通本地 ComfyUI（${endpoint}），工作流预设：${workflowId}。可将导出的 .glb 通过 live_import / import_and_render 直接拉回 Blender 体检与精修渲染。`,
+          message: `已连通本地 ComfyUI（${endpoint}），工作流预设：${workflowId}（支持 TRELLIS.2 / Hunyuan3D-2.1 / PartPacker / Hunyuan3D-Paint-2.1）。可将导出的 .glb/.ply 通过 live_import / import_and_render / game_export 直接拉回 Blender 体检、QuadriFlow 重拓扑与精修烘焙。`,
         };
       } catch (err) {
         return {
@@ -1468,15 +1962,288 @@ tc_emit_result({"optimize": _opt, "stats": tc_scene_stats()})
         ok: false,
         configured: false,
         endpoint,
-        message: `${meta.label} 尚未配置启用。请在「设置 → 插件与扩展 → Blender AI Studio → 外部 3D 生成插槽」填入 API Key 与 Endpoint 后重试，或先使用纯 bpy 程序化建模模式。`,
+        message: `${meta.label} 尚未配置启用。请在「设置 → 插件与扩展 → Blender AI Studio → 外部 3D 生成插槽」填入 API Key 与 Endpoint 后重试，或先使用纯 bpy 程序化建模/雕刻模式。`,
       };
     }
-    return {
-      ok: false,
-      configured: true,
-      endpoint,
-      message: `已检测到 ${meta.label} 凭据与端点（${endpoint}）。外部异步任务轮询适配器已预留，当前可先用 bpy 程序化建模或直接导入已有 .glb/.fbx 进 Blender 精修渲染。`,
-    };
+
+    // Real async submission for Tripo v2 / Meshy v2 / Custom HTTP API
+    try {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${pCfg.apiKey}`,
+      };
+      const payload =
+        input.provider === "tripo"
+          ? input.mode === "image"
+            ? { type: "image_to_model", file: { type: "png", url: input.imagePath } }
+            : { type: "text_to_model", prompt: input.prompt || "detailed 3d game asset" }
+          : input.provider === "meshy"
+            ? { mode: "preview", prompt: input.prompt || "detailed 3d game asset", art_style: "realistic" }
+            : { mode: input.mode, prompt: input.prompt, imagePath: input.imagePath };
+
+      const submitResp = await fetch(endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(20_000),
+      });
+      const submitJson = (await submitResp.json().catch(() => ({}))) as Record<string, any>;
+      if (!submitResp.ok) {
+        return {
+          ok: false,
+          configured: true,
+          endpoint,
+          message: `${meta.label} 任务提交失败 (${submitResp.status}): ${JSON.stringify(submitJson).slice(0, 300)}`,
+        };
+      }
+      const taskId = String(submitJson?.data?.task_id || submitJson?.result || submitJson?.task_id || submitJson?.id || "");
+      return {
+        ok: true,
+        configured: true,
+        endpoint,
+        taskId: taskId || undefined,
+        message: taskId
+          ? `已向 ${meta.label} 提交异步 3D 生成任务（taskId=${taskId}）。完成后下载 .glb 并调用 game_export / audit 回流 Blender。`
+          : `已向 ${meta.label} 提交任务，响应：${JSON.stringify(submitJson).slice(0, 240)}`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        configured: true,
+        endpoint,
+        message: `${meta.label} 异步提交请求异常：${(err as Error)?.message || "request failed"}`,
+      };
+    }
+  }
+
+  async paint3DTexture(input: {
+    modelPath: string;
+    prompt?: string;
+    referenceImagePath?: string;
+  }): Promise<{ ok: boolean; message: string; endpoint?: string }> {
+    return this.generateExternal3D({
+      provider: "comfyui",
+      mode: input.referenceImagePath ? "image" : "text",
+      prompt: input.prompt || `PBR texture paint for ${path.basename(input.modelPath || "mesh.glb")}`,
+      imagePath: input.referenceImagePath,
+      workflow: "hunyuan3d_paint_2_1",
+    });
+  }
+
+  async fetchAmbientCgAsset(input: {
+    query?: string;
+    limit?: number;
+  }): Promise<{ ok: boolean; items?: Array<{ id: string; category: string; downloadUrl?: string }>; error?: string }> {
+    const q = encodeURIComponent(String(input.query || "metal").trim());
+    const limit = Math.max(1, Math.min(20, Number(input.limit || 8)));
+    const url = validateAmbientCgUrl(`https://ambientcg.com/api/v2/full_json?q=${q}&limit=${limit}&include=downloadData`);
+    try {
+      const resp = await fetch(url.toString(), {
+        headers: { "User-Agent": "Tedcub-Blender-Studio/1.7" },
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (!resp.ok) {
+        return { ok: false, error: `ambientCG 返回 HTTP ${resp.status}` };
+      }
+      const data = (await resp.json()) as { foundAssets?: Array<{ assetId: string; category?: string }> };
+      const items = (data.foundAssets || []).map((a) => ({
+        id: a.assetId,
+        category: a.category || "Material",
+        downloadUrl: `https://ambientcg.com/get?file=${encodeURIComponent(a.assetId)}_2K-PNG.zip`,
+      }));
+      return { ok: true, items };
+    } catch (err) {
+      return { ok: false, error: (err as Error)?.message || "ambientCG 请求失败" };
+    }
+  }
+
+  async gameExport(input: {
+    blendPath?: string;
+    modelPath?: string;
+    basename?: string;
+    targetEngine?: "gltf" | "ue5" | "unity" | "godot";
+    texSize?: number;
+    explodeDistance?: number;
+    generateLods?: boolean;
+    generateCollision?: boolean;
+    quadRetopoFaces?: number;
+  }) {
+    const targetEngine = input.targetEngine || "gltf";
+    const basename = input.basename || "game_asset";
+    const texSize = Math.max(256, Math.min(4096, Number(input.texSize || 1024)));
+    const explodeDistance = typeof input.explodeDistance === "number" ? input.explodeDistance : 2.0;
+    const quadFaces = Math.max(0, Number(input.quadRetopoFaces || 0));
+    const importSnippet = input.modelPath
+      ? `tc_clear_scene()\n_ext = _tc_os.path.splitext(${JSON.stringify(input.modelPath)})[1].lower()\nif _ext in (".glb", ".gltf"):\n    bpy.ops.import_scene.gltf(filepath=${JSON.stringify(input.modelPath)})\nelif _ext == ".fbx":\n    bpy.ops.import_scene.fbx(filepath=${JSON.stringify(input.modelPath)})\nelif _ext == ".obj":\n    bpy.ops.wm.obj_import(filepath=${JSON.stringify(input.modelPath)})\n`
+      : "";
+    const script = `${importSnippet}
+tc_compat_set_metric_scene()
+_res = tc_bake_and_export_game_asset(
+    basename=${JSON.stringify(basename)},
+    target_engine=${JSON.stringify(targetEngine)},
+    tex_size=${texSize},
+    explode_distance=${explodeDistance},
+    generate_lods=${input.generateLods !== false ? "True" : "False"},
+    generate_collision=${input.generateCollision !== false ? "True" : "False"},
+    quad_retopo_faces=${quadFaces},
+)
+tc_emit_result({"game_export": _res, "stats": tc_scene_stats()})
+`;
+    return this.executeScript({
+      script,
+      title: `game_export_${targetEngine}`,
+      blendPath: input.blendPath,
+      kind: "game_export",
+      engine: "CYCLES",
+    });
+  }
+
+  async renderSequence(input: {
+    blendPath?: string;
+    frameStart?: number;
+    frameEnd?: number;
+    fps?: number;
+    width?: number;
+    height?: number;
+    samples?: number;
+    animatic?: boolean;
+    audioPath?: string;
+  }) {
+    const fsFrame = Math.max(1, Number(input.frameStart || 1));
+    const feFrame = Math.max(fsFrame, Number(input.frameEnd || 24));
+    const fps = Math.max(12, Math.min(60, Number(input.fps || 24)));
+    const width = Math.max(320, Math.min(3840, Number(input.width || 1280)));
+    const height = Math.max(240, Math.min(2160, Number(input.height || 720)));
+    const samples = Math.max(8, Math.min(256, Number(input.samples || 24)));
+    const script = `
+_seq = tc_cine_render_sequence(
+    frame_start=${fsFrame},
+    frame_end=${feFrame},
+    fps=${fps},
+    width=${width},
+    height=${height},
+    samples=${samples},
+    animatic=${input.animatic ? "True" : "False"},
+    audio_path=${input.audioPath ? JSON.stringify(input.audioPath) : "None"},
+)
+tc_emit_result({"sequence": _seq})
+`;
+    return this.executeScript({
+      script,
+      title: input.animatic ? "animatic_sequence" : "cinema_sequence",
+      blendPath: input.blendPath,
+      kind: "render_sequence",
+      engine: input.animatic ? "EEVEE" : "CYCLES",
+    });
+  }
+
+  async vfxExport(input: {
+    blendPath?: string;
+    mode?: "vat" | "flipbook";
+    objectName?: string;
+    frameStart?: number;
+    frameEnd?: number;
+    cols?: number;
+    rows?: number;
+    cellSize?: number;
+    basename?: string;
+  }) {
+    const mode = input.mode === "flipbook" ? "flipbook" : "vat";
+    const fsFrame = Math.max(1, Number(input.frameStart || 1));
+    const feFrame = Math.max(fsFrame, Number(input.frameEnd || 16));
+    const basename = input.basename || `vfx_${mode}`;
+    const script =
+      mode === "flipbook"
+        ? `
+_fb = tc_vfx_export_flipbook(frame_start=${fsFrame}, frame_end=${feFrame}, cols=${Number(input.cols || 4)}, rows=${Number(input.rows || 4)}, cell_size=${Number(input.cellSize || 256)}, basename=${JSON.stringify(basename)})
+tc_emit_result({"vfx_export": _fb})
+`
+        : `
+_obj = bpy.data.objects.get(${JSON.stringify(input.objectName || "")}) or next((o for o in bpy.data.objects if o.type == "MESH"), None)
+if _obj is None:
+    raise ValueError("No mesh object found for VAT export")
+_vat = tc_vfx_export_vat(_obj, frame_start=${fsFrame}, frame_end=${feFrame}, basename=${JSON.stringify(basename)})
+tc_emit_result({"vfx_export": _vat})
+`;
+    return this.executeScript({
+      script,
+      title: `vfx_export_${mode}`,
+      blendPath: input.blendPath,
+      kind: "vfx_export",
+    });
+  }
+
+  async simGenerateDataset(input: {
+    blendPath?: string;
+    numSamples?: number;
+    width?: number;
+    height?: number;
+    samples?: number;
+    seed?: number;
+  }) {
+    const script = `
+_sdg = tc_sim_generate_dataset(
+    num_samples=${Math.max(1, Math.min(200, Number(input.numSamples || 8)))},
+    width=${Math.max(128, Math.min(2048, Number(input.width || 512)))},
+    height=${Math.max(128, Math.min(2048, Number(input.height || 512)))},
+    samples=${Math.max(4, Math.min(128, Number(input.samples || 16)))},
+    seed=${Number(input.seed || 42)},
+)
+tc_emit_result({"sim_dataset": _sdg})
+`;
+    return this.executeScript({
+      script,
+      title: "sim_dataset_sdg",
+      blendPath: input.blendPath,
+      kind: "sim_dataset",
+    });
+  }
+
+  async simExportRobotics(input: {
+    blendPath?: string;
+    robotName?: string;
+    densityKgM3?: number;
+    formats?: Array<"urdf" | "mjcf" | "usd">;
+  }) {
+    const fmts = input.formats?.length ? input.formats : ["urdf", "mjcf", "usd"];
+    const script = `
+_rob = tc_sim_export_robotics(
+    robot_name=${JSON.stringify(input.robotName || "tedcub_robot")},
+    density_kg_m3=${Number(input.densityKgM3 || 1200.0)},
+    formats=${JSON.stringify(fmts)},
+)
+tc_emit_result({"sim_robotics": _rob})
+`;
+    return this.executeScript({
+      script,
+      title: "sim_export_robotics",
+      blendPath: input.blendPath,
+      kind: "sim_export_robotics",
+    });
+  }
+
+  async renderBreakdownSheet(input: {
+    blendPath?: string;
+    heroPath?: string;
+    width?: number;
+    height?: number;
+    samples?: number;
+  }) {
+    const script = `
+_sheet = tc_render_breakdown_sheet(
+    hero_path=${input.heroPath ? JSON.stringify(input.heroPath) : "None"},
+    width=${Math.max(512, Math.min(4096, Number(input.width || 1280)))},
+    height=${Math.max(320, Math.min(2160, Number(input.height || 720)))},
+    samples=${Math.max(8, Math.min(128, Number(input.samples || 24)))},
+)
+tc_emit_result({"breakdown_sheet": _sheet})
+`;
+    return this.executeScript({
+      script,
+      title: "artstation_breakdown_sheet",
+      blendPath: input.blendPath,
+      kind: "breakdown_sheet",
+    });
   }
 
   /** Unified handler for Tedcub host tool `tedcub_blender` (both in-process model API and MCP bridge). */
@@ -1517,6 +2284,8 @@ tc_emit_result({"optimize": _opt, "stats": tc_scene_stats()})
             {
               lightingPresets: BLENDER_LIGHTING_PRESETS,
               materialPresets: BLENDER_MATERIAL_PRESETS,
+              cinemaLightingPresets: BLENDER_CINEMA_LIGHTING_PRESETS,
+              pbrMaterialPresets: BLENDER_PBR_MATERIAL_PRESETS,
             },
             null,
             2,
@@ -1763,12 +2532,119 @@ tc_emit_result({"optimize": _opt, "stats": tc_scene_stats()})
       if (action === "generate_3d") {
         const provider = (args.provider || "tripo") as External3DProviderId;
         const mode = args.mode === "image" ? "image" : "text";
+        const workflow = (
+          args.workflow === "trellis_2" || args.workflow === "partpacker" || args.workflow === "hunyuan3d_paint_2_1"
+            ? args.workflow
+            : "hunyuan3d_2_1"
+        ) as ComfyUiWorkflowId;
         const res = await this.generateExternal3D({
           provider,
           mode,
           prompt: typeof args.prompt === "string" ? args.prompt : undefined,
           imagePath: typeof args.imagePath === "string" ? args.imagePath : undefined,
-          workflow: args.workflow === "trellis_2" ? "trellis_2" : "hunyuan3d_2_1",
+          workflow,
+        });
+        return { ok: res.ok, text: JSON.stringify(res, null, 2) };
+      }
+      if (action === "paint_3d_texture") {
+        const res = await this.paint3DTexture({
+          modelPath: String(args.modelPath || ""),
+          prompt: typeof args.prompt === "string" ? args.prompt : undefined,
+          referenceImagePath: typeof args.imagePath === "string" ? args.imagePath : undefined,
+        });
+        return { ok: res.ok, text: JSON.stringify(res, null, 2) };
+      }
+      if (action === "fetch_ambientcg") {
+        const res = await this.fetchAmbientCgAsset({
+          query: typeof args.query === "string" ? args.query : undefined,
+          limit: typeof args.limit === "number" ? args.limit : undefined,
+        });
+        return { ok: res.ok, text: JSON.stringify(res, null, 2) };
+      }
+      if (action === "game_export") {
+        const res = await this.gameExport({
+          blendPath: typeof args.blendPath === "string" ? args.blendPath : undefined,
+          modelPath: typeof args.modelPath === "string" ? args.modelPath : undefined,
+          basename: typeof args.exportName === "string" ? args.exportName : undefined,
+          targetEngine:
+            args.targetEngine === "ue5" || args.targetEngine === "unity" || args.targetEngine === "godot"
+              ? args.targetEngine
+              : "gltf",
+          texSize: typeof args.texSize === "number" ? args.texSize : undefined,
+          explodeDistance: typeof args.explodeDistance === "number" ? args.explodeDistance : undefined,
+          generateLods: args.generateLods !== false,
+          generateCollision: args.generateCollision !== false,
+          quadRetopoFaces: typeof args.quadRetopoFaces === "number" ? args.quadRetopoFaces : undefined,
+        });
+        return { ok: res.ok, text: JSON.stringify({ ok: res.ok, jobId: res.job.id, result: res.job.result, glbFile: res.job.glbFile, error: res.job.error }, null, 2) };
+      }
+      if (action === "render_sequence") {
+        const res = await this.renderSequence({
+          blendPath: typeof args.blendPath === "string" ? args.blendPath : undefined,
+          frameStart: typeof args.frameStart === "number" ? args.frameStart : undefined,
+          frameEnd: typeof args.frameEnd === "number" ? args.frameEnd : undefined,
+          fps: typeof args.fps === "number" ? args.fps : undefined,
+          width: typeof args.width === "number" ? args.width : undefined,
+          height: typeof args.height === "number" ? args.height : undefined,
+          samples: typeof args.samples === "number" ? args.samples : undefined,
+          animatic: Boolean(args.animatic),
+          audioPath: typeof args.audioPath === "string" ? args.audioPath : undefined,
+        });
+        return { ok: res.ok, text: JSON.stringify({ ok: res.ok, jobId: res.job.id, result: res.job.result, error: res.job.error }, null, 2) };
+      }
+      if (action === "vfx_export") {
+        const res = await this.vfxExport({
+          blendPath: typeof args.blendPath === "string" ? args.blendPath : undefined,
+          mode: args.mode === "flipbook" ? "flipbook" : "vat",
+          objectName: typeof args.objectName === "string" ? args.objectName : undefined,
+          frameStart: typeof args.frameStart === "number" ? args.frameStart : undefined,
+          frameEnd: typeof args.frameEnd === "number" ? args.frameEnd : undefined,
+          basename: typeof args.exportName === "string" ? args.exportName : undefined,
+        });
+        return { ok: res.ok, text: JSON.stringify({ ok: res.ok, jobId: res.job.id, result: res.job.result, error: res.job.error }, null, 2) };
+      }
+      if (action === "sim_dataset") {
+        const res = await this.simGenerateDataset({
+          blendPath: typeof args.blendPath === "string" ? args.blendPath : undefined,
+          numSamples: typeof args.numSamples === "number" ? args.numSamples : undefined,
+          width: typeof args.width === "number" ? args.width : undefined,
+          height: typeof args.height === "number" ? args.height : undefined,
+          samples: typeof args.samples === "number" ? args.samples : undefined,
+        });
+        return { ok: res.ok, text: JSON.stringify({ ok: res.ok, jobId: res.job.id, result: res.job.result, error: res.job.error }, null, 2) };
+      }
+      if (action === "sim_export_robotics") {
+        const res = await this.simExportRobotics({
+          blendPath: typeof args.blendPath === "string" ? args.blendPath : undefined,
+          robotName: typeof args.robotName === "string" ? args.robotName : undefined,
+          densityKgM3: typeof args.densityKgM3 === "number" ? args.densityKgM3 : undefined,
+        });
+        return { ok: res.ok, text: JSON.stringify({ ok: res.ok, jobId: res.job.id, result: res.job.result, error: res.job.error }, null, 2) };
+      }
+      if (action === "breakdown_sheet") {
+        const res = await this.renderBreakdownSheet({
+          blendPath: typeof args.blendPath === "string" ? args.blendPath : undefined,
+          heroPath: typeof args.heroPath === "string" ? args.heroPath : undefined,
+          width: typeof args.width === "number" ? args.width : undefined,
+          height: typeof args.height === "number" ? args.height : undefined,
+          samples: typeof args.samples === "number" ? args.samples : undefined,
+        });
+        return { ok: res.ok, text: JSON.stringify({ ok: res.ok, jobId: res.job.id, result: res.job.result, error: res.job.error }, null, 2) };
+      }
+      if (action === "live_sculpt_stroke") {
+        const res = await this.sendLiveCommand("sculpt_stroke", {
+          object_name: typeof args.objectName === "string" ? args.objectName : "",
+          brush: typeof args.brush === "string" ? args.brush : "CLAY_STRIPS",
+          points: Array.isArray(args.points) ? args.points : [],
+          radius: typeof args.radius === "number" ? args.radius : 35,
+          strength: typeof args.strength === "number" ? args.strength : 0.45,
+        });
+        return { ok: res.ok, text: JSON.stringify(res, null, 2) };
+      }
+      if (action === "live_sculpt_voxel_remesh") {
+        const res = await this.sendLiveCommand("sculpt_voxel_remesh", {
+          object_name: typeof args.objectName === "string" ? args.objectName : "",
+          voxel_size: typeof args.voxelSize === "number" ? args.voxelSize : 0.02,
         });
         return { ok: res.ok, text: JSON.stringify(res, null, 2) };
       }

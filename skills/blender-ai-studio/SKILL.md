@@ -1,45 +1,52 @@
 ---
 name: blender-ai-studio
-description: Model, texture, light, inspect, and render 3D assets with local Blender 5.2 LTS via Tedcub's built-in Blender AI Studio (`tedcub_blender` tool). Supports headless procedural bpy modeling + Cycles OptiX/CUDA rendering (default), optional live Blender viewport bridge control, and external text/image-to-3D asset refinement slots (.glb/.fbx/.obj).
+description: Full-stack 100X 3D Game Art, Sculpting, Level Design, Cinema Lighting/Directing, Rigging/Groom/Lip-Sync/Mocap, Particle/Fluid/XPBD VFX & Robotics Simulation pipeline powered by local Blender 5.2 LTS (`tedcub_blender` tool).
 ---
 
-# Blender AI Studio (AI 建模与渲染工坊)
+# Blender AI Studio — 100X 全栈 3D 游戏美术、影视、VFX 与仿真训练 SOP
 
-Drive local **Blender 5.2 LTS** (portable or installed) through Tedcub's built-in `tedcub_blender` tool to produce real `.blend`, `.glb`, and photorealistic Cycles/EEVEE renders.
+Drive local **Blender 5.2 LTS** through Tedcub's `tedcub_blender` tool with **Pillars 0–12** pre-injected helpers. For deep technical craft rules (unit setup, SubD topology, sculpt brush pairings, Cycles baking fixes, multi-engine channel packing, NPR, and 7 optical phenomena), ALWAYS consult [craft-playbook.md](references/craft-playbook.md).
 
-## Modes
+## 1. Search-First, AI-Base-Mesh-First & Asset-Library-First Protocol (铁律)
 
-1. **Mode A — Headless Procedural (`run_script`, `preset`, `render_views`) [Default]**
-   - Zero GUI needed. Runs `blender.exe --background --python` with a pre-injected helper prelude.
-   - Best for product hero shots, industrial/mechanical parts, architectural scenes, repeatable asset batches, and fast multi-view checks.
-2. **Mode C — Live Viewport Bridge (`live_ping`, `live_scene_info`, `live_exec`, `live_screenshot`, `live_import`) [Optional]**
-   - Controls an already-open Blender GUI running `tedcub_blender_bridge.py` on `127.0.0.1:9876`.
-   - Use when the user wants to watch changes live in their Blender viewport, tweak selected objects, or import generated `.glb` assets directly into their open scene.
-3. **Mode B — External 3D Slot (`generate_3d` + `import_and_render`)**
-   - Supports optional Tripo / Hunyuan3D / Meshy / Custom HTTP API slots for organic assets, then imports the `.glb` into Blender for studio lighting, shading, and Cycles rendering.
+1. **Complex Hero Characters / Ornate Mechs / Creatures with 3-Views or Concept Art (严禁纯代码盲拼玩具)**:
+   - **NEVER** try to assemble a detailed hero character, ornate armored mech (e.g., dragon-head reliefs, layered scale armor, anatomical limbs), or organic creature from scratch using pure `bpy` primitives/math code — pure-code hero characters inevitably look like plastic cartoon toys regardless of iteration count.
+   - **Mandatory Pipeline**: First check `tedcub_blender(action="status")` for configured 3D AI providers (`ComfyUI` Hunyuan3D-2 / TRELLIS, `Tripo`, or `Meshy`).
+     - If available: call `tedcub_blender(action="generate_3d", ...)` with the user's 3-view / concept images to generate an anatomically & proportionally faithful high-detail base mesh + UV + textures → then import into Blender 5.2 for hard-surface part separation, bevel/crease sharpening, weathered PBR enhancement (Curvature edge wear + Cavity AO + Roughness variation, never flat plastic shaders), and filmic AgX 3-point lighting.
+     - If **NO** external 3D AI provider is configured (`external3dProviders` is empty): **inform the user immediately up front** before spending turns building a toy-like procedural mesh, explaining that high-fidelity 3-view character/mech recreation requires configuring either local ComfyUI (Hunyuan3D-2 / TRELLIS) or a cloud Tripo/Meshy API key (zero local GPU needed) in Blender Studio settings, and ask whether they want to configure one or explicitly accept a rough procedural blockout.
+   - **Lightweight / Low-Spec / Formula-Driven Interactive 3D**: When the user asks for **Three.js 3D modeling, mathematical/physics-formula geometry (gears, airfoils, catenaries, waves, parametric CAD), or lightweight browser-interactive 3D on weak GPUs**, use the dedicated `threejs-precision-3d` skill (which supports 1-click `.glb` export back into Blender).
+   - **Optional Headless CAD/Hard-Surface MCP Slots (`Sculta` / `Bob`)**: If the user has enabled the `sculta` (formerly Forma) or `bob` MCP server in Blender Studio settings, prefer calling `sculta` for watertight CAD/3D-printing parts (`STEP/STL/3MF/GLB`) or `bob` for ultra-fast hard-surface + path-traced self-checking prototypes, then import the resulting `.glb` into Blender 5.2 for final LookDev, PBR baking, or cinema lighting.
+2. **Generic props / HDRIs / standard PBR materials**: query `fetch_polyhaven` or `fetch_ambientcg` first instead of hand-coding low-quality substitutes.
+3. **Built-in 100X Kernel first**: use typed `tedcub_helpers` (`tc_compat_*`, `tc_guard_*`, `tc_sculpt_*`, `tc_loft_sections`, `tc_sweep_profile`, `tc_lathe_profile`, `tc_hardsurface_finish`, `tc_make_pbr_material`, `tc_npr_*`, `tc_env_*`, `tc_bake_and_export_game_asset`, `tc_light_*`, `tc_cine_*`, `tc_rig_*`, `tc_vfx_*`, `tc_sim_*`) before writing raw low-level `bpy` boilerplate.
+4. **Missing specialized tool**: search GitHub & X for open-source Blender 5.2 LTS addons/GeoNodes/brushes first (verify MIT/GPL/Apache license and 5.2 API safety); only build a custom `bpy`/`BMesh` solver when no reliable open-source tool fits.
 
-## Recommended Modeling & Visual Self-Review Loop
+## 2. Asset-Type Auto-Routing
 
-1. **Check environment**: call `tedcub_blender({ action: "status" })` to confirm Blender version, GPU (`supportsOptix`), and whether live bridge is online.
-2. **Draft geometry & materials**: run `tedcub_blender({ action: "run_script", title: "...", script: "..." })` using the pre-injected helpers:
-   - `tc_clear_scene()` — clean empty scene
-   - `tc_set_engine(engine="CYCLES", device="AUTO", samples=48, width=1024, height=640)` — AgX color management + automatic `OPTIX -> CUDA -> CPU`
-   - `tc_make_material(name, color, metallic, roughness, coat, emission, emission_strength)` — Blender 4/5 safe Principled BSDF builder
-   - `tc_add_studio_lighting(target=(0,0,0.5), scale=1.2)` — balanced 3-point softbox lighting
-   - `tc_render_views(views=("hero","front","side","top"), width=1024, height=640)` — auto-framed multi-view renders into `TEDCUB_JOB_DIR`
-   - `tc_export_outputs(save_blend=True, export_glb=True, basename="asset")` — saves `.blend` and `.glb`
-   - `tc_emit_result({...})` — emits structured JSON back to Tedcub
-3. **Visually inspect EVERY key render**: open the returned PNG paths using `read_file`! Check:
-   - Ground contact (no floating or sinking into the floor)
-   - Proportions, bevel smoothness, and silhouette
-   - Lighting separation (key/fill/rim), exposure, and background contrast
-   - Material roughness/metallic realism
-4. **Iterate & final render**: fix any issues found visually, then bump `samples` (e.g. `96-160` on RTX OptiX) and resolution (`1280x720` or `1920x1080`) for final delivery.
-5. **Register key deliverables**: call `tedcub_register_asset` on final `.blend`, `.glb`, and hero `.png` outputs when delivering a project.
+- **Hard-Surface Vehicles / Weapons / Mechs / Architecture**:
+  `tc_loft_sections` / `tc_sweep_profile` / `tc_lathe_profile` + `tc_hardsurface_finish` + `tc_geo_break_symmetry` + `tc_make_pbr_material` (16 AAA presets) + `tc_setup_lookdev_stage` + `game_export` (Explode Bake + 16-bit Normal + Metallic→Emit fix + CoACD) + `tc_rig_mechanical` (zero-skinning Bone Parenting).
+- **Organic Aliens / Monsters / Characters**:
+  **Dual-Engine Sculpting** (`tc_sculpt_metaball_base` + `tc_sculpt_voxel_union` with KDTree material projection + `tc_sculpt_apply_strokes` 9 brushes + `tc_sculpt_alpha_stamp`, or Live Bridge `live_sculpt_stroke`) OR `generate_3d` (TRELLIS.2 / Hunyuan3D-2.1 / PartPacker / Tripo / Meshy) + `paint_3d_texture` (Hunyuan3D-Paint-2.1) → `tc_game_quad_retopo` → `tc_rig_humanoid`/`tc_rig_creature` + `tc_groom_*` + `tc_anim_setup_arkit52`/`tc_anim_lipsync_audio`.
+- **Stylized / Anime Characters (NPR)**:
+  `tc_npr_cel_shader` + `tc_npr_transfer_face_normals` (eliminates anime face shadow artifacts) + `tc_npr_inverted_hull_outline`.
+- **Level Art / Environment Dioramas**:
+  `tc_add_scale_mannequin` (1.8m scale bar) + `tc_create_terrain` + `tc_env_scatter_geonodes` (5.2 Poisson-disk GeoNodes) + `tc_mat_triplanar_blend` + `tc_env_foliage_normal_transfer` + `tc_setup_atmosphere`.
+- **Cinema / Trailers**:
+  `tc_light_setup_cinema` (7 recipes) + `tc_light_add_indoor_portal` / `tc_light_tyndall_volume` + `tc_cine_create_camera` + `tc_cine_compose_shot` (`shift_y` tilt-shift / foreground framing) + `tc_cine_animate_rig` (6 rigs incl. `dolly_zoom`) → `render_sequence` (EEVEE Animatic first → Cycles Temporal Denoise + VSE/FFmpeg MP4).
+- **Real-Time Game VFX & Simulation / Robotics**:
+  `tc_vfx_particles` / `tc_vfx_fluid_smoke` / `tc_vfx_fluid_liquid` / `tc_phys_cloth` / `tc_vfx_mesh_trail` / `tc_vfx_dissolve_rim` → `vfx_export` (VAT EXR+JSON / Flipbook); or `sim_dataset` (SDG Domain Randomization) & `sim_export_robotics` (CoACD + URDF / MJCF / `UsdPhysics` USD).
 
-## Blender 5.2 API Guardrails
+## 3. Hard Art Redlines & Incremental Patch Mode
 
-- Prefer `tc_set_bsdf_input` / `tc_make_material` instead of hardcoding legacy Principled BSDF socket names (`Specular`, `Clearcoat`, `Emission` changed in Blender 4+/5+).
-- In Blender 4.2+/5.x, EEVEE's identifier varies (`BLENDER_EEVEE` vs `BLENDER_EEVEE_NEXT`); `tc_set_engine("EEVEE")` auto-selects the supported enum.
-- Always apply scale (`bpy.ops.object.transform_apply(scale=True)`) before adding a `BEVEL` modifier on scaled primitives.
-- Keep headless scripts self-contained and end with `tc_emit_result(...)` so outputs and mesh stats return cleanly.
+- **Zero Primitive Stacking**: Never stack raw unbeveled `Cube`/`Cylinder`/`UV Sphere` as hero forms. Obey **70% primary silhouette / 20% secondary structure / 10% micro-detail** with breathing room.
+- **Reference-First**: When concept art or 3-views exist, call `tc_env_mount_reference` into `00_Reference` before blocking out.
+- **Incremental Patch Mode**: When tweaking materials, lighting, or local geometry on an existing asset, ALWAYS pass `blendPath` to patch the existing `.blend` directly instead of rewriting the whole creation script from scratch.
+- **Blender 5.2 LTS Safety**: Always call `tc_compat_set_metric_scene()` at scene init. Use `tc_compat_get_fcurves(action, obj)` (Slotted Actions), `tc_compat_set_sculpt_brush`, and `tc_compat_eevee_engine()`. Never use legacy `bgl` or `action.fcurves` directly.
+
+## 4. Mandatory 3-Stage VLM QA Gate & Checkpoint Rollback
+
+1. **Stage 1 — Blockout & Silhouette Gate**:
+   Run `tc_guard_spatial_audit()` (penetration/floating check) + render `clay` & `wireframe` diagnostics → inspect PNGs via `read_file` → call `tc_guard_save_checkpoint("stage1_blockout")`.
+2. **Stage 2 — Sculpt / Detail & Lookdev Gate**:
+   Apply `tc_geo_break_symmetry`, AAA PBR/NPR shaders, motivated lighting/showroom stage + Glare → inspect renders via `read_file` (fix plastic look, blown highlights, or "dirty trap" uniform grime) → call `tc_guard_save_checkpoint("stage2_lookdev")`.
+3. **Stage 3 — Production Delivery Gate**:
+   Run `game_export` / `render_sequence` / `vfx_export` / `sim_export_robotics` / `breakdown_sheet` → verify outputs & best-effort register final `.blend`/`.glb`/`.png`/`.mp4` via `tedcub_register_asset` (**if `tedcub_register_asset` returns `is not enabled` or fails once, DO NOT retry — skip registration and output the absolute file paths directly in your reply**). If quality regresses, call `tc_guard_restore_checkpoint(...)`.

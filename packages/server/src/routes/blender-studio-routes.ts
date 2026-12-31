@@ -9,10 +9,13 @@ import type {
   ComfyUiWorkflowId,
   External3DProviderConfig,
   External3DProviderId,
+  Headless3DEngineId,
 } from "../blender-studio-plugin.js";
+import type { LocalPluginManager } from "../local-plugin-manager.js";
 
 export interface BlenderStudioRouteDeps {
   blenderStudioPlugin: BlenderStudioPluginManager;
+  localPluginManager?: LocalPluginManager;
   isLocalDesktopRequest?: (c: Context) => boolean;
 }
 
@@ -24,12 +27,40 @@ const MIME_BY_EXT: Record<string, string> = {
   ".glb": "model/gltf-binary",
   ".gltf": "model/gltf+json",
   ".obj": "text/plain; charset=utf-8",
+  ".stl": "model/stl",
+  ".ply": "application/octet-stream",
+  ".off": "text/plain; charset=utf-8",
   ".blend": "application/octet-stream",
+  ".mp4": "video/mp4",
+  ".exr": "image/x-exr",
+  ".urdf": "application/xml; charset=utf-8",
+  ".xml": "application/xml; charset=utf-8",
+  ".usd": "application/octet-stream",
+  ".usda": "text/plain; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
 };
 
 /** Built-in Blender AI Studio routes: /api/plugins/blender-studio* */
 export function registerBlenderStudioRoutes(app: Hono, deps: BlenderStudioRouteDeps): void {
-  const { blenderStudioPlugin, isLocalDesktopRequest } = deps;
+  const { blenderStudioPlugin, localPluginManager, isLocalDesktopRequest } = deps;
+
+  const getMountedState = (pluginId: "sculta-3d-mcp" | "bob-3d-mcp") => {
+    if (!localPluginManager) return { mounted: false, enabled: false };
+    const found = localPluginManager.get(pluginId);
+    return { mounted: Boolean(found), enabled: Boolean(found?.enabled) };
+  };
+
+  const getAllHeadless3dStatus = async () => {
+    const [sculta, bob] = await Promise.all([
+      blenderStudioPlugin.detectHeadless3DEngine("sculta", {
+        mountedState: getMountedState("sculta-3d-mcp"),
+      }),
+      blenderStudioPlugin.detectHeadless3DEngine("bob", {
+        mountedState: getMountedState("bob-3d-mcp"),
+      }),
+    ]);
+    return [sculta, bob];
+  };
 
   const ensureLocal = (c: Context) => {
     if (isLocalDesktopRequest && !isLocalDesktopRequest(c)) {
@@ -40,8 +71,103 @@ export function registerBlenderStudioRoutes(app: Hono, deps: BlenderStudioRouteD
 
   app.get("/api/plugins/blender-studio/status", async (c) => {
     const rescan = c.req.query("rescan") === "1";
-    const status = await blenderStudioPlugin.getStatus(rescan);
-    return c.json({ ok: true, status });
+    const [status, headless3dEngines] = await Promise.all([
+      blenderStudioPlugin.getStatus(rescan),
+      getAllHeadless3dStatus(),
+    ]);
+    return c.json({ ok: true, status: { ...status, headless3dEngines } });
+  });
+
+  app.post("/api/plugins/blender-studio/headless-3d/detect", async (c) => {
+    const denied = ensureLocal(c);
+    if (denied) return denied;
+    const body = (await c.req.json().catch(() => ({}))) as {
+      engine?: Headless3DEngineId;
+      customPath?: string;
+    };
+    const engine: Headless3DEngineId = body.engine === "bob" ? "bob" : "sculta";
+    if (typeof body.customPath === "string") {
+      blenderStudioPlugin.updateConfig({
+        headless3dEngines: { [engine]: { customPath: body.customPath.trim() } },
+      });
+    }
+    const pluginId = engine === "bob" ? "bob-3d-mcp" : "sculta-3d-mcp";
+    const detected = await blenderStudioPlugin.detectHeadless3DEngine(engine, {
+      customPathOverride: body.customPath,
+      mountedState: getMountedState(pluginId),
+    });
+    const engines = await getAllHeadless3dStatus();
+    return c.json({
+      ok: true,
+      engine: detected,
+      headless3dEngines: engines,
+      message: detected.detected
+        ? detected.detectionMode === "npx"
+          ? `检测到本机 npx，可免安装一键挂载 ${detected.label} MCP。`
+          : `已检测到 ${detected.label}（${detected.detectedPath}）。`
+        : `未检测到 ${detected.label}，可先按引导安装或手动指定可执行文件/脚本路径。`,
+    });
+  });
+
+  app.post("/api/plugins/blender-studio/headless-3d/mount", async (c) => {
+    const denied = ensureLocal(c);
+    if (denied) return denied;
+    if (!localPluginManager) {
+      return c.json({ ok: false, error: "当前服务实例未初始化本地插件管理器" }, 500);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as {
+      engine?: Headless3DEngineId;
+      enabled?: boolean;
+      customPath?: string;
+      uninstall?: boolean;
+    };
+    const engine: Headless3DEngineId = body.engine === "bob" ? "bob" : "sculta";
+    const pluginId = engine === "bob" ? "bob-3d-mcp" : "sculta-3d-mcp";
+
+    if (typeof body.customPath === "string") {
+      blenderStudioPlugin.updateConfig({
+        headless3dEngines: { [engine]: { customPath: body.customPath.trim() } },
+      });
+    }
+
+    if (body.uninstall) {
+      localPluginManager.uninstall(pluginId);
+      const engines = await getAllHeadless3dStatus();
+      return c.json({
+        ok: true,
+        headless3dEngines: engines,
+        message: `已卸载 ${engine === "bob" ? "Bob 3D" : "Sculta"} MCP 槽位`,
+      });
+    }
+
+    const existing = localPluginManager.get(pluginId);
+    if (typeof body.enabled === "boolean" && !body.enabled && existing) {
+      localPluginManager.setEnabled(pluginId, false);
+      const engines = await getAllHeadless3dStatus();
+      return c.json({
+        ok: true,
+        headless3dEngines: engines,
+        message: `已停用 ${existing.manifest.name} MCP 槽位（按需可随时重新开启）`,
+      });
+    }
+
+    try {
+      const detected = await blenderStudioPlugin.detectHeadless3DEngine(engine, {
+        customPathOverride: body.customPath,
+        mountedState: getMountedState(pluginId),
+      });
+      const manifest = blenderStudioPlugin.buildHeadless3DMcpManifest(detected);
+      localPluginManager.installFromManifest(manifest, { enableIfSafe: true });
+      localPluginManager.setEnabled(pluginId, true);
+      const engines = await getAllHeadless3dStatus();
+      return c.json({
+        ok: true,
+        headless3dEngines: engines,
+        message: `已一键挂载并启用 ${detected.label} MCP（下次对话即可直接调用）`,
+      });
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "挂载 MCP 失败" }, 400);
+    }
   });
 
   app.patch("/api/plugins/blender-studio", async (c) => {
@@ -203,6 +329,8 @@ export function registerBlenderStudioRoutes(app: Hono, deps: BlenderStudioRouteD
       "viewport_screenshot",
       "import_model",
       "render_current",
+      "sculpt_stroke",
+      "sculpt_voxel_remesh",
     ]);
     if (!body.command || !allowed.has(body.command)) {
       return c.json({ ok: false, error: "不支持的实时桥接命令" }, 400);
@@ -212,6 +340,29 @@ export function registerBlenderStudioRoutes(app: Hono, deps: BlenderStudioRouteD
       body.params || {},
       typeof body.timeoutMs === "number" ? body.timeoutMs : 30_000,
     );
+    return c.json(res, res.ok ? 200 : 400);
+  });
+
+  app.post("/api/plugins/blender-studio/external-3d/test", async (c) => {
+    const denied = ensureLocal(c);
+    if (denied) return denied;
+    const body = (await c.req.json().catch(() => ({}))) as {
+      provider?: External3DProviderId;
+      endpoint?: string;
+      apiKey?: string;
+    };
+    const provider: External3DProviderId =
+      body.provider === "hunyuan3d" ||
+      body.provider === "meshy" ||
+      body.provider === "comfyui" ||
+      body.provider === "custom"
+        ? body.provider
+        : "tripo";
+    const res = await blenderStudioPlugin.testExternal3DProvider({
+      provider,
+      endpoint: body.endpoint,
+      apiKey: body.apiKey,
+    });
     return c.json(res, res.ok ? 200 : 400);
   });
 
@@ -344,6 +495,86 @@ export function registerBlenderStudioRoutes(app: Hono, deps: BlenderStudioRouteD
       return c.json(res, res.ok ? 200 : 400);
     } catch (err) {
       return c.json({ ok: false, error: (err as Error)?.message || "Poly Haven 拉取失败" }, 400);
+    }
+  });
+
+  app.post("/api/plugins/blender-studio/ambientcg", async (c) => {
+    const denied = ensureLocal(c);
+    if (denied) return denied;
+    const body = (await c.req.json().catch(() => ({}))) as { query?: string; limit?: number };
+    const res = await blenderStudioPlugin.fetchAmbientCgAsset(body);
+    return c.json(res, res.ok ? 200 : 400);
+  });
+
+  app.post("/api/plugins/blender-studio/game-export", async (c) => {
+    const denied = ensureLocal(c);
+    if (denied) return denied;
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, any>;
+    try {
+      const res = await blenderStudioPlugin.gameExport(body);
+      return c.json({ ok: res.ok, job: res.job, stderrTail: res.stderr.slice(-1500) }, res.ok ? 200 : 400);
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "游戏资产导出失败" }, 400);
+    }
+  });
+
+  app.post("/api/plugins/blender-studio/render-sequence", async (c) => {
+    const denied = ensureLocal(c);
+    if (denied) return denied;
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, any>;
+    try {
+      const res = await blenderStudioPlugin.renderSequence(body);
+      return c.json({ ok: res.ok, job: res.job, stderrTail: res.stderr.slice(-1500) }, res.ok ? 200 : 400);
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "序列帧渲染失败" }, 400);
+    }
+  });
+
+  app.post("/api/plugins/blender-studio/vfx-export", async (c) => {
+    const denied = ensureLocal(c);
+    if (denied) return denied;
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, any>;
+    try {
+      const res = await blenderStudioPlugin.vfxExport(body);
+      return c.json({ ok: res.ok, job: res.job, stderrTail: res.stderr.slice(-1500) }, res.ok ? 200 : 400);
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "VFX 导出失败" }, 400);
+    }
+  });
+
+  app.post("/api/plugins/blender-studio/sim-dataset", async (c) => {
+    const denied = ensureLocal(c);
+    if (denied) return denied;
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, any>;
+    try {
+      const res = await blenderStudioPlugin.simGenerateDataset(body);
+      return c.json({ ok: res.ok, job: res.job, stderrTail: res.stderr.slice(-1500) }, res.ok ? 200 : 400);
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "合成数据集生成失败" }, 400);
+    }
+  });
+
+  app.post("/api/plugins/blender-studio/sim-export-robotics", async (c) => {
+    const denied = ensureLocal(c);
+    if (denied) return denied;
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, any>;
+    try {
+      const res = await blenderStudioPlugin.simExportRobotics(body);
+      return c.json({ ok: res.ok, job: res.job, stderrTail: res.stderr.slice(-1500) }, res.ok ? 200 : 400);
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "机器人物理导出失败" }, 400);
+    }
+  });
+
+  app.post("/api/plugins/blender-studio/breakdown-sheet", async (c) => {
+    const denied = ensureLocal(c);
+    if (denied) return denied;
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, any>;
+    try {
+      const res = await blenderStudioPlugin.renderBreakdownSheet(body);
+      return c.json({ ok: res.ok, job: res.job, stderrTail: res.stderr.slice(-1500) }, res.ok ? 200 : 400);
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "作品集拆解图生成失败" }, 400);
     }
   });
 

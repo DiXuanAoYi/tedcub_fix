@@ -662,8 +662,10 @@ export default function App() {
   }, []);
 
   const handleCollapseRightPane = useCallback(() => {
-    setRightPaneOpen(false);
-    setRightDrawerExpanded(false);
+    React.startTransition(() => {
+      setRightPaneOpen(false);
+      setRightDrawerExpanded(false);
+    });
   }, []);
 
   const handleToggleUiPlugin = useCallback((id: UiPluginId) => {
@@ -3118,7 +3120,9 @@ export default function App() {
       handleCollapseRightPane();
       return;
     }
-    setRightPaneOpen(true);
+    React.startTransition(() => {
+      setRightPaneOpen(true);
+    });
   }, [rightPaneOpen, handleCollapseRightPane]);
 
   const { handleSend } = useTurnSend({
@@ -4973,9 +4977,9 @@ export default function App() {
         isZh={uiZh}
         onSelectRoom={(roomId) => {
           setActiveRail("chats");
-          setActiveRoomId(roomId);
+          handleSelectRoom(roomId);
         }}
-        onOpenMissionControl={() => setActiveRail("mission" as typeof activeRail)}
+        onOpenMissionControl={() => handleSelectRailStable("mission-control")}
       />
 
       {usageDashOpen && (

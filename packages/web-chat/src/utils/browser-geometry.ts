@@ -129,8 +129,13 @@ function cutoutsEqual(
 }
 
 /**
- * Clips floating cutout rects against the browser viewport bounds so native Win32 SetWindowRgn
- * never receives out-of-bounds or degenerate (zero/negative) cutout rectangles.
+ * Filters and normalizes floating cutout rects against the browser viewport bounds so native
+ * Win32 SetWindowRgn never receives non-intersecting or degenerate (zero/negative/NaN) rects.
+ *
+ * IMPORTANT: When a rounded popover (`radius > 0`) overhangs the viewport's top/left/right/bottom
+ * edge, we intentionally preserve its unclamped bounding box so GDI `CreateRoundRectRgn` +
+ * `CombineRgn(RGN_DIFF)` clips the straight overhang cleanly instead of synthesizing false
+ * rounded corners (black concave triangles) at the clipped viewport boundary.
  */
 export function clipCutoutRects(
   viewport: BrowserPixelRect,
@@ -148,18 +153,25 @@ export function clipCutoutRects(
       continue;
     }
     if (raw.width <= 0 || raw.height <= 0) continue;
-    const x1 = Math.max(vx1, Math.floor(raw.x));
-    const y1 = Math.max(vy1, Math.floor(raw.y));
-    const x2 = Math.min(vx2, Math.ceil(raw.x + raw.width));
-    const y2 = Math.min(vy2, Math.ceil(raw.y + raw.height));
-    const w = x2 - x1;
-    const h = y2 - y1;
-    if (w <= 0 || h <= 0) continue;
-    const maxRadius = Math.floor(Math.min(w, h) / 2);
-    const radius = raw.radius && Number.isFinite(raw.radius) && raw.radius > 0
-      ? Math.min(maxRadius, Math.round(raw.radius))
-      : 0;
-    result.push({ x: x1, y: y1, width: w, height: h, radius });
+    const rawX1 = Math.floor(raw.x);
+    const rawY1 = Math.floor(raw.y);
+    const rawX2 = Math.ceil(raw.x + raw.width);
+    const rawY2 = Math.ceil(raw.y + raw.height);
+    const ix1 = Math.max(vx1, rawX1);
+    const iy1 = Math.max(vy1, rawY1);
+    const ix2 = Math.min(vx2, rawX2);
+    const iy2 = Math.min(vy2, rawY2);
+    if (ix2 <= ix1 || iy2 <= iy1) continue;
+
+    const roundedRadius = raw.radius && Number.isFinite(raw.radius) ? Math.round(raw.radius) : 0;
+    const rawW = rawX2 - rawX1;
+    const rawH = rawY2 - rawY1;
+    const effectiveRadius = roundedRadius > 0 ? Math.min(Math.floor(Math.min(rawW, rawH) / 2), roundedRadius) : 0;
+    if (effectiveRadius > 0) {
+      result.push({ x: rawX1, y: rawY1, width: rawW, height: rawH, radius: effectiveRadius });
+    } else {
+      result.push({ x: ix1, y: iy1, width: ix2 - ix1, height: iy2 - iy1, radius: 0 });
+    }
   }
   return result;
 }
