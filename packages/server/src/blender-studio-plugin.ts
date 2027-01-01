@@ -5,6 +5,15 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { GN_TEMPLATES, getGnTemplate, isSafeObjectName, sanitizeGnParams } from "./gn-templates-meta.js";
+import {
+  evaluateAssetAudit,
+  summarizeQa,
+  type AssetAuditReport,
+  type AssetRole,
+  type GamePlatform,
+  type QaResult,
+} from "./game-asset-qa.js";
 import {
   BLENDER_BRIDGE_ADDON_FILENAME,
   BLENDER_CINEMA_LIGHTING_PRESETS,
@@ -115,6 +124,8 @@ export interface BlenderJobRecord {
     | "turntable"
     | "diagnostics"
     | "audit"
+    | "qa_gate"
+    | "gn_template"
     | "optimize"
     | "rerun_params"
     | "generate_3d"
@@ -1613,6 +1624,140 @@ tc_emit_result({"audit": _report, "exports": _exports, "stats": tc_scene_stats()
     });
   }
 
+  /** V4 QA gate: run Blender-side tc_qa_audit_scene, then score with game-asset-qa budgets. */
+  async qaGate(input: {
+    blendPath?: string;
+    modelPath?: string;
+    platform?: GamePlatform;
+    role?: AssetRole;
+    onlySelected?: boolean;
+  }): Promise<{ ok: boolean; job: BlenderJobRecord; qa?: { pass: boolean; avgScore: number; blockers: number; assets: QaResult[] } }> {
+    if (!input.blendPath && !input.modelPath) throw new Error("请提供 blendPath 或 modelPath");
+    const loadCode = input.modelPath && !input.blendPath
+      ? `
+tc_clear_scene()
+_model = ${JSON.stringify(input.modelPath)}
+_ext = _tc_os.path.splitext(_model)[1].lower()
+if not _tc_os.path.isfile(_model):
+    raise FileNotFoundError(f"Model file not found: {_model}")
+if _ext in (".glb", ".gltf"):
+    bpy.ops.import_scene.gltf(filepath=_model)
+elif _ext == ".fbx":
+    bpy.ops.import_scene.fbx(filepath=_model)
+elif _ext == ".obj":
+    bpy.ops.wm.obj_import(filepath=_model) if hasattr(bpy.ops.wm, "obj_import") else bpy.ops.import_scene.obj(filepath=_model)
+else:
+    raise ValueError(f"Unsupported model extension: {_ext}")
+`
+      : "";
+    const script = `${loadCode}
+tc_emit_result(tc_qa_audit_scene(only_selected=${input.onlySelected ? "True" : "False"}))
+`;
+    const res = await this.executeScript({
+      script,
+      title: `qa_gate:${path.basename(input.blendPath || input.modelPath || "scene")}`,
+      kind: "qa_gate",
+      blendPath: input.blendPath,
+    });
+    const assets = (res.job.result as { assets?: AssetAuditReport[] } | undefined)?.assets;
+    if (!res.ok || !Array.isArray(assets)) return { ok: res.ok, job: res.job };
+    const results = assets.map((a) => evaluateAssetAudit(a, input.platform ?? "pc", input.role ?? "prop"));
+    const summary = summarizeQa(results);
+    return { ok: res.ok, job: res.job, qa: { ...summary, assets: results } };
+  }
+
+  /** V4.3 one-shot GeoNodes template: ensure host/instances, build modifier, probe, guard, export. */
+  async applyGnTemplate(input: {
+    template: string;
+    blendPath?: string;
+    hostObject?: string;
+    instanceObjects?: string[];
+    params?: unknown;
+    hostSize?: number;
+    exportGlb?: boolean;
+  }): Promise<{ ok: boolean; job?: BlenderJobRecord; error?: string }> {
+    const meta = getGnTemplate(input.template);
+    if (!meta) return { ok: false, error: `unknown template "${input.template}"; available: ${GN_TEMPLATES.map((t) => t.id).join(", ")}` };
+    const sp = sanitizeGnParams(meta, input.params);
+    if (!sp.ok) return { ok: false, error: sp.error };
+    const hostName = input.hostObject ?? "TC_GN_Host";
+    const instNames = input.instanceObjects ?? [];
+    if (!isSafeObjectName(hostName) || !instNames.every(isSafeObjectName)) {
+      return { ok: false, error: "invalid object name (letters, digits, space, _ . - only; max 63 chars)" };
+    }
+    if (meta.instanceRequired && instNames.length === 0) instNames.push("TC_GN_Source");
+    const hostSize = Math.max(1, Math.min(Number(input.hostSize) || 10, 1000));
+    const payload = JSON.stringify({
+      template: meta.id,
+      hostKind: meta.hostKind,
+      host: hostName,
+      instances: instNames,
+      instanceKw: meta.instanceKw,
+      params: sp.params,
+      hostSize,
+      exportGlb: input.exportGlb !== false,
+    });
+    const script = `
+import json as _json
+_cfg = _json.loads(${JSON.stringify(payload)})
+${input.blendPath ? "" : "tc_clear_scene()"}
+_placeholders = []
+
+def _get_or_make(name, kind):
+    o = bpy.data.objects.get(name)
+    if o is not None:
+        return o
+    if kind == "curve":
+        bpy.ops.curve.primitive_bezier_curve_add()
+    elif kind == "surface":
+        bpy.ops.mesh.primitive_plane_add(size=_cfg["hostSize"])
+    elif kind == "source":
+        bpy.ops.mesh.primitive_cube_add(size=0.3, location=(0, 0, 0.15))
+    else:
+        bpy.ops.mesh.primitive_plane_add(size=0.1)
+    o = bpy.context.active_object
+    o.name = name
+    _placeholders.append(name)
+    return o
+
+_host = _get_or_make(_cfg["host"], _cfg["hostKind"] if _cfg["hostKind"] != "anchor" else "anchor")
+_insts = [_get_or_make(n, "source") for n in _cfg["instances"]]
+_kw = {}
+for _k, _v in _cfg["params"].items():
+    _kw[_k] = tuple(_v) if isinstance(_v, list) else _v
+if _cfg["instanceKw"] and _insts:
+    _kw[_cfg["instanceKw"]] = _insts if len(_insts) > 1 else _insts[0]
+import inspect as _inspect
+_sig = _inspect.signature(TC_GN_TEMPLATES[_cfg["template"]])
+_bad = [k for k in _kw if k not in _sig.parameters]
+if _bad:
+    raise ValueError("unsupported kwargs for template: " + str(_bad))
+_report = tc_gn_apply_template(_cfg["template"], _host, **_kw)
+bpy.context.view_layer.update()
+_probe = tc_probe_scene(names=[_host.name])
+_guard = tc_guard_modifier_budget()
+_out = {}
+if _cfg["exportGlb"]:
+    _glb = _tc_os.path.join(TEDCUB_JOB_DIR, "gn_template.glb")
+    try:
+        bpy.ops.export_scene.gltf(filepath=_glb, export_format="GLB", export_apply=True, use_visible=True)
+        _out["glb"] = _glb
+    except Exception as _e:
+        _out["glb_error"] = str(_e)
+_blend = _tc_os.path.join(TEDCUB_JOB_DIR, "gn_template.blend")
+bpy.ops.wm.save_as_mainfile(filepath=_blend)
+_out["blend"] = _blend
+tc_emit_result({"template": _cfg["template"], "report": _report, "probe": _probe, "guard": _guard, "placeholders": _placeholders, "exports": _out})
+`;
+    const res = await this.executeScript({
+      script,
+      title: `gn_template:${meta.id}`,
+      kind: "gn_template",
+      blendPath: input.blendPath,
+    });
+    return { ok: res.ok, job: res.job, error: res.ok ? undefined : res.job.error };
+  }
+
   async renderTurntable(input: {
     blendPath?: string;
     modelPath?: string;
@@ -2309,6 +2454,44 @@ tc_emit_result({"breakdown_sheet": _sheet})
           ok: res.ok,
           text: JSON.stringify(
             { ok: res.ok, jobId: res.job.id, result: res.job.result, blendFile: res.job.blendFile, glbFile: res.job.glbFile, error: res.job.error },
+            null,
+            2,
+          ),
+        };
+      }
+      if (action === "qa_gate") {
+        const platforms = ["mobile", "web", "pc", "console"];
+        const roles = ["prop", "hero_character", "environment_piece", "weapon", "vehicle"];
+        const res = await this.qaGate({
+          blendPath: typeof args.blendPath === "string" ? args.blendPath : undefined,
+          modelPath: typeof args.modelPath === "string" ? args.modelPath : undefined,
+          platform: platforms.includes(String(args.platform)) ? (args.platform as GamePlatform) : undefined,
+          role: roles.includes(String(args.role)) ? (args.role as AssetRole) : undefined,
+          onlySelected: Boolean(args.onlySelected),
+        });
+        return {
+          ok: res.ok,
+          text: JSON.stringify({ ok: res.ok, jobId: res.job.id, qa: res.qa, error: res.job.error }, null, 2),
+        };
+      }
+      if (action === "gn_template") {
+        if (args.template === "list" || args.template === undefined) {
+          return { ok: true, text: JSON.stringify({ templates: GN_TEMPLATES }, null, 2) };
+        }
+        const res = await this.applyGnTemplate({
+          template: String(args.template),
+          blendPath: typeof args.blendPath === "string" ? args.blendPath : undefined,
+          hostObject: typeof args.hostObject === "string" ? args.hostObject : undefined,
+          instanceObjects: Array.isArray(args.instanceObjects) ? args.instanceObjects.map(String) : undefined,
+          params: args.params,
+          hostSize: typeof args.hostSize === "number" ? args.hostSize : undefined,
+          exportGlb: args.exportGlb === false ? false : undefined,
+        });
+        if (!res.job) return { ok: false, text: JSON.stringify({ ok: false, error: res.error }, null, 2) };
+        return {
+          ok: res.ok,
+          text: JSON.stringify(
+            { ok: res.ok, jobId: res.job.id, result: res.job.result, blendFile: res.job.blendFile, glbFile: res.job.glbFile, error: res.error },
             null,
             2,
           ),

@@ -12,6 +12,7 @@ import type {
   Headless3DEngineId,
 } from "../blender-studio-plugin.js";
 import type { LocalPluginManager } from "../local-plugin-manager.js";
+import { GN_TEMPLATES } from "../gn-templates-meta.js";
 
 export interface BlenderStudioRouteDeps {
   blenderStudioPlugin: BlenderStudioPluginManager;
@@ -411,6 +412,45 @@ export function registerBlenderStudioRoutes(app: Hono, deps: BlenderStudioRouteD
       return c.json({ ok: res.ok, job: res.job, stderrTail: res.stderr.slice(-1500) }, res.ok ? 200 : 400);
     } catch (err) {
       return c.json({ ok: false, error: (err as Error)?.message || "模型体检失败" }, 400);
+    }
+  });
+
+  app.post("/api/plugins/blender-studio/qa-gate", async (c) => {
+    const denied = ensureLocal(c);
+    if (denied) return denied;
+    const body = (await c.req.json().catch(() => ({}))) as {
+      blendPath?: string;
+      modelPath?: string;
+      platform?: "mobile" | "web" | "pc" | "console";
+      role?: "prop" | "hero_character" | "environment_piece" | "weapon" | "vehicle";
+      onlySelected?: boolean;
+    };
+    try {
+      const res = await blenderStudioPlugin.qaGate(body);
+      return c.json({ ok: res.ok, job: res.job, qa: res.qa }, res.ok ? 200 : 400);
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "QA 闸门失败" }, 400);
+    }
+  });
+
+  app.post("/api/plugins/blender-studio/gn-template", async (c) => {
+    const denied = ensureLocal(c);
+    if (denied) return denied;
+    const body = (await c.req.json().catch(() => ({}))) as {
+      template?: string;
+      blendPath?: string;
+      hostObject?: string;
+      instanceObjects?: string[];
+      params?: unknown;
+      hostSize?: number;
+      exportGlb?: boolean;
+    };
+    try {
+      if (!body.template || body.template === "list") return c.json({ ok: true, templates: GN_TEMPLATES });
+      const res = await blenderStudioPlugin.applyGnTemplate({ ...body, template: body.template });
+      return c.json({ ok: res.ok, job: res.job, error: res.error }, res.ok ? 200 : 400);
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error)?.message || "GeoNodes 模板失败" }, 400);
     }
   });
 

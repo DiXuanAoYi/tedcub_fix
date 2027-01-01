@@ -264,7 +264,7 @@ const blenderStudioTool: HostToolSpec = {
   name: "tedcub_blender",
   label: "Blender AI 建模与渲染",
   description:
-    "Full-stack 100X 3D Game Art, Cinema, Rigging, VFX & Robotics Simulation studio powered by local Blender 5.2 LTS. Actions: status, list_presets (6 studio + 7 cinema lighting + 16 AAA procedural PBR presets), run_script (pre-injected Pillars 0-12 helpers: tc_compat_*, tc_guard_*, tc_sculpt_*, tc_loft_sections, tc_sweep_profile, tc_lathe_profile, tc_hardsurface_finish, tc_geo_break_symmetry, tc_make_pbr_material, tc_npr_*, tc_setup_lookdev_stage, tc_env_*, tc_bake_and_export_game_asset, tc_light_*, tc_cine_*, tc_rig_*, tc_groom_*, tc_anim_*, tc_vfx_*, tc_phys_*, tc_sim_*), preset, render_views / import_and_render, audit, turntable, diagnostics, optimize_asset, game_export (QuadriFlow + Smart UV + Cycles Explode/16bit/Metallic-Emit Bake + UE5/Unity/Godot packing + LODs + CoACD collision), render_sequence, vfx_export (VAT EXR / Flipbook), sim_dataset (SDG), sim_export_robotics (URDF/MJCF/UsdPhysics), breakdown_sheet, fetch_polyhaven, fetch_ambientcg, annotation_raycast, list_jobs, live_ping, live_scene_info, live_exec, live_screenshot, live_import, live_sculpt_stroke, live_sculpt_voxel_remesh, generate_3d (TRELLIS.2/Hunyuan3D-2.1/PartPacker/Tripo/Meshy), paint_3d_texture (Hunyuan3D-Paint-2.1).",
+    "Full-stack 100X 3D Game Art, Cinema, Rigging, VFX & Robotics Simulation studio powered by local Blender 5.2 LTS. Actions: status, list_presets (6 studio + 7 cinema lighting + 16 AAA procedural PBR presets), run_script (pre-injected Pillars 0-12 helpers: tc_compat_*, tc_guard_*, tc_sculpt_*, tc_loft_sections, tc_sweep_profile, tc_lathe_profile, tc_hardsurface_finish, tc_geo_break_symmetry, tc_make_pbr_material, tc_npr_*, tc_setup_lookdev_stage, tc_env_*, tc_bake_and_export_game_asset, tc_light_*, tc_cine_*, tc_rig_*, tc_groom_*, tc_anim_*, tc_vfx_*, tc_phys_*, tc_sim_*), preset, render_views / import_and_render, gn_template (one-shot parametric GeoNodes: scatter_on_surface / instance_along_curve / array_grid / array_radial / wall_modular / wall_slab / stairs / fence; template=\"list\" returns the catalog; auto-creates host, probes, guards, exports blend+GLB), audit, qa_gate (V4 game-asset QA gate: scores tris/UV/manifold/scale/LOD/collision against platform budgets, pass>=80 with no blockers), turntable, diagnostics, optimize_asset, game_export (QuadriFlow + Smart UV + Cycles Explode/16bit/Metallic-Emit Bake + UE5/Unity/Godot packing + LODs + CoACD collision), render_sequence, vfx_export (VAT EXR / Flipbook), sim_dataset (SDG), sim_export_robotics (URDF/MJCF/UsdPhysics), breakdown_sheet, fetch_polyhaven, fetch_ambientcg, annotation_raycast, list_jobs, live_ping, live_scene_info, live_exec, live_screenshot, live_import, live_sculpt_stroke, live_sculpt_voxel_remesh, generate_3d (TRELLIS.2/Hunyuan3D-2.1/PartPacker/Tripo/Meshy), paint_3d_texture (Hunyuan3D-Paint-2.1).",
   inputSchema: {
     type: "object",
     properties: {
@@ -278,6 +278,8 @@ const blenderStudioTool: HostToolSpec = {
           "render_views",
           "import_and_render",
           "audit",
+          "qa_gate",
+          "gn_template",
           "turntable",
           "diagnostics",
           "optimize_asset",
@@ -302,6 +304,14 @@ const blenderStudioTool: HostToolSpec = {
           "paint_3d_texture",
         ],
       },
+      template: { type: "string", description: "gn_template: template id (instance_along_curve, scatter_on_surface, array_grid, array_radial, wall_modular, wall_slab, stairs, fence) or \"list\" to get the catalog with all parameters/defaults" },
+      hostObject: { type: "string", description: "gn_template: host object name (created if missing: curve/plane/anchor by template)" },
+      instanceObjects: { type: "array", items: { type: "string" }, description: "gn_template: source object names to instance (several = random pick; missing ones become placeholder cubes)" },
+      params: { type: "object", description: "gn_template: template parameters, see catalog (e.g. {density: 4, min_distance: 0.8})" },
+      hostSize: { type: "number", description: "gn_template: size of auto-created surface plane (default 10)" },
+      exportGlb: { type: "boolean", description: "gn_template: also export modifier-applied GLB (default true)" },
+      platform: { type: "string", enum: ["mobile", "web", "pc", "console"], description: "qa_gate target platform budget (default pc)" },
+      role: { type: "string", enum: ["prop", "hero_character", "environment_piece", "weapon", "vehicle"], description: "qa_gate asset role (default prop)" },
       script: { type: "string", description: "Python bpy script for run_script or live_exec" },
       title: { type: "string", description: "Short job title for run_script" },
       preset: {
@@ -545,3 +555,4 @@ export async function executeHostTool(
     return { ok: false, text: (err as Error).message || String(err) };
   }
 }
+

@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Self-contained Python sources for Tedcub's Blender AI Studio:
  * 1. Mode C: `tedcub_blender_bridge.py` (Blender 4.x / 5.x live viewport bridge add-on)
  * 2. Mode A: `tedcub_helpers` prelude injected into headless `bpy` jobs
@@ -11,6 +11,9 @@ import { buildPreludeMaterialsEnvSource } from "./blender/prelude-materials-env.
 import { buildPreludeGamePipelineSource } from "./blender/prelude-game-pipeline.js";
 import { buildPreludeCinemaRigSource } from "./blender/prelude-cinema-rig.js";
 import { buildPreludeVfxSimSource } from "./blender/prelude-vfx-sim.js";
+import { buildPreludeAssetQaSource } from "./blender/prelude-asset-qa.js";
+import { buildPreludeAiCleanupProbeSource } from "./blender/prelude-ai-cleanup-probe.js";
+import { buildPreludeGeoNodesSource } from "./blender/prelude-geonodes.js";
 
 export const BLENDER_BRIDGE_ADDON_FILENAME = "tedcub_blender_bridge.py";
 export const DEFAULT_BLENDER_LIVE_PORT = 9876;
@@ -1319,7 +1322,10 @@ def tc_save_params_schema(schema, values=None, filename="params_schema.json"):
     buildPreludeMaterialsEnvSource() +
     buildPreludeGamePipelineSource() +
     buildPreludeCinemaRigSource() +
-    buildPreludeVfxSimSource();
+    buildPreludeVfxSimSource() +
+    buildPreludeAssetQaSource() +
+    buildPreludeAiCleanupProbeSource() +
+    buildPreludeGeoNodesSource();
 }
 
 export function buildPresetScript(options: {
@@ -1551,3 +1557,4 @@ _exports = tc_export_outputs(save_blend=True, export_glb=True, basename="product
 tc_emit_result({"preset": "product_studio", "runtime": _eng, "stats": tc_scene_stats(), "renders": _views, "exports": _exports})
 `;
 }
+

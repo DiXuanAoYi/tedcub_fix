@@ -1,5 +1,28 @@
 # Tedcub 升级与修复说明（UPGRADE_CHANGELOG）
 
+## V4.3 · GeoNodes 模板一键 action
+- `tedcub_blender` 新增 `gn_template` action（`template=list` 返回目录与默认参数；否则一键建树 + probe + 预算护栏 + 导出 blend/GLB），并提供 `POST /api/plugins/blender-studio/gn-template`。
+- 新增 `gn-templates-meta.ts`：模板目录、参数白名单校验（未知参数/类型错误/非法物体名直接拒绝，杜绝脚本注入）。
+- GLB 导出使用 `export_apply=True` + `use_visible=True`，使 GeoNodes 实例进入 GLB 且不重复导出隐藏源物体。
+- 集成测试覆盖：目录、四类非法输入拒绝、散布 300 实例、墙体 9m×3 个洞且通过护栏。
+
+## V4.2 · GeoNodes 模板库（支柱 15）
+- 新增 `prelude-geonodes.ts`：名称式节点构建器 `_TcGN` + 8 个参数化模板（沿线实例化[增强：缩放/旋转抖动、种子、按长度等距、多源随机]、地表散布[随机/泊松盘、贴法线、倾斜抖动]、3D 网格阵列、环形阵列、模块化错缝砌墙、带门窗洞实心墙、台阶、围栏）+ `tc_gn_list_templates` / `tc_gn_apply_template`。
+- `tc_gn_set_input` 修复参数修改后不刷新的问题（同时标记宿主对象更新）。
+- 真实 Blender 5.2.2 集成测试 `geonodes-templates.test.ts`：验证每个模板可建树，且改参数后实例数/几何随之变化（密度 2→6 实例 200→600；门洞 2→0 三角面 54→12）。
+
+## V4.1 · 社区实践增强（GitHub/X 调研）
+- 新增 Blender 支柱 14（`prelude-ai-cleanup-probe.ts`）：`tc_clean_ai_mesh`（AI 底模清碎壳/合并点）、`tc_uv_snap_to_trim`（Trim Sheet UV 映射）、`tc_probe_scene`（Bind-then-Probe 类型化场景快照）、`tc_guard_modifier_budget`（修改器栈/求值面数护栏）；真实 Blender 5.2.2 集成测试通过。
+- `game-3d-pipeline` skill 增补社区实践章节。
+- 新增 `tc_gn_instance_along_curve` / `tc_gn_set_input`（GeoNodes 按插槽名建树、按名改参；适配 5.2 `modifier.properties.inputs` 新 API）。
+- QA 评分新增 `FLOATING_SHELLS`（漂浮碎壳，major）。
+
+## V4 · 3D 游戏全流程质检闸门
+- 新增 Blender 支柱 13：`tc_qa_audit` / `tc_qa_audit_scene`（只读审计：面数、非流形、UV 重叠/越界、缩放、贴图尺寸、LOD/碰撞、命名）。
+- 新增 `game-asset-qa.ts`：按平台(mobile/web/pc/console)与资产类型评分，blocker 必修，≥80 分放行。
+- 新增 skill `game-3d-pipeline`：S1–S7 阶段闸门式全流程 SOP。
+- `tedcub_blender` 新增 `qa_gate` action（参数 platform/role），并提供 `POST /api/plugins/blender-studio/qa-gate`；Blender Studio 卡片新增「QA 闸门」按钮，显示分数与前 3 条问题。
+- 已用真实 Blender 5.2.2 实测通过：能正确识别未应用缩放、命名不规范、缺碰撞、原点偏移（集成测试在 Blender 不存在时自动跳过，可用 `TEDCUB_TEST_BLENDER` 指定路径）。
 ---
 
 ## 〇、v0.1.41（build 049 · 完整规划全量落地：批次 1–3）
@@ -314,3 +337,11 @@ npm run build
 - **核心策略升级**（`packages/harness-pi/src/github-mirrors.ts` + `agent2api.ts` + `android-emulator-plugin.ts` + `ios-simulator-plugin.ts` + `shells/windows/Program.cs`）：
   - 默认首选改为 **GitHub 官方直连（`direct`）**，开代理用户零额外绕路；
   - 当直连超时、网络不通或资源不可用时，新增 `iterateSmartGithubMirrors()` 自动并发测速所有启用的镜像源（测速结果缓存 5 分钟），按延迟从低到高排序优先切换最快源，若单源无资源或下载中断则自动顺次切换下一个镜像源。
+
+
+
+
+
+
+
+

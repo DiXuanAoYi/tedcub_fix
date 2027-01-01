@@ -287,6 +287,33 @@ export function BlenderStudioCard({ isZh }: { isZh: boolean }) {
     }
   };
 
+  const runQaGate = async (blendPath: string) => {
+    setRendering(true);
+    setNotice(null);
+    try {
+      const res = await fetch("/api/plugins/blender-studio/qa-gate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ blendPath, platform: "pc", role: "prop" }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.qa) {
+        setNotice({ kind: "err", text: data.error || data.job?.error || (isZh ? "QA 闸门失败" : "QA gate failed") });
+        return;
+      }
+      const qa = data.qa as { pass: boolean; avgScore: number; blockers: number; assets: Array<{ name: string; issues: Array<{ message: string }> }> };
+      const top = qa.assets.flatMap((a) => a.issues.map((i) => `${a.name}: ${i.message}`)).slice(0, 3).join("; ");
+      setNotice({
+        kind: qa.pass ? "ok" : "err",
+        text: `${qa.pass ? "QA PASS" : "QA FAIL"} · ${qa.avgScore}/100 · blockers ${qa.blockers}${top ? ` · ${top}` : ""}`,
+      });
+    } catch (err) {
+      setNotice({ kind: "err", text: (err as Error)?.message || "QA gate failed" });
+    } finally {
+      setRendering(false);
+    }
+  };
+
   const runJobAction = async (
     endpoint: string,
     payload: Record<string, unknown>,
@@ -784,6 +811,15 @@ export function BlenderStudioCard({ isZh }: { isZh: boolean }) {
               >
                 <Activity className="h-3 w-3 text-emerald-400" />
                 <span>{isZh ? "体检清洗" : "Audit"}</span>
+              </button>
+              <button
+                type="button"
+                disabled={rendering}
+                onClick={() => void runQaGate(activeJob.blendFile as string)}
+                className="inline-flex items-center gap-1 rounded bg-white/10 px-2 py-0.5 text-slate-100 hover:bg-white/20 disabled:opacity-50"
+              >
+                <Activity className="h-3 w-3 text-amber-400" />
+                <span>{isZh ? "QA 闸门" : "QA Gate"}</span>
               </button>
               <button
                 type="button"
