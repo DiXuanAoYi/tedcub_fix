@@ -1,7 +1,6 @@
 import React from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { AlertTriangle, EyeOff, FolderOpen, RotateCcw, Users } from "lucide-react";
-import { Toaster } from "sonner";
 import type { ChatMessage, Persona, RewindFilePreviewItem, VirtualRoom } from "../api";
 import type { AppLanguage } from "../i18n";
 import type { ResolvedTheme } from "../preferences";
@@ -817,8 +816,6 @@ export function AppConfirmDialogs({
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>
-
-      <Toaster theme={resolvedTheme} position="top-right" richColors closeButton />
     </>
   );
 }

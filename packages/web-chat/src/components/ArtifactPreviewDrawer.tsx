@@ -1706,6 +1706,7 @@ function CannotOpenState({
  */
 export function ArtifactTabContent({
   targetPath,
+  reloadKey,
   expanded = false,
   onOpenArtifact,
   roomMediaItems,
@@ -1713,6 +1714,7 @@ export function ArtifactTabContent({
   onCiteMedia,
 }: {
   targetPath: string;
+  reloadKey?: number;
   expanded?: boolean;
   onOpenArtifact?: (path: string, label?: string) => void;
   roomMediaItems?: RoomMediaItem[];
@@ -1729,6 +1731,7 @@ export function ArtifactTabContent({
   const [openingFolder, setOpeningFolder] = useState(false);
   const [revealError, setRevealError] = useState<string | null>(null);
   const [invalidMediaKeys, setInvalidMediaKeys] = useState<Set<string>>(() => new Set());
+  const [siblingMediaItems, setSiblingMediaItems] = useState<RoomMediaItem[]>([]);
 
   useEffect(() => {
     setInvalidMediaKeys(new Set());
@@ -1898,7 +1901,7 @@ export function ArtifactTabContent({
     return () => {
       cancelled = true;
     };
-  }, [targetPath, isEn, isExternalImageTarget, isDataImageTarget, trimmedTarget]);
+  }, [targetPath, reloadKey, isEn, isExternalImageTarget, isDataImageTarget, trimmedTarget]);
 
   const displayPath = artifact?.path || targetPath;
   const toolbarPathText = isDataImageTarget
@@ -1958,7 +1961,7 @@ export function ArtifactTabContent({
     return roomMediaItems.filter((item) => !invalidMediaKeys.has(normalizeMediaMatchKey(item.path)));
   }, [roomMediaItems, invalidMediaKeys]);
 
-  const mediaWindow = useMemo(() => {
+  const roomMediaWindow = useMemo(() => {
     if (validRoomMediaItems.length < 2 || !onNavigateMedia) {
       return { items: [] as RoomMediaItem[], currentIndex: -1 };
     }
@@ -1977,6 +1980,65 @@ export function ArtifactTabContent({
         artifact.previewKind === "video")) ||
       classifyPreviewableMediaKind(targetPath) !== null,
   );
+
+  // Fallback: when an image is opened from a folder or a message whose room media sequence
+  // has < 2 navigable items, load same-directory sibling images so `< >` and mouse wheel still work.
+  useEffect(() => {
+    if (
+      !onNavigateMedia ||
+      roomMediaWindow.items.length > 1 ||
+      !artifact ||
+      (artifact.previewKind !== "image" && artifact.previewKind !== "svg") ||
+      !artifact.path ||
+      /^(?:data:|https?:|virtual-code:)/i.test(artifact.path)
+    ) {
+      setSiblingMediaItems([]);
+      return;
+    }
+    let cancelled = false;
+    void api
+      .getArtifactSiblings(artifact.path)
+      .then((res) => {
+        if (cancelled) return;
+        if (!res.ok || res.kind !== "image" || !Array.isArray(res.siblings) || res.siblings.length < 2) {
+          setSiblingMediaItems([]);
+          return;
+        }
+        const mapped: RoomMediaItem[] = res.siblings.map((s) => ({
+          path: s.path,
+          label: s.name,
+          kind: "image",
+        }));
+        setSiblingMediaItems(mapped);
+      })
+      .catch(() => {
+        if (!cancelled) setSiblingMediaItems([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [onNavigateMedia, roomMediaWindow.items.length, artifact]);
+
+  const mediaWindow = useMemo(() => {
+    if (roomMediaWindow.items.length > 1 && roomMediaWindow.currentIndex >= 0) {
+      return roomMediaWindow;
+    }
+    if (siblingMediaItems.length > 1 && onNavigateMedia) {
+      const validSiblings =
+        invalidMediaKeys.size === 0
+          ? siblingMediaItems
+          : siblingMediaItems.filter((item) => !invalidMediaKeys.has(normalizeMediaMatchKey(item.path)));
+      if (validSiblings.length > 1) {
+        const byArtifact = artifact?.path
+          ? sliceRoomMediaWindow(validSiblings, artifact.path, 32)
+          : { items: [] as RoomMediaItem[], currentIndex: -1 };
+        if (byArtifact.currentIndex >= 0) return byArtifact;
+        const byTarget = sliceRoomMediaWindow(validSiblings, targetPath, 32);
+        if (byTarget.currentIndex >= 0) return byTarget;
+      }
+    }
+    return roomMediaWindow;
+  }, [roomMediaWindow, siblingMediaItems, invalidMediaKeys, onNavigateMedia, artifact?.path, targetPath]);
   const canNavigateMedia = Boolean(
     onNavigateMedia &&
       isMediaPreview &&
@@ -2338,9 +2400,13 @@ export function ArtifactTabContent({
           />
         ) : artifact.previewKind === "html" ? (
           <HtmlPreviewViewport
-            key={artifact.path}
+            key={`${artifact.path}::${artifact.mtime || reloadKey || 0}`}
             title={artifact.name}
-            src={artifact.rawUrl || undefined}
+            src={
+              artifact.rawUrl
+                ? `${artifact.rawUrl}${artifact.rawUrl.includes("?") ? "&" : "?"}v=${encodeURIComponent(artifact.mtime || String(reloadKey || 0))}`
+                : undefined
+            }
             srcDoc={!artifact.rawUrl ? (artifact.textContent || "") : undefined}
             initialSource={
               artifact.rawUrl && !artifact.truncated && artifact.textContent !== undefined

@@ -35,6 +35,7 @@ export type FallbackPolicyStatus = FallbackRouteStatus;
 export interface LlmRuntimeConfig extends ModelGatewayConfig {
   mode: EngineMode;
   apiKey: string;
+  fastMode?: boolean;
   nineRouterRunning?: boolean;
   zenGateRunning?: boolean;
   ollamaRunning?: boolean;

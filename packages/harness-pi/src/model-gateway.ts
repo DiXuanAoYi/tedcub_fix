@@ -3,9 +3,11 @@ import {
   getApiProtocolDescriptor,
   isApiProtocol,
   isValidApiVersion,
+  mapEffortForPiHarness,
   type ApiProtocol,
   type ClientCompatibilityProfile,
   type ModelMetadataEntry,
+  type ReasoningEffort,
 } from "@chat-sop/provider-plugins";
 
 /**
@@ -38,10 +40,10 @@ export interface InferredModelDefaults {
  * - Unknown/custom model IDs fall back to DEFAULT_CONTEXT_WINDOW (128K), DEFAULT_MAX_TOKENS (8192),
  *   and `["text", "image"]` so existing custom relays behave predictably.
  */
-export function inferKnownModelDefaults(
+function matchKnownModelDefaults(
   modelId: string,
   baseUrl = "",
-): InferredModelDefaults {
+): InferredModelDefaults | null {
   const id = String(modelId || "").trim().toLowerCase();
   const host = (() => {
     try {
@@ -52,7 +54,7 @@ export function inferKnownModelDefaults(
   })();
 
   if (id.includes("deepseek")) {
-    if (/(?:deepseek-v4|deepseek-flash)/i.test(id)) {
+    if (/(?:deepseek-v4|deepseek-flash|deepseek-account\/)/i.test(id)) {
       return { contextWindow: 1_000_000, maxTokens: 32_768, input: ["text", "image"] };
     }
     if (/(?:reasoner|\br1\b|deepseek-r1|thinking|speciale)/i.test(id)) {
@@ -62,10 +64,10 @@ export function inferKnownModelDefaults(
     return { contextWindow: 128_000, maxTokens: 8_192, input: ["text"] };
   }
 
-  if (/\bclaude-(?:3-7|3\.7|sonnet-4|opus-4|haiku-4|4)/i.test(id)) {
+  if (/\bclaude-(?:3-7|3\.7|sonnet-[45]|opus-[45]|haiku-[45]|[45])/i.test(id)) {
     return { contextWindow: 200_000, maxTokens: 16_384, input: ["text", "image"] };
   }
-  if (/\bgemini-(?:2\.5|3)/i.test(id)) {
+  if (/\bgemini-(?:2\.5|3|4|pro-orchestrator)/i.test(id)) {
     return { contextWindow: 1_000_000, maxTokens: 32_768, input: ["text", "image"] };
   }
   if (/\b(?:gpt-[5-9]|o1|o3|o4|codex)/i.test(id)) {
@@ -80,11 +82,32 @@ export function inferKnownModelDefaults(
   if (host.includes("deepseek.com")) {
     return { contextWindow: 128_000, maxTokens: 8_192, input: ["text"] };
   }
-  return {
-    contextWindow: DEFAULT_CONTEXT_WINDOW,
-    maxTokens: DEFAULT_MAX_TOKENS,
-    input: ["text", "image"],
-  };
+  return null;
+}
+
+export function inferKnownModelDefaults(
+  modelId: string,
+  baseUrl = "",
+): InferredModelDefaults {
+  return (
+    matchKnownModelDefaults(modelId, baseUrl) ?? {
+      contextWindow: DEFAULT_CONTEXT_WINDOW,
+      maxTokens: DEFAULT_MAX_TOKENS,
+      input: ["text", "image"],
+    }
+  );
+}
+
+/**
+ * Pure lookup for known model context windows: returns the exact known window ONLY when the
+ * model ID (or official host) matches a known rule, and `null` for unknown/custom models
+ * instead of fabricating a `DEFAULT_CONTEXT_WINDOW` guess.
+ */
+export function resolveKnownModelContextWindow(
+  modelId: string,
+  baseUrl = "",
+): number | null {
+  return matchKnownModelDefaults(modelId, baseUrl)?.contextWindow ?? null;
 }
 
 function isOfficialOpenAiHost(baseUrl: string): boolean {
@@ -331,6 +354,7 @@ export interface ModelGatewayConfig {
   clientCompatibility?: ClientCompatibilityProfile;
   headers?: Record<string, string>;
   modelMetadata?: Record<string, ModelMetadataEntry>;
+  reasoningEffort?: ReasoningEffort;
 }
 
 /** Maps a wire protocol to the `api` / `provider` pair pi-ai expects. */
@@ -465,13 +489,17 @@ export function buildPiModel(config: ModelGatewayConfig): Model<any> {
           supportsDeveloperRole: false,
         }
       : undefined;
+  const piThinkingLevel =
+    config.reasoningEffort && config.reasoningEffort !== "default"
+      ? mapEffortForPiHarness(config.reasoningEffort)
+      : "off";
   return {
     id: modelId,
     name: modelId,
     api: binding.api,
     provider: binding.provider,
     baseUrl,
-    reasoning: false,
+    reasoning: piThinkingLevel !== "off",
     input: metadata?.input && metadata.input.length > 0 ? metadata.input : inferred.input,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: positiveInt(metadata?.contextWindow) ?? inferred.contextWindow,

@@ -114,8 +114,8 @@ export function WorkspaceSnapshotsModal({
             <button
               type="button"
               onClick={handleSaveCurrent}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-[12px] font-semibold text-white transition hover:opacity-90"
-              style={{ background: "var(--tc-accent, #2563eb)" }}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-[12px] font-semibold transition hover:opacity-90"
+              style={{ background: "var(--tc-accent-bg, #2563eb)", color: "var(--tc-accent-ink, #ffffff)", border: "1px solid var(--tc-accent-border, transparent)" }}
             >
               <BookmarkPlus className="h-3.5 w-3.5" />
               {isZh ? "保存当前现场" : "Save Current"}
@@ -161,8 +161,8 @@ export function WorkspaceSnapshotsModal({
                           onRestoreSnapshot(snap);
                           onOpenChange(false);
                         }}
-                        className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11.5px] font-medium text-white transition hover:opacity-90"
-                        style={{ background: "var(--tc-accent, #2563eb)" }}
+                        className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11.5px] font-semibold transition hover:opacity-90"
+                        style={{ background: "var(--tc-accent-bg, #2563eb)", color: "var(--tc-accent-ink, #ffffff)", border: "1px solid var(--tc-accent-border, transparent)" }}
                       >
                         <Play className="h-3 w-3" />
                         {isZh ? "秒切恢复" : "Restore"}

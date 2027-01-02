@@ -50,6 +50,7 @@ import {
   appendSopFieldNote,
   createSopHubNode,
   readSopHubFile,
+  resetSopFieldNotes,
   writeSopHubFile,
 } from "./sop-hub-ops.js";
 import {
@@ -418,6 +419,8 @@ const engine = new ChatSopEngine(kernel, {
   baseUrl: initialLlmBaseUrl,
   apiKey: initialLlmApiKey,
   model: initialLlmModel,
+  ...(persistedLlm?.reasoningEffort ? { reasoningEffort: persistedLlm.reasoningEffort } : {}),
+  ...(typeof persistedLlm?.fastMode === "boolean" ? { fastMode: persistedLlm.fastMode } : {}),
 });
 
 engine.setOnLastWorkingChanged((route) => {
@@ -434,6 +437,8 @@ engine.setOnActiveLlmChanged(() => {
     apiVersion: cfg.apiVersion || undefined,
     ...(cfg.baseUrl ? { baseUrl: cfg.baseUrl } : {}),
     model: cfg.model,
+    reasoningEffort: cfg.reasoningEffort,
+    ...(typeof cfg.fastMode === "boolean" ? { fastMode: cfg.fastMode } : {}),
     // Keep the top-level key in lockstep with the active Model API slot so a cleared or
     // rotated key can never survive in tedcub-llm-config.json and be reused on restart.
     apiKey: cfg.mode === "openai-compatible" ? (snapshot["openai-compatible"]?.apiKey ?? "") : "",
@@ -466,6 +471,8 @@ engine
         apiVersion: cfg.apiVersion || undefined,
         baseUrl: cfg.baseUrl || persistedLlm?.baseUrl,
         model: cfg.model,
+        reasoningEffort: cfg.reasoningEffort,
+        ...(typeof cfg.fastMode === "boolean" ? { fastMode: cfg.fastMode } : {}),
         apiKey: cfg.mode === "openai-compatible" ? (snapshot["openai-compatible"]?.apiKey ?? "") : "",
         modules: snapshot,
         fallbackModule: fbCfg.fallbackModule,
@@ -481,11 +488,35 @@ engine
   });
 
 const app = new Hono();
+const agentOsRuntime = createAgentOsRuntime(defaultDataDir);
 app.onError((err, c) => {
   if (err instanceof SyntaxError) {
     return c.json({ ok: false, error: "Invalid JSON payload" }, 400);
   }
   console.error("[server] unhandled route error:", err);
+  try {
+    const reqPath = c.req.path || "/unknown";
+    const method = c.req.method || "GET";
+    const msg = err instanceof Error ? err.message : String(err);
+    agentOsRuntime.evolution.record(
+      {
+        fingerprint: `backend:500:${method}:${reqPath}:${msg.slice(0, 60)}`,
+        source: "backend_runtime",
+        category: "backend",
+        severity: "P0",
+        title: `后端接口 500 异常 (${method} ${reqPath})`,
+        titleEn: `Backend 500 error (${method} ${reqPath})`,
+        evidence: `${method} ${reqPath} -> ${msg}`,
+        stack: err instanceof Error ? err.stack : undefined,
+        recommendation: "检查该路由的边界参数与依赖服务状态，补充异常兜底与回归单测。",
+        recommendationEn: "Inspect route input guards and dependencies, add graceful error handling and a regression test.",
+        promptForAi: `后端路由 ${method} ${reqPath} 抛出未捕获 500 异常：${msg}。请定位根因、修复并补充边界测试。`,
+      },
+      "backend_error_handler",
+    );
+  } catch {
+    // non-fatal
+  }
   return c.json({ ok: false, error: "Internal server error" }, 500);
 });
 const templateStore = new TemplateStore(defaultDataDir);
@@ -1486,6 +1517,27 @@ app.post("/api/sop/backprop", async (c) => {
   }
 });
 
+app.post("/api/sop/field-notes/reset", async (c) => {
+  if (!isLocalDesktopRequest(c)) {
+    return c.json({ error: "Only local desktop can reset SOP field notes" }, 403);
+  }
+  const hubDir = kernel.getContextConfig().sopHubDir;
+  if (!hubDir) {
+    return c.json({ error: "SOP hub is not mounted" }, 400);
+  }
+  const body = (await c.req.json().catch(() => ({}))) as { path?: string };
+  if (typeof body.path !== "string" || !body.path.trim()) {
+    return c.json({ error: "path is required" }, 400);
+  }
+  try {
+    const result = resetSopFieldNotes(hubDir, body.path);
+    const report = sopMaintenance.inspectOnly();
+    return c.json({ ok: true, ...result, report });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
 app.post("/api/sop/node", async (c) => {
   if (!isLocalDesktopRequest(c)) {
     return c.json({ error: "Only local desktop can create SOP nodes" }, 403);
@@ -2294,6 +2346,148 @@ const runtimeHost = {
       return { ok: false, text: `未知 action: ${action}` };
     },
   },
+  evolution: {
+    isAvailable: () => true,
+    onToolOutcome: ({
+      roomId,
+      toolName,
+      ok,
+      errorSignature,
+    }: {
+      roomId: string;
+      toolName: string;
+      ok: boolean;
+      errorSignature?: string;
+    }) => {
+      const snap = agentOsRuntime.frustration.recordToolResult(roomId, toolName, ok, errorSignature);
+      if (snap.circuitOpen && snap.evolutionCandidate) {
+        agentOsRuntime.evolution.record(
+          {
+            fingerprint: `frustration:l3:${roomId}:${toolName}`,
+            source: "frustration",
+            category: "agent",
+            severity: "P0",
+            title: snap.evolutionCandidate.title,
+            titleEn: `Room ${roomId} tripped frustration circuit breaker (score ${snap.score})`,
+            evidence: snap.evolutionCandidate.evidence.join("\n"),
+            recommendation:
+              "排查该工具连续失败的根因（参数契约、权限边界或外部服务不可用），并在 SOP 经验或工具定义中加固。",
+            recommendationEn:
+              "Investigate repeated tool failure root cause (contract, permissions, or upstream service) and harden SOP/tool schema.",
+            promptForAi: `房间 ${roomId} 触发死循环受挫熔断（工具 ${toolName}，分数 ${snap.score}）。最近信号：\n${snap.evolutionCandidate.evidence.join("\n")}\n请诊断根因并加固对应工具或提示词。`,
+          },
+          "frustration_breaker",
+        );
+      }
+    },
+    onUserMessage: ({ roomId, text }: { roomId: string; text: string }) => {
+      const snap = agentOsRuntime.frustration.recordUserMessage(roomId, text);
+      if (snap.circuitOpen && snap.evolutionCandidate) {
+        agentOsRuntime.evolution.record(
+          {
+            fingerprint: `frustration:user:${roomId}`,
+            source: "frustration",
+            category: "agent",
+            severity: "P1",
+            title: snap.evolutionCandidate.title,
+            titleEn: `High user-correction loop detected in room ${roomId}`,
+            evidence: snap.evolutionCandidate.evidence.join("\n"),
+            recommendation: "复盘该房间反复纠偏的上下文，提炼一条清晰的项目规则或 SOP 避坑笔记。",
+            recommendationEn: "Review repeated user corrections in this room and distill a clear project rule or SOP note.",
+            promptForAi: `房间 ${roomId} 出现高频用户纠偏并触发受挫熔断（分数 ${snap.score}）。信号：\n${snap.evolutionCandidate.evidence.join("\n")}\n请提炼根因并沉淀防复发规则。`,
+          },
+          "frustration_breaker",
+        );
+      }
+    },
+    execute: async (args: Record<string, unknown>, roomId?: string) => {
+      const action = String(args.action || "").trim();
+      if (action === "status") {
+        const st = agentOsRuntime.evolution.getState();
+        return {
+          ok: true,
+          text: JSON.stringify(
+            {
+              healthScore: st.healthScore,
+              counts: st.counts,
+              total: st.proposals.length,
+              trend7d: st.trend7d,
+            },
+            null,
+            2,
+          ),
+        };
+      }
+      if (action === "list") {
+        const items = agentOsRuntime.evolution.list({
+          status: typeof args.status === "string" ? (args.status as any) : "all",
+          category: typeof args.category === "string" ? (args.category as any) : "all",
+          severity: typeof args.severity === "string" ? (args.severity as any) : "all",
+          q: typeof args.q === "string" ? args.q : undefined,
+          limit: typeof args.limit === "number" ? args.limit : 20,
+        });
+        return { ok: true, text: JSON.stringify({ count: items.length, items }, null, 2) };
+      }
+      if (action === "get") {
+        const id = String(args.id || "").trim();
+        const item = id ? agentOsRuntime.evolution.getById(id) : null;
+        return item
+          ? { ok: true, text: JSON.stringify(item, null, 2) }
+          : { ok: false, text: `未找到建议条目：${id}` };
+      }
+      if (action === "record") {
+        const fp = String(args.fingerprint || "").trim();
+        const title = String(args.title || "").trim();
+        const evidence = String(args.evidence || "").trim();
+        if (!fp || !title || !evidence) {
+          return { ok: false, text: "record 需要 fingerprint、title 与 evidence 参数。" };
+        }
+        const rec = agentOsRuntime.evolution.record(
+          {
+            fingerprint: fp,
+            source: "mcp",
+            category: (typeof args.category === "string" && args.category !== "all" ? args.category : "agent") as any,
+            severity: (typeof args.severity === "string" && args.severity !== "all" ? args.severity : "P1") as any,
+            title,
+            evidence,
+            recommendation: String(args.recommendation || "请排查根因并补充回归测试。"),
+            promptForAi: `${title}\n证据：${evidence}\n建议：${String(args.recommendation || "请定位修复。")}`,
+          },
+          roomId ? `agent:${roomId}` : "agent",
+        );
+        return rec
+          ? { ok: true, text: `已记录自进化建议 ${rec.id}（${rec.severity} · ${rec.title}）` }
+          : { ok: false, text: "该建议被静音规则过滤或触发限流。" };
+      }
+      if (action === "resolve" || action === "verify" || action === "reopen") {
+        const id = String(args.id || "").trim();
+        if (!id) return { ok: false, text: "缺少 id 参数。" };
+        const nextStatus = action === "resolve" ? "resolved" : action === "verify" ? "verified" : "open";
+        const updated = agentOsRuntime.evolution.updateProposal(
+          id,
+          {
+            status: nextStatus,
+            resolutionNote: typeof args.resolutionNote === "string" ? args.resolutionNote : undefined,
+          },
+          roomId ? `agent:${roomId}` : "agent",
+        );
+        return updated
+          ? { ok: true, text: `已将 ${id} 更新为 ${nextStatus}。` }
+          : { ok: false, text: `未找到建议条目：${id}` };
+      }
+      if (action === "run_dream") {
+        const trailsPath = resolveHubTrailsPath(kernel.getConfig().sopHubDir);
+        if (!trailsPath) return { ok: false, text: "未挂载 SOP 中枢，无法运行 DreamEngine。" };
+        const res = await agentOsRuntime.dream.runConsolidation({
+          trailsPath,
+          workspaceRoot: process.cwd(),
+          force: false,
+        });
+        return { ok: true, text: JSON.stringify(res, null, 2) };
+      }
+      return { ok: false, text: `未知 tedcub_evolution action: ${action}` };
+    },
+  },
 };
 engine.setRuntimeHost(runtimeHost);
 
@@ -2598,13 +2792,55 @@ registerAuditWebhooksRoutes(app, {
   isLocalDesktopRequest,
 });
 
-// Agent OS 100X 核心路由（Guardian / Vault / Sidecar 微预算 / DreamEngine / KAIROS / Frustration / Worktree / LSP+）
-const agentOsRuntime = createAgentOsRuntime(defaultDataDir);
+// Agent OS 100X 核心路由（Guardian / Vault / Sidecar 微预算 / DreamEngine / KAIROS / Frustration / Worktree / LSP+ / Self-Evolution）
 registerAgentOsRoutes(app, {
   runtime: agentOsRuntime,
   getDefaultTrailsPath: () => resolveHubTrailsPath(kernel.getConfig().sopHubDir),
   getDefaultWorkspaceRoot: () => process.cwd(),
 });
+
+// SE-2: Idle background DreamEngine auto-consolidation (0-Token skip when healthy)
+let lastAutoDreamMs = 0;
+const dreamIdleTimer = setInterval(() => {
+  try {
+    const idleMins = agentOsRuntime.evolution.getState().config.autoDreamIdleMinutes;
+    if (!idleMins || idleMins <= 0) return;
+    if (Date.now() - lastAutoDreamMs < idleMins * 60_000) return;
+    if (activeTurnHub.listRunningRoomIds().length > 0) return;
+    const trailsPath = resolveHubTrailsPath(kernel.getConfig().sopHubDir);
+    if (!trailsPath) return;
+    lastAutoDreamMs = Date.now();
+    void agentOsRuntime.dream
+      .runConsolidation({ trailsPath, workspaceRoot: process.cwd(), force: false })
+      .then((res) => {
+        if (res.skippedZeroToken) return;
+        const pending = agentOsRuntime.dream.getState().pendingPatches;
+        for (const patch of pending) {
+          agentOsRuntime.evolution.record(
+            {
+              fingerprint: `dream:${patch.id}`,
+              source: "dream",
+              category: "memory",
+              severity: patch.kind === "resolve_conflict" ? "P1" : "P2",
+              title: `记忆自愈待确认：${patch.summary}`,
+              titleEn: `DreamEngine patch pending: ${patch.summary}`,
+              evidence: `${patch.evidence}\n${patch.beforeLines.slice(0, 2).join("\n")}`,
+              recommendation: "审阅该记忆差异并确认采纳、拒绝或锁定。",
+              recommendationEn: "Review this semantic memory diff to accept, reject, or pin.",
+              promptForAi: `DreamEngine 检测到记忆待整理项（${patch.id}）：${patch.summary}。证据：${patch.evidence}`,
+            },
+            "dream_idle_scheduler",
+          );
+        }
+      })
+      .catch(() => {
+        // non-fatal background dream
+      });
+  } catch {
+    // non-fatal
+  }
+}, 5 * 60_000);
+dreamIdleTimer.unref?.();
 
 // 入站触发器网关（HMAC-SHA256 签名校验 -> 自动触发房间或可视化剧本）
 registerInboundTriggerRoutes(app, {

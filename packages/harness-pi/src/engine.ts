@@ -52,7 +52,13 @@ import {
   isApiProtocol,
   isClientCompatibilityProfile,
   isValidApiVersion,
+  mapEffortForAgyAcp,
+  mapEffortForPiHarness,
+  normalizeReasoningEffort,
+  splitAgyModelEffortSuffix,
+  supportsFastMode,
   type ApiProtocol,
+  type ReasoningEffort,
   type ClientCompatibilityProfile,
   type ModelMetadataEntry,
   type ProviderModuleConfig,
@@ -64,9 +70,11 @@ import {
   DEFAULT_CONTEXT_WINDOW,
   baseUrlOriginChanged,
   buildPiModel,
+  inferKnownModelDefaults,
   isLiveModelApiConfig,
   normalizeBaseUrlForProtocol,
   normalizeModelMetadata,
+  resolveKnownModelContextWindow,
   sanitizeCustomHeaders,
   type ModelGatewayConfig,
 } from "./model-gateway.js";
@@ -305,6 +313,17 @@ export type {
 export type StreamTurnEvent = RawStreamTurnEvent<ReturnType<ChatSopEngine["getLlmPublicConfig"]>>;
 
 
+export interface LiveInFlightContextUsage {
+  segmentId: string;
+  windowTokens: number;
+  inputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  outputTokens: number;
+  stepCount: number;
+  updatedAt: string;
+}
+
 export class ChatSopEngine {
   private llmConfig: LlmRuntimeConfig;
   private moduleConfigs: Partial<Record<ProviderPluginId, ProviderModuleConfig>> = {};
@@ -353,8 +372,93 @@ export class ChatSopEngine {
   private abortOptionsByRoom = new Map<string, { reason?: string; keepUserMessage?: boolean }>();
   private delegatedDirectRoomByGroupRoom = new Map<string, string>();
   private steerCheckpointsByRoom = new Map<string, SteerCheckpoint>();
+  /** Zero-I/O in-memory live context occupancy per running room (cleared on turn end). */
+  private liveTurnContextUsage = new Map<string, LiveInFlightContextUsage>();
+  /** Runtime-observed real model context windows keyed by `${provider}::${model}` (e.g. DSH `usage_update.size`, Claude `modelUsage.contextWindow`). */
+  private runtimeModelContextWindows = new Map<string, number>();
   /** Monotonic per-segment tool profile latch (prevents work <-> full flapping from busting KV prefix cache). */
   private segmentToolProfiles = new Map<string, "chat" | "work" | "full">();
+
+  getLiveTurnContextUsage(roomId: string): LiveInFlightContextUsage | null {
+    return this.liveTurnContextUsage.get(roomId) ?? null;
+  }
+
+  recordRuntimeModelContextWindow(provider: string, model: string, windowTokens?: number | null): void {
+    const p = String(provider || "").trim().toLowerCase();
+    const m = String(model || "").trim().toLowerCase();
+    const w = typeof windowTokens === "number" && Number.isFinite(windowTokens) ? Math.round(windowTokens) : 0;
+    if (!p || !m || w <= 0) return;
+    this.runtimeModelContextWindows.set(`${p}::${m}`, w);
+  }
+
+  /**
+   * Three-tier model context window resolution (strictly no fabricated guess for unknown custom models):
+   * 1. Runtime-observed window from live CLI/ACP telemetry (DSH `usage_update.size`, Claude `modelUsage.contextWindow`)
+   * 2. Provider catalog / user-configured `modelMetadata` (9router / zengate / ollama discovery, or explicit metadata)
+   * 3. Known model default table (`resolveKnownModelContextWindow`)
+   * 4. Otherwise `{ window: null, source: null }`
+   */
+  resolveModelContextWindow(
+    provider: string,
+    model: string,
+  ): { window: number | null; source: "runtime" | "catalog" | "metadata" | "known" | null } {
+    const normProvider = String(provider || "").trim().toLowerCase();
+    const normModel = String(model || "").trim();
+    const normModelLower = normModel.toLowerCase();
+    if (!normModel) return { window: null, source: null };
+
+    // Tier 1: Runtime-observed real window
+    if (normProvider) {
+      const runtimeWin = this.runtimeModelContextWindows.get(`${normProvider}::${normModelLower}`);
+      if (runtimeWin && runtimeWin > 0) {
+        return { window: runtimeWin, source: "runtime" };
+      }
+    }
+
+    // Tier 2a: Explicit user-configured modelMetadata
+    const moduleCfg = normProvider
+      ? this.moduleConfigs[normProvider as ProviderPluginId]
+      : undefined;
+    const modMetaWin = Number(moduleCfg?.modelMetadata?.[normModel]?.contextWindow || 0);
+    if (Number.isFinite(modMetaWin) && modMetaWin > 0) {
+      return { window: Math.round(modMetaWin), source: "metadata" };
+    }
+    if (normProvider === String(this.llmConfig.mode || "").trim().toLowerCase()) {
+      const llmMetaWin = Number(this.llmConfig.modelMetadata?.[normModel]?.contextWindow || 0);
+      if (Number.isFinite(llmMetaWin) && llmMetaWin > 0) {
+        return { window: Math.round(llmMetaWin), source: "metadata" };
+      }
+    }
+
+    // Tier 2b: Provider discovery catalogs (9router / zengate / ollama)
+    const catalogModels =
+      normProvider === "9router"
+        ? this.nineRouterState.models
+        : normProvider === "zengate"
+          ? this.zenGateState.models
+          : normProvider === "ollama"
+            ? this.ollamaState.models
+            : [];
+    const matchedCatalog = catalogModels.find(
+      (m) => m.id.trim().toLowerCase() === normModelLower,
+    );
+    const catalogWin = Number(matchedCatalog?.contextWindow || 0);
+    if (Number.isFinite(catalogWin) && catalogWin > 0) {
+      return { window: Math.round(catalogWin), source: "catalog" };
+    }
+
+    // Tier 3: Known model defaults table (returns null for unknown custom models)
+    const baseUrl =
+      normProvider === "openai-compatible"
+        ? moduleCfg?.baseUrl || (this.llmConfig.mode === "openai-compatible" ? this.llmConfig.baseUrl : "") || ""
+        : "";
+    const knownWin = resolveKnownModelContextWindow(normModel, baseUrl);
+    if (knownWin && knownWin > 0) {
+      return { window: knownWin, source: "known" };
+    }
+
+    return { window: null, source: null };
+  }
   private standaloneBackupResolver: (() => {
     id: string;
     name: string;
@@ -422,6 +526,12 @@ export class ChatSopEngine {
       baseUrl: normalizedBaseUrl,
       apiKey: resolvedApiKey,
       model: initialLlmConfig.model || "oc/muse-ember-1.1-free",
+      ...(normalizeReasoningEffort(initialLlmConfig.reasoningEffort)
+        ? { reasoningEffort: normalizeReasoningEffort(initialLlmConfig.reasoningEffort) }
+        : {}),
+      ...(typeof initialLlmConfig.fastMode === "boolean" && supportsFastMode(resolvedMode)
+        ? { fastMode: initialLlmConfig.fastMode }
+        : {}),
       nineRouterRunning: false,
       zenGateRunning: false,
       availableModels: [],
@@ -488,6 +598,18 @@ export class ChatSopEngine {
       ...prev,
       enabled: true,
       defaultModel: this.llmConfig.model || prev?.defaultModel || this.getDefaultModelForMode(mode),
+      ...(this.llmConfig.reasoningEffort
+        ? { reasoningEffort: this.llmConfig.reasoningEffort }
+        : prev?.reasoningEffort
+          ? { reasoningEffort: prev.reasoningEffort }
+          : {}),
+      ...(supportsFastMode(mode)
+        ? typeof this.llmConfig.fastMode === "boolean"
+          ? { fastMode: this.llmConfig.fastMode }
+          : typeof prev?.fastMode === "boolean"
+            ? { fastMode: prev.fastMode }
+            : {}
+        : {}),
       ...(mode === "openai-compatible"
         ? {
             baseUrl: this.llmConfig.baseUrl || prev?.baseUrl || "",
@@ -891,9 +1013,20 @@ export class ChatSopEngine {
       }
     }
     let updatedRoom: VirtualRoom | null = null;
-    if (this.kernel.getRoom(roomId)) {
+    const existingFailoverRoom = this.kernel.getRoom(roomId);
+    if (existingFailoverRoom) {
+      const preservedEffort = existingFailoverRoom.preferredLlm?.reasoningEffort;
+      const preservedFastMode =
+        supportsFastMode(info.toMode) && typeof existingFailoverRoom.preferredLlm?.fastMode === "boolean"
+          ? existingFailoverRoom.preferredLlm.fastMode
+          : undefined;
       updatedRoom = this.kernel.updateRoom(roomId, {
-        preferredLlm: { mode: info.toMode, model: nextModel },
+        preferredLlm: {
+          mode: info.toMode,
+          model: nextModel,
+          ...(preservedEffort ? { reasoningEffort: preservedEffort } : {}),
+          ...(typeof preservedFastMode === "boolean" ? { fastMode: preservedFastMode } : {}),
+        },
       });
     }
     const globalMatchedFailed =
@@ -1344,9 +1477,31 @@ export class ChatSopEngine {
     };
   }
 
-  private buildRuntimeConfigForMode(mode: EngineMode, preferredModel?: string): LlmRuntimeConfig | null {
+  private buildRuntimeConfigForMode(
+    mode: EngineMode,
+    preferredModel?: string,
+    preferredReasoningEffort?: ReasoningEffort,
+    preferredFastMode?: boolean,
+  ): LlmRuntimeConfig | null {
     const slot = this.moduleConfigs[mode];
     const desiredModel = preferredModel?.trim() || slot?.defaultModel || this.getDefaultModelForMode(mode);
+    const resolvedEffort =
+      normalizeReasoningEffort(preferredReasoningEffort) ??
+      normalizeReasoningEffort(slot?.reasoningEffort) ??
+      (mode === this.llmConfig.mode
+        ? normalizeReasoningEffort(this.llmConfig.reasoningEffort)
+        : undefined);
+    const effortField = resolvedEffort ? { reasoningEffort: resolvedEffort } : {};
+    const resolvedFastMode = supportsFastMode(mode)
+      ? typeof preferredFastMode === "boolean"
+        ? preferredFastMode
+        : typeof slot?.fastMode === "boolean"
+          ? slot.fastMode
+          : mode === this.llmConfig.mode && typeof this.llmConfig.fastMode === "boolean"
+            ? this.llmConfig.fastMode
+            : undefined
+      : undefined;
+    const fastModeField = typeof resolvedFastMode === "boolean" ? { fastMode: resolvedFastMode } : {};
 
     if (mode === "demo") {
       return {
@@ -1368,6 +1523,8 @@ export class ChatSopEngine {
         baseUrl: "",
         apiKey: "",
         model: desiredModel || this.getDefaultModelForMode(mode),
+        ...effortField,
+        ...fastModeField,
         nineRouterRunning: this.nineRouterState.running,
         zenGateRunning: this.zenGateState.running,
         availableModels: [],
@@ -1387,6 +1544,7 @@ export class ChatSopEngine {
         baseUrl: this.nineRouterState.baseUrl,
         apiKey: this.nineRouterState.apiKey,
         model: resolvedModel,
+        ...effortField,
         nineRouterRunning: true,
         zenGateRunning: this.zenGateState.running,
         availableModels: models,
@@ -1406,6 +1564,7 @@ export class ChatSopEngine {
         baseUrl: this.zenGateState.baseUrl,
         apiKey: this.zenGateState.apiKey,
         model: resolvedModel,
+        ...effortField,
         nineRouterRunning: this.nineRouterState.running,
         zenGateRunning: true,
         ollamaRunning: this.ollamaState.running,
@@ -1426,6 +1585,7 @@ export class ChatSopEngine {
         baseUrl: this.ollamaState.baseUrl || "http://127.0.0.1:11434/v1",
         apiKey: this.ollamaState.apiKey || "ollama-local",
         model: resolvedModel,
+        ...effortField,
         nineRouterRunning: this.nineRouterState.running,
         zenGateRunning: this.zenGateState.running,
         ollamaRunning: true,
@@ -1466,11 +1626,16 @@ export class ChatSopEngine {
         baseUrl,
         apiKey,
         model: desiredModel || models[0],
+        ...effortField,
         nineRouterRunning: this.nineRouterState.running,
         zenGateRunning: this.zenGateState.running,
         availableModels: models.map((id) => {
           const meta = connection.modelMetadata?.[id];
-          return { id, contextWindow: meta?.contextWindow ?? 128000, state: "ready" as const };
+          return {
+            id,
+            contextWindow: meta?.contextWindow ?? inferKnownModelDefaults(id, baseUrl).contextWindow,
+            state: "ready" as const,
+          };
         }),
       };
     }
@@ -1489,6 +1654,8 @@ export class ChatSopEngine {
         ...(cfg.baseUrl ? { baseUrl: cfg.baseUrl } : {}),
         ...(cfg.apiKey ? { apiKey: cfg.apiKey } : {}),
         ...(cfg.models && cfg.models.length > 0 ? { models: [...cfg.models] } : {}),
+        ...(cfg.reasoningEffort ? { reasoningEffort: cfg.reasoningEffort } : {}),
+        ...(typeof cfg.fastMode === "boolean" ? { fastMode: cfg.fastMode } : {}),
         ...connection,
       };
     }
@@ -1772,6 +1939,17 @@ export class ChatSopEngine {
       );
       if (isFallbackSvc || !hasAnyAvailableFallback) {
         sole.lockedAsLastActive = true;
+      }
+    }
+
+    for (const mod of results) {
+      const configuredEffort = this.moduleConfigs[mod.id]?.reasoningEffort;
+      if (configuredEffort) {
+        mod.reasoningEffort = configuredEffort;
+      }
+      const configuredFastMode = this.moduleConfigs[mod.id]?.fastMode;
+      if (typeof configuredFastMode === "boolean" && supportsFastMode(mod.id)) {
+        mod.fastMode = configuredFastMode;
       }
     }
 
@@ -2125,6 +2303,16 @@ export class ChatSopEngine {
       };
     }
 
+    const nextReasoningEffort =
+      patch.reasoningEffort !== undefined
+        ? normalizeReasoningEffort(patch.reasoningEffort)
+        : prev.reasoningEffort;
+    const nextFastMode = supportsFastMode(id)
+      ? typeof patch.fastMode === "boolean"
+        ? patch.fastMode
+        : prev.fastMode
+      : undefined;
+
     this.moduleConfigs[id] = {
       ...nextConnection,
       enabled: nextEnabled,
@@ -2136,7 +2324,15 @@ export class ChatSopEngine {
             models: Array.from(new Set([...nextModels, nextDefaultModel].filter(Boolean))),
           }
         : {}),
+      ...(nextReasoningEffort ? { reasoningEffort: nextReasoningEffort } : {}),
+      ...(typeof nextFastMode === "boolean" ? { fastMode: nextFastMode } : {}),
     };
+    if (this.llmConfig.mode === id && nextReasoningEffort) {
+      this.llmConfig.reasoningEffort = nextReasoningEffort;
+    }
+    if (this.llmConfig.mode === id && typeof nextFastMode === "boolean") {
+      this.llmConfig.fastMode = nextFastMode;
+    }
 
     if (!nextEnabled) {
       // Normal disable: also forget the last-working route for this module so it can never be
@@ -2532,12 +2728,16 @@ export class ChatSopEngine {
    */
   async resolveTurnLlmConfig(
     roomId?: string,
-    override?: { mode?: EngineMode; model?: string },
+    override?: { mode?: EngineMode; model?: string; reasoningEffort?: ReasoningEffort; fastMode?: boolean },
   ): Promise<LlmRuntimeConfig> {
     const room = roomId ? this.kernel.getRoom(roomId) : null;
     const roomPref = room?.preferredLlm;
     let targetMode: EngineMode = this.llmConfig.mode;
     let targetModel: string = this.llmConfig.model;
+    let targetEffort: ReasoningEffort | undefined =
+      normalizeReasoningEffort(override?.reasoningEffort);
+    let targetFastMode: boolean | undefined =
+      typeof override?.fastMode === "boolean" ? override.fastMode : undefined;
 
     if (override?.mode) {
       targetMode = override.mode;
@@ -2549,9 +2749,32 @@ export class ChatSopEngine {
       if (slot?.enabled || prefMode === this.llmConfig.mode) {
         targetMode = prefMode;
         targetModel = roomPref.model || slot?.defaultModel || this.getDefaultModelForMode(prefMode);
+        if (!targetEffort) {
+          targetEffort = normalizeReasoningEffort(roomPref.reasoningEffort);
+        }
+        if (targetFastMode === undefined && typeof roomPref.fastMode === "boolean") {
+          targetFastMode = roomPref.fastMode;
+        }
       }
     } else if (override?.model) {
       targetModel = override.model.trim();
+    }
+
+    if (!targetEffort) {
+      targetEffort =
+        normalizeReasoningEffort(this.moduleConfigs[targetMode]?.reasoningEffort) ??
+        (targetMode === this.llmConfig.mode
+          ? normalizeReasoningEffort(this.llmConfig.reasoningEffort)
+          : undefined);
+    }
+    if (targetFastMode === undefined && supportsFastMode(targetMode)) {
+      const slotFast = this.moduleConfigs[targetMode]?.fastMode;
+      targetFastMode =
+        typeof slotFast === "boolean"
+          ? slotFast
+          : targetMode === this.llmConfig.mode && typeof this.llmConfig.fastMode === "boolean"
+            ? this.llmConfig.fastMode
+            : undefined;
     }
 
     if (
@@ -2566,13 +2789,24 @@ export class ChatSopEngine {
       await this.ensureGatewayModuleReady("ollama", { autoStart: true }).catch(() => false);
     }
 
-    const built = this.buildRuntimeConfigForMode(targetMode, targetModel);
+    const built = this.buildRuntimeConfigForMode(targetMode, targetModel, targetEffort, targetFastMode);
     if (built) return built;
 
     // Graceful fallback to global default if the room's preferred gateway went offline
-    const globalBuilt = this.buildRuntimeConfigForMode(this.llmConfig.mode, this.llmConfig.model);
+    const globalBuilt = this.buildRuntimeConfigForMode(
+      this.llmConfig.mode,
+      this.llmConfig.model,
+      targetEffort,
+      targetFastMode,
+    );
     if (globalBuilt) return globalBuilt;
-    return { ...this.llmConfig };
+    return {
+      ...this.llmConfig,
+      ...(targetEffort ? { reasoningEffort: targetEffort } : {}),
+      ...(typeof targetFastMode === "boolean" && supportsFastMode(this.llmConfig.mode)
+        ? { fastMode: targetFastMode }
+        : {}),
+    };
   }
 
   setLocalMcpEndpoint(endpoint: { url: string; authToken?: string } | null): void {
@@ -2806,6 +3040,10 @@ export class ChatSopEngine {
       apiProtocol: this.llmConfig.apiProtocol,
       baseUrl: this.llmConfig.baseUrl,
       model: this.llmConfig.model,
+      reasoningEffort: this.llmConfig.reasoningEffort ?? ("default" as ReasoningEffort),
+      ...(supportsFastMode(this.llmConfig.mode) && typeof this.llmConfig.fastMode === "boolean"
+        ? { fastMode: this.llmConfig.fastMode }
+        : {}),
       apiVersion: this.llmConfig.apiVersion,
       clientCompatibility: this.llmConfig.clientCompatibility,
       modelMetadata: this.llmConfig.modelMetadata,
@@ -2853,11 +3091,58 @@ export class ChatSopEngine {
       this.applyExplicitCustomKeyClear();
     }
 
+    const prevMode = this.llmConfig.mode;
+    const prevGlobalEffort = this.llmConfig.reasoningEffort;
+    const prevGlobalFastMode = this.llmConfig.fastMode;
+    const patchReasoningEffort =
+      patch.reasoningEffort !== undefined
+        ? normalizeReasoningEffort(patch.reasoningEffort)
+        : undefined;
+    const patchFastMode = typeof patch.fastMode === "boolean" ? patch.fastMode : undefined;
+    const applyModuleEffort = (targetMode: EngineMode) => {
+      const nextEffort =
+        patchReasoningEffort ??
+        this.moduleConfigs[targetMode]?.reasoningEffort ??
+        (targetMode === prevMode ? prevGlobalEffort : undefined);
+      if (nextEffort) {
+        this.llmConfig.reasoningEffort = nextEffort;
+        if (targetMode !== "demo") {
+          this.moduleConfigs[targetMode] = {
+            ...(this.moduleConfigs[targetMode] || { enabled: true }),
+            enabled: this.moduleConfigs[targetMode]?.enabled ?? true,
+            reasoningEffort: nextEffort,
+          };
+        }
+      } else {
+        delete this.llmConfig.reasoningEffort;
+      }
+
+      if (supportsFastMode(targetMode)) {
+        const nextFast =
+          patchFastMode ??
+          this.moduleConfigs[targetMode]?.fastMode ??
+          (targetMode === prevMode ? prevGlobalFastMode : undefined);
+        if (typeof nextFast === "boolean") {
+          this.llmConfig.fastMode = nextFast;
+          this.moduleConfigs[targetMode] = {
+            ...(this.moduleConfigs[targetMode] || { enabled: true }),
+            enabled: this.moduleConfigs[targetMode]?.enabled ?? true,
+            fastMode: nextFast,
+          };
+        } else {
+          delete this.llmConfig.fastMode;
+        }
+      } else {
+        delete this.llmConfig.fastMode;
+      }
+    };
+
     if (patch.mode === "ninerouter") {
       const ok = await this.connectNineRouter(
         patch.model || this.moduleConfigs.ninerouter?.defaultModel || this.llmConfig.model,
       );
       if (ok) {
+        applyModuleEffort("ninerouter");
         await this.maybeStopIdleManagedOllama();
         return { applied: true };
       }
@@ -2873,6 +3158,7 @@ export class ChatSopEngine {
         patch.model || this.moduleConfigs.zengate?.defaultModel || this.llmConfig.model,
       );
       if (ok) {
+        applyModuleEffort("zengate");
         await this.maybeStopIdleManagedOllama();
         return { applied: true };
       }
@@ -2887,7 +3173,10 @@ export class ChatSopEngine {
       const ok = await this.connectOllama(
         patch.model || this.moduleConfigs.ollama?.defaultModel || this.llmConfig.model,
       );
-      if (ok) return { applied: true };
+      if (ok) {
+        applyModuleEffort("ollama");
+        return { applied: true };
+      }
       return {
         applied: false,
         warning: this.ollamaState.running
@@ -2914,6 +3203,7 @@ export class ChatSopEngine {
         enabled: true,
         defaultModel: nextModel,
       };
+      applyModuleEffort("gemini-cli");
       await this.maybeStopIdleManagedOllama();
       return { applied: true };
     }
@@ -2941,6 +3231,7 @@ export class ChatSopEngine {
         enabled: true,
         defaultModel: nextModel,
       };
+      applyModuleEffort("deepseek-harness");
       await this.maybeStopIdleManagedOllama();
       return { applied: true };
     }
@@ -2974,6 +3265,7 @@ export class ChatSopEngine {
         enabled: true,
         defaultModel: nextModel,
       };
+      applyModuleEffort(patch.mode);
       await this.maybeStopIdleManagedOllama();
       return { applied: true };
     }
@@ -3145,6 +3437,12 @@ export class ChatSopEngine {
       };
     }
 
+    const nextEffortForMode =
+      patchReasoningEffort ??
+      (nextMode === "openai-compatible"
+        ? customSlot?.reasoningEffort
+        : this.moduleConfigs[nextMode]?.reasoningEffort) ??
+      (nextMode === prevMode ? prevGlobalEffort : undefined);
     const nextConfig: LlmRuntimeConfig = {
       ...this.llmConfig,
       mode: nextMode,
@@ -3152,6 +3450,24 @@ export class ChatSopEngine {
       baseUrl: nextBaseUrl,
       apiKey: nextApiKey,
     };
+    if (nextEffortForMode) {
+      nextConfig.reasoningEffort = nextEffortForMode;
+    } else {
+      delete nextConfig.reasoningEffort;
+    }
+    if (supportsFastMode(nextMode)) {
+      const nextFastForMode =
+        patchFastMode ??
+        this.moduleConfigs[nextMode]?.fastMode ??
+        (nextMode === prevMode ? prevGlobalFastMode : undefined);
+      if (typeof nextFastForMode === "boolean") {
+        nextConfig.fastMode = nextFastForMode;
+      } else {
+        delete nextConfig.fastMode;
+      }
+    } else {
+      delete nextConfig.fastMode;
+    }
     if (nextMode === "openai-compatible") {
       nextConfig.apiProtocol = nextProtocol;
       nextConfig.apiVersion = resolvedApiVersion;
@@ -3161,6 +3477,7 @@ export class ChatSopEngine {
       const mergedModels = Array.from(
         new Set([...(customSlot?.models || []), nextModel].filter(Boolean)),
       );
+      const customEffort = nextEffortForMode;
       this.moduleConfigs["openai-compatible"] = {
         enabled: true,
         defaultModel: nextModel,
@@ -3174,10 +3491,12 @@ export class ChatSopEngine {
           ? { headers: resolvedHeaders }
           : {}),
         ...(resolvedMetadata ? { modelMetadata: resolvedMetadata } : {}),
+        ...(customEffort ? { reasoningEffort: customEffort } : {}),
       };
       nextConfig.availableModels = mergedModels.map((id) => ({
         id,
-        contextWindow: resolvedMetadata?.[id]?.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
+        contextWindow:
+          resolvedMetadata?.[id]?.contextWindow ?? inferKnownModelDefaults(id, nextBaseUrl).contextWindow,
         state: "ready" as const,
       }));
       this.llmConfig = nextConfig;
@@ -3918,7 +4237,16 @@ export class ChatSopEngine {
     const room =
       activeInfo.provider !== "demo"
         ? this.kernel.updateRoom(createdRoom.id, {
-            preferredLlm: { mode: activeInfo.provider, model: activeInfo.model },
+            preferredLlm: {
+              mode: activeInfo.provider,
+              model: activeInfo.model,
+              ...(this.llmConfig.reasoningEffort
+                ? { reasoningEffort: this.llmConfig.reasoningEffort }
+                : {}),
+              ...(supportsFastMode(activeInfo.provider) && typeof this.llmConfig.fastMode === "boolean"
+                ? { fastMode: this.llmConfig.fastMode }
+                : {}),
+            },
           })
         : createdRoom;
     onEvent?.({ type: "room_created", room });
@@ -4018,6 +4346,13 @@ export class ChatSopEngine {
         }
       } catch {
         // non-fatal
+      }
+    }
+    if (options?.origin === "user" && userText.trim()) {
+      try {
+        this.runtimeHost?.evolution?.onUserMessage?.({ roomId, text: userText });
+      } catch {
+        // non-fatal telemetry
       }
     }
     const { controller: turnController, release: releaseTurn } = this.createLinkedTurnController(
@@ -4306,7 +4641,20 @@ export class ChatSopEngine {
     let sopActivation: SopActivationSummary;
     let sopPromptBlock: string | undefined;
 
-    if (fastPathCheck.hit) {
+    if (preRoom?.sopMemoryMuted) {
+      sopActivation = {
+        engine: "upstream-core",
+        mode: "fast_path",
+        fastPathTarget: "sop-memory-muted",
+        unitsCount: 0,
+        fieldNotesCount: 0,
+        inhibitedCount: 0,
+        coolingCount: 0,
+        inhibitedTargets: [],
+        durationMs: 0,
+      };
+      sopPromptBlock = undefined;
+    } else if (fastPathCheck.hit) {
       const cachedTrails = this.kernel.smellTrails();
       const inhibitedTargets = Array.from(
         new Set(
@@ -4620,6 +4968,7 @@ export class ChatSopEngine {
     let watermarkCacheWriteTokens = 0;
     let watermarkOutputTokens = 0;
     let hasWatermarkStep = false;
+    let usageSource: "provider" | "estimated" | undefined;
     let runError: string | undefined;
     let outputTruncated = false;
     let turnTimedOut = false;
@@ -4651,7 +5000,10 @@ export class ChatSopEngine {
     }): void => {
       discardedUsageLedger.record(usage);
     };
-    const buildUsageTraceFields = () => discardedUsageLedger.buildTraceFields(cacheWriteTokens);
+    const buildUsageTraceFields = () => ({
+      ...discardedUsageLedger.buildTraceFields(cacheWriteTokens),
+      ...(usageSource ? { usageSource } : {}),
+    });
     const MAX_FALLBACK_SWITCHES = 4;
     const MAX_TOTAL_TURN_LOOPS = 10;
     const initialRequestedMode = turnLlmConfig.mode;
@@ -5067,6 +5419,30 @@ export class ChatSopEngine {
         onStatus: (s: string) => onEvent?.({ type: "status", text: s }),
         onPlanUpdate: (steps: TaskPlanStep[]) => emitPlan(steps),
         onInteractivePrompt: (prompt: InteractivePromptPayload) => emitInteractivePrompt(prompt),
+        onLiveContextUsage: (usage: {
+          windowTokens: number;
+          inputTokens: number;
+          outputTokens: number;
+          cacheReadTokens: number;
+          cacheWriteTokens: number;
+          contextWindow?: number;
+        }) => {
+          if (usage.contextWindow && usage.contextWindow > 0) {
+            this.recordRuntimeModelContextWindow(cliProviderMode, turnLlmConfig.model || "", usage.contextWindow);
+          }
+          if (!(usage.windowTokens > 0)) return;
+          const prev = this.liveTurnContextUsage.get(roomId);
+          this.liveTurnContextUsage.set(roomId, {
+            segmentId: context.segmentId,
+            windowTokens: Math.round(usage.windowTokens),
+            inputTokens: usage.inputTokens,
+            cacheReadTokens: usage.cacheReadTokens,
+            cacheWriteTokens: usage.cacheWriteTokens,
+            outputTokens: usage.outputTokens,
+            stepCount: (prev?.stepCount ?? 0) + 1,
+            updatedAt: new Date().toISOString(),
+          });
+        },
         onStep: (step: ExecutionStep) => {
           emitStep(step);
           if (step.kind === "tool" && step.state === "active") {
@@ -5433,17 +5809,26 @@ export class ChatSopEngine {
           midTurnRolloverOverride !== undefined ? midTurnRolloverOverride : midTurnRolloverTokens;
         try {
           if (isAcpCliMode(cliProviderMode)) {
+            const acpModel =
+              turnLlmConfig.model ||
+              (cliProviderMode === "gemini-cli"
+                ? "gemini-4-hydrogen-high"
+                : DEEPSEEK_HARNESS_DEFAULT_MODEL);
+            const rawEffort = mapEffortForAgyAcp(turnLlmConfig.reasoningEffort);
+            // Suffixed AGY models (e.g. `gemini-4-hydrogen-high`) encode effort directly in the slug;
+            // only send ACP `thought_level` for non-suffixed AGY models and for all DSH models.
+            const acpEffort =
+              cliProviderMode === "gemini-cli" && splitAgyModelEffortSuffix(acpModel).suffix
+                ? undefined
+                : rawEffort;
             const acpOptions: AgyCliRunOptions = {
-              model:
-                turnLlmConfig.model ||
-                (cliProviderMode === "gemini-cli"
-                  ? "gemini-4-hydrogen-high"
-                  : DEEPSEEK_HARNESS_DEFAULT_MODEL),
+              model: acpModel,
               prompt: promptStr,
               roomId,
               existingSessionId: sessionIdOverride,
               cwd: resolvedTurnCwd,
               mcpServers: acpMcpServers,
+              ...(acpEffort ? { effort: acpEffort } : {}),
               locale: turnLocale,
               signal: turnSignal,
               midTurnRolloverTokens: effectiveMidTurnLimit,
@@ -5454,6 +5839,7 @@ export class ChatSopEngine {
               ? await runAgyCliTurn(acpOptions)
               : await runDeepSeekHarnessTurn(acpOptions);
           }
+          const externalCliEffort = mapEffortForAgyAcp(turnLlmConfig.reasoningEffort);
           return await launchGenericExternalCliInRoom(
             this.kernel,
             this.authManager.getPolicy(),
@@ -5467,6 +5853,10 @@ export class ChatSopEngine {
                 existingSessionId: sessionIdOverride,
                 cwd: resolvedTurnCwd,
                 authPolicy: this.resolveExternalCliAuthPolicy(roomId),
+                ...(externalCliEffort ? { effort: externalCliEffort } : {}),
+                ...(supportsFastMode(cliProviderMode) && turnLlmConfig.fastMode === true
+                  ? { fastMode: true }
+                  : {}),
                 locale: turnLocale,
                 signal: turnSignal,
                 midTurnRolloverTokens: effectiveMidTurnLimit,
@@ -5478,7 +5868,27 @@ export class ChatSopEngine {
           releaseAllCliLeases();
         }
       };
-      let cliRes = await runSelectedCli(cliPrompt, existingCliSessionId);
+      const mergePeakWindowUsage = (
+        prev?: AgyCliRunResult["peakWindowUsage"],
+        next?: AgyCliRunResult["peakWindowUsage"],
+      ): AgyCliRunResult["peakWindowUsage"] => {
+        if (!prev) return next;
+        if (!next) return prev;
+        const prevTotal = prev.inputTokens + prev.cacheReadTokens + prev.cacheWriteTokens;
+        const nextTotal = next.inputTokens + next.cacheReadTokens + next.cacheWriteTokens;
+        return nextTotal >= prevTotal ? next : prev;
+      };
+      const mergeUsageSource = (
+        prev?: "provider" | "estimated",
+        next?: "provider" | "estimated",
+      ): "provider" | "estimated" | undefined => {
+        if (prev === "provider" || next === "provider") return "provider";
+        return next ?? prev;
+      };
+
+      let cliRes!: AgyCliRunResult;
+      try {
+      cliRes = await runSelectedCli(cliPrompt, existingCliSessionId);
 
       // Resilient ACP Single-Break Auto-Continuation:
       // External ACP CLIs (`agy`) abort the current `session/prompt` sub-turn immediately upon receiving `reject_once`,
@@ -5581,6 +5991,8 @@ export class ChatSopEngine {
           this.kernel.clearSegmentCliSessionId(roomId, context.segmentId);
           const prevRes = cliRes;
           const nextRes = await runSelectedCli(`${buildRolloverCliPrompt()}\n\n${baton}`, undefined);
+          const isPerStepCli =
+            this.providerRegistry.get(cliProviderMode)?.capabilities.usageSemantics === "per-step";
           cliRes = {
             ...nextRes,
             text:
@@ -5589,10 +6001,19 @@ export class ChatSopEngine {
                 : nextRes.text || prevRes.text,
             ttftMs: prevRes.ttftMs ?? nextRes.ttftMs,
             durationMs: prevRes.durationMs + nextRes.durationMs,
-            inputTokens: prevRes.inputTokens + nextRes.inputTokens,
+            inputTokens: isPerStepCli
+              ? (nextRes.inputTokens > 0 ? nextRes.inputTokens : prevRes.inputTokens)
+              : prevRes.inputTokens + nextRes.inputTokens,
             outputTokens: prevRes.outputTokens + nextRes.outputTokens,
-            cacheReadTokens: prevRes.cacheReadTokens + nextRes.cacheReadTokens,
-            cacheWriteTokens: prevRes.cacheWriteTokens + nextRes.cacheWriteTokens,
+            cacheReadTokens: isPerStepCli
+              ? (nextRes.cacheReadTokens > 0 ? nextRes.cacheReadTokens : prevRes.cacheReadTokens)
+              : prevRes.cacheReadTokens + nextRes.cacheReadTokens,
+            cacheWriteTokens: isPerStepCli
+              ? (nextRes.cacheWriteTokens > 0 ? nextRes.cacheWriteTokens : prevRes.cacheWriteTokens)
+              : prevRes.cacheWriteTokens + nextRes.cacheWriteTokens,
+            peakWindowUsage: mergePeakWindowUsage(prevRes.peakWindowUsage, nextRes.peakWindowUsage),
+            contextWindow: nextRes.contextWindow ?? prevRes.contextWindow,
+            usageSource: mergeUsageSource(prevRes.usageSource, nextRes.usageSource),
             llmSteps:
               prevRes.llmSteps !== undefined || nextRes.llmSteps !== undefined
                 ? (prevRes.llmSteps ?? 0) + (nextRes.llmSteps ?? 0)
@@ -5718,6 +6139,8 @@ export class ChatSopEngine {
           recordDiscardedUsage(nextRes);
           nextRes = await runSelectedCli(`${buildFreshCliPrompt()}\n\n${continuePrompt}`, undefined);
         }
+        const isPerStepCli =
+          this.providerRegistry.get(cliProviderMode)?.capabilities.usageSemantics === "per-step";
         cliRes = {
           ...nextRes,
           text:
@@ -5726,10 +6149,19 @@ export class ChatSopEngine {
               : nextRes.text || prevRes.text,
           ttftMs: prevRes.ttftMs ?? nextRes.ttftMs,
           durationMs: prevRes.durationMs + nextRes.durationMs,
-          inputTokens: prevRes.inputTokens + nextRes.inputTokens,
+          inputTokens: isPerStepCli
+            ? Math.max(prevRes.inputTokens, nextRes.inputTokens)
+            : prevRes.inputTokens + nextRes.inputTokens,
           outputTokens: prevRes.outputTokens + nextRes.outputTokens,
-          cacheReadTokens: prevRes.cacheReadTokens + nextRes.cacheReadTokens,
-          cacheWriteTokens: prevRes.cacheWriteTokens + nextRes.cacheWriteTokens,
+          cacheReadTokens: isPerStepCli
+            ? Math.max(prevRes.cacheReadTokens, nextRes.cacheReadTokens)
+            : prevRes.cacheReadTokens + nextRes.cacheReadTokens,
+          cacheWriteTokens: isPerStepCli
+            ? Math.max(prevRes.cacheWriteTokens, nextRes.cacheWriteTokens)
+            : prevRes.cacheWriteTokens + nextRes.cacheWriteTokens,
+          peakWindowUsage: mergePeakWindowUsage(prevRes.peakWindowUsage, nextRes.peakWindowUsage),
+          contextWindow: nextRes.contextWindow ?? prevRes.contextWindow,
+          usageSource: mergeUsageSource(prevRes.usageSource, nextRes.usageSource),
           llmSteps:
             prevRes.llmSteps !== undefined || nextRes.llmSteps !== undefined
               ? (prevRes.llmSteps ?? 0) + (nextRes.llmSteps ?? 0)
@@ -5800,6 +6232,9 @@ export class ChatSopEngine {
           outputTokens: prevRes.outputTokens + wrapRes.outputTokens,
           cacheReadTokens: prevRes.cacheReadTokens + wrapRes.cacheReadTokens,
           cacheWriteTokens: prevRes.cacheWriteTokens + wrapRes.cacheWriteTokens,
+          peakWindowUsage: mergePeakWindowUsage(prevRes.peakWindowUsage, wrapRes.peakWindowUsage),
+          contextWindow: wrapRes.contextWindow ?? prevRes.contextWindow,
+          usageSource: mergeUsageSource(prevRes.usageSource, wrapRes.usageSource),
           llmSteps:
             prevRes.llmSteps !== undefined || wrapRes.llmSteps !== undefined
               ? (prevRes.llmSteps ?? 0) + (wrapRes.llmSteps ?? 0)
@@ -5957,6 +6392,9 @@ export class ChatSopEngine {
               outputTokens: prevRes.outputTokens + retryRes.outputTokens,
               cacheReadTokens: prevRes.cacheReadTokens + retryRes.cacheReadTokens,
               cacheWriteTokens: prevRes.cacheWriteTokens + retryRes.cacheWriteTokens,
+              peakWindowUsage: mergePeakWindowUsage(prevRes.peakWindowUsage, retryRes.peakWindowUsage),
+              contextWindow: retryRes.contextWindow ?? prevRes.contextWindow,
+              usageSource: mergeUsageSource(prevRes.usageSource, retryRes.usageSource),
               llmSteps:
                 prevRes.llmSteps !== undefined || retryRes.llmSteps !== undefined
                   ? (prevRes.llmSteps ?? 0) + (retryRes.llmSteps ?? 0)
@@ -5992,6 +6430,9 @@ export class ChatSopEngine {
               outputTokens: prevRes.outputTokens + retryRes.outputTokens,
               cacheReadTokens: prevRes.cacheReadTokens + retryRes.cacheReadTokens,
               cacheWriteTokens: prevRes.cacheWriteTokens + retryRes.cacheWriteTokens,
+              peakWindowUsage: mergePeakWindowUsage(prevRes.peakWindowUsage, retryRes.peakWindowUsage),
+              contextWindow: retryRes.contextWindow ?? prevRes.contextWindow,
+              usageSource: mergeUsageSource(prevRes.usageSource, retryRes.usageSource),
               llmSteps:
                 prevRes.llmSteps !== undefined || retryRes.llmSteps !== undefined
                   ? (prevRes.llmSteps ?? 0) + (retryRes.llmSteps ?? 0)
@@ -6011,16 +6452,37 @@ export class ChatSopEngine {
           };
         }
       }
+      } finally {
+        this.liveTurnContextUsage.delete(roomId);
+      }
 
+      if (cliRes.contextWindow && cliRes.contextWindow > 0) {
+        this.recordRuntimeModelContextWindow(cliProviderMode, turnLlmConfig.model || "", cliRes.contextWindow);
+      }
+      usageSource = cliRes.usageSource;
       ttftMs = cliRes.ttftMs;
       inputTokens = cliRes.inputTokens;
-      watermarkInputTokens = cliRes.inputTokens;
       outputTokens = cliRes.outputTokens;
-      watermarkOutputTokens = cliRes.outputTokens;
       cacheReadTokens = cliRes.cacheReadTokens || 0;
-      watermarkCacheReadTokens = cliRes.cacheReadTokens || 0;
       cacheWriteTokens = cliRes.cacheWriteTokens || 0;
-      watermarkCacheWriteTokens = cliRes.cacheWriteTokens || 0;
+      if (cliRes.peakWindowUsage) {
+        watermarkInputTokens = cliRes.peakWindowUsage.inputTokens;
+        watermarkOutputTokens = cliRes.peakWindowUsage.outputTokens;
+        watermarkCacheReadTokens = cliRes.peakWindowUsage.cacheReadTokens;
+        watermarkCacheWriteTokens = cliRes.peakWindowUsage.cacheWriteTokens;
+        hasWatermarkStep = true;
+      } else {
+        watermarkInputTokens = cliRes.inputTokens;
+        watermarkOutputTokens = cliRes.outputTokens;
+        watermarkCacheReadTokens = cliRes.cacheReadTokens || 0;
+        watermarkCacheWriteTokens = cliRes.cacheWriteTokens || 0;
+        if (
+          this.providerRegistry.get(cliProviderMode)?.capabilities.usageSemantics === "per-step" &&
+          (watermarkInputTokens > 0 || watermarkCacheReadTokens > 0 || watermarkCacheWriteTokens > 0)
+        ) {
+          hasWatermarkStep = true;
+        }
+      }
       rawToolCalls = cliRes.rawToolCalls;
       llmStepCount = cliRes.llmSteps;
 
@@ -6480,12 +6942,17 @@ export class ChatSopEngine {
         tools: piToolsChars,
       };
 
+      const piThinkingLevel =
+        turnLlmConfig.reasoningEffort && turnLlmConfig.reasoningEffort !== "default"
+          ? mapEffortForPiHarness(turnLlmConfig.reasoningEffort)
+          : "off";
+
       const agent: Agent = new Agent({
         sessionId: `${roomId}:${context.segmentId}`,
         initialState: {
           systemPrompt: piSystemPrompt,
           model,
-          thinkingLevel: "off",
+          thinkingLevel: piThinkingLevel,
           tools: piTools,
           messages: toPiHistory(
             context.windowMessages,
@@ -6531,18 +6998,50 @@ export class ChatSopEngine {
       const formatPiToolDetail = (args: unknown): string | undefined => {
         if (!args || typeof args !== "object") return undefined;
         const rec = args as Record<string, unknown>;
+        const cmd = rec.CommandLine || rec.command || rec.cmd;
+        if (typeof cmd === "string" && cmd.trim()) {
+          return cmd.trim().slice(0, 140);
+        }
+        const filePath =
+          rec.AbsolutePath || rec.Path || rec.path || rec.filePath || rec.file_path || rec.TargetFile;
+        if (typeof filePath === "string" && filePath.trim()) {
+          const trimmed = filePath.trim();
+          const parts = trimmed.split(/[\\/]/).filter(Boolean);
+          const shortPath = parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : trimmed;
+          const num = (v: unknown): number | undefined => {
+            if (typeof v === "number" && Number.isFinite(v)) return Math.trunc(v);
+            if (typeof v === "string" && /^\d+$/.test(v.trim())) return Number.parseInt(v.trim(), 10);
+            return undefined;
+          };
+          const startLine = num(rec.StartLine ?? rec.startLine ?? rec.start_line ?? rec.line_start);
+          const endLine = num(rec.EndLine ?? rec.endLine ?? rec.end_line ?? rec.line_end);
+          let rangeSuffix = "";
+          if (startLine !== undefined || endLine !== undefined) {
+            rangeSuffix =
+              startLine !== undefined && endLine !== undefined
+                ? ` (L${startLine}-${endLine})`
+                : startLine !== undefined
+                  ? ` (L${startLine}+)`
+                  : ` (L1-${endLine})`;
+          } else {
+            const offset = num(rec.offset ?? rec.Offset);
+            const limit = num(rec.limit ?? rec.Limit);
+            if (offset !== undefined || limit !== undefined) {
+              const rp: string[] = [];
+              if (offset !== undefined) rp.push(`offset=${offset}`);
+              if (limit !== undefined) rp.push(`limit=${limit}`);
+              rangeSuffix = ` (${rp.join(",")})`;
+            }
+          }
+          return `${shortPath}${rangeSuffix}`;
+        }
         const preferred =
-          rec.CommandLine ||
-          rec.command ||
-          rec.cmd ||
-          rec.path ||
-          rec.filePath ||
           rec.target ||
           rec.query ||
           rec.url ||
           rec.topic;
         if (typeof preferred === "string" && preferred.trim()) {
-          return preferred.trim().slice(0, 120);
+          return preferred.trim().slice(0, 140);
         }
         const keys = Object.keys(rec).slice(0, 3);
         if (keys.length === 0) return undefined;
@@ -6598,6 +7097,39 @@ export class ChatSopEngine {
 
       const unsubscribe = agent.subscribe((ev) => {
         touchPiActivity();
+        if (ev.type === "message_end") {
+          try {
+            const msg = (ev as unknown as {
+              message?: {
+                role?: string;
+                usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number };
+              };
+            }).message;
+            if (msg?.role === "assistant" && msg.usage) {
+              const inTok = Math.max(0, Number(msg.usage.input) || 0);
+              const outTok = Math.max(0, Number(msg.usage.output) || 0);
+              const crTok = Math.max(0, Number(msg.usage.cacheRead) || 0);
+              const cwTok = Math.max(0, Number(msg.usage.cacheWrite) || 0);
+              const stepWindow = inTok + crTok + cwTok;
+              if (stepWindow > 0) {
+                const prev = this.liveTurnContextUsage.get(roomId);
+                this.liveTurnContextUsage.set(roomId, {
+                  segmentId: context.segmentId,
+                  windowTokens: Math.round(stepWindow),
+                  inputTokens: inTok,
+                  cacheReadTokens: crTok,
+                  cacheWriteTokens: cwTok,
+                  outputTokens: outTok,
+                  stepCount: (prev?.stepCount ?? 0) + 1,
+                  updatedAt: new Date().toISOString(),
+                });
+              }
+            }
+          } catch {
+            // Never let live telemetry interfere with a running turn.
+          }
+          return;
+        }
         if (ev.type === "message_update") {
           const ame = ev.assistantMessageEvent as Record<string, any>;
           if (ame.type === "thinking_delta" && typeof ame.delta === "string" && ame.delta) {
@@ -6719,6 +7251,16 @@ export class ChatSopEngine {
               isError: uiToolFailed,
               rawError: rawToolFailed,
             });
+            try {
+              this.runtimeHost?.evolution?.onToolOutcome?.({
+                roomId: room.id,
+                toolName: ev.toolName,
+                ok: !rawToolFailed,
+                errorSignature: rawToolFailed ? (outputPreview || detail || "tool_error") : undefined,
+              });
+            } catch {
+              // non-fatal telemetry
+            }
             const faultAttr = rawToolFailed
               ? classifyToolFaultLayer(ev.toolName, outputPreview || detail || "")
               : null;
@@ -6912,6 +7454,7 @@ export class ChatSopEngine {
                   clientCompatibility: backup.clientCompatibility,
                   headers: backup.headers,
                   modelMetadata: backup.modelMetadata,
+                  reasoningEffort: turnLlmConfig.reasoningEffort,
                 });
                 agent.state.model = backupPiModel;
                 agent.state.messages = [...prePromptMessages];
@@ -7186,6 +7729,7 @@ export class ChatSopEngine {
           }
           turnSignal.removeEventListener("abort", onAgentAbort);
           unsubscribe();
+          this.liveTurnContextUsage.delete(roomId);
           closePiTransientSteps();
           const lingeringThink = stepsMap.get("pi_thinking");
           if (lingeringThink && lingeringThink.state === "active") {
@@ -7259,6 +7803,9 @@ export class ChatSopEngine {
         watermarkCacheReadTokens = turnUsage.peakWindow.cacheRead;
         watermarkCacheWriteTokens = turnUsage.peakWindow.cacheWrite;
         watermarkOutputTokens = turnUsage.peakWindow.output;
+      }
+      if (peakWindowTokens > 0 || turnUsage.total.output > 0) {
+        usageSource = "provider";
       }
 
       if (piTimedOut) {
@@ -8484,7 +9031,8 @@ export class ChatSopEngine {
       toolLedger.traces.length,
       uniqueRawToolCount,
     );
-    const usePerStepWatermark = providerUsageSemantics === "per-step";
+    const usePerStepWatermark = providerUsageSemantics === "per-step" || hasWatermarkStep;
+    const effectiveUsageSemantics = usePerStepWatermark ? "per-step" : providerUsageSemantics;
     // Fallback token estimation when a provider/gateway omits usage metadata on a completed turn
     // (e.g. Ollama, custom OpenAI-compatible relays, or external CLIs without final usage frames).
     if (
@@ -8501,6 +9049,7 @@ export class ChatSopEngine {
       const estimatedOut = Math.max(1, Math.ceil(assistantText.length / 3.2));
       inputTokens = estimatedIn;
       outputTokens = estimatedOut;
+      usageSource = "estimated";
       if (!hasWatermarkStep) {
         hasWatermarkStep = true;
         watermarkInputTokens = estimatedIn;
@@ -8532,7 +9081,7 @@ export class ChatSopEngine {
       outputTokens: effectiveWatermarkOutput,
       cacheReadTokens: effectiveWatermarkCacheRead,
       cacheWriteTokens: effectiveWatermarkCacheWrite,
-      usageSemantics: providerUsageSemantics,
+      usageSemantics: effectiveUsageSemantics,
       toolCount: effectiveTurnToolCount,
       llmStepCount,
       harvestedPaths: harvestedPaths.size > 0 ? Array.from(harvestedPaths) : undefined,
@@ -8581,7 +9130,7 @@ export class ChatSopEngine {
           cacheWriteTokens: effectiveWatermarkCacheWrite,
           toolCount: effectiveTurnToolCount,
           llmStepCount,
-          usageSemantics: providerUsageSemantics,
+          usageSemantics: effectiveUsageSemantics,
         }),
         ...(promptBlocksChars ? { promptBlocks: promptBlocksChars } : {}),
         ...buildUsageTraceFields(),

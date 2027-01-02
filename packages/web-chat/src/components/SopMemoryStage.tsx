@@ -238,6 +238,7 @@ export const SopMemoryStage = React.memo(function SopMemoryStage({
               isZh={isZh}
               variant="fullscreen"
               onForceRollover={onForceRollover}
+              onRefreshAll={onRefreshAll}
               onNotice={(msg) => toast.info(msg)}
             />
           )}

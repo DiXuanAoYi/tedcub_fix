@@ -37,8 +37,9 @@ function traceWindowTokens(trace: TurnTrace): number {
   return Math.max(0, Math.round(traffic / steps));
 }
 
-/** True when the trace carries real provider-reported occupancy (not a zero/empty placeholder). */
+/** True when the trace carries real provider-reported occupancy (not a zero/empty placeholder or char estimate). */
 function traceHasMeasuredWindow(trace: TurnTrace): boolean {
+  if (trace.contextStats?.usageSource === "estimated") return false;
   return traceWindowTokens(trace) > 0;
 }
 
@@ -66,8 +67,16 @@ export function registerContextUsageRoutes(app: Hono, deps: ContextUsageRouteDep
     const ctxCfg = kernel.getContextConfig();
     const llm = engine.getLlmPublicConfig();
     const mode: "auto" | "manual" = ctxCfg.rolloverSoftTokenMode === "manual" ? "manual" : "auto";
-    const model = room.preferredLlm?.model?.trim() || llm.model || "";
-    const provider = room.preferredLlm?.mode?.trim() || llm.mode || "";
+    const modules = engine.getModulesPublicState();
+    const preferredMode = room.preferredLlm?.mode?.trim() || "";
+    const provider = preferredMode || llm.mode || "";
+    const roomModule = modules.find((m) => m.id === provider);
+    const model =
+      room.preferredLlm?.model?.trim() ||
+      (preferredMode && preferredMode !== llm.mode ? roomModule?.defaultModel?.trim() || "" : "") ||
+      llm.model ||
+      roomModule?.defaultModel?.trim() ||
+      "";
     const resolved = resolveEffectiveSoftTokenLimit({
       mode,
       configuredLimit: ctxCfg.rolloverSoftTokenLimit,
@@ -76,16 +85,23 @@ export function registerContextUsageRoutes(app: Hono, deps: ContextUsageRouteDep
       modelTokenOverrides: ctxCfg.modelTokenOverrides,
     });
 
-    const modules = engine.getModulesPublicState();
-    const roomModule = modules.find((m) => m.id === provider);
-    const metadataWindow =
-      (roomModule?.modelMetadata as Record<string, { contextWindow?: number } | undefined> | undefined)?.[model]
-        ?.contextWindow ||
-      (llm.modelMetadata as Record<string, { contextWindow?: number } | undefined> | undefined)?.[model]
-        ?.contextWindow ||
-      llm.availableModels?.find((m) => m.id === model)?.contextWindow ||
-      0;
-    const windowTokens = Number(metadataWindow) || null;
+    const resolvedWindow =
+      typeof engine.resolveModelContextWindow === "function"
+        ? engine.resolveModelContextWindow(provider, model)
+        : {
+            window:
+              Number(
+                (roomModule?.modelMetadata as Record<string, { contextWindow?: number } | undefined> | undefined)?.[
+                  model
+                ]?.contextWindow ||
+                  (llm.modelMetadata as Record<string, { contextWindow?: number } | undefined> | undefined)?.[model]
+                    ?.contextWindow ||
+                  0,
+              ) || null,
+            source: null,
+          };
+    const windowTokens = resolvedWindow.window;
+    const windowSource = resolvedWindow.source;
 
     const activeSegmentId = room.activeSegmentId;
     const activeSeg = room.segments.find((s) => s.segmentId === activeSegmentId);
@@ -107,8 +123,12 @@ export function registerContextUsageRoutes(app: Hono, deps: ContextUsageRouteDep
       const cacheWrite = Math.max(0, cs?.cacheWriteTokens || 0);
       // True cache hit ratio = cacheRead / total prompt tokens of this trace (never count cacheWrite as hit,
       // and always use matching cumulative denominator so multi-step cacheRead never divides single-step window).
+      // Only compute when the provider actually reported cache telemetry (cacheRead > 0 or cacheWrite > 0).
       const promptTotal = inTok + cacheRead + cacheWrite;
-      const cacheHit = promptTotal > 0 ? Math.max(0, Math.min(1, cacheRead / promptTotal)) : null;
+      const cacheHit =
+        promptTotal > 0 && (cacheRead > 0 || cacheWrite > 0)
+          ? Math.max(0, Math.min(1, cacheRead / promptTotal))
+          : null;
       return {
         turn: i + 1,
         timestamp: t.timestamp,
@@ -124,6 +144,17 @@ export function registerContextUsageRoutes(app: Hono, deps: ContextUsageRouteDep
 
     const latest = segTraces.length > 0 ? segTraces[segTraces.length - 1] : null;
     const latestMeasured = latest ? { tokens: traceWindowTokens(latest), timestamp: latest.timestamp, turn: segTraces.length } : null;
+    const rawLive = typeof engine.getLiveTurnContextUsage === "function"
+      ? engine.getLiveTurnContextUsage(roomId)
+      : null;
+    const liveInFlight =
+      rawLive && rawLive.segmentId === activeSegmentId && rawLive.windowTokens > 0
+        ? {
+            tokens: rawLive.windowTokens,
+            stepCount: rawLive.stepCount,
+            updatedAt: rawLive.updatedAt,
+          }
+        : null;
 
     // ---- Prompt block ledger ----
     // 1) Prefer the latest trace of THIS segment (including traces without provider usage) that carries the instrumented ledger.
@@ -200,6 +231,7 @@ export function registerContextUsageRoutes(app: Hono, deps: ContextUsageRouteDep
     // ---- Self-calibration: chars per token observed in this room's latest instrumented trace ----
     let charsPerToken: number | null = null;
     for (const t of roomTracesNewestFirst) {
+      if (!traceHasMeasuredWindow(t)) continue;
       const pb = t.contextStats?.promptBlocks;
       const w = traceWindowTokens(t);
       if (!pb || w <= 0) continue;
@@ -231,7 +263,9 @@ export function registerContextUsageRoutes(app: Hono, deps: ContextUsageRouteDep
       topic: string | null;
     } | null = null;
     if (prevSeg) {
-      const prevTraces = roomTracesNewestFirst.filter((t) => t.segmentId === prevSeg.segmentId);
+      const prevTraces = roomTracesNewestFirst.filter(
+        (t) => t.segmentId === prevSeg.segmentId && traceHasMeasuredWindow(t),
+      );
       const peakFromTraces = prevTraces.reduce((max, t) => Math.max(max, traceWindowTokens(t)), 0);
       previousSegment = {
         segmentId: prevSeg.segmentId,
@@ -251,12 +285,14 @@ export function registerContextUsageRoutes(app: Hono, deps: ContextUsageRouteDep
       model,
       provider,
       window: windowTokens,
+      windowSource,
       softLimit: resolved.effectiveLimit,
       configuredLimit: ctxCfg.rolloverSoftTokenLimit,
       softMode: mode,
       softSource: resolved.source,
       activeEstimatedTokens: Math.round(activeSeg?.estimatedTokens || 0),
       measured: latestMeasured,
+      live: liveInFlight,
       predictedTokens,
       blocksChars,
       blocksBasis,
@@ -265,7 +301,7 @@ export function registerContextUsageRoutes(app: Hono, deps: ContextUsageRouteDep
       totalChars,
       series,
       previousSegment,
-      updatedAt: latest?.timestamp || null,
+      updatedAt: liveInFlight?.updatedAt || latest?.timestamp || null,
     });
   });
 }

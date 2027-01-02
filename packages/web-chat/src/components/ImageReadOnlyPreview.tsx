@@ -86,6 +86,7 @@ export function ImageReadOnlyPreview({
   const frameRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const prevSrcRef = useRef(src);
+  const lastWheelNavAtRef = useRef(0);
 
   const [viewportSize, setViewportSize] = useState<{ width: number; height: number } | null>(null);
   const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null);
@@ -290,6 +291,33 @@ export function ImageReadOnlyPreview({
   useLayoutEffect(() => {
     applyPendingAnchor();
   }, [effectiveScale, displaySize?.width, displaySize?.height, applyPendingAnchor]);
+
+  // Mouse wheel switches previous / next photo when fitted cleanly in the viewport (Ctrl/Cmd + wheel still zooms;
+  // zoomed-in pan/scroll stays completely native).
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el || !mediaNav || (!mediaNav.hasPrev && !mediaNav.hasNext) || compareOpen) return;
+    if (zoomState.mode !== "fit" || canPan) return;
+
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+      if (Math.abs(delta) < 4) return;
+      e.preventDefault();
+      const now = Date.now();
+      if (now - lastWheelNavAtRef.current < 180) return;
+      if (delta > 0 && mediaNav.hasNext) {
+        lastWheelNavAtRef.current = now;
+        mediaNav.onNext();
+      } else if (delta < 0 && mediaNav.hasPrev) {
+        lastWheelNavAtRef.current = now;
+        mediaNav.onPrev();
+      }
+    };
+
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [mediaNav, compareOpen, zoomState.mode, canPan]);
 
   const applyScaleWithAnchor = useCallback(
     (nextMode: ImageZoomState, clientX?: number, clientY?: number) => {

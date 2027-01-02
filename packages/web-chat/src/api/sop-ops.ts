@@ -49,6 +49,19 @@ export const sopHubOpsApi = {
       body: JSON.stringify(input),
     });
   },
+  resetFieldNotes(relPath: string): Promise<{
+    ok: boolean;
+    path: string;
+    removedEntries: number;
+    sizeBytes: number;
+    mtimeIso: string;
+    report: SopTopologyReport;
+  }> {
+    return sopFetch("/api/sop/field-notes/reset", {
+      method: "POST",
+      body: JSON.stringify({ path: relPath }),
+    });
+  },
   createNode(input: {
     kind: "master" | "shared";
     slug: string;

@@ -132,8 +132,8 @@ export function StorageGovernanceSection({ isZh }: { isZh: boolean }) {
             onClick={() =>
               void handleCleanup("all-safe", isZh ? "一键安全瘦身" : "All Safe Cleanup")
             }
-            className="inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-[11.5px] font-medium text-white transition hover:opacity-90 disabled:opacity-50"
-            style={{ backgroundColor: "var(--tc-accent)" }}
+            className="inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-[11.5px] font-semibold transition hover:opacity-90 disabled:opacity-50"
+            style={{ backgroundColor: "var(--tc-accent-bg)", color: "var(--tc-accent-ink)", border: "1px solid var(--tc-accent-border)" }}
           >
             {busyAction === "all-safe" ? (
               <Loader2 className="h-3 w-3 animate-spin" />

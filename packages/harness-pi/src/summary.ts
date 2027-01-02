@@ -600,8 +600,8 @@ async function runLlmSynthesis(
   if (!useLive) return null;
 
   // Same shared model factory as the main turn loop: four-protocol mapping, metadata
-  // overrides, normalized base URL and resolved client headers (incl. reasoning metadata).
-  const model = buildPiModel(llmConfig);
+  // overrides, normalized base URL and resolved client headers (summary stays at thinkingLevel "off").
+  const model = buildPiModel({ ...llmConfig, reasoningEffort: "off" });
   const agent = new Agent({
     sessionId: `summary:${Date.now()}`,
     initialState: {

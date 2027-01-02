@@ -1,5 +1,12 @@
-import { RoomCliAccountSelect } from "./RoomCliAccountSelect";
-const EXTERNAL_CLI_MODE_IDS = new Set<string>(["gemini-cli", "claude-cli", "codebuddy-cli", "codex-cli", "opencode-cli", "deepseek-harness"]);
+import {
+  ModelEffortPopover,
+  resolveActiveModelEffortContext,
+} from "./ModelEffortPopover";
+import {
+  formatReasoningEffortLabel,
+  resolveAgyModelWithEffort,
+  type ReasoningEffort,
+} from "@chat-sop/provider-plugins";
 import React, { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import {
@@ -53,6 +60,8 @@ import { useAppPreferences } from "../preferences";
 import { ContextUsagePill } from "./ContextUsagePill";
 import {
   buildPastedFileName,
+  extractDoubleSlashPassthrough,
+  filterWorkspaceFolders,
   parseSlashCommand,
   type ContextUsageInfo,
 } from "../utils/composer-assists";
@@ -155,7 +164,13 @@ export function ChatComposer({
   runningRoomIds?: string[];
   hub?: SopHubSnapshot | null;
   health?: HealthInfo | null;
-  roomPreferredLlm?: { mode: string; model: string; accountId?: string } | null;
+  roomPreferredLlm?: {
+    mode: string;
+    model: string;
+    accountId?: string;
+    reasoningEffort?: ReasoningEffort;
+    fastMode?: boolean;
+  } | null;
   roomAuthState?: RoomAuthState | null;
   roomGoalState?: RoomGoalState | null;
   draftAuthPreset?: PermissionProfilePreset | null;
@@ -171,7 +186,12 @@ export function ChatComposer({
   onSubmit: () => void;
   onStop?: () => void;
   onRequestStopByEsc?: () => void;
-  onSelectModel?: (modelId: string, mode?: LlmProviderMode) => Promise<void> | void;
+  onSelectModel?: (
+    modelId: string,
+    mode?: LlmProviderMode,
+    reasoningEffort?: ReasoningEffort,
+    fastMode?: boolean,
+  ) => Promise<void> | void;
   onOpenModelSettings?: () => void;
   onSelectAuthPreset?: (preset: PermissionProfilePreset) => Promise<void> | void;
   onOpenAuthSettings?: () => void;
@@ -439,6 +459,36 @@ ${text}` : text);
 
   const executeComposerSubmit = async () => {
     const trimmed = latestValueRef.current.trim();
+    // Orca-style double-slash passthrough (//compact, //clear ...): strip one leading /
+    // and send /<cmd> directly to the active CLI/agent without intercepting locally in Tedcub.
+    const passthroughCmd = extractDoubleSlashPassthrough(trimmed);
+    if (passthroughCmd) {
+      if (streaming && steerMode === "queue") {
+        setQueuedFollowUps((prev) => [
+          ...prev,
+          {
+            id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            text: passthroughCmd,
+            attachments: [...attachments],
+          },
+        ]);
+        onChange("");
+        onAttachmentsChange(
+          (prev) => (prev.length > 0 ? [] : prev),
+          currentRoomId || "__draft__",
+        );
+        onNotice?.(
+          isZh
+            ? `已加入排队（第 ${queuedFollowUps.length + 1} 条），当前轮次完成后将自动发送 ${passthroughCmd}`
+            : `Queued ${passthroughCmd} — will auto-send when the current turn finishes`,
+        );
+        return;
+      }
+      onChange(passthroughCmd);
+      latestValueRef.current = passthroughCmd;
+      window.setTimeout(() => onSubmitRef.current(), 0);
+      return;
+    }
     // ---- Slash commands that ACTUALLY execute (Enter runs them; nothing is sent to the model) ----
     const slash = parseSlashCommand(trimmed);
     if (slash) {
@@ -1014,37 +1064,6 @@ ${text}` : text);
     }
   }, [value, minRows, fontScale, textareaRef]);
 
-  const activeTrigger = useMemo<ActiveTriggerResolution | null>(() => {
-    if (!enableMentions || activeCaret === null) return null;
-    return pluginRegistry.resolveAtCaret(value, activeCaret, {
-      isGroup,
-      currentRoomId,
-      groupMembers,
-      rooms,
-      runningRoomIds,
-      workspaceFiles,
-    });
-  }, [
-    enableMentions,
-    activeCaret,
-    value,
-    pluginRegistry,
-    isGroup,
-    currentRoomId,
-    groupMembers,
-    rooms,
-    runningRoomIds,
-    workspaceFiles,
-  ]);
-
-  const suggestions = activeTrigger?.suggestions ?? [];
-  const isZh = language === "zh-CN";
-  const resolvedPlaceholder =
-    placeholder ||
-    (isZh
-      ? "输入消息，可拖入文件、粘贴图片或 @ 搭档接入摘要…"
-      : "Message Tedcub, drop files, paste images, or @ mention a partner…");
-
   const enabledModules = useMemo<ProviderModulePublicState[]>(() => {
     const list = (health?.modules || []).filter((m) => m.enabled);
     if (list.length > 0) return list;
@@ -1062,6 +1081,39 @@ ${text}` : text);
     }
     return health.llm.mode;
   }, [health, roomPreferredLlm?.mode, enabledModules]);
+
+  const activeTrigger = useMemo<ActiveTriggerResolution | null>(() => {
+    if (!enableMentions || activeCaret === null) return null;
+    return pluginRegistry.resolveAtCaret(value, activeCaret, {
+      isGroup,
+      currentRoomId,
+      groupMembers,
+      rooms,
+      runningRoomIds,
+      workspaceFiles,
+      llmMode: effectiveMode,
+    });
+  }, [
+    enableMentions,
+    activeCaret,
+    value,
+    pluginRegistry,
+    isGroup,
+    currentRoomId,
+    groupMembers,
+    rooms,
+    runningRoomIds,
+    workspaceFiles,
+    effectiveMode,
+  ]);
+
+  const suggestions = activeTrigger?.suggestions ?? [];
+  const isZh = language === "zh-CN";
+  const resolvedPlaceholder =
+    placeholder ||
+    (isZh
+      ? "输入消息，可拖入文件、粘贴图片或 @ 搭档接入摘要…"
+      : "Message Tedcub, drop files, paste images, or @ mention a partner…");
 
   const activeModelId = useMemo(() => {
     if (!health) return "demo-local";
@@ -1286,6 +1338,34 @@ ${text}` : text);
         }
         replaceRangeInComposer(startIdx, endIdx, parts.join(""));
         onNotice?.(isZh ? "已插入工作区 git diff" : "Inserted workspace git diff");
+        return;
+      }
+      if (kind === "workspace") {
+        if (workspaceFiles.length === 0) {
+          onNotice?.(
+            isZh
+              ? "当前房间尚未索引到工作区文件，请先绑定工作区目录"
+              : "No workspace files indexed for this room yet",
+          );
+          return;
+        }
+        const topDirs = filterWorkspaceFolders(workspaceFiles, "/", 12);
+        const rootFiles = workspaceFiles.filter((f) => !f.includes("/") && !f.includes("\\")).slice(0, 12);
+        const header = isZh
+          ? "\n当前工作区文件概览（" + workspaceFiles.length + " 个文件）："
+          : "\nCurrent workspace overview (" + workspaceFiles.length + " files):";
+        const lines: string[] = [header];
+        if (topDirs.length > 0) {
+          const dirStr = topDirs.map((d) => "`" + d.path + "/` (" + d.fileCount + ")").join("、");
+          lines.push((isZh ? "主要目录：" : "Top directories: ") + dirStr);
+        }
+        if (rootFiles.length > 0) {
+          const fileStr = rootFiles.map((f) => "`" + f + "`").join("、");
+          lines.push((isZh ? "根目录文件：" : "Root files: ") + fileStr);
+        }
+        lines.push("");
+        replaceRangeInComposer(startIdx, endIdx, lines.join("\n") + "\n");
+        onNotice?.(isZh ? "已插入工作区目录与文件概览" : "Inserted workspace overview");
         return;
       }
     } catch (err) {
@@ -1627,15 +1707,74 @@ ${text}` : text);
     }
   };
 
-  const handlePickModel = async (nextModel: string, nextMode: LlmProviderMode) => {
-    setModelPickerOpen(false);
-    if (!onSelectModel || (nextModel === activeModelId && nextMode === effectiveMode)) return;
+  const handlePickModel = async (
+    nextModel: string,
+    nextMode: LlmProviderMode,
+    reasoningEffort?: ReasoningEffort,
+    options?: { keepOpen?: boolean; fastMode?: boolean },
+  ) => {
+    if (!options?.keepOpen) {
+      setModelPickerOpen(false);
+    }
+    if (!onSelectModel) return;
+    const sameRoute = nextModel === activeModelId && nextMode === effectiveMode;
+    if (sameRoute && !reasoningEffort && typeof options?.fastMode !== "boolean") return;
     setSwitchingModel(true);
     try {
-      await onSelectModel(nextModel, nextMode);
+      await onSelectModel(nextModel, nextMode, reasoningEffort, options?.fastMode);
     } finally {
       setSwitchingModel(false);
     }
+  };
+
+  const handleActivateStandaloneModel = async (
+    providerId: string,
+    modelId: string,
+    options?: { keepOpen?: boolean },
+  ) => {
+    if (!options?.keepOpen) {
+      setModelPickerOpen(false);
+    }
+    setSwitchingModel(true);
+    try {
+      await fetch(
+        `/api/config/llm/standalone/${encodeURIComponent(providerId)}/activate`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model: modelId }),
+        },
+      );
+      await onSelectModel?.(modelId, "openai-compatible");
+    } finally {
+      setSwitchingModel(false);
+    }
+  };
+
+  const handleCycleReasoningEffort = () => {
+    if (!health || switchingModel || !onSelectModel) return;
+    const ctx = resolveActiveModelEffortContext({
+      mode: effectiveMode,
+      modelId: activeModelId,
+      health,
+      roomPreferredLlm,
+    });
+    if (ctx.supportedEfforts.length <= 1) return;
+    const curIdx = Math.max(0, ctx.supportedEfforts.indexOf(ctx.effectiveEffort));
+    const nextEffort = ctx.supportedEfforts[(curIdx + 1) % ctx.supportedEfforts.length];
+    if (!nextEffort) return;
+    const label = formatReasoningEffortLabel(nextEffort, isZh ? "zh-CN" : "en");
+    if (ctx.activeAgyFolded?.isSuffixed && effectiveMode === "gemini-cli") {
+      const nextSlug = resolveAgyModelWithEffort(
+        ctx.activeAgyFolded.baseModel,
+        nextEffort,
+        ctx.activeAgyFolded.suffixes,
+      );
+      void handlePickModel(nextSlug, "gemini-cli", nextEffort, { keepOpen: true });
+    } else {
+      void handlePickModel(activeModelId, effectiveMode, nextEffort, { keepOpen: true });
+    }
+    onNotice?.(isZh ? `思考强度已切换为 ${label}` : `Reasoning effort: ${label}`);
   };
 
   const defaultAuthPreset: PermissionProfilePreset =
@@ -2506,6 +2645,11 @@ ${text}` : text);
                   return;
                 }
               }
+              if (e.key === "Tab" && e.shiftKey && !activeTrigger) {
+                e.preventDefault();
+                handleCycleReasoningEffort();
+                return;
+              }
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 if (canSend) {
@@ -2559,375 +2703,32 @@ ${text}` : text);
               )}
             </button>
 
-            {/* Inline Modular Model Picker (Top: Enabled Modules -> Bottom: Models) */}
+            {/* Orca-Style Unified Model & Thinking Effort Picker */}
             {health && (
-              <Popover.Root open={modelPickerOpen} onOpenChange={setModelPickerOpen}>
-                <Popover.Trigger asChild>
-                  <button
-                    type="button"
-                    disabled={switchingModel}
-                    title={
-                      isZh
-                        ? `当前模块：${providerShortLabel} · 模型：${activeModelId} · 点击切换模型`
-                        : `Module: ${providerShortLabel} · Model: ${activeModelId} · Click to switch`
-                    }
-                    className="inline-flex h-8 min-w-0 max-w-[230px] items-center gap-1 rounded-full px-2.5 text-[12px] font-medium text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
-                  >
-                    {switchingModel ? (
-                      <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
-                    ) : (
-                      <span
-                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                          effectiveMode === "demo" || (effectiveModuleState && !effectiveModuleState.available)
-                            ? "bg-amber-400"
-                            : "bg-emerald-500"
-                        }`}
-                      />
-                    )}
-                    {hasMultipleModules && (
-                      <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
-                        {providerShortLabel}
-                      </span>
-                    )}
-                    <span className="truncate">{activeModelId}</span>
-                    <ChevronDown className="h-3 w-3 shrink-0 opacity-65" />
-                  </button>
-                </Popover.Trigger>
-
-                <Popover.Portal>
-                  <Popover.Content
-                    side="top"
-                    align="start"
-                    sideOffset={8}
-                    className="z-50 w-72 rounded-2xl border border-slate-200/90 bg-white p-1.5 text-xs text-slate-700 shadow-2xl"
-                  >
-                    {/* Top: Enabled Module Switcher (shown cleanly when >= 2 modules enabled) */}
-                    {hasMultipleModules ? (
-                      <div className="mb-1.5 border-b border-slate-100 pb-1.5">
-                        <div className="flex flex-wrap gap-1 px-1 pt-0.5">
-                          {enabledModules.map((mod) => {
-                            const modId = mod.id as LlmProviderMode;
-                            const isViewing = modId === viewingModuleId;
-                            const isCurrentActive = modId === effectiveMode;
-                            const shortName = getProviderShortLabelForMode(modId, health, isZh);
-                            const ch = health.llm.channelHealth?.[modId];
-                            const healthDotClass =
-                              ch?.circuitState === "cooling" || ch?.circuitState === "flaky"
-                                ? "bg-amber-400"
-                                : ch?.circuitState === "unavailable" || !mod.available
-                                  ? "bg-rose-400"
-                                  : isCurrentActive
-                                    ? "bg-emerald-400"
-                                    : isViewing
-                                      ? "bg-white/60"
-                                      : "bg-slate-400/70";
-                            return (
-                              <button
-                                key={mod.id}
-                                type="button"
-                                title={ch ? (isZh ? ch.statusLabelZh : ch.statusLabelEn) : undefined}
-                                onClick={() => setPickerModuleId(modId)}
-                                className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition ${
-                                  isViewing
-                                    ? "bg-slate-900 text-white shadow-2xs"
-                                    : "bg-slate-100/80 text-slate-600 hover:bg-slate-200/70 hover:text-slate-900"
-                                }`}
-                              >
-                                <span className={`h-1.5 w-1.5 rounded-full ${healthDotClass}`} />
-                                <span>{shortName}</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                        <div className="mt-1.5 flex items-center justify-between px-2 text-[10.5px] text-slate-400">
-                          <span>
-                            {viewingModuleId === "ninerouter" || viewingModuleId === "zengate"
-                              ? isZh
-                                ? "保底模型 · 免费即用"
-                                : "Free fallback · Ready"
-                              : viewingModuleId === "ollama"
-                                ? isZh
-                                  ? "离线模型 · 断网可用"
-                                  : "Offline AI · Works offline"
-                                : viewingModuleId === "openai-compatible"
-                                  ? isZh
-                                    ? `${viewingModuleShortLabel} · 独立 API`
-                                    : `${viewingModuleShortLabel} · Custom API`
-                                  : isZh
-                                    ? `${viewingModuleShortLabel} · 外接 CLI`
-                                    : `${viewingModuleShortLabel} · External CLI`}
-                          </span>
-                          <span>
-                            {isZh
-                              ? `${viewingModuleModels.length} 个可用`
-                              : `${viewingModuleModels.length} available`}
-                          </span>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="mb-1 flex items-center justify-between border-b border-slate-100 px-2.5 py-1.5">
-                        <span className="font-medium text-slate-500">
-                          {viewingModuleShortLabel}
-                        </span>
-                        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500">
-                          {isZh
-                            ? `${viewingModuleModels.length} 个可用`
-                            : `${viewingModuleModels.length} available`}
-                        </span>
-                      </div>
-                    )}
-
-                    {viewingModuleId && EXTERNAL_CLI_MODE_IDS.has(viewingModuleId) && (
-                      <RoomCliAccountSelect provider={viewingModuleId} roomId={currentRoomId} roomPreferredLlm={roomPreferredLlm} isZh={isZh} onRoomUpdated={onRoomUpdated} />
-                    )}
-                    {/* Bottom: Model List for Selected Module */}
-                    {viewingModuleState && !viewingModuleState.available && (
-                      <div className="mb-1.5 rounded-xl bg-amber-50 px-2.5 py-1.5 text-[10.5px] leading-snug text-amber-800">
-                        {isZh
-                          ? "该模块当前未就绪，发送消息时将自动切换保底通道代答。"
-                          : "Module unavailable right now; sending will auto-route via fallback."}
-                      </div>
-                    )}
-                    {/* Pinned Live Ollama Download Progress Card (always visible without scrolling) */}
-                    {viewingModuleId === "ollama" && ollamaPullState && (
-                      <div
-                        className={`mb-1.5 rounded-xl border px-2.5 py-2 ${
-                          ollamaPullState.error
-                            ? "border-rose-200 bg-rose-50/80 text-rose-800"
-                            : "border-sky-200 bg-sky-50/80 text-sky-900"
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex min-w-0 items-center gap-1.5 font-mono text-[11px] font-semibold">
-                            {!ollamaPullState.error && (
-                              <Loader2 className="h-3 w-3 shrink-0 animate-spin text-sky-600" />
-                            )}
-                            <span className="truncate">{ollamaPullState.model}</span>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            {!ollamaPullState.error && (
-                              <span className="font-mono text-[10.5px] font-semibold text-sky-700">
-                                {ollamaPullState.percent}%
-                              </span>
-                            )}
-                            <button
-                              type="button"
-                              onClick={handleCancelOllamaPull}
-                              className="rounded px-1.5 py-0.5 text-[10px] font-medium text-slate-500 hover:bg-white/80 hover:text-slate-900"
-                            >
-                              {ollamaPullState.error
-                                ? isZh
-                                  ? "关闭"
-                                  : "Dismiss"
-                                : isZh
-                                  ? "取消"
-                                  : "Cancel"}
-                            </button>
-                          </div>
-                        </div>
-                        {!ollamaPullState.error ? (
-                          <>
-                            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-sky-100">
-                              <div
-                                className="h-full rounded-full bg-sky-500 transition-all duration-200"
-                                style={{ width: `${Math.max(4, ollamaPullState.percent)}%` }}
-                              />
-                            </div>
-                            <div className="mt-1 flex items-center justify-between gap-2 text-[10px] text-sky-700/90">
-                              <span className="truncate">{ollamaPullState.status}</span>
-                              {ollamaPullState.totalBytes ? (
-                                <span className="shrink-0 font-mono">
-                                  {formatBytes(ollamaPullState.completedBytes || 0)} /{" "}
-                                  {formatBytes(ollamaPullState.totalBytes)}
-                                </span>
-                              ) : null}
-                            </div>
-                          </>
-                        ) : (
-                          <div className="mt-1 text-[10.5px] leading-snug">
-                            {ollamaPullState.error}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                    <div className="max-h-60 space-y-0.5 overflow-y-auto">
-                      {viewingModuleId === "openai-compatible" && standalonePickerList.length > 0 ? (
-                        standalonePickerList.map((sp) => {
-                          const spModels = Array.from(
-                            new Set([
-                              ...(sp.defaultModel ? [sp.defaultModel] : []),
-                              ...(Array.isArray(sp.models) ? sp.models : []),
-                            ].filter(Boolean)),
-                          );
-                          return (
-                            <div key={sp.id} className="mb-1.5 last:mb-0">
-                              <div className="flex items-center justify-between px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-                                <span className="truncate">{sp.name}</span>
-                                <span className="ml-1 shrink-0">
-                                  {sp.isActive
-                                    ? isZh ? "主力" : "Active"
-                                    : sp.isBackup
-                                      ? isZh ? "备用" : "Backup"
-                                      : ""}
-                                </span>
-                              </div>
-                              {spModels.length === 0 ? (
-                                <div className="px-2.5 py-1 text-[11px] text-slate-400">
-                                  {isZh ? "暂无已配置模型" : "No models"}
-                                </div>
-                              ) : (
-                                spModels.map((m) => {
-                                  const selected =
-                                    effectiveMode === "openai-compatible" &&
-                                    sp.isActive &&
-                                    m === activeModelId;
-                                  return (
-                                    <button
-                                      key={`${sp.id}:${m}`}
-                                      type="button"
-                                      onClick={async () => {
-                                        setModelPickerOpen(false);
-                                        setSwitchingModel(true);
-                                        try {
-                                          await fetch(
-                                            `/api/config/llm/standalone/${encodeURIComponent(sp.id)}/activate`,
-                                            {
-                                              method: "POST",
-                                              headers: { "Content-Type": "application/json" },
-                                              body: JSON.stringify({ model: m }),
-                                            },
-                                          );
-                                          await onSelectModel?.(m, "openai-compatible");
-                                        } finally {
-                                          setSwitchingModel(false);
-                                        }
-                                      }}
-                                      className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left transition ${
-                                        selected
-                                          ? "bg-slate-100 font-medium text-slate-900"
-                                          : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-                                      }`}
-                                    >
-                                      <span className="truncate font-mono text-[11.5px]">{m}</span>
-                                      {selected && <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600" />}
-                                    </button>
-                                  );
-                                })
-                              )}
-                            </div>
-                          );
-                        })
-                      ) : viewingModuleModels.map((m) => {
-                        const selected = viewingModuleId === effectiveMode && m === activeModelId;
-                        const isOllamaCloud =
-                          viewingModuleId === "ollama" && m.toLowerCase().endsWith(":cloud");
-                        return (
-                          <button
-                            key={`${viewingModuleId}:${m}`}
-                            type="button"
-                            onClick={() => void handlePickModel(m, viewingModuleId)}
-                            className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left transition ${
-                              selected
-                                ? "bg-slate-100 font-medium text-slate-900"
-                                : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-                            }`}
-                          >
-                            <span className="min-w-0 flex-1 truncate font-mono text-[11.5px]">
-                              {m}
-                            </span>
-                            <span className="flex shrink-0 items-center gap-1">
-                              {viewingModuleId === "ollama" && (
-                                <span
-                                  className={`rounded px-1.5 py-0.5 text-[9.5px] font-medium ${
-                                    isOllamaCloud
-                                      ? "bg-sky-50 text-sky-700"
-                                      : "bg-emerald-50 text-emerald-700"
-                                  }`}
-                                >
-                                  {isOllamaCloud
-                                    ? isZh
-                                      ? "云端免费"
-                                      : "Cloud"
-                                    : isZh
-                                      ? "本地"
-                                      : "Local"}
-                                </span>
-                              )}
-                              {selected && <Check className="h-3.5 w-3.5 shrink-0 text-slate-900" />}
-                            </span>
-                          </button>
-                        );
-                      })}
-
-                      {/* Ollama Thin Bridge: empty hint + single-row native `ollama pull` */}
-                      {viewingModuleId === "ollama" && (
-                        <>
-                          {viewingModuleModels.length === 0 && (
-                            <div className="px-2.5 py-2 text-[11px] text-slate-400">
-                              {isZh
-                                ? "本机 Ollama 暂无已拉取模型，可在下方直接拉取。"
-                                : "No models in Ollama yet — pull a tag below."}
-                            </div>
-                          )}
-
-                          <div className="mt-1.5 border-t border-slate-100 px-1 pt-1.5">
-                            <div className="flex items-center gap-1">
-                              <input
-                                type="text"
-                                value={ollamaCustomModel}
-                                onChange={(e) => setOllamaCustomModel(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === "Enter") {
-                                    e.preventDefault();
-                                    void handleStartOllamaPull(ollamaCustomModel);
-                                  }
-                                }}
-                                disabled={Boolean(ollamaPullState && !ollamaPullState.error)}
-                                placeholder={
-                                  isZh ? "ollama pull 模型名，如 qwen3:8b" : "ollama pull tag, e.g. qwen3:8b"
-                                }
-                                className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50/70 px-2 py-1 font-mono text-[10.5px] text-slate-700 outline-none focus:border-sky-400 focus:bg-white"
-                              />
-                              <button
-                                type="button"
-                                disabled={
-                                  !ollamaCustomModel.trim() ||
-                                  Boolean(ollamaPullState && !ollamaPullState.error)
-                                }
-                                onClick={() => void handleStartOllamaPull(ollamaCustomModel)}
-                                className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-slate-900 px-2 py-1 text-[10.5px] font-medium text-white hover:bg-slate-800 disabled:opacity-40"
-                              >
-                                <Download className="h-3 w-3" />
-                                <span>{isZh ? "拉取" : "Pull"}</span>
-                              </button>
-                            </div>
-                          </div>
-                        </>
-                      )}
-                    </div>
-
-                    {onOpenModelSettings && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setModelPickerOpen(false);
-                            onOpenModelSettings();
-                          }}
-                          className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[11.5px] text-slate-500 transition hover:bg-slate-100 hover:text-slate-900"
-                        >
-                          <Settings2 className="h-3.5 w-3.5" />
-                          <span>
-                            {isZh ? "管理模型模块与上下文…" : "Manage modules & context…"}
-                          </span>
-                        </button>
-                      </>
-                    )}
-                  </Popover.Content>
-                </Popover.Portal>
-              </Popover.Root>
+              <ModelEffortPopover
+                open={modelPickerOpen}
+                onOpenChange={setModelPickerOpen}
+                health={health}
+                isZh={isZh}
+                currentRoomId={currentRoomId}
+                roomPreferredLlm={roomPreferredLlm}
+                enabledModules={enabledModules}
+                effectiveMode={effectiveMode}
+                activeModelId={activeModelId}
+                effectiveModuleState={effectiveModuleState}
+                switchingModel={switchingModel}
+                standalonePickerList={standalonePickerList}
+                ollamaPullState={ollamaPullState}
+                ollamaCustomModel={ollamaCustomModel}
+                onOllamaCustomModelChange={setOllamaCustomModel}
+                onStartOllamaPull={(tag) => void handleStartOllamaPull(tag)}
+                onCancelOllamaPull={handleCancelOllamaPull}
+                onPickModel={handlePickModel}
+                onActivateStandaloneModel={handleActivateStandaloneModel}
+                onOpenModelSettings={onOpenModelSettings}
+                onRoomUpdated={onRoomUpdated}
+              />
             )}
-
             {/* Context Usage Meter · 本段估算 / 软上限 / 模型窗口（点击展开 + 一键压缩） */}
             <ContextUsagePill
               usage={contextUsage}

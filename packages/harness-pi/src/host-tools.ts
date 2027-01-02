@@ -48,6 +48,22 @@ export interface VisualReviewHost {
   execute(args: Record<string, unknown>): Promise<{ ok: boolean; text: string }>;
 }
 
+export interface EvolutionHost {
+  /** Always available when the server EvolutionStore is mounted. */
+  isAvailable(): boolean;
+  /** Query, record, resolve, verify, or run DreamEngine on the Self-Evolution Toolbox. */
+  execute(args: Record<string, unknown>, roomId?: string): Promise<{ ok: boolean; text: string }>;
+  /** Live turn/tool telemetry hook feeding FrustrationCircuitBreaker & EvolutionStore. */
+  onToolOutcome?(params: {
+    roomId: string;
+    toolName: string;
+    ok: boolean;
+    errorSignature?: string;
+  }): void;
+  /** Live user message hook feeding FrustrationCircuitBreaker correction detection. */
+  onUserMessage?(params: { roomId: string; text: string }): void;
+}
+
 export interface RuntimeHost {
   /** Pre-build the core bundle (refuse on errors) and restart once every room is idle. */
   requestRestartWhenIdle?(requestedByRoomId?: string): Promise<{ ok: boolean; text: string }>;
@@ -59,6 +75,8 @@ export interface RuntimeHost {
   blenderStudio?: BlenderStudioHost | null;
   /** Closed-loop visual/code annotation review store (get/list/mark_pending_review/resolve). */
   visualReview?: VisualReviewHost | null;
+  /** Unified Full-Stack Self-Evolution Toolbox (proposals, verify, DreamEngine, Frustration hook). */
+  evolution?: EvolutionHost | null;
 }
 
 export interface HostToolContext {
@@ -519,6 +537,44 @@ const codeSymbolCardTool: HostToolSpec = {
   },
 };
 
+const evolutionToolboxTool: HostToolSpec = {
+  name: "tedcub_evolution",
+  label: "自进化工具箱",
+  description:
+    "Inspect and update Tedcub's Runtime Self-Evolution Toolbox (unified frontend probes, backend anomalies, Frustration circuit-breaker incidents, and DreamEngine memory conflicts). Actions: status (health score & counts), list (filter by status/category/severity/q), get (by id), record (log a new self-evolution proposal), resolve (mark fixed with resolutionNote), verify (mark regression-verified), reopen (reopen to open), run_dream (run DreamEngine memory consolidation & sync conflicts).",
+  inputSchema: {
+    type: "object",
+    properties: {
+      action: {
+        type: "string",
+        enum: ["status", "list", "get", "record", "resolve", "verify", "reopen", "run_dream"],
+      },
+      id: { type: "string", description: "Proposal ID for get/resolve/verify/reopen" },
+      status: {
+        type: "string",
+        enum: ["all", "open", "dispatched", "resolved", "verified", "regressed", "ignored"],
+      },
+      category: {
+        type: "string",
+        enum: ["all", "theme", "perf", "error", "ux", "backend", "memory", "agent"],
+      },
+      severity: { type: "string", enum: ["all", "P0", "P1", "P2"] },
+      q: { type: "string", description: "Search keyword for list" },
+      limit: { type: "number", description: "Max items to return (default 20)" },
+      resolutionNote: { type: "string", description: "Summary of fix applied for resolve/verify" },
+      fingerprint: { type: "string", description: "Deduplication fingerprint for record" },
+      title: { type: "string", description: "Short title for record" },
+      evidence: { type: "string", description: "Diagnostic evidence for record" },
+      recommendation: { type: "string", description: "Suggested fix for record" },
+    },
+    required: ["action"],
+  },
+  minProfile: "work",
+  isAvailable: (ctx) => Boolean(ctx.runtimeHost?.evolution?.isAvailable()),
+  unavailableText: "自进化工具箱存储尚未挂载。",
+  execute: async (ctx, args) => ctx.runtimeHost!.evolution!.execute(args, ctx.roomId),
+};
+
 export const HOST_TOOLS: readonly HostToolSpec[] = [
   restartCoreTool,
   tedcubGoalHostTool,
@@ -526,6 +582,7 @@ export const HOST_TOOLS: readonly HostToolSpec[] = [
   webSearchTool,
   blenderStudioTool,
   visualReviewTool,
+  evolutionToolboxTool,
   codeSymbolCardTool,
   codeReferencesTool,
   codeDiagnosticsTool,

@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   classifyLongTask,
+  computeLocalHealthScore,
   contrastRatio,
   evolutionProbes,
   parseRgbColor,
+  redactSensitiveText,
   sanitizeLoadedProposals,
   type EvolutionProposal,
 } from "./evolution-probes";
@@ -119,4 +121,63 @@ test("sanitizeLoadedProposals prunes legacy cross-origin and 100ms-bucketed nois
     cleaned.map((x) => x.fingerprint),
     ["rejection:No built-in browser tab is available", "perf:longtask:severe"],
   );
+});
+
+
+test("evolutionProbes redacts PII, detects regressions, supports plugins and local undo-clear", async () => {
+  evolutionProbes.clearAll();
+  const masked = redactSensitiveText("Bearer tok_1234567890 user@test.com C:\\Users\\bob\\file.ts");
+  assert.doesNotMatch(masked, /tok_1234567890/);
+  assert.doesNotMatch(masked, /user@test\.com/);
+  assert.doesNotMatch(masked, /\\Users\\bob\\/);
+
+  // Plugin registry (SE-3)
+  const unregister = evolutionProbes.registerProbe({
+    id: "custom-test-probe",
+    name: "测试探针",
+    nameEn: "Custom Test Probe",
+    description: "desc",
+    descriptionEn: "desc",
+    category: "agent",
+  });
+  assert.ok(evolutionProbes.listProbes().some((p) => p.id === "custom-test-probe"));
+  unregister();
+
+  // Regression detection (NS-1) & health score
+  const p = evolutionProbes.record({
+    fingerprint: "reg:test:1",
+    category: "error",
+    severity: "P0",
+    title: "Crash",
+    titleEn: "Crash",
+    evidence: "boom",
+    recommendation: "fix",
+    recommendationEn: "fix",
+    promptForAi: "fix",
+  });
+  assert.equal(computeLocalHealthScore(evolutionProbes.list()), 82);
+  evolutionProbes.setStatus(p.id, "verified");
+  assert.equal(computeLocalHealthScore(evolutionProbes.list()), 100);
+
+  const reg = evolutionProbes.record({
+    fingerprint: "reg:test:1",
+    category: "error",
+    severity: "P0",
+    title: "Crash",
+    titleEn: "Crash",
+    evidence: "boom again",
+    recommendation: "fix",
+    recommendationEn: "fix",
+    promptForAi: "fix",
+  });
+  assert.equal(reg.status, "regressed");
+  assert.equal(reg.regressionCount, 1);
+
+  // Undo clear (QW-1)
+  evolutionProbes.clearAll();
+  assert.equal(evolutionProbes.list().length, 0);
+  const restored = await evolutionProbes.undoClear();
+  assert.equal(restored, 1);
+  assert.equal(evolutionProbes.list().length, 1);
+  evolutionProbes.clearAll();
 });

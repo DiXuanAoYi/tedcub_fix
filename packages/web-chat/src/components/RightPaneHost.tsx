@@ -578,6 +578,7 @@ export const RightPaneHost = React.memo(function RightPaneHost({
               <ArtifactTabContent
                 key="artifact-preview-host"
                 targetPath={activeTab.targetPath}
+                reloadKey={activeTab.openedAt}
                 expanded={expanded}
                 onOpenArtifact={onOpenArtifact}
                 roomMediaItems={roomMediaItems}

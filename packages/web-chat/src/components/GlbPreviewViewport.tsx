@@ -131,8 +131,15 @@ uniform vec3 uSkyColor;
 uniform vec3 uGroundColor;
 uniform vec3 uKeyColor;
 uniform vec3 uRimColor;
+uniform float uEnvRot;
 
 const float PI = 3.14159265359;
+
+vec3 rotateY(vec3 v, float a) {
+  float c = cos(a);
+  float s = sin(a);
+  return vec3(c * v.x + s * v.z, v.y, -s * v.x + c * v.z);
+}
 
 float D_GGX(float NoH, float a) {
   float a2 = a * a;
@@ -220,20 +227,21 @@ void main() {
   }
 
   vec3 F0 = mix(vec3(0.04), albedo, metallic);
-  vec3 L_key = normalize(vec3(0.65, 0.85, 0.72));
-  vec3 L_fill = normalize(vec3(-0.78, 0.35, -0.45));
-  vec3 L_rim = normalize(vec3(-0.25, 0.55, -0.9));
+  vec3 L_key = rotateY(normalize(vec3(0.65, 0.85, 0.72)), uEnvRot);
+  vec3 L_fill = rotateY(normalize(vec3(-0.78, 0.35, -0.45)), uEnvRot);
+  vec3 L_rim = rotateY(normalize(vec3(-0.25, 0.55, -0.9)), uEnvRot);
 
   vec3 Lo = vec3(0.0);
   Lo += evalLight(N, V, L_key, uKeyColor * 2.8, albedo, metallic, roughness, F0);
   Lo += evalLight(N, V, L_fill, uSkyColor * 1.05, albedo, metallic, roughness, F0);
   Lo += evalLight(N, V, L_rim, uRimColor * 1.85, albedo, metallic, roughness, F0);
 
-  // Analytical Studio Hemisphere + Strip Reflection IBL
+  // Analytical Studio Hemisphere + Rotatable Softbox Strip Reflection IBL
   vec3 R = reflect(-V, N);
+  vec3 R_env = rotateY(R, -uEnvRot);
   float hemi = N.y * 0.5 + 0.5;
   vec3 iblDiff = mix(uGroundColor, uSkyColor, hemi) * albedo * (1.0 - metallic) * 0.55;
-  float strip = smoothstep(0.62, 0.96, R.y) * mix(1.35, 0.18, roughness);
+  float strip = smoothstep(0.55, 0.95, dot(normalize(R_env), normalize(vec3(0.42, 0.78, 0.46)))) * mix(1.45, 0.2, roughness);
   vec3 F_env = F_Schlick(max(dot(N, V), 0.0), F0);
   vec3 iblSpec = F_env * (mix(uGroundColor, uSkyColor, R.y * 0.5 + 0.5) * 0.7 + uKeyColor * strip);
 
@@ -272,6 +280,7 @@ export function GlbPreviewViewport({ src, name, isEn = false, onFailed }: GlbPre
   const [autoRotate, setAutoRotate] = useState(true);
   const [mode, setMode] = useState<DiagnosticMode>("pbr");
   const [ibl, setIbl] = useState<StudioIblPreset>("obsidian");
+  const [envRotDeg, setEnvRotDeg] = useState(0);
   const [stagePreset, setStagePreset] = useState<StagePreset>("floor");
   const [wireOverlay, setWireOverlay] = useState(false);
   const [quadOnlyWire, setQuadOnlyWire] = useState(false);
@@ -281,6 +290,7 @@ export function GlbPreviewViewport({ src, name, isEn = false, onFailed }: GlbPre
   const autoRotateRef = useRef(autoRotate);
   const modeRef = useRef(mode);
   const iblRef = useRef(ibl);
+  const envRotRef = useRef(envRotDeg);
   const stageRef = useRef(stagePreset);
   const wireOverlayRef = useRef(wireOverlay);
   const quadOnlyWireRef = useRef(quadOnlyWire);
@@ -296,6 +306,10 @@ export function GlbPreviewViewport({ src, name, isEn = false, onFailed }: GlbPre
   useEffect(() => {
     iblRef.current = ibl;
   }, [ibl]);
+
+  useEffect(() => {
+    envRotRef.current = envRotDeg;
+  }, [envRotDeg]);
 
   useEffect(() => {
     stageRef.current = stagePreset;
@@ -381,6 +395,7 @@ export function GlbPreviewViewport({ src, name, isEn = false, onFailed }: GlbPre
     const uGroundColor = gl.getUniformLocation(prog, "uGroundColor");
     const uKeyColor = gl.getUniformLocation(prog, "uKeyColor");
     const uRimColor = gl.getUniformLocation(prog, "uRimColor");
+    const uEnvRot = gl.getUniformLocation(prog, "uEnvRot");
 
     const isWebGL2 = typeof WebGL2RenderingContext !== "undefined" && gl instanceof WebGL2RenderingContext;
     const uintExt = isWebGL2 ? true : Boolean(gl.getExtension("OES_element_index_uint"));
@@ -540,6 +555,7 @@ export function GlbPreviewViewport({ src, name, isEn = false, onFailed }: GlbPre
       gl.uniform3fv(uGroundColor, iblCfg.ground);
       gl.uniform3fv(uKeyColor, iblCfg.keyColor);
       gl.uniform3fv(uRimColor, iblCfg.rimColor);
+      gl.uniform1f(uEnvRot, (envRotRef.current * Math.PI) / 180);
 
       const curMode = modeRef.current;
       const curStage = stageRef.current;
@@ -818,6 +834,30 @@ export function GlbPreviewViewport({ src, name, isEn = false, onFailed }: GlbPre
             <SunMedium className="h-3 w-3" />
             <span>{isEn ? IBL_CONFIGS[ibl].labelEn : IBL_CONFIGS[ibl].labelZh}</span>
           </button>
+          <label
+            className="inline-flex items-center gap-1 rounded bg-white/5 px-1.5 py-0.5 text-[10px] text-sky-200"
+            title={isEn ? "Rotate environment light (0°–360°, double-click angle to reset)" : "旋转环境光方向（0°–360°，双击角度归零）"}
+          >
+            <span className="text-[9.5px] text-slate-400">{isEn ? "Light" : "光向"}</span>
+            <input
+              type="range"
+              min={0}
+              max={360}
+              step={1}
+              value={envRotDeg}
+              onChange={(e) => setEnvRotDeg(Number(e.target.value))}
+              className="h-1 w-14 cursor-pointer accent-sky-400"
+              aria-label={isEn ? "Environment light rotation" : "环境光旋转角度"}
+            />
+            <button
+              type="button"
+              onClick={() => setEnvRotDeg(0)}
+              className="w-7 text-right font-mono text-[9.5px] text-sky-200 hover:text-white"
+              title={isEn ? "Reset light angle to 0°" : "重置环境光角度为 0°"}
+            >
+              {envRotDeg}°
+            </button>
+          </label>
           <button
             type="button"
             onClick={() => setAutoRotate((v) => !v)}

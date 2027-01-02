@@ -16,6 +16,7 @@ import {
   inferKnownModelDefaults,
   normalizeBaseUrlForProtocol,
   resolveClientHeaders,
+  resolveKnownModelContextWindow,
   sanitizeCustomHeaders,
   toPiProtocolBinding,
 } from "./model-gateway.js";
@@ -2616,6 +2617,80 @@ test("group review: live Agent error carrying a CR/LF API key is redacted from r
     assert.equal(leaks(JSON.stringify(engine.channelHealth.getStatus("openai-compatible", true))), false);
   } finally {
     await server.close();
+    cleanupDir(tmp);
+  }
+});
+
+test("resolveKnownModelContextWindow: covers preset CLI models and returns null for unknown custom models", () => {
+  assert.equal(resolveKnownModelContextWindow("deepseek-account/deepseek-flash"), 1_000_000);
+  assert.equal(resolveKnownModelContextWindow("deepseek-official/deepseek-v4-pro"), 1_000_000);
+  assert.equal(resolveKnownModelContextWindow("oc/deepseek-v4.1-flash-free"), 1_000_000);
+  assert.equal(resolveKnownModelContextWindow("gemini-4-neon-low"), 1_000_000);
+  assert.equal(resolveKnownModelContextWindow("gemini-pro-orchestrator-neon"), 1_000_000);
+  assert.equal(resolveKnownModelContextWindow("claude-opus-5-5-high"), 200_000);
+  assert.equal(resolveKnownModelContextWindow("claude-sonnet-5-5-low"), 200_000);
+  assert.equal(resolveKnownModelContextWindow("anthropic/claude-sonnet-4-5"), 200_000);
+  assert.equal(resolveKnownModelContextWindow("gpt-5.3-codex"), 200_000);
+  assert.equal(resolveKnownModelContextWindow("gpt-4.1"), 128_000);
+  // Unknown custom model must return null instead of fabricating a 128K guess
+  assert.equal(resolveKnownModelContextWindow("my-private-relay-model-x"), null);
+  assert.equal(resolveKnownModelContextWindow("custom-v1", "https://my-relay.example/v1"), null);
+});
+
+test("engine.resolveModelContextWindow: strictly follows runtime > metadata > known > null priority", async () => {
+  const tmp = makeTempDataDir("tedcub-gw-ctx-window-");
+  try {
+    const kernel = makeKernel(tmp);
+    const engine = makeEngine(kernel);
+
+    // Tier 3: known model default (DSH preset without runtime telemetry yet)
+    assert.deepEqual(
+      engine.resolveModelContextWindow("deepseek-harness", "deepseek-account/deepseek-flash"),
+      { window: 1_000_000, source: "known" },
+    );
+    assert.deepEqual(
+      engine.resolveModelContextWindow("gemini-cli", "gemini-4-neon-low"),
+      { window: 1_000_000, source: "known" },
+    );
+    assert.deepEqual(
+      engine.resolveModelContextWindow("claude-cli", "claude-opus-5-5-high"),
+      { window: 200_000, source: "known" },
+    );
+
+    // Unknown custom model with no metadata -> null (never fabricated 128K)
+    await engine.updateProviderModule("openai-compatible", {
+      enabled: true,
+      defaultModel: "my-custom-relay",
+      baseUrl: "https://relay.example/v1",
+      apiKey: "sk-test-window",
+      apiProtocol: "openai-completions",
+    });
+    assert.deepEqual(
+      engine.resolveModelContextWindow("openai-compatible", "my-custom-relay"),
+      { window: null, source: null },
+    );
+
+    // Tier 2: explicit user modelMetadata overrides known / unknown
+    await engine.updateProviderModule("openai-compatible", {
+      enabled: true,
+      defaultModel: "my-custom-relay",
+      baseUrl: "https://relay.example/v1",
+      apiKey: "sk-test-window",
+      apiProtocol: "openai-completions",
+      modelMetadata: { "my-custom-relay": { contextWindow: 262_144 } },
+    });
+    assert.deepEqual(
+      engine.resolveModelContextWindow("openai-compatible", "my-custom-relay"),
+      { window: 262_144, source: "metadata" },
+    );
+
+    // Tier 1: runtime-observed window beats metadata & known defaults
+    engine.recordRuntimeModelContextWindow("deepseek-harness", "deepseek-account/deepseek-flash", 1_048_576);
+    assert.deepEqual(
+      engine.resolveModelContextWindow("deepseek-harness", "deepseek-account/deepseek-flash"),
+      { window: 1_048_576, source: "runtime" },
+    );
+  } finally {
     cleanupDir(tmp);
   }
 });

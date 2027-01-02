@@ -655,8 +655,8 @@ export function SopTopologyTab({
         <button
           type="button"
           onClick={() => handleRunNodeInChat(node)}
-          className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium text-white transition hover:opacity-90"
-          style={{ backgroundColor: "var(--tc-accent)" }}
+          className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition hover:opacity-90"
+          style={{ backgroundColor: "var(--tc-accent-bg)", color: "var(--tc-accent-ink)", border: "1px solid var(--tc-accent-border)" }}
         >
           <Play className="h-3 w-3" />
           {isZh ? "一键在聊天室运行" : "Run in Chat"}
@@ -722,8 +722,8 @@ export function SopTopologyTab({
               type="button"
               disabled={editorSaving}
               onClick={() => void handleSaveNodeEditor()}
-              className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-50"
-              style={{ backgroundColor: "var(--tc-accent)" }}
+              className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold disabled:opacity-50"
+              style={{ backgroundColor: "var(--tc-accent-bg)", color: "var(--tc-accent-ink)", border: "1px solid var(--tc-accent-border)" }}
             >
               {editorSaving ? <Loader2 className="h-3 w-3 animate-spin" /> : <Save className="h-3 w-3" />}
               {isZh ? "保存并重检图谱" : "Save & Re-audit"}
@@ -781,8 +781,8 @@ export function SopTopologyTab({
             type="button"
             disabled={backpropBusy || !backpropNote.trim()}
             onClick={() => void handleBackpropFieldNote(node)}
-            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10.5px] font-medium text-white disabled:opacity-45"
-            style={{ backgroundColor: "var(--tc-accent)" }}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10.5px] font-semibold disabled:opacity-45"
+            style={{ backgroundColor: "var(--tc-accent-bg)", color: "var(--tc-accent-ink)", border: "1px solid var(--tc-accent-border)" }}
           >
             {backpropBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}
             {isZh ? "反传" : "Append"}

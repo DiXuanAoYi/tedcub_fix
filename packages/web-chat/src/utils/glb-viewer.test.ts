@@ -211,4 +211,13 @@ test("glb-viewer: parses OBJ/STL/PLY/OFF and extracts quad-only wireframe & stud
   assert.ok(floor.gridLines && floor.gridLines.length > 24);
   const cove = buildCycloramaStageGeometry(objScene.center, objScene.boundsMin, objScene.boundsMax, objScene.radius);
   assert.ok(cove.positions.length > 60 && cove.indices.length > 60);
+  let maxCoveZ = -Infinity;
+  for (let i = 2; i < cove.positions.length; i += 3) {
+    if (cove.positions[i] > maxCoveZ) maxCoveZ = cove.positions[i];
+  }
+  const expectedFrontZ = objScene.center[2] + objScene.radius * 4.6;
+  assert.ok(
+    Math.abs(maxCoveZ - expectedFrontZ) < 1e-4,
+    `expected cyclorama frontZ=${expectedFrontZ}, got ${maxCoveZ}`,
+  );
 });

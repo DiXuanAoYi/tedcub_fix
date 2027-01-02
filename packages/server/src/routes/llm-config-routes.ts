@@ -9,9 +9,11 @@ import {
   isApiProtocol,
   isClientCompatibilityProfile,
   isValidApiVersion,
+  normalizeReasoningEffort,
   type ApiProtocol,
   type ClientCompatibilityProfile,
   type ModelMetadataEntry,
+  type ReasoningEffort,
 } from "@chat-sop/provider-plugins";
 import type { LlmConfigStore } from "../llm-config.js";
 import { toPublicStandaloneProvider, type StandaloneProviderManager } from "../standalone-providers.js";
@@ -128,12 +130,30 @@ export function registerLlmConfigRoutes(app: Hono, deps: LlmConfigRouteDeps): vo
       );
     }
     const clearApiKey = body.clearApiKey === true;
+    let parsedReasoningEffort: ReasoningEffort | undefined;
+    if (body.reasoningEffort !== undefined) {
+      parsedReasoningEffort = normalizeReasoningEffort(body.reasoningEffort);
+      if (!parsedReasoningEffort) {
+        return c.json(
+          {
+            ok: false,
+            applied: false,
+            error: "不支持的 reasoningEffort",
+            warning: "不支持的 reasoningEffort",
+            code: "invalid_request",
+          },
+          400,
+        );
+      }
+    }
     const result = await engine.updateProviderModule(id, {
       enabled: typeof body.enabled === "boolean" ? body.enabled : undefined,
       defaultModel: typeof body.defaultModel === "string" ? body.defaultModel : undefined,
       baseUrl: typeof body.baseUrl === "string" ? body.baseUrl : undefined,
       apiKey: typeof body.apiKey === "string" ? body.apiKey : undefined,
       models: Array.isArray(body.models) ? body.models.map(String) : undefined,
+      ...(parsedReasoningEffort ? { reasoningEffort: parsedReasoningEffort } : {}),
+      ...(typeof body.fastMode === "boolean" ? { fastMode: body.fastMode } : {}),
       ...parsedFields.fields,
       clearApiKey,
     });
@@ -146,6 +166,8 @@ export function registerLlmConfigRoutes(app: Hono, deps: LlmConfigRouteDeps): vo
       apiVersion: effective.apiVersion || undefined,
       baseUrl: effective.baseUrl || undefined,
       model: effective.model,
+      reasoningEffort: effective.reasoningEffort,
+      ...(typeof effective.fastMode === "boolean" ? { fastMode: effective.fastMode } : {}),
       apiKey:
         effective.mode === "openai-compatible" ? (snapshot["openai-compatible"]?.apiKey ?? "") : "",
       modules: snapshot,
@@ -212,6 +234,8 @@ export function registerLlmConfigRoutes(app: Hono, deps: LlmConfigRouteDeps): vo
       apiVersion: effective.apiVersion || undefined,
       baseUrl: effective.baseUrl || undefined,
       model: effective.model,
+      reasoningEffort: effective.reasoningEffort,
+      ...(typeof effective.fastMode === "boolean" ? { fastMode: effective.fastMode } : {}),
       apiKey:
         effective.mode === "openai-compatible" ? (snapshot["openai-compatible"]?.apiKey ?? "") : "",
       modules: snapshot,
@@ -493,11 +517,30 @@ export function registerLlmConfigRoutes(app: Hono, deps: LlmConfigRouteDeps): vo
         400,
       );
     }
+    let requestedReasoningEffort: ReasoningEffort | undefined;
+    if (body.reasoningEffort !== undefined && body.reasoningEffort !== null) {
+      requestedReasoningEffort = normalizeReasoningEffort(body.reasoningEffort);
+      if (!requestedReasoningEffort) {
+        return c.json(
+          {
+            ok: false,
+            applied: false,
+            error: "不支持的 reasoningEffort",
+            warning: "不支持的 reasoningEffort",
+            code: "invalid_request",
+          },
+          400,
+        );
+      }
+    }
+    const requestedFastMode = typeof body.fastMode === "boolean" ? body.fastMode : undefined;
     const result = await engine.updateLlmConfig({
       mode,
       baseUrl,
       apiKey,
       model,
+      ...(requestedReasoningEffort ? { reasoningEffort: requestedReasoningEffort } : {}),
+      ...(typeof requestedFastMode === "boolean" ? { fastMode: requestedFastMode } : {}),
       ...parsedFields.fields,
       clearApiKey,
     });
@@ -517,6 +560,8 @@ export function registerLlmConfigRoutes(app: Hono, deps: LlmConfigRouteDeps): vo
         apiKey:
           effective.mode === "openai-compatible" ? (snapshot["openai-compatible"]?.apiKey ?? "") : "",
         model: effective.model,
+        reasoningEffort: effective.reasoningEffort,
+        ...(typeof effective.fastMode === "boolean" ? { fastMode: effective.fastMode } : {}),
         modules: snapshot,
       });
       const existingRoom = roomId ? kernel.getRoom(roomId) : null;
@@ -531,11 +576,29 @@ export function registerLlmConfigRoutes(app: Hono, deps: LlmConfigRouteDeps): vo
                 : existingRoom.preferredLlm?.mode === effective.mode
                   ? existingRoom.preferredLlm?.accountId
                   : undefined;
+        const nextReasoningEffort =
+          body.reasoningEffort === null
+            ? undefined
+            : requestedReasoningEffort
+              ? requestedReasoningEffort
+              : existingRoom.preferredLlm?.mode === effective.mode
+                ? existingRoom.preferredLlm?.reasoningEffort
+                : effective.reasoningEffort;
+        const nextFastMode =
+          body.fastMode === null
+            ? undefined
+            : typeof requestedFastMode === "boolean"
+              ? requestedFastMode
+              : existingRoom.preferredLlm?.mode === effective.mode
+                ? existingRoom.preferredLlm?.fastMode
+                : effective.fastMode;
         updatedRoom = kernel.updateRoom(roomId, {
           preferredLlm: {
             mode: effective.mode,
             model: effective.model,
             ...(nextAccountId ? { accountId: nextAccountId } : {}),
+            ...(nextReasoningEffort ? { reasoningEffort: nextReasoningEffort } : {}),
+            ...(typeof nextFastMode === "boolean" ? { fastMode: nextFastMode } : {}),
           },
         });
       }

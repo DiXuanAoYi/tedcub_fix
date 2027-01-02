@@ -43,11 +43,12 @@ import { isPlanToolName, normalizePlanPayload, planSignature } from "./plan-pars
 import { TurnProgressMonitor } from "./turn-progress-monitor.js";
 import { TEDCUB_ISOLATED_GEMINI_MD } from "./turn-continuation.js";
 import { didHostSleepDuringDelay } from "./turn-recovery.js";
-import { InTurnWatermark, payloadChars } from "./turn-watermark.js";
+import { InTurnWatermark, estimateWatermarkChars } from "./turn-watermark.js";
 import { extractCacheWriteTokens } from "./usage-accounting.js";
 import {
   DEEPSEEK_HARNESS_DEFAULT_MODEL,
   mapDshReasoningEffort,
+  resolveDshPermissionMode,
   toDshModelConfigValue,
 } from "./dsh-protocol.js";
 
@@ -319,6 +320,30 @@ export function prepareIsolatedAgyGeminiDir(options?: {
   }
 }
 
+function formatReadRangeSuffix(args: Record<string, any>): string {
+  const num = (v: unknown): number | undefined => {
+    if (typeof v === "number" && Number.isFinite(v)) return Math.trunc(v);
+    if (typeof v === "string" && /^\d+$/.test(v.trim())) return Number.parseInt(v.trim(), 10);
+    return undefined;
+  };
+  const startLine = num(args.StartLine ?? args.startLine ?? args.start_line ?? args.line_start);
+  const endLine = num(args.EndLine ?? args.endLine ?? args.end_line ?? args.line_end);
+  if (startLine !== undefined || endLine !== undefined) {
+    if (startLine !== undefined && endLine !== undefined) return ` (L${startLine}-${endLine})`;
+    if (startLine !== undefined) return ` (L${startLine}+)`;
+    return ` (L1-${endLine})`;
+  }
+  const offset = num(args.offset ?? args.Offset);
+  const limit = num(args.limit ?? args.Limit);
+  if (offset !== undefined || limit !== undefined) {
+    const parts: string[] = [];
+    if (offset !== undefined) parts.push(`offset=${offset}`);
+    if (limit !== undefined) parts.push(`limit=${limit}`);
+    return ` (${parts.join(",")})`;
+  }
+  return "";
+}
+
 function formatToolDetail(
   toolName: string,
   args?: Record<string, any>,
@@ -332,6 +357,7 @@ function formatToolDetail(
     const filePath =
       args.AbsolutePath ||
       args.Path ||
+      args.path ||
       args.file_path ||
       args.filePath ||
       args.TargetFile ||
@@ -339,7 +365,8 @@ function formatToolDetail(
       args.SearchPath;
     if (typeof filePath === "string" && filePath.trim()) {
       const parts = filePath.split(/[\\/]/).filter(Boolean);
-      return parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : filePath;
+      const shortPath = parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : filePath;
+      return `${shortPath}${formatReadRangeSuffix(args)}`;
     }
     const query = args.Query || args.query || args.Pattern || args.pattern || args.url || args.Url;
     if (typeof query === "string" && query.trim()) {
@@ -699,13 +726,16 @@ class WarmAgyAcpDaemon {
         acpArgs.push("--gemini-dir", isolatedGeminiDir);
       }
     }
+    const dshPermissionMode = isDsh
+      ? resolveDshPermissionMode(this.account?.env, process.env)
+      : undefined;
     const rawEnv: NodeJS.ProcessEnv = {
       ...buildCliAccountSpawnEnv(process.env, this.account),
       NO_COLOR: "1",
-      // DSH's shipped sandbox allows in-workspace writes silently. Start in read-only
-      // mode so side-effecting calls escalate through ACP's one-shot permission prompt
-      // into Tedcub's unified authorization gate (reads remain automatic).
-      ...(isDsh ? { DSH_PERMISSION_MODE: "read-only" } : {}),
+      // Default DSH to `workspace-write` (sandbox: workspace-write, approval: ask) so
+      // in-workspace file edits are permitted after ACP approval instead of being locked
+      // read-only by DSH's sandbox-policy.
+      ...(isDsh && dshPermissionMode ? { DSH_PERMISSION_MODE: dshPermissionMode } : {}),
       ...(this.roomId ? { TEDCUB_ROOM_ID: this.roomId } : {}),
     };
     const workspaceCwd = resolveDaemonWorkspaceCwd(this.flavor, this.spawnCwd, this.account);
@@ -717,7 +747,7 @@ class WarmAgyAcpDaemon {
       extraEnv: {
         ...(this.account?.env || {}),
         NO_COLOR: "1",
-        ...(isDsh ? { DSH_PERMISSION_MODE: "read-only" } : {}),
+        ...(isDsh && dshPermissionMode ? { DSH_PERMISSION_MODE: dshPermissionMode } : {}),
         ...(this.roomId ? { TEDCUB_ROOM_ID: this.roomId } : {}),
       },
       baseEnv: rawEnv,
@@ -1305,6 +1335,194 @@ function attachConfigWarnings(
  * Streams live `agent_thought_chunk` thinking text, `tool_call`/`tool_call_update`,
  * and `agent_message_chunk` replies with ~18ms warm session startup and KV-cache resume.
  */
+function estimateTextTokens(txt: string): number {
+  if (!txt) return 0;
+  let cjk = 0;
+  for (let i = 0; i < txt.length; i++) {
+    const code = txt.charCodeAt(i);
+    if (code >= 0x4e00 && code <= 0x9fff) cjk++;
+  }
+  const rest = txt.length - cjk;
+  return Math.max(1, Math.ceil(cjk * 0.7 + rest * 0.25));
+}
+
+export interface AcpUsageTracker {
+  applyUsageObj: (usageObj: any) => void;
+  applyDshUsageUpdate: (u: Record<string, unknown>) => void;
+  applyFallbackEstimates: (opts: {
+    promptText: string;
+    toolOutputText: string;
+    completedCount: number;
+    effectiveReplyText: string;
+    thoughtDump: string;
+  }) => void;
+  getSnapshot: () => {
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadTokens: number;
+    cacheWriteTokens: number;
+    peakWindowUsage?: {
+      inputTokens: number;
+      outputTokens: number;
+      cacheReadTokens: number;
+      cacheWriteTokens: number;
+    };
+    contextWindow?: number;
+    sawProviderUsage: boolean;
+    usageSource: "provider" | "estimated";
+  };
+}
+
+export function createAcpUsageTracker(hooks?: {
+  onWindowTokens?: (windowTokens: number) => void;
+  onLiveContextUsage?: AgyCliRunOptions["onLiveContextUsage"];
+}): AcpUsageTracker {
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cacheReadTokens = 0;
+  let cacheWriteTokens = 0;
+  let sawProviderUsage = false;
+  let observedContextWindow: number | undefined;
+  let peakWindowUsage:
+    | {
+        inputTokens: number;
+        outputTokens: number;
+        cacheReadTokens: number;
+        cacheWriteTokens: number;
+      }
+    | undefined;
+
+  const recordPeakStepWindow = (
+    stepIn: number,
+    stepOut: number,
+    stepCacheRead: number,
+    stepCacheWrite: number,
+  ) => {
+    const inTok = Number.isFinite(stepIn) && stepIn > 0 ? Math.round(stepIn) : 0;
+    const outTok = Number.isFinite(stepOut) && stepOut > 0 ? Math.round(stepOut) : 0;
+    const crTok = Number.isFinite(stepCacheRead) && stepCacheRead > 0 ? Math.round(stepCacheRead) : 0;
+    const cwTok = Number.isFinite(stepCacheWrite) && stepCacheWrite > 0 ? Math.round(stepCacheWrite) : 0;
+    const stepWindow = inTok + crTok + cwTok;
+    if (stepWindow <= 0) return;
+    const prevPeak = peakWindowUsage
+      ? peakWindowUsage.inputTokens + peakWindowUsage.cacheReadTokens + peakWindowUsage.cacheWriteTokens
+      : 0;
+    if (!peakWindowUsage || stepWindow >= prevPeak) {
+      peakWindowUsage = {
+        inputTokens: inTok,
+        outputTokens: outTok,
+        cacheReadTokens: crTok,
+        cacheWriteTokens: cwTok,
+      };
+    }
+  };
+
+  return {
+    applyUsageObj(usageObj: any) {
+      if (!usageObj || typeof usageObj !== "object") return;
+      const inTok = Number(
+        usageObj.inputTokens ??
+          usageObj.input_tokens ??
+          usageObj.promptTokens ??
+          usageObj.prompt_tokens ??
+          0,
+      );
+      const outTok = Number(
+        usageObj.outputTokens ??
+          usageObj.output_tokens ??
+          usageObj.completionTokens ??
+          usageObj.completion_tokens ??
+          0,
+      );
+      const cacheTok = Number(
+        usageObj.cachedReadTokens ??
+          usageObj.cacheReadTokens ??
+          usageObj.cache_read_tokens ??
+          usageObj.cache_read_input_tokens ??
+          0,
+      );
+      const cacheWriteTok = extractCacheWriteTokens(usageObj);
+      const rawCtxWin = Number(usageObj.contextWindow ?? usageObj.size ?? 0);
+      if (Number.isFinite(rawCtxWin) && rawCtxWin > 0) {
+        observedContextWindow = Math.round(rawCtxWin);
+      }
+      if (inTok > 0) inputTokens = Math.max(inputTokens, inTok);
+      if (outTok > 0) outputTokens = Math.max(outputTokens, outTok);
+      if (cacheTok > 0) cacheReadTokens = Math.max(cacheReadTokens, cacheTok);
+      if (cacheWriteTok > 0) cacheWriteTokens = Math.max(cacheWriteTokens, cacheWriteTok);
+      const stepWindow =
+        (inTok > 0 ? inTok : 0) +
+        (cacheTok > 0 ? cacheTok : 0) +
+        (cacheWriteTok > 0 ? cacheWriteTok : 0);
+      if (stepWindow > 0 || outTok > 0) {
+        sawProviderUsage = true;
+      }
+      if (stepWindow > 0) {
+        recordPeakStepWindow(inTok, outTok, cacheTok, cacheWriteTok);
+        hooks?.onWindowTokens?.(stepWindow);
+        hooks?.onLiveContextUsage?.({
+          windowTokens: Math.round(stepWindow),
+          inputTokens: Math.max(0, Math.round(inTok)),
+          outputTokens: Math.max(0, Math.round(outTok)),
+          cacheReadTokens: Math.max(0, Math.round(cacheTok)),
+          cacheWriteTokens: Math.max(0, Math.round(cacheWriteTok)),
+          ...(observedContextWindow ? { contextWindow: observedContextWindow } : {}),
+        });
+      }
+    },
+    applyDshUsageUpdate(u: Record<string, unknown>) {
+      const rawSize = Number(u.size);
+      if (Number.isFinite(rawSize) && rawSize > 0) {
+        observedContextWindow = Math.round(rawSize);
+      }
+      const used = Number(u.used);
+      if (Number.isFinite(used) && used > 0) {
+        sawProviderUsage = true;
+        const roundedUsed = Math.round(used);
+        inputTokens = Math.max(inputTokens, roundedUsed);
+        recordPeakStepWindow(roundedUsed, 0, 0, 0);
+        hooks?.onWindowTokens?.(roundedUsed);
+        hooks?.onLiveContextUsage?.({
+          windowTokens: roundedUsed,
+          inputTokens: roundedUsed,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          ...(observedContextWindow ? { contextWindow: observedContextWindow } : {}),
+        });
+      }
+    },
+    applyFallbackEstimates(params) {
+      // Never pollute real provider-reported usage with character-based estimates (e.g. DSH reports
+      // `used` without `outputTokens`; synthesizing `outputTokens` would inflate `windowTokens` at turn end).
+      if (sawProviderUsage) return;
+      if (inputTokens === 0) {
+        inputTokens =
+          estimateTextTokens(params.promptText) +
+          estimateTextTokens(params.toolOutputText) +
+          params.completedCount * 180;
+      }
+      if (outputTokens === 0 && (params.effectiveReplyText || params.thoughtDump)) {
+        outputTokens =
+          estimateTextTokens(params.effectiveReplyText) +
+          estimateTextTokens(params.thoughtDump);
+      }
+    },
+    getSnapshot() {
+      return {
+        inputTokens,
+        outputTokens,
+        cacheReadTokens,
+        cacheWriteTokens,
+        ...(peakWindowUsage ? { peakWindowUsage } : {}),
+        ...(observedContextWindow ? { contextWindow: observedContextWindow } : {}),
+        sawProviderUsage,
+        usageSource: sawProviderUsage ? "provider" : "estimated",
+      };
+    },
+  };
+}
+
 export async function runAgyAcpTurn(
   bin: string,
   opts: AgyCliRunOptions,
@@ -1345,10 +1563,6 @@ export async function runAgyAcpTurn(
   let fullText = "";
   let ttftMs: number | null = null;
   let conversationId = opts.existingSessionId || "";
-  let inputTokens = 0;
-  let outputTokens = 0;
-  let cacheReadTokens = 0;
-  let cacheWriteTokens = 0;
   // Track real LLM inference rounds/waves so parallel tool bursts count as one step instead of
   // dividing turn-cumulative token usage by `toolCount + 1`.
   let llmStepCount = 1;
@@ -1364,6 +1578,10 @@ export async function runAgyAcpTurn(
   // In-turn watermark gate: rotate to a fresh session at a tool boundary before the black-box
   // session balloons past the kernel's emergency line (engine continues with a baton).
   const watermark = new InTurnWatermark(opts.midTurnRolloverTokens ?? 0, opts.prompt);
+  const usageTracker = createAcpUsageTracker({
+    onWindowTokens: (w) => watermark.observeProviderWindowTokens(w),
+    onLiveContextUsage: opts.onLiveContextUsage,
+  });
   const progressMonitor = new TurnProgressMonitor({
     maxGraceExtensions: maxTimeoutMs >= 60_000 ? 2 : 0,
   });
@@ -1843,22 +2061,42 @@ export async function runAgyAcpTurn(
       // DSH only supports opaque JSON-tuple values via the standard config option.
       // Unlike agy's best-effort `session/set_model`, a failure here is fatal: silently
       // falling back to DSH's built-in deepseek-official route can hit a broken API-key credential.
-      await daemon.call(
+      const dshModelRes = await daemon.call(
         "session/set_config_option",
         { sessionId: conversationId, configId: "model", value: modelValue },
         20_000,
       );
+      const refreshedDshOptions = extractAcpConfigOptions(dshModelRes);
+      if (refreshedDshOptions.length > 0) {
+        sessionConfigOptions = refreshedDshOptions;
+      }
       if (opts.effort) {
+        const recordConfigWarning = (msg: string) => {
+          configWarnings.push(msg);
+          console.warn(`[DshAcp] ${msg}`);
+        };
         const effortValue = mapDshReasoningEffort(opts.effort);
         if (effortValue) {
           try {
-            await daemon.call(
+            const dshEffortRes = await daemon.call(
               "session/set_config_option",
               { sessionId: conversationId, configId: "reasoning_effort", value: effortValue },
               10_000,
             );
-          } catch {
-            // Keep the model's current/default effort if this exact route does not offer it.
+            const refreshedAfterEffort = extractAcpConfigOptions(dshEffortRes);
+            if (refreshedAfterEffort.length > 0) {
+              sessionConfigOptions = refreshedAfterEffort;
+            }
+            const appliedValue = readAcpConfigOptionValue(dshEffortRes, "reasoning_effort");
+            if (appliedValue !== undefined && appliedValue !== effortValue) {
+              recordConfigWarning(
+                `DSH ACP reasoning_effort 回读不一致：请求 ${effortValue}，实际 ${appliedValue}（模型 ${targetModel}）`,
+              );
+            }
+          } catch (effortErr) {
+            recordConfigWarning(
+              `DSH ACP session/set_config_option(reasoning_effort=${effortValue}) 失败（模型 ${targetModel}）：${(effortErr as Error).message}`,
+            );
           }
         }
       }
@@ -2172,35 +2410,7 @@ export async function runAgyAcpTurn(
       return true;
     };
 
-    const applyUsageObj = (usageObj: any) => {
-      if (!usageObj || typeof usageObj !== "object") return;
-      const inTok = Number(
-        usageObj.inputTokens ??
-          usageObj.input_tokens ??
-          usageObj.promptTokens ??
-          usageObj.prompt_tokens ??
-          0,
-      );
-      const outTok = Number(
-        usageObj.outputTokens ??
-          usageObj.output_tokens ??
-          usageObj.completionTokens ??
-          usageObj.completion_tokens ??
-          0,
-      );
-      const cacheTok = Number(
-        usageObj.cachedReadTokens ??
-          usageObj.cacheReadTokens ??
-          usageObj.cache_read_tokens ??
-          usageObj.cache_read_input_tokens ??
-          0,
-      );
-      const cacheWriteTok = extractCacheWriteTokens(usageObj);
-      if (inTok > 0) inputTokens = Math.max(inputTokens, inTok);
-      if (outTok > 0) outputTokens = Math.max(outputTokens, outTok);
-      if (cacheTok > 0) cacheReadTokens = Math.max(cacheReadTokens, cacheTok);
-      if (cacheWriteTok > 0) cacheWriteTokens = Math.max(cacheWriteTokens, cacheWriteTok);
-    };
+    const applyUsageObj = (usageObj: any) => usageTracker.applyUsageObj(usageObj);
 
     unregisterHandler = daemon.registerSessionHandler(conversationId, (u) => {
       if (abortedByUser || timedOut) return;
@@ -2209,8 +2419,7 @@ export async function runAgyAcpTurn(
       const kind = String(u.sessionUpdate || u.type || "");
       if (flavor === "deepseek-harness" && kind === "usage_update") {
         // DSH reports live context occupancy (`used`/`size`) instead of token usage tuples.
-        const used = Number((u as Record<string, unknown>).used);
-        if (Number.isFinite(used) && used > 0) inputTokens = Math.max(inputTokens, used);
+        usageTracker.applyDshUsageUpdate(u as Record<string, unknown>);
         return;
       }
 
@@ -2520,8 +2729,8 @@ export async function runAgyAcpTurn(
           }
 
           watermark.add(
-            payloadChars(u.rawOutput ?? u.content ?? u.output) +
-              payloadChars(capturedRawToolCallsById.get(callIdKey || rawId)?.rawInput),
+            estimateWatermarkChars(u.rawOutput ?? u.content ?? u.output) +
+              estimateWatermarkChars(capturedRawToolCallsById.get(callIdKey || rawId)?.rawInput),
           );
           const completedSoFar = Array.from(stepsMap.values()).filter(
             (s) => s.kind === "tool" && s.state === "done",
@@ -2706,34 +2915,34 @@ export async function runAgyAcpTurn(
       );
     });
 
-    const estimateTextTokens = (txt: string): number => {
-      if (!txt) return 0;
-      let cjk = 0;
-      for (let i = 0; i < txt.length; i++) {
-        const code = txt.charCodeAt(i);
-        if (code >= 0x4e00 && code <= 0x9fff) cjk++;
-      }
-      const rest = txt.length - cjk;
-      return Math.max(1, Math.ceil(cjk * 0.7 + rest * 0.25));
-    };
-
     const applyFallbackTokenEstimates = (
       effectiveReplyText: string,
       completedCount: number,
     ): void => {
-      if (inputTokens === 0) {
-        const toolOutputText = Array.from(stepsMap.values())
-          .map((s) => `${s.detail || ""}\n${s.outputPreview || ""}`)
-          .join("\n");
-        inputTokens =
-          estimateTextTokens(opts.prompt) +
-          estimateTextTokens(toolOutputText) +
-          completedCount * 180;
-      }
-      if (outputTokens === 0 && (effectiveReplyText || thinkingBuffers.size > 0)) {
-        const thoughtDump = Array.from(thinkingBuffers.values()).join("\n");
-        outputTokens = estimateTextTokens(effectiveReplyText) + estimateTextTokens(thoughtDump);
-      }
+      const toolOutputText = Array.from(stepsMap.values())
+        .map((s) => `${s.detail || ""}\n${s.outputPreview || ""}`)
+        .join("\n");
+      const thoughtDump = Array.from(thinkingBuffers.values()).join("\n");
+      usageTracker.applyFallbackEstimates({
+        promptText: opts.prompt,
+        toolOutputText,
+        completedCount,
+        effectiveReplyText,
+        thoughtDump,
+      });
+    };
+
+    const buildUsageFields = () => {
+      const snap = usageTracker.getSnapshot();
+      return {
+        inputTokens: snap.inputTokens,
+        outputTokens: snap.outputTokens,
+        cacheReadTokens: snap.cacheReadTokens,
+        cacheWriteTokens: snap.cacheWriteTokens,
+        ...(snap.peakWindowUsage ? { peakWindowUsage: snap.peakWindowUsage } : {}),
+        ...(snap.contextWindow ? { contextWindow: snap.contextWindow } : {}),
+        usageSource: snap.usageSource,
+      };
     };
 
     if (cancelResult.kind === "aborted" || abortedByUser) {
@@ -2750,10 +2959,7 @@ export async function runAgyAcpTurn(
           resumed,
           ttftMs,
           durationMs: Date.now() - startedAt,
-          inputTokens,
-          outputTokens,
-          cacheReadTokens,
-          cacheWriteTokens,
+          ...buildUsageFields(),
           llmSteps: llmStepCount,
           steps: finalizeSteps(false),
           error: "用户已停止生成",
@@ -2795,10 +3001,7 @@ export async function runAgyAcpTurn(
           resumed,
           ttftMs,
           durationMs: Date.now() - startedAt,
-          inputTokens,
-          outputTokens,
-          cacheReadTokens,
-          cacheWriteTokens,
+          ...buildUsageFields(),
           llmSteps: llmStepCount,
           steps: finalizeSteps(false),
           error: errMsg,
@@ -2941,10 +3144,7 @@ export async function runAgyAcpTurn(
         resumed,
         ttftMs,
         durationMs: Date.now() - startedAt,
-        inputTokens,
-        outputTokens,
-        cacheReadTokens,
-        cacheWriteTokens,
+        ...buildUsageFields(),
         llmSteps: llmStepCount + (awaitingNextWaveAfterTool ? 1 : 0),
         steps: finalSteps,
         rawToolCalls: capturedRawToolCalls,
@@ -2970,6 +3170,7 @@ export async function runAgyAcpTurn(
     if (isDaemonTaintingRpcError(err)) {
       daemon.markTainted();
     }
+    const errSnap = usageTracker.getSnapshot();
     return attachConfigWarnings({
       result: {
         ok: false,
@@ -2978,10 +3179,13 @@ export async function runAgyAcpTurn(
         resumed,
         ttftMs,
         durationMs: Date.now() - startedAt,
-        inputTokens,
-        outputTokens,
-        cacheReadTokens,
-        cacheWriteTokens,
+        inputTokens: errSnap.inputTokens,
+        outputTokens: errSnap.outputTokens,
+        cacheReadTokens: errSnap.cacheReadTokens,
+        cacheWriteTokens: errSnap.cacheWriteTokens,
+        ...(errSnap.peakWindowUsage ? { peakWindowUsage: errSnap.peakWindowUsage } : {}),
+        ...(errSnap.contextWindow ? { contextWindow: errSnap.contextWindow } : {}),
+        ...(errSnap.sawProviderUsage ? { usageSource: "provider" as const } : {}),
         steps: finalizeSteps(false),
         error: `${runnerLabel} ACP 执行失败: ${(err as Error).message}`,
       },

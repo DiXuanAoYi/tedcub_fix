@@ -64,7 +64,10 @@ import {
   shouldShowDayDivider,
   shouldShowWithinDayTimePill,
 } from "../utils/chat-time";
-import { useVirtualMessageList } from "../hooks/useVirtualMessageList";
+import {
+  computeTopSpacerScrollDelta,
+  useVirtualMessageList,
+} from "../hooks/useVirtualMessageList";
 
 // Single shared ResizeObserver pool across all virtual message slots (avoids 1 observer per DOM node).
 const sharedSlotCallbacks = new WeakMap<Element, (height: number) => void>();
@@ -320,7 +323,7 @@ function MessageAttachments({
         return att.kind === "image" && imageSrc ? (
           <div
             key={att.id}
-            className="overflow-hidden rounded-lg border border-slate-200/85 bg-white/95 shadow-2xs transition hover:border-blue-300/90 hover:shadow-xs"
+            className="flex h-20 min-w-[80px] max-w-[140px] items-center justify-center overflow-hidden rounded-lg border border-slate-200/85 bg-slate-100/70 shadow-2xs transition hover:border-blue-300/90 hover:shadow-xs"
           >
             <button
               type="button"
@@ -330,12 +333,14 @@ function MessageAttachments({
                 else onPreviewImage(imageSrc, cleanName);
               }}
               title={att.localPath || cleanName}
-              className="block cursor-pointer transition hover:opacity-90"
+              className="flex h-full w-full cursor-pointer items-center justify-center transition hover:opacity-90"
             >
               <img
                 src={imageSrc}
                 alt={cleanName}
-                className="block h-auto max-h-20 w-auto max-w-[140px] object-contain"
+                loading="lazy"
+                decoding="async"
+                className="block h-full w-auto max-w-full object-contain"
               />
             </button>
           </div>
@@ -595,6 +600,47 @@ export const ChatMessageList = React.memo(function ChatMessageList({
     highlightedMessageId,
     enabled: Boolean(scrollContainerRef),
   });
+
+  // Compensate scrollTop when above-viewport measured heights adjust topSpacerHeight
+  // while the window startIndex is unchanged (prevents jump under overflow-anchor: none).
+  const prevTopSpacerStateRef = useRef<{
+    roomId: string;
+    isVirtualized: boolean;
+    topSpacerHeight: number;
+    startIndex: number;
+  } | null>(null);
+
+  useLayoutEffect(() => {
+    const prev = prevTopSpacerStateRef.current;
+    const el = scrollContainerRef?.current;
+    if (prev && el) {
+      const delta = computeTopSpacerScrollDelta({
+        prevVirtualized: prev.isVirtualized,
+        nextVirtualized: virtual.isVirtualized,
+        prevTopSpacerHeight: prev.topSpacerHeight,
+        nextTopSpacerHeight: virtual.topSpacerHeight,
+        prevStartIndex: prev.startIndex,
+        nextStartIndex: virtual.startIndex,
+        currentScrollTop: el.scrollTop,
+        sameRoom: prev.roomId === room.id,
+      });
+      if (delta !== 0) {
+        el.scrollTop = Math.max(0, el.scrollTop + delta);
+      }
+    }
+    prevTopSpacerStateRef.current = {
+      roomId: room.id,
+      isVirtualized: virtual.isVirtualized,
+      topSpacerHeight: virtual.topSpacerHeight,
+      startIndex: virtual.startIndex,
+    };
+  }, [
+    room.id,
+    scrollContainerRef,
+    virtual.isVirtualized,
+    virtual.topSpacerHeight,
+    virtual.startIndex,
+  ]);
 
   // When a jump/search highlights a message outside the mounted virtual window, scroll it into view.
   useEffect(() => {
@@ -916,7 +962,7 @@ export const ChatMessageList = React.memo(function ChatMessageList({
                     key: string;
                     targetPath: string;
                     name: string;
-                    kind: "svg" | "html" | "image" | "video" | "code";
+                    kind: "svg" | "html" | "image" | "video" | "model3d" | "code";
                     thumbUri?: string;
                     subtitle: string;
                   };
@@ -936,12 +982,14 @@ export const ChatMessageList = React.memo(function ChatMessageList({
                           ? "html"
                           : [".mp4", ".mov", ".webm", ".m4v", ".mkv", ".avi", ".ogv"].includes(ext)
                             ? "video"
-                            : [".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif"].includes(ext)
-                              ? "image"
-                              : "code";
+                            : [".glb", ".gltf", ".obj", ".stl", ".ply", ".off"].includes(ext)
+                              ? "model3d"
+                              : [".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif"].includes(ext)
+                                ? "image"
+                                : "code";
                     // Output dedupe: code files (.ts/.tsx/.js/.mjs/.css/…) never become deliverable
                     // cards — they are surfaced by the right-pane File Tree + Diff instead. Only real
-                    // visual/media artifacts (svg / html / image / video) keep a card here.
+                    // visual/media/3D artifacts (svg / html / image / video / model3d) keep a card here.
                     if (kind === "code") return;
                     seen.add(dedupeKey);
                     items.push({
@@ -960,9 +1008,11 @@ export const ChatMessageList = React.memo(function ChatMessageList({
                             ? language === "en" ? "HTML Visual · Preview & Source" : "交互页面 · 预览 + 源码"
                             : kind === "video"
                               ? language === "en" ? "Video Deliverable · Click to play" : "视频成果 · 点击右侧栏播放"
-                              : kind === "image"
-                                ? language === "en" ? "Image · Click to inspect" : "图片成果 · 点击右侧栏查看"
-                                : language === "en" ? `${actionLabel || "edit"} file` : "代码文件 · 点击查看",
+                              : kind === "model3d"
+                                ? language === "en" ? "3D Model · Click for Showroom" : "3D 模型 · 点击右侧栏展厅预览"
+                                : kind === "image"
+                                  ? language === "en" ? "Image · Click to inspect" : "图片成果 · 点击右侧栏查看"
+                                  : language === "en" ? `${actionLabel || "edit"} file` : "代码文件 · 点击查看",
                     });
                   };
 
@@ -970,18 +1020,25 @@ export const ChatMessageList = React.memo(function ChatMessageList({
                   for (const mut of msg.meta?.fileMutations ?? []) {
                     if (mut?.path) pushDeliverable(mut.path, mut.action);
                   }
-                  // 2. Artifacts generated via run_command / ffmpeg / scripts (e.g. .mp4 / .png)
-                  //    Prefer markdown-link & text-path mentions before tool-step logs, and lift
-                  //    video/html/svg deliverables ahead of intermediate preview frames.
-                  const extracted = extractArtifactsFromMessage(msg, { includeToolSteps: true });
+                  // 2. Explicit deliverables mentioned in the assistant's reply (attachments, markdown links, text paths).
+                  //    Only fall back to tool-step scanning when the reply itself did NOT already list visual/3D outputs,
+                  //    preventing read_file / ls / reference-crop logs from polluting the Deliverables card.
+                  const explicitExtracted = extractArtifactsFromMessage(msg, { includeToolSteps: false });
                   const priorityOrder = { attachment: 0, "markdown-link": 1, "text-path": 2, "tool-step": 3 };
-                  const sortedExtracted = [...extracted].sort((a, b) => {
-                    const aIsVideo = [".mp4", ".mov", ".webm", ".m4v", ".mkv", ".avi", ".ogv"].includes(a.ext) ? 0 : 1;
-                    const bIsVideo = [".mp4", ".mov", ".webm", ".m4v", ".mkv", ".avi", ".ogv"].includes(b.ext) ? 0 : 1;
-                    if (aIsVideo !== bIsVideo) return aIsVideo - bIsVideo;
-                    return (priorityOrder[a.source] ?? 9) - (priorityOrder[b.source] ?? 9);
-                  });
-                  for (const art of sortedExtracted) {
+                  const sortArtifacts = (arr: typeof explicitExtracted) =>
+                    [...arr].sort((a, b) => {
+                      const rank = (ext: string) =>
+                        [".mp4", ".mov", ".webm", ".m4v", ".mkv", ".avi", ".ogv"].includes(ext)
+                          ? 0
+                          : [".glb", ".gltf", ".obj", ".stl", ".ply", ".off"].includes(ext)
+                            ? 1
+                            : 2;
+                      const ra = rank(a.ext);
+                      const rb = rank(b.ext);
+                      if (ra !== rb) return ra - rb;
+                      return (priorityOrder[a.source] ?? 9) - (priorityOrder[b.source] ?? 9);
+                    });
+                  for (const art of sortArtifacts(explicitExtracted)) {
                     pushDeliverable(art.path);
                   }
 
@@ -1011,6 +1068,14 @@ export const ChatMessageList = React.memo(function ChatMessageList({
                         ? language === "en" ? "Inline SVG · Click for Right Pane" : "SVG 成果 · 右侧栏预览/源码"
                         : language === "en" ? "Inline HTML · Click for Right Pane" : "HTML 成果 · 右侧栏预览/源码",
                     });
+                  }
+
+                  // 3. Fallback: if neither fileMutations nor reply text produced any deliverable, scan safe tool steps
+                  if (items.length === 0) {
+                    const stepExtracted = extractArtifactsFromMessage(msg, { includeToolSteps: true });
+                    for (const art of sortArtifacts(stepExtracted)) {
+                      pushDeliverable(art.path);
+                    }
                   }
 
                   if (items.length === 0) return null;
@@ -1062,7 +1127,7 @@ export const ChatMessageList = React.memo(function ChatMessageList({
                                   />
                                 ) : (
                                   <span className="font-mono text-[9.5px] font-bold uppercase text-sky-300">
-                                    {item.kind}
+                                    {item.kind === "model3d" ? "3D" : item.kind}
                                   </span>
                                 )}
                               </div>

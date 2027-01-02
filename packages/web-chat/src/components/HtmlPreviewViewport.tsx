@@ -88,7 +88,7 @@ export function HtmlPreviewViewport({
     setFetchedSource(null);
     if (!src) return;
     let cancelled = false;
-    fetch(src)
+    fetch(src, { cache: "no-store" })
       .then((r) => {
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         return r.text();

@@ -97,6 +97,7 @@ import {
   closeBrowserTabGroup,
   countAgentWorkspaceTabs,
   createBrowserTabGroup,
+  createBrowserTabRecord,
   ensureAgentWorkspaceTab,
   restoreBrowserSpaceToState,
   saveBrowserAutoSession,
@@ -344,8 +345,11 @@ export function BrowserPaneTab({
   const [verticalCollapsed, setVerticalCollapsed] = useState<boolean>(() => loadVerticalCollapsed());
 
   const activeTab = useMemo<BrowserTabRecord>(
-    () => state.tabs.find((t) => t.id === state.activeTabId) || state.tabs[0],
-    [state.tabs, state.activeTabId],
+    () =>
+      state.tabs.find((t) => t.id === state.activeTabId) ||
+      state.tabs[0] ||
+      createBrowserTabRecord(BROWSER_NEW_TAB_URL, undefined, isEn),
+    [state.tabs, state.activeTabId, isEn],
   );
   const { isRecording: isRecordingWorkflow, recordedStepCount, toggleRecording: handleToggleWorkflowRecording } =
     useBrowserWorkflowRecorder(activeTab.url, activeTab.title || "");

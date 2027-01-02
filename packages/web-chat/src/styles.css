@@ -30,10 +30,15 @@
   --tc-input-bg: #ffffff;
   --tc-input-text: #0f172a;
   --tc-accent: #0f766e;
+  --tc-accent-bg: #0f766e;
+  --tc-accent-bg-hover: #0d6860;
+  --tc-accent-ink: #ffffff;
+  --tc-accent-border: transparent;
   --tc-warn-bg: #fffbeb;
   --tc-warn-ink: #78350f;
 
   /* Compatibility aliases so any legacy var(--bg-*) / var(--text-*) follows active skin */
+  --tc-surface-muted: var(--tc-surface-subtle);
   --bg-surface: var(--tc-surface);
   --bg-elevated: var(--tc-surface-elevated);
   --bg-primary: var(--tc-surface);
@@ -58,6 +63,10 @@ html[data-theme="dark"] {
   --tc-input-bg: #111115;
   --tc-input-text: #f5f5f7;
   --tc-accent: #0a84ff;
+  --tc-accent-bg: #0a84ff;
+  --tc-accent-bg-hover: #1a8eff;
+  --tc-accent-ink: #ffffff;
+  --tc-accent-border: transparent;
   --tc-warn-bg: rgba(255, 159, 10, 0.14);
   --tc-warn-ink: #ffd60a;
 }
@@ -74,6 +83,10 @@ html[data-skin="obsidian-pro"] {
   --tc-input-bg: #08080c;
   --tc-input-text: #f2f2f5;
   --tc-accent: #e8a838;
+  --tc-accent-bg: #1b160c;
+  --tc-accent-bg-hover: #282010;
+  --tc-accent-ink: #f4bf54;
+  --tc-accent-border: rgba(232, 168, 56, 0.62);
   --tc-warn-bg: rgba(232, 168, 56, 0.14);
   --tc-warn-ink: #f5c369;
 }
@@ -90,6 +103,10 @@ html[data-skin="apple-light"] {
   --tc-input-bg: #ffffff;
   --tc-input-text: #1d1d1f;
   --tc-accent: #007aff;
+  --tc-accent-bg: #007aff;
+  --tc-accent-bg-hover: #0066d6;
+  --tc-accent-ink: #ffffff;
+  --tc-accent-border: transparent;
   --tc-warn-bg: #fff9e6;
   --tc-warn-ink: #8a5300;
 }
@@ -2987,12 +3004,33 @@ html[data-skin="obsidian-pro"] .border-slate-100 {
 }
 html[data-skin="obsidian-pro"] .bg-blue-600,
 html[data-skin="obsidian-pro"] .bg-indigo-600 {
-  background-color: #d99426;
-  color: #08080a;
+  background-color: var(--tc-accent-bg) !important;
+  color: var(--tc-accent-ink) !important;
+  border: 1px solid var(--tc-accent-border) !important;
+  box-shadow: inset 0 1px 0 rgba(244, 191, 84, 0.14);
 }
 html[data-skin="obsidian-pro"] .bg-blue-600:hover,
 html[data-skin="obsidian-pro"] .bg-indigo-600:hover {
-  background-color: #e8a838;
+  background-color: var(--tc-accent-bg-hover) !important;
+  color: var(--tc-accent-ink) !important;
+  border-color: rgba(244, 191, 84, 0.92) !important;
+}
+html[data-skin="obsidian-pro"] .bg-blue-600:active,
+html[data-skin="obsidian-pro"] .bg-indigo-600:active {
+  background-color: #141008 !important;
+}
+html[data-skin="obsidian-pro"] button.bg-\[var\(--tc-accent\)\],
+html[data-skin="obsidian-pro"] button.bg-\[var\(--tc-accent-bg\)\],
+html[data-skin="obsidian-pro"] span.bg-\[var\(--tc-accent-bg\)\] {
+  background-color: var(--tc-accent-bg) !important;
+  color: var(--tc-accent-ink) !important;
+  border: 1px solid var(--tc-accent-border) !important;
+  box-shadow: inset 0 1px 0 rgba(244, 191, 84, 0.14);
+}
+html[data-skin="obsidian-pro"] button.bg-\[var\(--tc-accent\)\]:hover,
+html[data-skin="obsidian-pro"] button.bg-\[var\(--tc-accent-bg\)\]:hover {
+  background-color: var(--tc-accent-bg-hover) !important;
+  border-color: rgba(244, 191, 84, 0.92) !important;
 }
 html[data-skin="obsidian-pro"] .text-blue-600,
 html[data-skin="obsidian-pro"] .text-blue-500 {
@@ -3038,4 +3076,15 @@ html[data-skin="apple-light"] .bg-blue-600:hover {
 }
 html[data-skin="apple-light"] .text-blue-600 {
   color: #007aff;
+}
+
+/* Orca-style Model & Thinking Effort Picker: vertical CLI icon rail with hidden scrollbars */
+.tc-cli-icon-rail {
+  overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.tc-cli-icon-rail::-webkit-scrollbar {
+  display: none;
 }

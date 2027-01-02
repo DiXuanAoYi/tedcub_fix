@@ -3,12 +3,18 @@ import test from "node:test";
 import {
   buildPastedFileName,
   computeContextUsage,
+  extractDoubleSlashPassthrough,
   filterWorkspaceFiles,
+  filterWorkspaceFolders,
   formatContextUsagePercent,
   formatTokenCount,
   parseSlashCommand,
 } from "./composer-assists";
 import { personaMentionPlugin } from "../composer/plugins/persona-mention-plugin";
+import {
+  getNativeCliSlashCommands,
+  slashCommandPlugin,
+} from "../composer/plugins/slash-command-plugin";
 
 const FILES = [
   "packages/web-chat/src/styles.css",
@@ -165,13 +171,96 @@ test("persona @ plugin appends workspace files for a matching query", () => {
   assert.equal(hits[0].insertText, "`packages/web-chat/src/styles.css` ");
   assert.equal(hits[0].sublabel, "packages/web-chat/src/");
 
-  // bare `@` shows no files — only the 4 `@` context references (terminal / git diff / history / url)
+  // bare `@` shows no files — only the 5 `@` context references (terminal / git diff / workspace / history / url)
   const bare = personaMentionPlugin.getSuggestions("", ctx);
   assert.equal(bare.some((s) => s.id.startsWith("file:")), false);
   assert.deepEqual(
     bare.map((s) => s.id),
-    ["ctx:terminal", "ctx:gitdiff", "ctx:history", "ctx:url"],
+    ["ctx:terminal", "ctx:gitdiff", "ctx:workspace", "ctx:history", "ctx:url"],
   );
   // no workspace files → no crash
   assert.deepEqual(personaMentionPlugin.getSuggestions("styles", { ...ctx, workspaceFiles: undefined }), []);
+});
+
+test("extractDoubleSlashPassthrough: strips single leading slash for //cmd passthrough", () => {
+  assert.equal(extractDoubleSlashPassthrough("//compact"), "/compact");
+  assert.equal(extractDoubleSlashPassthrough("  //clear now  "), "/clear now");
+  assert.equal(extractDoubleSlashPassthrough("//review --strict"), "/review --strict");
+  assert.equal(extractDoubleSlashPassthrough("/compact"), null);
+  assert.equal(extractDoubleSlashPassthrough("hello //compact"), null);
+  assert.equal(extractDoubleSlashPassthrough("//"), null);
+});
+
+test("slashCommandPlugin: dynamically appends CLI-native commands with badges and // collision escape", () => {
+  const baseCtx = {
+    isGroup: false,
+    groupMembers: [],
+    rooms: [],
+    runningRoomIds: [],
+  };
+
+  // Claude CLI native commands
+  const claudeNative = getNativeCliSlashCommands("claude-cli");
+  assert.ok(claudeNative.some((c) => c.id === "cli-slash:claude-cli:/cost" && c.badge === "Claude 原生"));
+  const claudeCompact = claudeNative.find((c) => c.id === "cli-slash:claude-cli:/compact");
+  assert.ok(claudeCompact);
+  assert.equal(claudeCompact!.insertText, "//compact ");
+
+  // Codex CLI native commands
+  const codexSuggestions = slashCommandPlugin.getSuggestions("diff", {
+    ...baseCtx,
+    llmMode: "codex-cli",
+  });
+  assert.ok(codexSuggestions.some((s) => s.id === "cli-slash:codex-cli:/diff" && s.badge === "Codex 原生"));
+
+  // DeepSeek Harness colliding /clear uses //clear passthrough
+  const dshClear = getNativeCliSlashCommands("deepseek-harness").find(
+    (c) => c.id === "cli-slash:deepseek-harness:/clear",
+  );
+  assert.ok(dshClear);
+  assert.equal(dshClear!.insertText, "//clear ");
+  assert.equal(dshClear!.badge, "DSH 原生");
+
+  // Typing `//` matches and prioritizes CLI-native passthrough commands
+  const m = slashCommandPlugin.match("//com", 5);
+  assert.ok(m);
+  assert.equal(m!.query, "/com");
+  const doubleHits = slashCommandPlugin.getSuggestions(m!.query, {
+    ...baseCtx,
+    llmMode: "claude-cli",
+  });
+  assert.ok(doubleHits.length >= 1);
+  assert.ok(doubleHits.every((s) => s.id.startsWith("cli-slash:")));
+});
+
+test("filterWorkspaceFolders & @/ browsing & @file:line highlight", () => {
+  const topFolders = filterWorkspaceFolders(FILES, "/");
+  assert.deepEqual(
+    topFolders.map((d) => d.path),
+    ["docs", "packages"],
+  );
+  assert.equal(topFolders.find((d) => d.path === "packages")?.fileCount, 3);
+
+  const compFolders = filterWorkspaceFolders(FILES, "components");
+  assert.equal(compFolders[0]?.path, "packages/web-chat/src/components");
+
+  const ctx = {
+    isGroup: false,
+    groupMembers: [],
+    rooms: [],
+    runningRoomIds: [],
+    workspaceFiles: FILES,
+  };
+  // `@/` immediately surfaces folders & files
+  const slashBrowse = personaMentionPlugin.getSuggestions("/", ctx);
+  assert.ok(slashBrowse.some((s) => s.id === "dir:packages" && s.badge === "文件夹"));
+  assert.ok(slashBrowse.some((s) => s.id === "file:README.md" && s.badge === "文件"));
+
+  // `@path/to/file:10-50` and `@packages/web-chat/` are highlighted cleanly
+  const text = "请检查 @packages/web-chat/src/App.tsx:10-50 和 @packages/web-chat/ 目录";
+  const spans = personaMentionPlugin.findActiveHighlights!(text, ctx);
+  assert.deepEqual(
+    spans.map((s) => s.text),
+    ["@packages/web-chat/src/App.tsx:10-50", "@packages/web-chat/"],
+  );
 });

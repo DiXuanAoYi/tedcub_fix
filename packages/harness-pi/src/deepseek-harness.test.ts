@@ -8,7 +8,9 @@ import {
 } from "@chat-sop/provider-plugins";
 import {
   DEEPSEEK_HARNESS_DEFAULT_MODEL,
+  DEEPSEEK_HARNESS_DEFAULT_PERMISSION_MODE,
   mapDshReasoningEffort,
+  resolveDshPermissionMode,
   toDshModelConfigValue,
 } from "./dsh-protocol.js";
 import {
@@ -48,6 +50,17 @@ test("deepseek-harness: ACP model tuple conversion and reasoning mapping", () =>
   assert.equal(mapDshReasoningEffort("xhigh"), "max");
   assert.equal(mapDshReasoningEffort("max"), "max");
   assert.equal(mapDshReasoningEffort(""), undefined);
+
+  assert.equal(DEEPSEEK_HARNESS_DEFAULT_PERMISSION_MODE, "workspace-write");
+  assert.equal(resolveDshPermissionMode(undefined, {}), "workspace-write");
+  assert.equal(
+    resolveDshPermissionMode(undefined, { DSH_PERMISSION_MODE: "read-only" }),
+    "read-only",
+  );
+  assert.equal(
+    resolveDshPermissionMode({ DSH_PERMISSION_MODE: "danger-full-access" }, { DSH_PERMISSION_MODE: "read-only" }),
+    "danger-full-access",
+  );
 });
 
 test("deepseek-harness: DSH tool names normalize and file_path targets enter the policy guard", () => {

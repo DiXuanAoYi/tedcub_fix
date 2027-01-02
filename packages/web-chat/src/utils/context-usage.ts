@@ -36,12 +36,14 @@ export interface ContextUsageReport {
   model: string;
   provider: string;
   window: number | null;
+  windowSource?: "runtime" | "catalog" | "metadata" | "known" | null;
   softLimit: number;
   configuredLimit: number;
   softMode: "auto" | "manual";
   softSource: string;
   activeEstimatedTokens: number;
   measured: { tokens: number; timestamp: string; turn: number } | null;
+  live?: { tokens: number; stepCount: number; updatedAt: string } | null;
   predictedTokens: number;
   blocksChars: ContextUsageBlocksChars | null;
   blocksBasis: "measured" | "predicted";
@@ -94,12 +96,16 @@ export interface ContextUsageDetail {
   model: string;
   provider: string;
   window?: number;
+  windowSource?: "runtime" | "catalog" | "metadata" | "known" | null;
   softLimit: number;
   configuredLimit: number;
   softMode: "auto" | "manual";
   softSource: string;
   /** True when `used` is the provider-reported real window occupancy of the latest turn. */
   measured: boolean;
+  /** True when `used` reflects an in-flight multi-step turn updating live per LLM step. */
+  live?: boolean;
+  liveStepCount?: number;
   measuredAt: string | null;
   measuredTurn: number | null;
   /** Predicted first-turn size (only meaningful while `measured` is false). */
@@ -193,31 +199,41 @@ export function buildContextUsageFromReport(
   fallback: { contextWindow?: number; model?: string },
 ): ContextUsageInfo {
   const softLimit = Math.round(finite(report.softLimit) || 60000);
+  const liveTokens = report.live && finite(report.live.tokens) > 0 ? Math.round(report.live.tokens) : 0;
+  const isLive = liveTokens > 0;
   const measuredTokens = report.measured && finite(report.measured.tokens) > 0 ? Math.round(report.measured.tokens) : 0;
-  const measured = measuredTokens > 0;
+  const measured = isLive || measuredTokens > 0;
   const predictedTokens = Math.round(finite(report.predictedTokens) || 0);
-  const used = measured ? measuredTokens : Math.max(predictedTokens, Math.round(finite(report.activeEstimatedTokens)));
-  const ratio = Math.max(0, Math.min(1, used / softLimit));
-  const winRaw = finite(report.window) || finite(fallback.contextWindow);
+  // Strictly report provider-measured tokens only (Claude Code / Orca / T3 Code convention):
+  // never substitute character-guessed estimates when no real measurement exists yet.
+  const used = isLive ? liveTokens : measuredTokens > 0 ? measuredTokens : 0;
+  const winRaw =
+    report.window === null
+      ? 0
+      : finite(report.window) || finite(fallback.contextWindow);
   const contextWindow = winRaw > 0 ? Math.round(winRaw) : undefined;
+  const ratioDenom = contextWindow && contextWindow > 0 ? contextWindow : softLimit;
+  const ratio = measured ? Math.max(0, Math.min(1, used / ratioDenom)) : 0;
 
   const bc = report.blocksChars;
   const totalChars = bc
     ? CONTEXT_USAGE_BLOCK_ORDER.reduce((sum, k) => sum + Math.max(0, finite(bc[k])), 0)
     : 0;
-  const blocks: ContextUsageBlockView[] = bc && totalChars > 0
-    ? CONTEXT_USAGE_BLOCK_ORDER.map((key) => {
-        const chars = Math.max(0, finite(bc[key]));
-        const share = chars / totalChars;
-        return {
-          key,
-          chars,
-          tokens: Math.round(used * share),
-          share,
-          predicted: !measured && (key === "carryover" || key === "history"),
-        };
-      })
-    : [];
+  const blocksArePredicted = report.blocksBasis === "predicted";
+  const blocks: ContextUsageBlockView[] =
+    measured && bc && totalChars > 0
+      ? CONTEXT_USAGE_BLOCK_ORDER.map((key) => {
+          const chars = Math.max(0, finite(bc[key]));
+          const share = chars / totalChars;
+          return {
+            key,
+            chars,
+            tokens: Math.round(used * share),
+            share,
+            predicted: blocksArePredicted,
+          };
+        })
+      : [];
 
   // Per-turn real window series (chronological), with delta vs the previous turn.
   const series: ContextUsageTurnView[] = (report.series || []).map((entry, i, arr) => {
@@ -254,12 +270,15 @@ export function buildContextUsageFromReport(
     model: report.model || fallback.model || "",
     provider: report.provider || "",
     window: contextWindow,
+    windowSource: report.windowSource ?? null,
     softLimit,
     configuredLimit: Math.round(finite(report.configuredLimit) || softLimit),
     softMode: report.softMode === "manual" ? "manual" : "auto",
     softSource: report.softSource || "",
     measured,
-    measuredAt: report.measured?.timestamp || null,
+    live: isLive,
+    liveStepCount: isLive ? report.live?.stepCount : undefined,
+    measuredAt: (isLive ? report.live?.updatedAt : report.measured?.timestamp) || null,
     measuredTurn: report.measured?.turn ?? null,
     predictedTokens,
     activeEstimatedTokens: Math.round(finite(report.activeEstimatedTokens)),
@@ -280,7 +299,7 @@ export function buildContextUsageFromReport(
     limit: softLimit,
     window: contextWindow,
     ratio,
-    tone: contextUsageTone(used / softLimit),
+    tone: measured ? contextUsageTone(used / softLimit) : "ok",
     model: detail.model,
     detail,
   };

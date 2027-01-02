@@ -1,7 +1,7 @@
 import { OPEN_TERMINAL_EVENT } from "./terminal-bus";
 import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { toast } from "sonner";
+import { Toaster, toast } from "sonner";
 import {
   api,
   type ApprovalDecision,
@@ -4825,6 +4825,8 @@ export default function App() {
         </Suspense>
       )}
 
+      <Toaster theme={resolvedTheme} position="top-right" richColors closeButton />
+
       {paletteOpen && (
         <Suspense fallback={null}>
           <CommandPalette
@@ -4858,6 +4860,7 @@ export default function App() {
           <EvolutionInboxModal
             open={evolutionInboxOpen}
             isEn={!uiZh}
+            activeRoomId={activeRoomId || undefined}
             onClose={() => setEvolutionInboxOpen(false)}
             onSendToAi={(prompt) => {
               setInputText((prev) => (prev.trim() ? `${prev}\n\n${prompt}` : prompt));

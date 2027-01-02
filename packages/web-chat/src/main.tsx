@@ -3,10 +3,17 @@ import ReactDOM from "react-dom/client";
 import App from "./App";
 import { AppPreferencesProvider, bootstrapAppPreferences } from "./preferences";
 import { installOverlayScrollbars } from "./utils/overlay-scrollbars";
+import { attemptChunkAutoReload, isDynamicImportChunkError } from "./utils/chunk-recovery";
 import "./styles.css";
 
 bootstrapAppPreferences();
 installOverlayScrollbars();
+
+// Auto-recover when Vite fails to preload a stale hashed chunk after hot-deploy/upgrade
+window.addEventListener("vite:preloadError", (event) => {
+  event.preventDefault();
+  attemptChunkAutoReload("vite:preloadError");
+});
 
 interface BoundaryState {
   error: Error | null;
@@ -27,6 +34,11 @@ class AppErrorBoundary extends React.Component<
     const stack = info.componentStack || "";
     this.setState({ componentStack: stack });
     console.error("[Tedcub:AppErrorBoundary]", error, stack);
+    if (isDynamicImportChunkError(error)) {
+      if (attemptChunkAutoReload("app-error-boundary")) {
+        return;
+      }
+    }
     try {
       window.localStorage.setItem(
         "tedcub_last_render_crash_v1",

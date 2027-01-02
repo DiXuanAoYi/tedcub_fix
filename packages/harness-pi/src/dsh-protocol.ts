@@ -1,7 +1,30 @@
-import { DEEPSEEK_HARNESS_PRESET_MODELS } from "@chat-sop/provider-plugins";
+import {
+  DEEPSEEK_HARNESS_PRESET_MODELS,
+  mapEffortForDeepSeekHarness,
+} from "@chat-sop/provider-plugins";
 
 export const DEEPSEEK_HARNESS_DEFAULT_MODEL =
   DEEPSEEK_HARNESS_PRESET_MODELS[0] || "deepseek-account/deepseek-flash";
+
+export const DEEPSEEK_HARNESS_DEFAULT_PERMISSION_MODE = "workspace-write";
+
+/**
+ * Resolve DSH's `DSH_PERMISSION_MODE`.
+ * DSH's `read-only` preset locks `sandbox-policy.mode` to `read-only`, which blocks
+ * file edits even when ACP approval is granted. `workspace-write` keeps `approval: ask`
+ * (still routing through Tedcub's unified authorization gate) while allowing edits inside
+ * the session workspace. Respects explicit account or process env overrides.
+ */
+export function resolveDshPermissionMode(
+  accountEnv?: Record<string, string | undefined>,
+  processEnv: Record<string, string | undefined> = process.env,
+): string {
+  const fromAccount = accountEnv?.DSH_PERMISSION_MODE?.trim();
+  if (fromAccount) return fromAccount;
+  const fromProcess = processEnv?.DSH_PERMISSION_MODE?.trim();
+  if (fromProcess) return fromProcess;
+  return DEEPSEEK_HARNESS_DEFAULT_PERMISSION_MODE;
+}
 
 /**
  * DSH's official ACP `model` config option uses an opaque JSON tuple
@@ -41,10 +64,5 @@ export function toDshModelConfigValue(model: string): string | null {
  * wider reasoning vocabulary onto the nearest offered level.
  */
 export function mapDshReasoningEffort(effort?: string): string | undefined {
-  const value = (effort || "").trim().toLowerCase();
-  if (!value) return undefined;
-  if (value === "off" || value === "low" || value === "high" || value === "max") return value;
-  if (value === "medium") return "high";
-  if (value === "xhigh") return "max";
-  return undefined;
+  return mapEffortForDeepSeekHarness(effort);
 }

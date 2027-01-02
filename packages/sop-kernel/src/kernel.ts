@@ -2303,13 +2303,20 @@ export class SopKernel {
       pinned?: boolean;
       archived?: boolean;
       preventSleep?: boolean;
+      sopMemoryMuted?: boolean;
       sharedBrief?: string;
       latestTopicSummary?: string;
       primaryPersonaId?: string;
       activePersonaId?: string;
       personas?: Persona[];
       squadState?: RoomSquadState | null;
-      preferredLlm?: { mode: string; model: string; accountId?: string } | null;
+      preferredLlm?: {
+        mode: string;
+        model: string;
+        accountId?: string;
+        reasoningEffort?: import("./types.js").ReasoningEffort;
+        fastMode?: boolean;
+      } | null;
       authState?: RoomAuthState | null;
       goalState?: RoomGoalState | null;
       supervisorRoomId?: string | null;
@@ -2396,11 +2403,34 @@ export class SopKernel {
         const nextMode = patch.preferredLlm.mode?.trim();
         const nextModel = patch.preferredLlm.model?.trim();
         const nextAccountId = patch.preferredLlm.accountId?.trim();
+        const rawEffort =
+          typeof patch.preferredLlm.reasoningEffort === "string"
+            ? patch.preferredLlm.reasoningEffort.trim().toLowerCase()
+            : "";
+        const validEfforts = new Set([
+          "default",
+          "off",
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max",
+        ]);
+        const nextReasoningEffort = validEfforts.has(rawEffort)
+          ? (rawEffort as import("./types.js").ReasoningEffort)
+          : undefined;
+        const nextFastMode =
+          typeof patch.preferredLlm.fastMode === "boolean"
+            ? patch.preferredLlm.fastMode
+            : undefined;
         if (nextMode && nextModel) {
           room.preferredLlm = {
             mode: nextMode,
             model: nextModel,
             ...(nextAccountId ? { accountId: nextAccountId } : {}),
+            ...(nextReasoningEffort ? { reasoningEffort: nextReasoningEffort } : {}),
+            ...(typeof nextFastMode === "boolean" ? { fastMode: nextFastMode } : {}),
           };
         }
       }
@@ -2421,6 +2451,9 @@ export class SopKernel {
     }
     if (typeof patch.preventSleep === "boolean") {
       room.preventSleep = patch.preventSleep;
+    }
+    if (typeof patch.sopMemoryMuted === "boolean") {
+      room.sopMemoryMuted = patch.sopMemoryMuted;
     }
     if (patch.authState !== undefined) {
       room.authState = patch.authState === null ? undefined : structuredClone(patch.authState);
@@ -2581,7 +2614,13 @@ export class SopKernel {
       mode?: ForkBoundaryMode;
       name?: string;
       label?: string;
-      preferredLlm?: { mode: string; model: string; accountId?: string };
+      preferredLlm?: {
+        mode: string;
+        model: string;
+        accountId?: string;
+        reasoningEffort?: import("./types.js").ReasoningEffort;
+        fastMode?: boolean;
+      };
     },
   ): { room: VirtualRoom; copiedCount: number; sourceSegmentId: string } {
     const sourceRoom = this.requireRoom(sourceRoomId);
@@ -2636,6 +2675,12 @@ export class SopKernel {
               mode: options.preferredLlm.mode,
               model: options.preferredLlm.model,
               ...(options.preferredLlm.accountId ? { accountId: options.preferredLlm.accountId } : {}),
+              ...(options.preferredLlm.reasoningEffort
+                ? { reasoningEffort: options.preferredLlm.reasoningEffort }
+                : {}),
+              ...(typeof options.preferredLlm.fastMode === "boolean"
+                ? { fastMode: options.preferredLlm.fastMode }
+                : {}),
             },
           }
         : sourceRoom.preferredLlm

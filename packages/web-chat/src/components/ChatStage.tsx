@@ -87,7 +87,6 @@ import {
   resolveInlineImageUrl,
 } from "../utils/file-link";
 import { requestFileTreeFocus } from "../utils/filetree-bus";
-import { computeContextUsage } from "../utils/composer-assists";
 import { buildContextUsageFromReport, fetchContextUsageReport, type ContextUsageReport } from "../utils/context-usage";
 import {
   extractGroupReviewFromMessage,
@@ -438,7 +437,12 @@ interface ChatStageProps {
   ) => Promise<void>;
   onOpenArtifact?: (path: string, label?: string) => void;
   activeArtifactPath?: string | null;
-  onSelectModel?: (modelId: string, mode?: LlmProviderMode) => Promise<void> | void;
+  onSelectModel?: (
+    modelId: string,
+    mode?: LlmProviderMode,
+    reasoningEffort?: import("../api").ReasoningEffort,
+    fastMode?: boolean,
+  ) => Promise<void> | void;
   onOpenModelSettings?: () => void;
   onSelectAuthPreset?: (preset: PermissionProfilePreset) => Promise<void> | void;
   onOpenAuthSettings?: () => void;
@@ -650,6 +654,8 @@ export function ChatStage({
   messagesReadyRef.current = messagesReady;
   const isViewingHistoricalSegmentRef = useRef<boolean>(isViewingHistoricalSegment);
   isViewingHistoricalSegmentRef.current = isViewingHistoricalSegment;
+  const isLiveStreamingRef = useRef<boolean>(false);
+  isLiveStreamingRef.current = Boolean(sending || liveReview || streamingText);
 
   const releaseRoomRestoreLock = useCallback(() => {
     isRoomRestoreLockActiveRef.current = false;
@@ -1597,11 +1603,21 @@ export function ChatStage({
         }
         if (
           initialScrollSettledRef.current &&
-          (isNearBottomRef.current || turnHeadCapActiveRef.current) &&
           !isViewingHistoricalSegment &&
           !highlightedMessageIdRef.current
         ) {
-          startSmoothBottomChase();
+          if (isLiveStreamingRef.current && (isNearBottomRef.current || turnHeadCapActiveRef.current)) {
+            startSmoothBottomChase();
+          } else if (isNearBottomRef.current) {
+            // Static history height settling (images/markdown/layout): snap synchronously
+            // instead of launching a spring chase that oscillates up/down and flickers buttons.
+            stopAutoChase();
+            readingAnchorRef.current = { pinnedBottom: true };
+            restoreReadingAnchor(container);
+            wasAtBottomRef.current = true;
+            setShowScrollBottomBtn(false);
+            persistCurrentRoomScroll(container);
+          }
         }
       });
       contentRo.observe(content);
@@ -1623,6 +1639,12 @@ export function ChatStage({
       }
       if (!isNearBottomRef.current) {
         restoreReadingAnchor(container);
+        persistCurrentRoomScroll(container);
+      } else if (!isLiveStreamingRef.current) {
+        readingAnchorRef.current = { pinnedBottom: true };
+        restoreReadingAnchor(container);
+        wasAtBottomRef.current = true;
+        setShowScrollBottomBtn(false);
         persistCurrentRoomScroll(container);
       }
     };
@@ -1715,8 +1737,20 @@ export function ChatStage({
     ) {
       return;
     }
-    if (isNearBottomRef.current || turnHeadCapActiveRef.current) {
-      startSmoothBottomChase();
+    if (sending || Boolean(liveReview) || Boolean(streamingText)) {
+      if (isNearBottomRef.current || turnHeadCapActiveRef.current) {
+        startSmoothBottomChase();
+      }
+    } else if (isNearBottomRef.current) {
+      const container = scrollContainerRef.current;
+      if (container) {
+        stopAutoChase();
+        readingAnchorRef.current = { pinnedBottom: true };
+        restoreReadingAnchor(container);
+        wasAtBottomRef.current = true;
+        setShowScrollBottomBtn(false);
+        persistCurrentRoomScroll(container);
+      }
     }
   }, [
     messages.length,
@@ -1727,6 +1761,9 @@ export function ChatStage({
     liveReview?.members.map((m) => m.text.length).join(","),
     isViewingHistoricalSegment,
     startSmoothBottomChase,
+    stopAutoChase,
+    restoreReadingAnchor,
+    persistCurrentRoomScroll,
   ]);
 
   // Imperatively chase bottom on external TurnStreamStore deltas/steps without re-rendering ChatStage.
@@ -1887,10 +1924,20 @@ export function ChatStage({
     refreshContextUsage();
   }, [refreshContextUsage]);
 
-  // Refresh when a turn starts/finishes, when the segment switches, or when the message list changes.
+  // Refresh when a turn starts/finishes, when the segment or model/provider switches, or when the message list changes.
   useEffect(() => {
     refreshContextUsage();
-  }, [refreshContextUsage, sending, Boolean(streamingText), messages.length, room.activeSegmentId]);
+  }, [
+    refreshContextUsage,
+    sending,
+    Boolean(streamingText),
+    messages.length,
+    room.activeSegmentId,
+    room.preferredLlm?.mode,
+    room.preferredLlm?.model,
+    health?.llm?.mode,
+    health?.llm?.model,
+  ]);
 
   useEffect(() => {
     return turnStreamStore.subscribeHasText(() => {
@@ -1902,43 +1949,76 @@ export function ChatStage({
     const onRefresh = () => refreshContextUsage();
     window.addEventListener("tedcub:context-usage-refresh", onRefresh);
     window.addEventListener("tedcub:context-compacted", onRefresh);
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") refreshContextUsage();
-    }, 5000);
+    // Only poll every 5s while an active turn is running; when idle, refresh on events/model switches only.
+    const timer = sending
+      ? window.setInterval(() => {
+          if (document.visibilityState === "visible") refreshContextUsage();
+        }, 5000)
+      : null;
     return () => {
       window.removeEventListener("tedcub:context-usage-refresh", onRefresh);
       window.removeEventListener("tedcub:context-compacted", onRefresh);
-      window.clearInterval(timer);
+      if (timer !== null) window.clearInterval(timer);
     };
-  }, [refreshContextUsage]);
+  }, [refreshContextUsage, sending]);
 
   // Context usage meter: real measured occupancy from the live report when available,
-  // falling back to the message-based estimate before the first report arrives.
+  // falling back to the unmeasured placeholder before the first report arrives.
   const contextUsage = useMemo(() => {
-    const activeModel = room.preferredLlm?.model?.trim() || health?.llm?.model?.trim() || "";
-    const activeProvider = room.preferredLlm?.mode?.trim() || health?.llm?.mode?.trim() || "";
+    const preferredMode = room.preferredLlm?.mode?.trim() || "";
+    const activeProvider = preferredMode || health?.llm?.mode?.trim() || "";
+    const roomMod = health?.modules?.find((m) => m.id === activeProvider);
+    const activeModel =
+      room.preferredLlm?.model?.trim() ||
+      (preferredMode && preferredMode !== health?.llm?.mode?.trim()
+        ? roomMod?.defaultModel?.trim() || ""
+        : "") ||
+      health?.llm?.model?.trim() ||
+      roomMod?.defaultModel?.trim() ||
+      "";
     const softLimit =
       health?.tokenOptimization?.effectiveLimit ||
       health?.kernelConfig?.rolloverSoftTokenLimit ||
       60000;
-    const roomMod = health?.modules?.find((m) => m.id === activeProvider);
     const contextWindow =
       (activeModel && roomMod?.modelMetadata?.[activeModel]?.contextWindow) ||
       (activeModel && health?.llm?.modelMetadata?.[activeModel]?.contextWindow) ||
-      health?.llm?.availableModels?.find((m) => m.id === activeModel)?.contextWindow ||
+      (activeProvider !== "openai-compatible"
+        ? health?.llm?.availableModels?.find((m) => m.id === activeModel)?.contextWindow
+        : undefined) ||
       undefined;
     if (usageReport && usageReport.roomId === room.id && usageReport.segmentId === room.activeSegmentId) {
       return buildContextUsageFromReport(usageReport, { contextWindow, model: activeModel });
     }
-    return computeContextUsage({
-      messages,
-      segments: room.segments,
-      activeSegmentId: room.activeSegmentId,
-      softLimit,
-      contextWindow,
-      model: activeModel,
-    });
-  }, [usageReport, messages, room.segments, room.activeSegmentId, room.id, room.preferredLlm?.model, health]);
+    return buildContextUsageFromReport(
+      {
+        ok: true,
+        roomId: room.id,
+        segmentId: room.activeSegmentId,
+        segmentIndex: Math.max(0, room.segments.findIndex((s) => s.segmentId === room.activeSegmentId)),
+        model: activeModel,
+        provider: activeProvider,
+        window: contextWindow ?? null,
+        softLimit,
+        configuredLimit: softLimit,
+        softMode: "auto",
+        softSource: "",
+        activeEstimatedTokens: 0,
+        measured: null,
+        live: null,
+        predictedTokens: 0,
+        blocksChars: null,
+        blocksBasis: "predicted",
+        blocksFromSegment: null,
+        charsPerToken: null,
+        totalChars: 0,
+        series: [],
+        previousSegment: null,
+        updatedAt: null,
+      },
+      { contextWindow, model: activeModel },
+    );
+  }, [usageReport, room.segments, room.activeSegmentId, room.id, room.preferredLlm?.model, room.preferredLlm?.mode, health]);
 
   const pendingAutoSendRef = useRef<string | null>(null);
   const previousUserMessage = useMemo(() => {

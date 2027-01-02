@@ -3,12 +3,14 @@ import type {
   ClientCompatibilityProfile,
   ModelMetadataEntry,
 } from "./api-protocols.js";
+import type { ReasoningEffort } from "./reasoning-effort.js";
 
 export type {
   ApiProtocol,
   ClientCompatibilityProfile,
   ModelMetadataEntry,
 } from "./api-protocols.js";
+export type { ReasoningEffort } from "./reasoning-effort.js";
 
 export type ExternalCliPluginId =
   | "gemini-cli"
@@ -111,6 +113,10 @@ export interface ProviderModuleConfig {
   headers?: Record<string, string>;
   /** Per-model capability overrides, keyed by model id. */
   modelMetadata?: Record<string, ModelMetadataEntry>;
+  /** Default reasoning / thinking effort tier for this provider module. */
+  reasoningEffort?: ReasoningEffort;
+  /** Native Fast Mode toggle (only applicable to supported CLIs: codex-cli, claude-cli). */
+  fastMode?: boolean;
 }
 
 export interface StandaloneApiProviderConfig {
@@ -165,6 +171,10 @@ export interface ProviderModulePublicState {
   /** Names (never values) of configured extra request headers. */
   headerNames?: string[];
   modelMetadata?: Record<string, ModelMetadataEntry>;
+  /** Default reasoning / thinking effort tier configured for this provider module. */
+  reasoningEffort?: ReasoningEffort;
+  /** Native Fast Mode toggle configured for this provider module. */
+  fastMode?: boolean;
   statusHint?: string;
   statusHintZh?: string;
   installCommand?: string;

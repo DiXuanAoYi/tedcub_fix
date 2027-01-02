@@ -38,7 +38,8 @@ function safeMarkdownUrlTransform(url: string): string {
     trimmed.startsWith("fileref://") ||
     trimmed.startsWith("/api/uploads/") ||
     trimmed.startsWith("/api/artifacts/raw") ||
-    trimmed.startsWith("~/")
+    trimmed.startsWith("~/") ||
+    /^[a-zA-Z]:(?:\\|\/(?!\/))/.test(trimmed)
   ) {
     return trimmed;
   }
@@ -880,13 +881,27 @@ function MarkdownLink({
   })();
   const isHttpExternal = /^https?:\/\//i.test(sanitizedExternalHref) && !isLocalImageLink;
 
+  const isDirectLocalPathFallback = Boolean(
+    onOpenArtifact &&
+      resolvedHref &&
+      (resolvedHref.startsWith("file://") ||
+        /^[a-zA-Z]:(?:\\|\/(?!\/))/.test(resolvedHref) ||
+        resolvedHref.startsWith("~/")),
+  );
+
   return (
     <InLinkContext.Provider value={true}>
       <a
         href={sanitizedExternalHref}
-        target={isHashOnly || isLocalImageLink || isHttpExternal ? undefined : "_blank"}
-        rel={isHashOnly || isLocalImageLink ? undefined : "noopener noreferrer"}
+        target={isHashOnly || isLocalImageLink || isHttpExternal || isDirectLocalPathFallback ? undefined : "_blank"}
+        rel={isHashOnly || isLocalImageLink || isDirectLocalPathFallback ? undefined : "noopener noreferrer"}
         onClick={(e) => {
+          if (isDirectLocalPathFallback && onOpenArtifact) {
+            e.preventDefault();
+            e.stopPropagation();
+            onOpenArtifact(normalizeArtifactPath(resolvedHref), labelText || undefined);
+            return;
+          }
           if (isHttpExternal && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
             e.preventDefault();
             e.stopPropagation();
@@ -963,13 +978,15 @@ function MarkdownImage({
 
   if (inLink) {
     return (
-      <img
-        src={resolveInlineImageUrl(resolvedSrc)}
-        alt={alt || ""}
-        loading="lazy"
-        decoding="async"
-        className="inline-block max-h-20 w-auto max-w-[140px] rounded-lg border border-slate-200/85 bg-white/90 object-contain align-middle shadow-2xs"
-      />
+      <span className="inline-flex h-20 min-w-[64px] max-w-[140px] items-center justify-center overflow-hidden rounded-lg border border-slate-200/85 bg-slate-100/70 align-middle shadow-2xs">
+        <img
+          src={resolveInlineImageUrl(resolvedSrc)}
+          alt={alt || ""}
+          loading="lazy"
+          decoding="async"
+          className="block h-full w-auto max-w-full object-contain"
+        />
+      </span>
     );
   }
 

@@ -9,7 +9,7 @@ export const TEXT_MIME_PREFIXES = ["text/", "application/json", "application/xml
 export const TEXT_EXTS = new Set([
   ".txt", ".md", ".markdown", ".json", ".yaml", ".yml", ".toml", ".csv",
   ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".rs",
-  ".html", ".css", ".sql", ".sh", ".xml", ".log", ".ini", ".env",
+  ".html", ".css", ".sql", ".sh", ".xml", ".log", ".ini", ".env", ".sculta",
 ]);
 
 export function inferContentType(filePath: string): string {
@@ -80,13 +80,14 @@ export const ARTIFACT_MIME_MAP: Record<string, string> = {
   ".ssa": "text/plain; charset=utf-8",
   ".lrc": "text/plain; charset=utf-8",
   ".sub": "text/plain; charset=utf-8",
+  ".sculta": "text/plain; charset=utf-8",
 };
 
 export const PREVIEW_CODE_EXTS = new Set([
   ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".rb", ".swift", ".go", ".rs",
   ".java", ".kt", ".c", ".cpp", ".h", ".hpp", ".cs", ".php", ".sh", ".zsh", ".bash", ".sql", ".css",
   ".scss", ".less", ".xml", ".plist", ".yaml", ".yml", ".toml", ".ini", ".conf", ".diff", ".patch",
-  ".vue", ".svelte", ".astro",
+  ".vue", ".svelte", ".astro", ".sculta",
 ]);
 
 export const PREVIEW_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".avif"]);

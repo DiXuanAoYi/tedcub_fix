@@ -113,7 +113,9 @@ export interface AgyCliRunOptions {
   authPolicy?: ExternalCliAuthPolicy;
   /** Optional HTTP MCP servers appended into ACP session/new and session/resume (merges with host MCPs). */
   mcpServers?: AcpMcpServerConfig[];
-  effort?: "low" | "medium" | "high" | "xhigh" | "max";
+  effort?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+  /** Native Fast Mode toggle (only used by supported CLIs: codex-cli, claude-cli). */
+  fastMode?: boolean;
   transport?: "acp" | "stream-json";
   /** Internal: selects `agy acp` (default) or `dsh --profile acp`. */
   acpFlavor?: AcpCliFlavor;
@@ -141,6 +143,15 @@ export interface AgyCliRunOptions {
   onPlanUpdate?: (steps: TaskPlanStep[]) => void;
   onInteractivePrompt?: (prompt: InteractivePromptPayload) => void;
   onPermissionRequest?: (req: AgyPermissionPrompt) => Promise<AuthorizationResult>;
+  /** Invoked when ACP/CLI reports live per-step context window occupancy (e.g. DSH `usage_update`). */
+  onLiveContextUsage?: (usage: {
+    windowTokens: number;
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadTokens: number;
+    cacheWriteTokens: number;
+    contextWindow?: number;
+  }) => void;
 }
 
 export interface AgyCliRunResult {
@@ -177,6 +188,21 @@ export interface AgyCliRunResult {
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
+  /**
+   * Real per-step peak context window usage observed directly from streaming step events
+   * (e.g. Claude Code `assistant.message.usage`, OpenCode `step_finish.part.tokens`, ACP `usage`/`usage_update`),
+   * kept separate from turn-cumulative billing totals so context meters never divide-to-guess.
+   */
+  peakWindowUsage?: {
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadTokens: number;
+    cacheWriteTokens: number;
+  };
+  /** Real model context window size reported by the provider at runtime (e.g. DSH `usage_update.size`, Claude `modelUsage.contextWindow`). */
+  contextWindow?: number;
+  /** Provenance of token counts: `"provider"` when reported by CLI/ACP, `"estimated"` when synthesized from char heuristic. */
+  usageSource?: "provider" | "estimated";
   /** Observed LLM inference rounds/waves inside this turn (groups parallel tool calls as one step). */
   llmSteps?: number;
   steps: ExecutionStep[];

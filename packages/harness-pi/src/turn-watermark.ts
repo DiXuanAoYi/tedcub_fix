@@ -28,6 +28,91 @@ export function estimatePayloadTokens(text: string): number {
   return Math.ceil(cjk * 0.85 + (text.length - cjk) / 3.5);
 }
 
+/**
+ * Approximate character-budget equivalent of one image frame for in-turn watermark estimation.
+ * Vision models consume ~1,000–2,000 visual tokens per image (~5,250 chars at 3.5 chars/token),
+ * NOT 150,000+ tokens from counting raw PNG base64 bytes as plain text.
+ */
+export const IMAGE_EQUIVALENT_CHARS = 5250;
+
+const DATA_IMAGE_BASE64_RE = /data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=\s]{256,}/gi;
+const JSON_IMAGE_DATA_FIELD_RE = /"(?:data|base64|bytes)"\s*:\s*"[A-Za-z0-9+/=\s]{1024,}"/gi;
+
+function isLikelyRawBase64Blob(str: string): boolean {
+  if (str.length < 1024) return false;
+  // Fast sample check on prefix + middle to avoid scanning huge strings character-by-character.
+  const sampleA = str.slice(0, 128);
+  const sampleB = str.slice(Math.floor(str.length / 2), Math.floor(str.length / 2) + 128);
+  return /^[A-Za-z0-9+/=\r\n]+$/.test(sampleA) && /^[A-Za-z0-9+/=\r\n]+$/.test(sampleB);
+}
+
+function estimateStringWatermarkChars(text: string): number {
+  if (!text) return 0;
+  if (text.length < 256) return text.length;
+  if (text.startsWith("data:image/") && text.includes(";base64,")) {
+    return IMAGE_EQUIVALENT_CHARS;
+  }
+  if (isLikelyRawBase64Blob(text)) {
+    return IMAGE_EQUIVALENT_CHARS;
+  }
+  let imageCount = 0;
+  let stripped = text;
+  if (stripped.includes("data:image/")) {
+    stripped = stripped.replace(DATA_IMAGE_BASE64_RE, () => {
+      imageCount += 1;
+      return "";
+    });
+  }
+  if (stripped.length >= 1024 && (stripped.includes('"data"') || stripped.includes('"base64"') || stripped.includes('"bytes"'))) {
+    stripped = stripped.replace(JSON_IMAGE_DATA_FIELD_RE, () => {
+      imageCount += 1;
+      return "";
+    });
+  }
+  return Math.min(stripped.length + imageCount * IMAGE_EQUIVALENT_CHARS, 2_000_000);
+}
+
+/**
+ * Estimates context-growing character volume for `InTurnWatermark`, replacing base64 image
+ * payloads with `IMAGE_EQUIVALENT_CHARS` so reading screenshots / renders never inflates
+ * estimated tokens by 100x and triggers false mid-turn rollovers.
+ */
+export function estimateWatermarkChars(value: unknown, depth = 0): number {
+  if (value == null || depth > 8) return 0;
+  if (typeof value === "string") return estimateStringWatermarkChars(value);
+  if (typeof value === "number" || typeof value === "boolean") return String(value).length;
+  if (Array.isArray(value)) {
+    let total = 2;
+    for (let i = 0; i < value.length; i += 1) {
+      total += estimateWatermarkChars(value[i], depth + 1);
+      if (total >= 2_000_000) return 2_000_000;
+    }
+    return total;
+  }
+  if (typeof value === "object") {
+    if (isImageContentPart(value)) {
+      return IMAGE_EQUIVALENT_CHARS;
+    }
+    const rec = value as Record<string, unknown>;
+    const mime = typeof rec.mimeType === "string" ? rec.mimeType : typeof rec.mime_type === "string" ? rec.mime_type : "";
+    if (mime.toLowerCase().startsWith("image/") && typeof rec.data === "string" && rec.data.length >= 256) {
+      return IMAGE_EQUIVALENT_CHARS;
+    }
+    let total = 2;
+    for (const key of Object.keys(rec)) {
+      const v = rec[key];
+      if ((key === "data" || key === "base64" || key === "bytes") && typeof v === "string" && isLikelyRawBase64Blob(v)) {
+        total += key.length + IMAGE_EQUIVALENT_CHARS;
+      } else {
+        total += key.length + 3 + estimateWatermarkChars(v, depth + 1);
+      }
+      if (total >= 2_000_000) return 2_000_000;
+    }
+    return total;
+  }
+  return 0;
+}
+
 export function payloadChars(value: unknown): number {
   if (value == null) return 0;
   if (typeof value === "string") return value.length;
@@ -41,6 +126,7 @@ export function payloadChars(value: unknown): number {
 export class InTurnWatermark {
   private readonly baseTokens: number;
   private streamedChars = 0;
+  private observedProviderWindowTokens = 0;
   private fired = false;
   private softWarned = false;
 
@@ -60,7 +146,23 @@ export class InTurnWatermark {
     if (chars > 0) this.streamedChars += chars;
   }
 
+  /**
+   * Record real provider-reported live context window occupancy (e.g. DSH `usage_update.used`).
+   * When available, `estimateTokens()` trusts the provider measurement over heuristic char counting.
+   */
+  observeProviderWindowTokens(tokens: number): void {
+    if (Number.isFinite(tokens) && tokens > 0) {
+      this.observedProviderWindowTokens = Math.max(
+        this.observedProviderWindowTokens,
+        Math.round(tokens),
+      );
+    }
+  }
+
   estimateTokens(): number {
+    if (this.observedProviderWindowTokens > 0) {
+      return this.observedProviderWindowTokens;
+    }
     return this.baseTokens + Math.ceil(this.streamedChars / 3.5);
   }
 

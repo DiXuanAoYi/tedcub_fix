@@ -13,14 +13,14 @@ import {
   type ContextUsageDetail,
 } from "../utils/context-usage";
 
-const SCALE_STORAGE_KEY = "tedcub.contextUsage.scaleMode";
+const SCALE_STORAGE_KEY = "tedcub.contextUsage.scaleMode.v2";
 
 function loadScaleMode(): "soft" | "window" {
   try {
     const v = window.localStorage.getItem(SCALE_STORAGE_KEY);
-    return v === "window" ? "window" : "soft";
+    return v === "soft" ? "soft" : "window";
   } catch {
-    return "soft";
+    return "window";
   }
 }
 
@@ -39,6 +39,7 @@ function StackedBar({
   tickValue,
   height = 10,
   dimmed = false,
+  measured = false,
   onHover,
 }: {
   blocks: BlockTip[];
@@ -47,35 +48,46 @@ function StackedBar({
   tickValue?: number | null;
   height?: number;
   dimmed?: boolean;
+  measured?: boolean;
   onHover?: (tip: BlockTip | null, centerPercent?: number) => void;
 }) {
   const safeMax = Math.max(1, scaleMax, totalTokens);
+  const hasVisibleBlocks = blocks.some((b) => b.tokens > 0);
   let acc = 0;
   return (
     <div
       className="relative w-full overflow-hidden rounded-full bg-slate-100"
       style={{ height, opacity: dimmed ? 0.55 : 1 }}
     >
-      {blocks.map((b) => {
-        if (b.tokens <= 0) return null;
-        const left = (acc / safeMax) * 100;
-        const width = (b.tokens / safeMax) * 100;
-        acc += b.tokens;
-        return (
-          <span
-            key={b.key}
-            className="absolute inset-y-0 cursor-default"
-            style={{
-              left: `${left.toFixed(3)}%`,
-              width: `${Math.max(width, 0.4).toFixed(3)}%`,
-              background: CONTEXT_USAGE_BLOCK_META[b.key].color,
-            }}
-            onMouseEnter={() => onHover?.(b, left + width / 2)}
-            onMouseLeave={() => onHover?.(null)}
-          />
-        );
-      })}
-      {typeof tickValue === "number" && tickValue > 0 && tickValue <= safeMax && (
+      {hasVisibleBlocks ? (
+        blocks.map((b) => {
+          if (b.tokens <= 0) return null;
+          const left = (acc / safeMax) * 100;
+          const width = (b.tokens / safeMax) * 100;
+          acc += b.tokens;
+          return (
+            <span
+              key={b.key}
+              className="absolute inset-y-0 cursor-default"
+              style={{
+                left: `${left.toFixed(3)}%`,
+                width: `${Math.max(width, 0.4).toFixed(3)}%`,
+                background: CONTEXT_USAGE_BLOCK_META[b.key].color,
+              }}
+              onMouseEnter={() => onHover?.(b, left + width / 2)}
+              onMouseLeave={() => onHover?.(null)}
+            />
+          );
+        })
+      ) : measured && totalTokens > 0 ? (
+        <span
+          className="absolute inset-y-0 left-0 rounded-full bg-blue-500"
+          style={{
+            width: `${Math.min(100, Math.max(0.8, (totalTokens / safeMax) * 100)).toFixed(3)}%`,
+          }}
+        />
+      ) : null}
+      {typeof tickValue === "number" && tickValue > 0 && tickValue < safeMax && (
         <span
           className="pointer-events-none absolute -top-px -bottom-px w-px bg-amber-500"
           style={{ left: `${((tickValue / safeMax) * 100).toFixed(3)}%` }}
@@ -85,13 +97,15 @@ function StackedBar({
   );
 }
 
-function Sparkline({ detail }: { detail: ContextUsageDetail }) {
+function Sparkline({ detail, isZh }: { detail: ContextUsageDetail; isZh: boolean }) {
   const series = detail.series.map((s) => s.windowTokens);
   const limit = detail.softLimit;
   if (series.length === 0) {
     return (
       <div className="py-3 text-[11px] text-slate-400">
-        新段还没跑过回合 —— 下一轮结束后这里出现第一条实测占用。
+        {isZh
+          ? "新段还没跑过回合 —— 下一轮结束后这里出现第一条实测占用。"
+          : "No measured turns in this segment yet — the first point will appear after the next turn."}
       </div>
     );
   }
@@ -138,7 +152,7 @@ function Sparkline({ detail }: { detail: ContextUsageDetail }) {
         <circle cx={last[0].toFixed(1)} cy={last[1].toFixed(1)} r="2.8" fill="#2563eb" />
       </svg>
       <span className="absolute right-0 top-0 text-[9.5px] text-amber-700">
-        切段 {formatTokenCount(limit)}
+        {isZh ? "切段" : "Soft"} {formatTokenCount(limit)}
       </span>
     </div>
   );
@@ -253,35 +267,40 @@ export function ContextUsagePill({
     }
     if (!detail.measured) {
       return {
-        color: "#2563eb",
+        color: "#64748b",
         text: isZh
-          ? "新段刚开：现在显示的是首轮预测（固定前缀 + 接力摘要 + 最近原话）；下一轮跑完后换成实测值。"
-          : "Fresh segment: this is the first-turn prediction (fixed prefix + carryover + recent turns). It is replaced by the real measurement after the next turn.",
+          ? "本段尚无实测用量：不按字数猜数，下一轮模型返回后自动显示真实上下文占用。"
+          : "No provider measurement yet: showing actual usage only — will populate after the next turn.",
       };
     }
     const hit = detail.cacheHit !== null ? Math.round(detail.cacheHit * 100) : null;
+    const hitPrefixZh = hit !== null ? `缓存命中 ${hit}% · ` : "";
+    const hitPrefixEn = hit !== null ? `Cache hit ${hit}% · ` : "";
     if (detail.pacePerTurn && detail.pacePerTurn > 0 && detail.remainingTurns !== null) {
       if (detail.remainingTurns <= 2) {
         return {
           color: "#e11d48",
           text: isZh
-            ? `缓存命中 ${hit ?? "—"}% · 近 4 轮 +${formatTokenCount(detail.pacePerTurn)}/轮，约 ${Math.max(1, detail.remainingTurns)} 轮后触发自动切段；在任务间隙手动开新段最省。`
-            : `Cache hit ${hit ?? "—"}% · +${formatTokenCount(detail.pacePerTurn)}/turn over the last 4 turns — auto rollover in ~${Math.max(1, detail.remainingTurns)} turns. Start a new segment between tasks while it costs nothing.`,
+            ? `${hitPrefixZh}近 4 轮 +${formatTokenCount(detail.pacePerTurn)}/轮，约 ${Math.max(1, detail.remainingTurns)} 轮后触发自动切段；在任务间隙手动开新段最省。`
+            : `${hitPrefixEn}+${formatTokenCount(detail.pacePerTurn)}/turn over the last 4 turns — auto rollover in ~${Math.max(1, detail.remainingTurns)} turns. Start a new segment between tasks while it costs nothing.`,
         };
       }
       return {
         color: "#10b981",
         text: isZh
-          ? `KV 前缀稳定 · 缓存命中 ${hit ?? "—"}% · 近 4 轮 +${formatTokenCount(detail.pacePerTurn)}/轮，按此节奏还能聊约 ${detail.remainingTurns} 轮。`
-          : `KV prefix stable · cache hit ${hit ?? "—"}% · +${formatTokenCount(detail.pacePerTurn)}/turn over the last 4 turns — about ${detail.remainingTurns} turns left at this pace.`,
+          ? `${hit !== null ? `KV 前缀稳定 · ${hitPrefixZh}` : ""}近 4 轮 +${formatTokenCount(detail.pacePerTurn)}/轮，按此节奏还能聊约 ${detail.remainingTurns} 轮。`
+          : `${hit !== null ? `KV prefix stable · ${hitPrefixEn}` : ""}+${formatTokenCount(detail.pacePerTurn)}/turn over the last 4 turns — about ${detail.remainingTurns} turns left at this pace.`,
       };
     }
-    return {
-      color: "#10b981",
-      text: isZh
-        ? `KV 前缀稳定 · 缓存命中 ${hit ?? "—"}%。`
-        : `KV prefix stable · cache hit ${hit ?? "—"}%.`,
-    };
+    if (hit !== null) {
+      return {
+        color: "#10b981",
+        text: isZh
+          ? `KV 前缀稳定 · 缓存命中 ${hit}%。`
+          : `KV prefix stable · cache hit ${hit}%.`,
+      };
+    }
+    return null;
   }, [usage, detail, sending, isZh]);
 
   if (!usage) return null;
@@ -333,9 +352,13 @@ export function ContextUsagePill({
         <button
           type="button"
           title={
-            isZh
-              ? `上下文用量 ${pctLabel} · ${detail && detail.measured ? "" : "≈"}${formatTokenCount(usage.used)} / 切段软上限 ${formatTokenCount(usage.limit)} tokens（点击看构成与趋势）`
-              : `Context usage ${pctLabel} · ${detail && detail.measured ? "" : "≈"}${formatTokenCount(usage.used)} / soft limit ${formatTokenCount(usage.limit)} tokens (click for composition & trend)`
+            detail && !detail.measured
+              ? isZh
+                ? `上下文用量：尚无实测${usage.window ? ` · 模型窗口 ${formatTokenCount(usage.window)}` : ""}（点击查看详情）`
+                : `Context usage: not measured yet${usage.window ? ` · window ${formatTokenCount(usage.window)}` : ""} (click for details)`
+              : isZh
+                ? `上下文实测 ${formatTokenCount(usage.used)}${usage.window ? ` / ${formatTokenCount(usage.window)} (${pctLabel})` : ""} · 切段软上限 ${formatTokenCount(usage.limit)}（点击看构成与趋势）`
+                : `Context measured ${formatTokenCount(usage.used)}${usage.window ? ` / ${formatTokenCount(usage.window)} (${pctLabel})` : ""} · soft limit ${formatTokenCount(usage.limit)} (click for details)`
           }
           aria-label={isZh ? "上下文用量" : "Context usage"}
           className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-2 text-[11.5px] font-semibold text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
@@ -343,14 +366,16 @@ export function ContextUsagePill({
           {detail ? (
             <span className="inline-block w-14 shrink-0" style={{ opacity: detail.measured ? 1 : 0.55 }}>
               <StackedBar
-                blocks={
-                  view?.blocks ??
-                  []
-                }
+                blocks={view?.blocks ?? []}
                 totalTokens={usage.used}
                 scaleMax={view?.scaleMax ?? Math.max(usage.limit, usage.used)}
-                tickValue={usage.limit}
+                tickValue={
+                  view?.effectiveScale === "window" && detail.window && detail.softLimit < detail.window
+                    ? detail.softLimit
+                    : null
+                }
                 height={6}
+                measured={detail.measured}
               />
             </span>
           ) : (
@@ -365,13 +390,34 @@ export function ContextUsagePill({
           )}
           <span
             className={`tabular-nums ${
-              usage.tone === "danger" ? "text-rose-700" : usage.tone === "warn" ? "text-amber-700" : "text-slate-600"
+              detail && !detail.measured
+                ? "text-slate-400"
+                : usage.tone === "danger"
+                  ? "text-rose-700"
+                  : usage.tone === "warn"
+                    ? "text-amber-700"
+                    : "text-slate-600"
             }`}
           >
-            {detail && !detail.measured ? "≈" : ""}
-            {formatTokenCount(usage.used)}
+            {detail && !detail.measured ? "—" : formatTokenCount(usage.used)}
+            {usage.window ? (
+              <span className="font-normal text-slate-400"> / {formatTokenCount(usage.window)}</span>
+            ) : null}
           </span>
-          {sending && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-blue-600" />}
+          {sending && (
+            <span
+              title={
+                detail?.live
+                  ? isZh
+                    ? `回合进行中 · 实时第 ${detail.liveStepCount ?? 1} 步水位`
+                    : `In-flight turn · live step ${detail.liveStepCount ?? 1}`
+                  : undefined
+              }
+              className={`h-1.5 w-1.5 animate-pulse rounded-full ${
+                detail?.live ? "bg-emerald-500" : "bg-blue-600"
+              }`}
+            />
+          )}
         </button>
       </Popover.Trigger>
       <Popover.Portal>
@@ -417,20 +463,35 @@ export function ContextUsagePill({
               <div className="mt-2.5 flex items-end justify-between gap-2">
                 <div className="min-w-0">
                   <div className={`text-[23px] font-bold leading-none tracking-tight tabular-nums ${view.toneColor}`}>
-                    {detail.measured ? "" : "≈"}
-                    {formatTokenCount(usage.used)}
-                    <span className="ml-1 text-[12px] font-semibold text-slate-400">tokens</span>
+                    {detail.measured ? formatTokenCount(usage.used) : "—"}
+                    <span className="ml-1 text-[12px] font-semibold text-slate-400">
+                      {detail.window ? `/ ${formatTokenCount(detail.window)} tokens` : "tokens"}
+                    </span>
                   </div>
                   <div className="mt-1.5 text-[10.5px] leading-snug text-slate-500">
-                    {detail.measured
+                    {detail.live && (
+                      <span className="mr-1.5 inline-flex items-center gap-1 rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-200/80">
+                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                        {isZh ? `实时 · 第 ${detail.liveStepCount ?? 1} 步` : `Live · step ${detail.liveStepCount ?? 1}`}
+                      </span>
+                    )}
+                    {detail.live
                       ? isZh
-                        ? `实测 · ${detail.measuredAt ? new Date(detail.measuredAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "刚刚"} 第 ${detail.measuredTurn ?? detail.turnCount} 轮峰值 · 占窗口 ${
+                        ? `本轮进行中 · 占窗口 ${
                             detail.window ? Math.round((usage.used / detail.window) * 100) : "—"
                           }% · 占切段阈值 ${Math.round((usage.used / detail.softLimit) * 100)}%`
-                        : `Measured · peak of turn ${detail.measuredTurn ?? detail.turnCount} · ${detail.window ? Math.round((usage.used / detail.window) * 100) : "—"}% of window · ${Math.round((usage.used / detail.softLimit) * 100)}% of soft limit`
-                      : isZh
-                        ? `首轮预测 · 新段尚未实测 · 占窗口 ${detail.window ? Math.round((usage.used / detail.window) * 100) : "—"}%`
-                        : `First-turn prediction · not measured yet · ${detail.window ? Math.round((usage.used / detail.window) * 100) : "—"}% of window`}
+                        : `Current turn · ${
+                            detail.window ? Math.round((usage.used / detail.window) * 100) : "—"
+                          }% of window · ${Math.round((usage.used / detail.softLimit) * 100)}% of soft limit`
+                      : detail.measured
+                        ? isZh
+                          ? `实测 · ${detail.measuredAt ? new Date(detail.measuredAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "刚刚"} 第 ${detail.measuredTurn ?? detail.turnCount} 轮峰值 · 占窗口 ${
+                              detail.window ? Math.round((usage.used / detail.window) * 100) : "—"
+                            }% · 占切段阈值 ${Math.round((usage.used / detail.softLimit) * 100)}%`
+                          : `Measured · peak of turn ${detail.measuredTurn ?? detail.turnCount} · ${detail.window ? Math.round((usage.used / detail.window) * 100) : "—"}% of window · ${Math.round((usage.used / detail.softLimit) * 100)}% of soft limit`
+                        : isZh
+                          ? "尚无实测 · 不使用字数估算，下一轮模型返回后自动更新"
+                          : "Not measured yet · actual usage will appear after the next model turn"}
                   </div>
                 </div>
                 <div className="inline-flex shrink-0 rounded-full bg-slate-100 p-0.5">
@@ -448,6 +509,13 @@ export function ContextUsagePill({
                   <button
                     type="button"
                     disabled={!detail.window}
+                    title={
+                      !detail.window
+                        ? isZh
+                          ? "当前自定义模型未声明上下文窗口，请前往模型设置中填写窗口大小"
+                          : "Current custom model has no declared context window. Set its context window in Model Settings."
+                        : undefined
+                    }
                     onClick={() => setScaleMode("window")}
                     className={`rounded-full px-2.5 py-[3px] text-[10.5px] transition disabled:cursor-not-allowed disabled:opacity-40 ${
                       view.effectiveScale === "window"
@@ -466,9 +534,14 @@ export function ContextUsagePill({
                   blocks={view.blocks}
                   totalTokens={usage.used}
                   scaleMax={view.scaleMax}
-                  tickValue={view.effectiveScale === "window" ? detail.softLimit : null}
+                  tickValue={
+                    view.effectiveScale === "window" && detail.window && detail.softLimit < detail.window
+                      ? detail.softLimit
+                      : null
+                  }
                   height={10}
                   dimmed={!detail.measured}
+                  measured={detail.measured}
                   onHover={(tip, pct) => setHover(tip && typeof pct === "number" ? { tip, percent: pct } : null)}
                 />
                 {hover && (
@@ -482,33 +555,46 @@ export function ContextUsagePill({
               </div>
               <div className="relative mt-1 h-4">
                 {view.effectiveScale === "window" ? (
-                  <>
-                    <span
-                      className="absolute top-0 -translate-x-1/2 text-[10px] text-amber-700"
-                      style={{ left: `${Math.min(96, Math.max(8, (detail.softLimit / view.scaleMax) * 100))}%` }}
-                    >
-                      切段 {formatTokenCount(detail.softLimit)}
-                    </span>
-                    <span className="absolute right-0 top-0 text-[10px] text-slate-400">
-                      模型窗口 {formatTokenCount(detail.window || 0)}
-                    </span>
-                  </>
+                  detail.softLimit / view.scaleMax >= 0.72 ? (
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="text-amber-700">
+                        {isZh ? "切段" : "Soft"} {formatTokenCount(detail.softLimit)}
+                      </span>
+                      <span className="text-slate-400">
+                        {isZh ? "模型窗口" : "Window"} {formatTokenCount(detail.window || 0)}
+                      </span>
+                    </div>
+                  ) : (
+                    <>
+                      <span
+                        className="absolute top-0 -translate-x-1/2 text-[10px] text-amber-700"
+                        style={{ left: `${Math.min(68, Math.max(10, (detail.softLimit / view.scaleMax) * 100))}%` }}
+                      >
+                        {isZh ? "切段" : "Soft"} {formatTokenCount(detail.softLimit)}
+                      </span>
+                      <span className="absolute right-0 top-0 text-[10px] text-slate-400">
+                        {isZh ? "模型窗口" : "Window"} {formatTokenCount(detail.window || 0)}
+                      </span>
+                    </>
+                  )
                 ) : (
                   <>
                     <span className="absolute left-0 top-0 text-[10px] text-slate-400">0</span>
                     <span className="absolute right-0 top-0 text-[10px] text-slate-400">
-                      切段软上限 {formatTokenCount(detail.softLimit)}
+                      {isZh ? "切段软上限" : "Soft limit"} {formatTokenCount(detail.softLimit)}
                     </span>
                   </>
                 )}
               </div>
               <div className="mt-0.5 flex flex-wrap gap-x-3.5 gap-y-0.5 text-[11px] text-slate-500">
                 <span>
-                  距自动切段 <b className="font-semibold text-slate-700">{formatTokenCount(view.remainingSoft)}</b>
+                  {isZh ? "距自动切段" : "To soft limit"}{" "}
+                  <b className="font-semibold text-slate-700">{formatTokenCount(view.remainingSoft)}</b>
                 </span>
                 {view.remainingWin !== null && (
                   <span>
-                    距模型窗口 <b className="font-semibold text-slate-700">{formatTokenCount(view.remainingWin)}</b>
+                    {isZh ? "距模型窗口" : "To model window"}{" "}
+                    <b className="font-semibold text-slate-700">{formatTokenCount(view.remainingWin)}</b>
                   </span>
                 )}
               </div>
@@ -590,7 +676,7 @@ export function ContextUsagePill({
               <div className="mb-1 mt-3.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-slate-400">
                 {isZh ? "本段趋势 · 每轮真实窗口占用" : "Segment trend · real window per turn"}
               </div>
-              <Sparkline detail={detail} />
+              <Sparkline detail={detail} isZh={isZh} />
               {health && (
                 <div className="mt-1 flex items-start gap-1.5 text-[11px] leading-snug text-slate-600">
                   <span className="mt-[5px] h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: health.color }} />

@@ -99,7 +99,9 @@ import type {
   ModelMetadataEntry,
   ProviderModulePublicState,
   ProviderPluginDescriptor,
+  ReasoningEffort,
 } from "@chat-sop/provider-plugins";
+export type { ReasoningEffort };
 import type { TrafficLightSnapshot } from "@chat-sop/harness-pi";
 
 export type SopMaintenanceInterval = "weekly" | "biweekly" | "monthly" | "manual";
@@ -659,6 +661,8 @@ export interface HealthInfo {
     headerNames?: string[];
     baseUrl: string;
     model: string;
+    reasoningEffort?: ReasoningEffort;
+    fastMode?: boolean;
     hasApiKey: boolean;
     nineRouterRunning?: boolean;
     zenGateRunning: boolean;
@@ -1902,11 +1906,18 @@ export const api = {
       pinned?: boolean;
       archived?: boolean;
       preventSleep?: boolean;
+      sopMemoryMuted?: boolean;
       sharedBrief?: string;
       latestTopicSummary?: string;
       primaryPersonaId?: string;
       squadState?: RoomSquadState | null;
-      preferredLlm?: { mode: string; model: string; accountId?: string } | null;
+      preferredLlm?: {
+        mode: string;
+        model: string;
+        accountId?: string;
+        reasoningEffort?: ReasoningEffort;
+        fastMode?: boolean;
+      } | null;
       expectedUpdatedAt?: string;
       expectedVersion?: string;
     },
@@ -2903,6 +2914,8 @@ export const api = {
     baseUrl?: string;
     apiKey?: string;
     model?: string;
+    reasoningEffort?: ReasoningEffort;
+    fastMode?: boolean;
     roomId?: string;
     /** Explicit key removal; leave apiKey empty/omitted to keep the stored key. */
     clearApiKey?: boolean;

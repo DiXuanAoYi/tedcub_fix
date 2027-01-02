@@ -111,6 +111,7 @@ export function BrowserBookmarksPopover({
   const [editNote, setEditNote] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
   const [addingRootFolder, setAddingRootFolder] = useState(false);
   const [creatingInParent, setCreatingInParent] = useState<string | null>(null);
   const [newFolderInput, setNewFolderInput] = useState("");
@@ -124,6 +125,7 @@ export function BrowserBookmarksPopover({
     { kind: "folder"; path: string } | { kind: "bookmark"; id: string } | null
   >(null);
   const activeRowRef = useRef<HTMLDivElement | null>(null);
+  const newSubfolderRowRef = useRef<HTMLDivElement | null>(null);
 
   const hoverIntent = useHoverIntentPopover(
     open,
@@ -157,6 +159,7 @@ export function BrowserBookmarksPopover({
   useEffect(() => {
     if (!open) {
       setSelectedIds(new Set());
+      setSelectedFolder(null);
       return;
     }
     setAddingRootFolder(false);
@@ -194,10 +197,22 @@ export function BrowserBookmarksPopover({
     setEditNote(b.note || "");
   };
 
+  useEffect(() => {
+    if (!open || !creatingInParent) return;
+    const raf = window.requestAnimationFrame(() => {
+      newSubfolderRowRef.current?.scrollIntoView({
+        block: "nearest",
+        behavior: "smooth",
+      });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [open, creatingInParent]);
+
   const confirmCreateFolder = (parentFolder?: string) => {
     if (!onCreateFolder) return;
     const created = onCreateFolder(newFolderInput, parentFolder);
     if (created) {
+      setSelectedFolder(created);
       setExpandedFolders((prev) => {
         const next = { ...prev };
         for (const anc of expandFolderAncestors(created)) {
@@ -360,9 +375,13 @@ export function BrowserBookmarksPopover({
                   ? incognito
                     ? "border-amber-400/70 bg-amber-500/20 text-amber-200"
                     : "border-amber-400 bg-amber-100 text-amber-900"
-                  : incognito
-                    ? "text-slate-200 hover:bg-slate-800"
-                    : "text-slate-700 hover:bg-slate-100"
+                  : selectedFolder === node.path
+                    ? incognito
+                      ? "bg-amber-500/20 text-amber-200"
+                      : "bg-amber-100/80 text-amber-900"
+                    : incognito
+                      ? "text-slate-200 hover:bg-slate-800"
+                      : "text-slate-700 hover:bg-slate-100"
           }`}
         >
           {onMoveFolder && (
@@ -388,12 +407,13 @@ export function BrowserBookmarksPopover({
 
           <button
             type="button"
-            onClick={() =>
+            onClick={() => {
+              setSelectedFolder(node.path);
               setExpandedFolders((prev) => ({
                 ...prev,
                 [node.path]: !isExpanded,
-              }))
-            }
+              }));
+            }}
             className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
           >
             {isExpanded ? (
@@ -479,6 +499,13 @@ export function BrowserBookmarksPopover({
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
+                  if (
+                    selectedFolder &&
+                    (selectedFolder === node.path ||
+                      selectedFolder.startsWith(`${node.path}/`))
+                  ) {
+                    setSelectedFolder(null);
+                  }
                   onDeleteFolder?.(node.path);
                 }}
                 title={isEn ? "Delete folder" : "删除此分组（子项将上移）"}
@@ -498,6 +525,7 @@ export function BrowserBookmarksPopover({
           >
             {isCreatingChildHere && onCreateFolder && (
               <div
+                ref={newSubfolderRowRef}
                 className={`flex items-center gap-1.5 rounded-md border px-2 py-1 ${
                   incognito
                     ? "border-amber-400/50 bg-slate-900"
@@ -1158,10 +1186,35 @@ export function BrowserBookmarksPopover({
             <button
               type="button"
               onClick={() => {
-                setCreatingInParent(null);
+                const targetParent =
+                  selectedFolder && folders.includes(selectedFolder) ? selectedFolder : null;
                 setNewFolderInput("");
-                setAddingRootFolder((v) => !v);
+                if (targetParent) {
+                  if (query) setQuery("");
+                  setAddingRootFolder(false);
+                  setCreatingInParent(targetParent);
+                  setExpandedFolders((prev) => {
+                    const next = { ...prev };
+                    for (const anc of expandFolderAncestors(targetParent)) {
+                      next[anc] = true;
+                    }
+                    next[targetParent] = true;
+                    return next;
+                  });
+                } else {
+                  setCreatingInParent(null);
+                  setAddingRootFolder((v) => !v);
+                }
               }}
+              title={
+                selectedFolder && folders.includes(selectedFolder)
+                  ? isEn
+                    ? `Create subfolder inside "${selectedFolder}"`
+                    : `在「${selectedFolder}」下新建子分组`
+                  : isEn
+                    ? "Create top-level folder"
+                    : "新建顶层分组"
+              }
               className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
                 incognito
                   ? "border-slate-600 bg-slate-700 text-slate-200 hover:bg-slate-600"

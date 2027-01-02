@@ -1,6 +1,7 @@
 import type { Context, Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { normalizeAppLocale, parseChatSearchQuery, type SopKernel, type VirtualRoom } from "@chat-sop/sop-kernel";
+import { normalizeReasoningEffort } from "@chat-sop/provider-plugins";
 import {
   clampGoalMaxHops,
   normalizeRoomGoalState,
@@ -451,6 +452,7 @@ app.patch("/api/rooms/:id", async (c) => {
       pinned: typeof body.pinned === "boolean" ? body.pinned : undefined,
       archived: typeof body.archived === "boolean" ? body.archived : undefined,
       preventSleep: typeof body.preventSleep === "boolean" ? body.preventSleep : undefined,
+      sopMemoryMuted: typeof body.sopMemoryMuted === "boolean" ? body.sopMemoryMuted : undefined,
       sharedBrief: typeof body.sharedBrief === "string" ? body.sharedBrief : undefined,
       latestTopicSummary:
         typeof body.latestTopicSummary === "string" ? body.latestTopicSummary : undefined,
@@ -466,14 +468,20 @@ app.patch("/api/rooms/:id", async (c) => {
         body.preferredLlm === null
           ? null
           : body.preferredLlm && typeof body.preferredLlm === "object"
-            ? {
-                mode: String((body.preferredLlm as Record<string, unknown>).mode || ""),
-                model: String((body.preferredLlm as Record<string, unknown>).model || ""),
-                ...(typeof (body.preferredLlm as Record<string, unknown>).accountId === "string" &&
-                /^[a-zA-Z0-9._-]{1,64}$/.test(String((body.preferredLlm as Record<string, unknown>).accountId))
-                  ? { accountId: String((body.preferredLlm as Record<string, unknown>).accountId) }
-                  : {}),
-              }
+            ? (() => {
+                const pref = body.preferredLlm as Record<string, unknown>;
+                const reasoningEffort = normalizeReasoningEffort(pref.reasoningEffort);
+                return {
+                  mode: String(pref.mode || ""),
+                  model: String(pref.model || ""),
+                  ...(typeof pref.accountId === "string" &&
+                  /^[a-zA-Z0-9._-]{1,64}$/.test(String(pref.accountId))
+                    ? { accountId: String(pref.accountId) }
+                    : {}),
+                  ...(reasoningEffort ? { reasoningEffort } : {}),
+                  ...(typeof pref.fastMode === "boolean" ? { fastMode: pref.fastMode } : {}),
+                };
+              })()
             : undefined,
     });
     if (body.archived === true) {

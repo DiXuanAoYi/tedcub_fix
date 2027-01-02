@@ -124,10 +124,14 @@ export function useRightPaneTabs({
     (filePath: string, label?: string) => {
       const clean = filePath.trim();
       if (!clean) return;
-      const nextTab = createArtifactTab(clean, label);
+      if (activeRail !== "chats") setActiveRail("chats");
+      const now = Date.now();
+      const nextTab = { ...createArtifactTab(clean, label), openedAt: now };
       setRightPaneTabs((prev) => {
         const existing = prev.find((t) => t.id === nextTab.id);
-        if (existing) return prev;
+        if (existing) {
+          return prev.map((t) => (t.id === nextTab.id ? { ...t, openedAt: now } : t));
+        }
         return [...prev, nextTab];
       });
       setActiveRightTabId(nextTab.id);
@@ -135,7 +139,7 @@ export function useRightPaneTabs({
       setRightPaneRevealSeq((n) => n + 1);
       setRightPaneOpen(true);
     },
-    [setRightPaneOpen],
+    [activeRail, setActiveRail, setRightPaneOpen],
   );
 
   const handleReplaceArtifactTab = useCallback((tabId: string, filePath: string, label?: string) => {

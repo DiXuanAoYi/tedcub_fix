@@ -1,8 +1,8 @@
 {
   "name": "tedcub",
-  "version": "1.8.0",
-  "tedcubBuild": "062",
-  "tedcubReleaseNote": "v1.8.0 (build 062)：100X 全栈 3D 工作室 V3（Blender 5.2 LTS 13 大支柱 + 14 项游戏美术社区工艺 + 三视图云端底模优先协议）、外部 3D API 新人 1 分钟向导与连通探针、Sculta（原 Forma）/ Bob 可选无头 MCP 槽位、Three.js 高精度程序化与物理公式建模工作流、3D 展览台升级（GLB/GLTF/OBJ/STL/PLY/OFF 多格式 + 地面/L型圆角展台 + 模型线框同屏 + 仅四边面开关），以及修复任务控制中心空白、内置浏览器浮窗圆角黑三角与自进化误报",
+  "version": "1.9.0",
+  "tedcubBuild": "063",
+  "tedcubReleaseNote": "v1.9.0 (build 063)：10x 自进化命令中心与 Harness 自治增强、上下文用量全链路真值化（支持按模型窗口切换与实时步进）、Orca 级外接 CLI 模型/思考强度/快速模式与 /、@ 命令原生保留、SOP 手动编辑/遗忘与纯净起步、3D 展览台环境光旋转与 V4 质检门禁、交付成果图片左右箭头与滚轮切换、虚拟列表防抖与全局 Toast/记忆自愈反馈修复",
   "description": "Tedcub — Bring-Your-Own-AI SOP-native desktop chat OS powered by Pi Agent Core & SOP.md.",
   "license": "MIT",
   "private": true,

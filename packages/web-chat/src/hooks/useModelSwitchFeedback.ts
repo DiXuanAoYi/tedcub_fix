@@ -88,6 +88,12 @@ export function useModelSwitchFeedback(options: UseModelSwitchFeedbackOptions) {
                     ...(r.preferredLlm?.mode === ev.mode && r.preferredLlm?.accountId
                       ? { accountId: r.preferredLlm.accountId }
                       : {}),
+                    ...(r.preferredLlm?.reasoningEffort
+                      ? { reasoningEffort: r.preferredLlm.reasoningEffort }
+                      : {}),
+                    ...(r.preferredLlm?.mode === ev.mode && typeof r.preferredLlm?.fastMode === "boolean"
+                      ? { fastMode: r.preferredLlm.fastMode }
+                      : {}),
                   },
                 }
               : r,
@@ -141,7 +147,12 @@ export function useModelSwitchFeedback(options: UseModelSwitchFeedbackOptions) {
   }, [upsertFreshRoom]);
 
   const handleQuickSelectModel = useCallback(
-    async (modelId: string, mode?: LlmProviderMode) => {
+    async (
+      modelId: string,
+      mode?: LlmProviderMode,
+      reasoningEffort?: import("../api").ReasoningEffort,
+      fastMode?: boolean,
+    ) => {
       if (!health) return;
       const targetRoomId = !draftMode && activeRoomId ? activeRoomId : undefined;
       const activeRoom = targetRoomId ? rooms.find((r) => r.id === targetRoomId) : undefined;
@@ -154,6 +165,8 @@ export function useModelSwitchFeedback(options: UseModelSwitchFeedbackOptions) {
           mode: targetMode,
           model: modelId,
           roomId: targetRoomId,
+          ...(reasoningEffort ? { reasoningEffort } : {}),
+          ...(typeof fastMode === "boolean" ? { fastMode } : {}),
         });
         if (res.warning) {
           appendSystemNotice(`切换模型提示：${res.warning}`);

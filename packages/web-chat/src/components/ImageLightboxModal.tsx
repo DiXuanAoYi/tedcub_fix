@@ -56,6 +56,7 @@ export function ImageLightboxModal({
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [copyStatus, setCopyStatus] = useState<"idle" | "image" | "svg-text" | "failed">("idle");
   const dragOriginRef = useRef<{ x: number; y: number; px: number; py: number } | null>(null);
+  const lastWheelNavAtRef = useRef(0);
 
   useEffect(() => {
     setZoom(1);
@@ -101,6 +102,27 @@ export function ImageLightboxModal({
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    const canWheelSwitch =
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      zoom <= 1.01 &&
+      Boolean(mediaNav && (mediaNav.hasPrev || mediaNav.hasNext));
+    if (canWheelSwitch && mediaNav) {
+      const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+      if (Math.abs(delta) < 4) return;
+      e.preventDefault();
+      const now = Date.now();
+      if (now - lastWheelNavAtRef.current < 180) return;
+      if (delta > 0 && mediaNav.hasNext) {
+        lastWheelNavAtRef.current = now;
+        mediaNav.onNext();
+      } else if (delta < 0 && mediaNav.hasPrev) {
+        lastWheelNavAtRef.current = now;
+        mediaNav.onPrev();
+      }
+      return;
+    }
     if (e.ctrlKey || e.metaKey || Math.abs(e.deltaY) > 0) {
       e.preventDefault();
       const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;

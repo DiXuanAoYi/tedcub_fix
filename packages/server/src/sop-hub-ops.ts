@@ -624,3 +624,68 @@ export function createSopHubNode(
     created: true,
   };
 }
+
+export interface ResetSopFieldNotesResult {
+  path: string;
+  removedEntries: number;
+  sizeBytes: number;
+  mtimeIso: string;
+}
+
+/**
+ * Clears all accumulated entries under `## Field Notes` (or `## N. Field Notes`)
+ * in a SOP markdown file while preserving the workflow steps and frontmatter.
+ */
+export function resetSopFieldNotes(
+  hubDir: string,
+  relativePath: string,
+): ResetSopFieldNotesResult {
+  const absPath = resolveSafeSopFilePath(hubDir, relativePath);
+  if (!fs.existsSync(absPath)) {
+    throw new Error(`SOP hub file not found: ${relativePath}`);
+  }
+  const raw = fs.readFileSync(absPath, "utf8");
+  const lines = raw.split(/\r?\n/);
+  const headingIdx = lines.findIndex((line) => FIELD_NOTES_HEADING_RE.test(line.trim()));
+
+  if (headingIdx === -1) {
+    const stat = fs.statSync(absPath);
+    return {
+      path: toNormalizedRelativePath(hubDir, absPath),
+      removedEntries: 0,
+      sizeBytes: stat.size,
+      mtimeIso: stat.mtime.toISOString(),
+    };
+  }
+
+  let sectionEnd = lines.length;
+  for (let i = headingIdx + 1; i < lines.length; i++) {
+    if (/^##\s+/.test(lines[i]!.trim())) {
+      sectionEnd = i;
+      break;
+    }
+  }
+
+  let removedEntries = 0;
+  for (let i = headingIdx + 1; i < sectionEnd; i++) {
+    const trimmed = lines[i]!.trim();
+    if (trimmed && !trimmed.startsWith("<!--")) {
+      removedEntries += 1;
+    }
+  }
+
+  const nextLines = [
+    ...lines.slice(0, headingIdx + 1),
+    "",
+    ...lines.slice(sectionEnd),
+  ];
+  const nextContent = nextLines.join("\n").replace(/\n{3,}$/g, "\n") + (nextLines[nextLines.length - 1] === "" ? "" : "\n");
+  writeFileAtomic(absPath, nextContent);
+  const stat = fs.statSync(absPath);
+  return {
+    path: toNormalizedRelativePath(hubDir, absPath),
+    removedEntries,
+    sizeBytes: stat.size,
+    mtimeIso: stat.mtime.toISOString(),
+  };
+}

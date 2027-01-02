@@ -3,7 +3,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { ExecutionStep } from "@chat-sop/sop-kernel";
-import type { ExternalCliPluginId } from "@chat-sop/provider-plugins";
+import {
+  mapEffortForClaudeCli,
+  mapEffortForCodeBuddyCli,
+  mapEffortForCodexCli,
+  mapEffortForOpenCodeCli,
+  type ExternalCliPluginId,
+} from "@chat-sop/provider-plugins";
 import {
   resolveTurnTimeouts,
   type AgyCliRunOptions,
@@ -20,7 +26,7 @@ import {
   wrapCliCommandWithSandbox,
 } from "./cli-sandbox.js";
 import { ReasoningTagStreamFilter } from "./reasoning-stream-filter.js";
-import { InTurnWatermark } from "./turn-watermark.js";
+import { InTurnWatermark, estimateWatermarkChars } from "./turn-watermark.js";
 import { extractCacheWriteTokens, normalizeCodexUsage } from "./usage-accounting.js";
 import {
   killProcessTree,
@@ -704,6 +710,8 @@ export function buildCliInvocation(
     rawSessionId?: string;
     cwd?: string;
     authPolicy?: ExternalCliAuthPolicy;
+    effort?: AgyCliRunOptions["effort"];
+    fastMode?: boolean;
   },
 ): { args: string[]; stdinText: string | null; authSummary: ResolvedExternalCliAuthSummary } {
   const cleanModel = (opts.model || "").trim();
@@ -734,6 +742,16 @@ export function buildCliInvocation(
     if (useModel) {
       args.push("--model", useModel);
     }
+    const mappedEffort =
+      provider === "claude-cli"
+        ? mapEffortForClaudeCli(opts.effort)
+        : mapEffortForCodeBuddyCli(opts.effort);
+    if (mappedEffort) {
+      args.push("--effort", mappedEffort);
+    }
+    if (provider === "claude-cli" && opts.fastMode === true) {
+      args.push("--settings", '{"fastMode":true}');
+    }
     if (opts.rawSessionId) {
       args.push("--resume", opts.rawSessionId);
     }
@@ -751,6 +769,13 @@ export function buildCliInvocation(
       "-s",
       authSummary.codexSandbox,
     ];
+    const mappedCodexEffort = mapEffortForCodexCli(opts.effort);
+    if (mappedCodexEffort) {
+      args.push("-c", `model_reasoning_effort=${mappedCodexEffort}`);
+    }
+    if (opts.fastMode === true) {
+      args.push("-c", 'service_tier="fast"');
+    }
     if (opts.rawSessionId) {
       args.push("exec", "resume", opts.rawSessionId, "--json", "--skip-git-repo-check");
     } else {
@@ -768,7 +793,7 @@ export function buildCliInvocation(
     return { args, stdinText: opts.prompt, authSummary };
   }
 
-  // opencode-cli: `opencode run --format json [--auto] [--model <m>] [--session <sid>] <prompt>`
+  // opencode-cli: `opencode run --format json [--auto] [--model <m>] [--variant <v>] [--session <sid>] <prompt>`
   const args = ["run", "--format", "json"];
   if (authSummary.opencodeAuto) {
     args.push("--auto");
@@ -776,11 +801,89 @@ export function buildCliInvocation(
   if (useModel) {
     args.push("--model", useModel);
   }
+  const mappedOpenCodeVariant = mapEffortForOpenCodeCli(opts.effort);
+  if (mappedOpenCodeVariant) {
+    args.push("--variant", mappedOpenCodeVariant);
+  }
   if (opts.rawSessionId) {
     args.push("--session", opts.rawSessionId);
   }
   args.push(opts.prompt);
   return { args, stdinText: null, authSummary };
+}
+
+export function extractModelUsageContextWindow(
+  modelUsage: unknown,
+  requestedModel?: string,
+): number | undefined {
+  if (!modelUsage || typeof modelUsage !== "object" || Array.isArray(modelUsage)) {
+    return undefined;
+  }
+  const req = String(requestedModel || "").trim().toLowerCase();
+  let exactWin = 0;
+  let prefixWin = 0;
+  let maxWin = 0;
+  for (const [mKey, mVal] of Object.entries(modelUsage as Record<string, unknown>)) {
+    if (!mVal || typeof mVal !== "object") continue;
+    const rec = mVal as Record<string, unknown>;
+    const cw = Number(rec.contextWindow ?? rec.context_window ?? 0);
+    if (!Number.isFinite(cw) || cw <= 0) continue;
+    const rounded = Math.round(cw);
+    if (rounded > maxWin) maxWin = rounded;
+    if (req) {
+      const keyLower = mKey.trim().toLowerCase();
+      if (keyLower === req) {
+        exactWin = rounded;
+      } else if (
+        !prefixWin &&
+        (keyLower.startsWith(`${req}-`) || keyLower.startsWith(`${req}@`) || req.startsWith(`${keyLower}-`))
+      ) {
+        prefixWin = rounded;
+      }
+    }
+  }
+  const resolved = exactWin || prefixWin || maxWin;
+  return resolved > 0 ? resolved : undefined;
+}
+
+function formatExternalCliToolDetail(input: unknown): string | undefined {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    return input ? JSON.stringify(input).slice(0, 140) : undefined;
+  }
+  const rec = input as Record<string, unknown>;
+  const filePath =
+    rec.file_path || rec.filePath || rec.path || rec.Path || rec.AbsolutePath || rec.TargetFile;
+  if (typeof filePath === "string" && filePath.trim()) {
+    const trimmed = filePath.trim();
+    const parts = trimmed.split(/[\\/]/).filter(Boolean);
+    const shortPath = parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : trimmed;
+    const num = (v: unknown): number | undefined => {
+      if (typeof v === "number" && Number.isFinite(v)) return Math.trunc(v);
+      if (typeof v === "string" && /^\d+$/.test(v.trim())) return Number.parseInt(v.trim(), 10);
+      return undefined;
+    };
+    const startLine = num(rec.StartLine ?? rec.startLine ?? rec.start_line ?? rec.line_start);
+    const endLine = num(rec.EndLine ?? rec.endLine ?? rec.end_line ?? rec.line_end);
+    if (startLine !== undefined || endLine !== undefined) {
+      const range =
+        startLine !== undefined && endLine !== undefined
+          ? ` (L${startLine}-${endLine})`
+          : startLine !== undefined
+            ? ` (L${startLine}+)`
+            : ` (L1-${endLine})`;
+      return `${shortPath}${range}`;
+    }
+    const offset = num(rec.offset ?? rec.Offset);
+    const limit = num(rec.limit ?? rec.Limit);
+    if (offset !== undefined || limit !== undefined) {
+      const rp: string[] = [];
+      if (offset !== undefined) rp.push(`offset=${offset}`);
+      if (limit !== undefined) rp.push(`limit=${limit}`);
+      return `${shortPath} (${rp.join(",")})`;
+    }
+    return shortPath;
+  }
+  return JSON.stringify(input).slice(0, 140);
 }
 
 function extractTextFromContentBlocks(blocks: unknown): string {
@@ -842,6 +945,8 @@ export async function runExternalCliTurn(
     rawSessionId,
     cwd,
     authPolicy: opts.authPolicy,
+    effort: opts.effort,
+    fastMode: opts.fastMode,
   });
 
   const timeouts = resolveTurnTimeouts({
@@ -892,6 +997,50 @@ export async function runExternalCliTurn(
   let outputTokens = 0;
   let cacheReadTokens = 0;
   let cacheWriteTokens = 0;
+  let observedContextWindow: number | undefined;
+  let sawProviderUsage = false;
+  let peakWindowUsage:
+    | {
+        inputTokens: number;
+        outputTokens: number;
+        cacheReadTokens: number;
+        cacheWriteTokens: number;
+      }
+    | undefined;
+  const recordStepWindowUsage = (
+    stepIn: number,
+    stepOut: number,
+    stepCacheRead: number,
+    stepCacheWrite: number,
+  ) => {
+    const inTok = Number.isFinite(stepIn) && stepIn > 0 ? Math.round(stepIn) : 0;
+    const outTok = Number.isFinite(stepOut) && stepOut > 0 ? Math.round(stepOut) : 0;
+    const crTok = Number.isFinite(stepCacheRead) && stepCacheRead > 0 ? Math.round(stepCacheRead) : 0;
+    const cwTok = Number.isFinite(stepCacheWrite) && stepCacheWrite > 0 ? Math.round(stepCacheWrite) : 0;
+    const stepWindow = inTok + crTok + cwTok;
+    if (stepWindow <= 0) return;
+    sawProviderUsage = true;
+    const prevPeak = peakWindowUsage
+      ? peakWindowUsage.inputTokens + peakWindowUsage.cacheReadTokens + peakWindowUsage.cacheWriteTokens
+      : 0;
+    if (!peakWindowUsage || stepWindow >= prevPeak) {
+      peakWindowUsage = {
+        inputTokens: inTok,
+        outputTokens: outTok,
+        cacheReadTokens: crTok,
+        cacheWriteTokens: cwTok,
+      };
+    }
+    watermark.observeProviderWindowTokens(stepWindow);
+    opts.onLiveContextUsage?.({
+      windowTokens: stepWindow,
+      inputTokens: inTok,
+      outputTokens: outTok,
+      cacheReadTokens: crTok,
+      cacheWriteTokens: cwTok,
+      ...(observedContextWindow ? { contextWindow: observedContextWindow } : {}),
+    });
+  };
   let stderrBuf = "";
   let structuredErrorMsg = "";
   let plainStdoutFallback = "";
@@ -1007,6 +1156,15 @@ export async function runExternalCliTurn(
 
       if (obj.type === "assistant" && obj.message && typeof obj.message === "object") {
         const msg = obj.message as Record<string, unknown>;
+        const msgUsage = msg.usage as Record<string, unknown> | undefined;
+        if (msgUsage && typeof msgUsage === "object") {
+          recordStepWindowUsage(
+            Number(msgUsage.input_tokens || 0) || 0,
+            Number(msgUsage.output_tokens || 0) || 0,
+            Number(msgUsage.cache_read_input_tokens || 0) || 0,
+            extractCacheWriteTokens(msgUsage),
+          );
+        }
         const content = Array.isArray(msg.content) ? msg.content : [];
         const text = extractTextFromContentBlocks(content);
         if (text) emitFullTextDiff(text);
@@ -1029,7 +1187,7 @@ export async function runExternalCliTurn(
             upsertStep({
               id: `cli_${callId}`,
               title: isZh ? `调用工具 · ${name}` : `Tool · ${name}`,
-              detail: b.input ? JSON.stringify(b.input).slice(0, 140) : undefined,
+              detail: b.input ? formatExternalCliToolDetail(b.input) : undefined,
               state: "active",
               kind: "tool",
             });
@@ -1063,12 +1221,35 @@ export async function runExternalCliTurn(
         if (typeof obj.result === "string" && obj.result) {
           emitFullTextDiff(obj.result);
         }
+        const resolvedWin = extractModelUsageContextWindow(obj.modelUsage, opts.model);
+        if (resolvedWin) {
+          observedContextWindow = resolvedWin;
+          if (peakWindowUsage) {
+            const peakWin =
+              peakWindowUsage.inputTokens +
+              peakWindowUsage.cacheReadTokens +
+              peakWindowUsage.cacheWriteTokens;
+            if (peakWin > 0) {
+              opts.onLiveContextUsage?.({
+                windowTokens: peakWin,
+                inputTokens: peakWindowUsage.inputTokens,
+                outputTokens: peakWindowUsage.outputTokens,
+                cacheReadTokens: peakWindowUsage.cacheReadTokens,
+                cacheWriteTokens: peakWindowUsage.cacheWriteTokens,
+                contextWindow: observedContextWindow,
+              });
+            }
+          }
+        }
         const usage = obj.usage as Record<string, unknown> | undefined;
         if (usage) {
           inputTokens = Number(usage.input_tokens || 0) || inputTokens;
           outputTokens = Number(usage.output_tokens || 0) || outputTokens;
           cacheReadTokens = Number(usage.cache_read_input_tokens || 0) || cacheReadTokens;
           cacheWriteTokens = extractCacheWriteTokens(usage) || cacheWriteTokens;
+          if (inputTokens > 0 || outputTokens > 0 || cacheReadTokens > 0 || cacheWriteTokens > 0) {
+            sawProviderUsage = true;
+          }
         }
         return;
       }
@@ -1159,11 +1340,21 @@ export async function runExternalCliTurn(
         // Codex reports `input_tokens` inclusive of `cached_input_tokens`; normalize so the fresh
         // input ledger excludes cached tokens instead of double counting them in turn totals.
         if (rawInputTokens > 0 || rawCachedInputTokens > 0) {
+          sawProviderUsage = true;
           const normalized = normalizeCodexUsage(rawInputTokens, rawCachedInputTokens);
           inputTokens = normalized.input;
           cacheReadTokens = normalized.cacheRead;
+          const outTok = Number(usage.output_tokens || 0) || outputTokens;
+          const toolCountSoFar = steps.filter((s) => s.kind === "tool").length;
+          if (toolCountSoFar === 0) {
+            recordStepWindowUsage(normalized.input, outTok, normalized.cacheRead, 0);
+          }
         }
-        outputTokens = Number(usage.output_tokens || 0) || outputTokens;
+        const finalCodexOut = Number(usage.output_tokens || 0) || 0;
+        if (finalCodexOut > 0) {
+          sawProviderUsage = true;
+          outputTokens = finalCodexOut;
+        }
       }
       return;
     }
@@ -1209,11 +1400,16 @@ export async function runExternalCliTurn(
       });
     } else if (evType === "step_finish" && part?.tokens && typeof part.tokens === "object") {
       const tokens = part.tokens as Record<string, unknown>;
-      inputTokens += Number(tokens.input || 0) || 0;
-      outputTokens += Number(tokens.output || 0) || 0;
+      const stepIn = Number(tokens.input || 0) || 0;
+      const stepOut = Number(tokens.output || 0) || 0;
       const cache = tokens.cache as Record<string, unknown> | undefined;
-      if (cache) cacheReadTokens += Number(cache.read || 0) || 0;
-      cacheWriteTokens += extractCacheWriteTokens(cache ?? tokens);
+      const stepCacheRead = cache ? Number(cache.read || 0) || 0 : 0;
+      const stepCacheWrite = extractCacheWriteTokens(cache ?? tokens);
+      inputTokens += stepIn;
+      outputTokens += stepOut;
+      cacheReadTokens += stepCacheRead;
+      cacheWriteTokens += stepCacheWrite;
+      recordStepWindowUsage(stepIn, stepOut, stepCacheRead, stepCacheWrite);
     }
   };
 
@@ -1304,7 +1500,7 @@ export async function runExternalCliTurn(
       lineBuf = lines.pop() ?? "";
       for (const l of lines) {
         handleJsonLine(l);
-        watermark.add(l.length);
+        watermark.add(estimateWatermarkChars(l));
       }
       if (!timedOut && !aborted) {
         const completed = steps.filter((s) => s.kind === "tool" && s.state === "done").length;
@@ -1394,6 +1590,9 @@ export async function runExternalCliTurn(
         outputTokens,
         cacheReadTokens,
         cacheWriteTokens,
+        ...(peakWindowUsage ? { peakWindowUsage } : {}),
+        ...(observedContextWindow ? { contextWindow: observedContextWindow } : {}),
+        ...(sawProviderUsage ? { usageSource: "provider" as const } : {}),
         steps,
         ...(rawToolCalls.length > 0 ? { rawToolCalls } : {}),
         error: ok

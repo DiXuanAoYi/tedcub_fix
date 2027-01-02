@@ -62,6 +62,7 @@ export function BrowserEditBookmarkPopover({
   const [creatingInParent, setCreatingInParent] = useState<string | null>(null);
   const [newFolderName, setNewFolderName] = useState("");
   const activeBookmarkRowRef = useRef<HTMLButtonElement | null>(null);
+  const newSubfolderRowRef = useRef<HTMLDivElement | null>(null);
 
   const normalizedDraftUrl = useMemo(() => normalizeBookmarkUrl(url || draftUrl), [url, draftUrl]);
 
@@ -104,6 +105,17 @@ export function BrowserEditBookmarkPopover({
     });
     return () => window.cancelAnimationFrame(raf);
   }, [open, matchedBookmark?.id, matchedBookmark?.folder]);
+
+  useEffect(() => {
+    if (!open || !creatingInParent) return;
+    const raf = window.requestAnimationFrame(() => {
+      newSubfolderRowRef.current?.scrollIntoView({
+        block: "nearest",
+        behavior: "smooth",
+      });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [open, creatingInParent]);
 
   const folderTree = useMemo(
     () => buildBookmarkFolderTree(folders, bookmarks, search),
@@ -203,6 +215,7 @@ export function BrowserEditBookmarkPopover({
           >
             {isCreatingChildHere && (
               <div
+                ref={newSubfolderRowRef}
                 className={`flex items-center gap-1 rounded border px-1.5 py-1 ${
                   incognito
                     ? "border-amber-400/50 bg-slate-900"
@@ -455,10 +468,34 @@ export function BrowserEditBookmarkPopover({
             <button
               type="button"
               onClick={() => {
-                setCreatingInParent(null);
+                const targetParent = selectedFolder.trim();
+                if (search) setSearch("");
                 setNewFolderName("");
-                setCreatingFolder(true);
+                if (targetParent) {
+                  setCreatingFolder(false);
+                  setCreatingInParent(targetParent);
+                  setExpandedFolders((prev) => {
+                    const next = { ...prev };
+                    for (const anc of expandFolderAncestors(targetParent)) {
+                      next[anc] = true;
+                    }
+                    next[targetParent] = true;
+                    return next;
+                  });
+                } else {
+                  setCreatingInParent(null);
+                  setCreatingFolder(true);
+                }
               }}
+              title={
+                selectedFolder.trim()
+                  ? isEn
+                    ? `Create subfolder inside "${selectedFolder.trim()}"`
+                    : `在「${selectedFolder.trim()}」下新建子文件夹`
+                  : isEn
+                    ? "Create top-level folder"
+                    : "新建顶层文件夹"
+              }
               className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
                 incognito
                   ? "border-slate-600 bg-slate-700 text-slate-200 hover:bg-slate-600"

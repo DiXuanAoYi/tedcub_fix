@@ -140,3 +140,84 @@ test("TurnProgressMonitor: stagnant read-only window with heavy repeats trips re
   assert.ok(tripped, "should trip when 10 reads cover only 4 unique files");
   assert.equal(tripped!.kind, "read_only_spin_loop");
 });
+
+test("TurnProgressMonitor: 6 reads of different files under >80-char Windows prefix must NOT trip", () => {
+  const m = new TurnProgressMonitor({ maxRepeatedReadTarget: 4, readOnlySpinWindow: 12 });
+  const prefix =
+    "C:\\Users\\13727\\AppData\\Roaming\\Tedcub\\data\\plugins\\blender-studio\\jobs\\ironman_mk3\\scripts\\";
+  assert.ok(prefix.length > 85, "prefix should exceed old 80-char truncation cap");
+  for (let i = 1; i <= 6; i++) {
+    const tripped = m.recordToolResult({
+      toolName: "read_file",
+      detail: `${prefix}part_${i}_armor.py`,
+      outputPreview: `def build_part_${i}(): pass`,
+      isError: false,
+    });
+    assert.equal(tripped, null, `read #${i} of distinct file under long path must not trip`);
+  }
+});
+
+test("TurnProgressMonitor: 6 paginated reads of same file (by line range OR distinct output) must NOT trip", () => {
+  // Case A: distinct line ranges in detail
+  const mRange = new TurnProgressMonitor({ maxRepeatedReadTarget: 4, readOnlySpinWindow: 12 });
+  for (let i = 0; i < 6; i++) {
+    const start = i * 200 + 1;
+    const end = (i + 1) * 200;
+    const tripped = mRange.recordToolResult({
+      toolName: "read_file",
+      detail: `…/ironman_mk3/build_v6.py (L${start}-${end})`,
+      outputPreview: "",
+      isError: false,
+    });
+    assert.equal(tripped, null, `paginated range read #${i + 1} must not trip`);
+  }
+
+  // Case B: same detail path without line range, but distinct non-empty outputPreview chunks
+  const mContent = new TurnProgressMonitor({ maxRepeatedReadTarget: 4, readOnlySpinWindow: 12 });
+  const chunks = [
+    "L1-200: import bpy; def create_helmet(): ...",
+    "L201-400: def create_chestplate(): ...",
+    "L401-600: def create_pauldrons(): ...",
+    "L601-800: def create_gauntlets(): ...",
+    "L801-1000: def create_greaves(): ...",
+    "L1001-1200: def assemble_mark3(): ...",
+  ];
+  for (let i = 0; i < chunks.length; i++) {
+    const tripped = mContent.recordToolResult({
+      toolName: "read_file",
+      detail: "…/ironman_mk3/build_v6.py",
+      outputPreview: chunks[i],
+      isError: false,
+    });
+    assert.equal(tripped, null, `paginated content read #${i + 1} must not trip`);
+  }
+});
+
+test("TurnProgressMonitor: bare placeholder detail ('…' / '...') does NOT trip repeat-target breaker", () => {
+  const m = new TurnProgressMonitor({ maxRepeatedReadTarget: 4, readOnlySpinWindow: 12 });
+  for (let i = 0; i < 5; i++) {
+    const tripped = m.recordToolResult({
+      toolName: "read_file",
+      detail: "…",
+      outputPreview: "",
+      isError: false,
+    });
+    assert.equal(tripped, null);
+  }
+});
+
+test("TurnProgressMonitor: 4 genuinely identical reads (same path, range, output) MUST still trip", () => {
+  const m = new TurnProgressMonitor({ maxRepeatedReadTarget: 4, readOnlySpinWindow: 12 });
+  let tripped = null;
+  for (let i = 0; i < 4; i++) {
+    tripped = m.recordToolResult({
+      toolName: "read_file",
+      detail: "…/ironman_mk3/build_v6.py (L1-200)",
+      outputPreview: "import bpy\ndef build_helmet(): pass",
+      isError: false,
+    });
+  }
+  assert.ok(tripped, "4 truly identical reads must trip read_only_spin_loop");
+  assert.equal(tripped!.kind, "read_only_spin_loop");
+  assert.equal(tripped!.count, 4);
+});

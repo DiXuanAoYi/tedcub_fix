@@ -32,6 +32,8 @@ export const AGY_PLUGIN_PRESET_MODELS = [
 export const DEEPSEEK_HARNESS_PRESET_MODELS = [
   "deepseek-account/deepseek-flash",
   "deepseek-account/deepseek-v4-pro",
+  "deepseek-official/deepseek-flash",
+  "deepseek-official/deepseek-v4-pro",
 ];
 
 export const CLAUDE_CLI_PRESET_MODELS = [
@@ -110,7 +112,7 @@ export const BUILTIN_PROVIDER_PLUGINS: ProviderPluginDescriptor[] = [
       ownsHarnessTools: false,
       supportsCustomBaseUrl: false,
       supportsApiKey: false,
-      usageSemantics: "turn-cumulative",
+      usageSemantics: "per-step",
     },
     requiresBinary: "agy",
     loginCommand: "agy login",
@@ -136,7 +138,7 @@ export const BUILTIN_PROVIDER_PLUGINS: ProviderPluginDescriptor[] = [
       ownsHarnessTools: false,
       supportsCustomBaseUrl: false,
       supportsApiKey: false,
-      usageSemantics: "turn-cumulative",
+      usageSemantics: "per-step",
     },
     requiresBinary: "dsh",
     setupHint:

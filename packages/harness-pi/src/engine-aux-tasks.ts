@@ -36,7 +36,7 @@ async function runSingleShotAgentPrompt(params: {
   canceledMessage: string;
   timeoutMessage: string;
 }): Promise<SingleShotRunResult> {
-  const baseModel = buildPiModel(params.llmConfig);
+  const baseModel = buildPiModel({ ...params.llmConfig, reasoningEffort: "off" });
   const cappedMaxTokens =
     typeof params.maxTokens === "number" && Number.isFinite(params.maxTokens) && params.maxTokens > 0
       ? Math.floor(params.maxTokens)

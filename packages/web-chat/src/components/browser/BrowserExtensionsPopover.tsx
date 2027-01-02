@@ -1266,7 +1266,7 @@ export const BrowserExtensionsPopover: React.FC<BrowserExtensionsPopoverProps> =
                       void handleInstallFromRemote(plat, target, `upd-${ext.id}`, ext.storeId);
                     }
                   }}
-                  className="px-2 py-0.5 rounded bg-[var(--tc-accent)] text-white text-[10px] font-medium hover:opacity-90 cursor-pointer"
+                  className="px-2 py-0.5 rounded bg-[var(--tc-accent-bg)] text-[var(--tc-accent-ink)] border border-[var(--tc-accent-border)] text-[10px] font-medium hover:opacity-90 cursor-pointer"
                 >
                   {installingKey === `upd-${ext.id}` ? (
                     <Loader2 className="w-3 h-3 animate-spin" />
@@ -1600,7 +1600,7 @@ export const BrowserExtensionsPopover: React.FC<BrowserExtensionsPopoverProps> =
               <RefreshCw className={`w-3 h-3 ${checkingUpdates ? "animate-spin" : ""}`} />
               <span>{isEn ? "Updates" : "查更新"}</span>
               {updatesAvailableCount > 0 && (
-                <span className="px-1 rounded-full bg-[var(--tc-accent)] text-white text-[9.5px] font-bold">
+                <span className="px-1 rounded-full bg-[var(--tc-accent-bg)] text-[var(--tc-accent-ink)] border border-[var(--tc-accent-border)] text-[9.5px] font-bold">
                   {updatesAvailableCount}
                 </span>
               )}
@@ -1660,7 +1660,7 @@ export const BrowserExtensionsPopover: React.FC<BrowserExtensionsPopoverProps> =
                   onClick={() => setInstalledStatusFilter(key)}
                   className={`px-2 py-0.5 rounded-md text-[10.5px] font-medium transition-colors cursor-pointer ${
                     installedStatusFilter === key
-                      ? "bg-[var(--tc-accent)] text-white"
+                      ? "bg-[var(--tc-accent-bg)] text-[var(--tc-accent-ink)] border border-[var(--tc-accent-border)]"
                       : "bg-[var(--tc-surface-subtle)] text-[var(--tc-ink-muted)] hover:text-[var(--tc-ink)]"
                   }`}
                 >
@@ -1714,7 +1714,7 @@ export const BrowserExtensionsPopover: React.FC<BrowserExtensionsPopoverProps> =
                   <button
                     type="button"
                     onClick={() => setActiveTab("discover")}
-                    className="px-2.5 py-1 rounded-lg bg-[var(--tc-accent)] text-white text-[11px] font-medium hover:opacity-90 cursor-pointer"
+                    className="px-2.5 py-1 rounded-lg bg-[var(--tc-accent-bg)] text-[var(--tc-accent-ink)] border border-[var(--tc-accent-border)] text-[11px] font-medium hover:opacity-90 cursor-pointer"
                   >
                     {isEn ? "Explore Store" : "探索商店"}
                   </button>
@@ -1758,7 +1758,7 @@ export const BrowserExtensionsPopover: React.FC<BrowserExtensionsPopoverProps> =
                 }}
                 className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer ${
                   discoverPlatform === plat
-                    ? "border-[var(--tc-accent)] bg-[var(--tc-accent)] text-white"
+                    ? "border-[var(--tc-accent)] bg-[var(--tc-accent-bg)] text-[var(--tc-accent-ink)] border border-[var(--tc-accent-border)]"
                     : "border-[var(--tc-border)] bg-[var(--tc-surface-subtle)] text-[var(--tc-ink-muted)] hover:text-[var(--tc-ink)]"
                 }`}
               >
@@ -1793,7 +1793,7 @@ export const BrowserExtensionsPopover: React.FC<BrowserExtensionsPopoverProps> =
               type="button"
               disabled={searching}
               onClick={() => void handleSearch()}
-              className="h-8 px-3 rounded-lg bg-[var(--tc-accent)] text-white text-[11.5px] font-medium hover:opacity-90 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 shrink-0"
+              className="h-8 px-3 rounded-lg bg-[var(--tc-accent-bg)] text-[var(--tc-accent-ink)] border border-[var(--tc-accent-border)] text-[11.5px] font-medium hover:opacity-90 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 shrink-0"
             >
               {searching ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
               <span>{isEn ? "Search" : "搜索"}</span>
@@ -1931,7 +1931,7 @@ export const BrowserExtensionsPopover: React.FC<BrowserExtensionsPopoverProps> =
                               onClick={() =>
                                 void handleInstallFromRemote(plat, installTarget, key, item.storeId)
                               }
-                              className="px-2.5 py-1 rounded-md bg-[var(--tc-accent)] text-white text-[10.5px] font-medium hover:opacity-90 inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                              className="px-2.5 py-1 rounded-md bg-[var(--tc-accent-bg)] text-[var(--tc-accent-ink)] border border-[var(--tc-accent-border)] text-[10.5px] font-medium hover:opacity-90 inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
                             >
                               {isInstallingThis ? (
                                 <Loader2 className="w-3 h-3 animate-spin" />
@@ -1989,7 +1989,7 @@ export const BrowserExtensionsPopover: React.FC<BrowserExtensionsPopoverProps> =
                 type="button"
                 disabled={Boolean(installingKey)}
                 onClick={() => void handlePickUnpackedDir()}
-                className="px-3 py-1.5 rounded-lg bg-[var(--tc-accent)] text-white text-[11.5px] font-medium hover:opacity-90 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                className="px-3 py-1.5 rounded-lg bg-[var(--tc-accent-bg)] text-[var(--tc-accent-ink)] border border-[var(--tc-accent-border)] text-[11.5px] font-medium hover:opacity-90 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
               >
                 <FolderOpen className="w-3.5 h-3.5" />
                 <span>{isEn ? "Select Unpacked Folder" : "选择已解压目录"}</span>
@@ -2028,7 +2028,7 @@ export const BrowserExtensionsPopover: React.FC<BrowserExtensionsPopoverProps> =
                 type="button"
                 disabled={!localDirInput.trim() || Boolean(installingKey)}
                 onClick={() => void handleInstallLocalDir(localDirInput)}
-                className="h-8 px-3 rounded-lg bg-[var(--tc-accent)] text-white text-[11.5px] font-medium hover:opacity-90 cursor-pointer disabled:opacity-40"
+                className="h-8 px-3 rounded-lg bg-[var(--tc-accent-bg)] text-[var(--tc-accent-ink)] border border-[var(--tc-accent-border)] text-[11.5px] font-medium hover:opacity-90 cursor-pointer disabled:opacity-40"
               >
                 {installingKey === "local-dir" ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -2071,7 +2071,7 @@ export const BrowserExtensionsPopover: React.FC<BrowserExtensionsPopoverProps> =
                 type="button"
                 disabled={selectedMigrateCount === 0 || Boolean(migratingProgress)}
                 onClick={() => void handleBatchMigrateSelected()}
-                className="h-7 px-2.5 rounded-lg bg-[var(--tc-accent)] text-white text-[11px] font-medium hover:opacity-90 inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                className="h-7 px-2.5 rounded-lg bg-[var(--tc-accent-bg)] text-[var(--tc-accent-ink)] border border-[var(--tc-accent-border)] text-[11px] font-medium hover:opacity-90 inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
               >
                 <HardDriveDownload className="w-3 h-3" />
                 <span>
@@ -2224,7 +2224,7 @@ export const BrowserExtensionsPopover: React.FC<BrowserExtensionsPopoverProps> =
       >
         <Puzzle className="w-3.5 h-3.5" />
         {badgeCount > 0 && (
-          <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[var(--tc-accent)] text-white text-[9px] font-bold flex items-center justify-center leading-none">
+          <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[var(--tc-accent-bg)] text-[var(--tc-accent-ink)] border border-[var(--tc-accent-border)] text-[9px] font-bold flex items-center justify-center leading-none">
             {badgeCount > 99 ? "99+" : badgeCount}
           </span>
         )}
@@ -2278,7 +2278,7 @@ export const BrowserExtensionsPopover: React.FC<BrowserExtensionsPopoverProps> =
                 onClick={() => setActiveTab(tab.id)}
                 className={`flex-1 py-1 px-2 rounded-lg text-[11px] font-medium transition-colors inline-flex items-center justify-center gap-1 cursor-pointer ${
                   activeTab === tab.id
-                    ? "bg-[var(--tc-accent)] text-white"
+                    ? "bg-[var(--tc-accent-bg)] text-[var(--tc-accent-ink)] border border-[var(--tc-accent-border)]"
                     : "text-[var(--tc-ink-muted)] hover:text-[var(--tc-ink)] hover:bg-[var(--tc-hover)]"
                 }`}
               >
@@ -2361,7 +2361,7 @@ export const BrowserExtensionsPopover: React.FC<BrowserExtensionsPopoverProps> =
                         onClick={() => setActiveTab(tab.id)}
                         className={`w-full px-3 py-2 rounded-xl text-[12px] font-medium flex items-center justify-between transition-colors cursor-pointer ${
                           activeTab === tab.id
-                            ? "bg-[var(--tc-accent)] text-white"
+                            ? "bg-[var(--tc-accent-bg)] text-[var(--tc-accent-ink)] border border-[var(--tc-accent-border)]"
                             : "text-[var(--tc-ink-muted)] hover:text-[var(--tc-ink)] hover:bg-[var(--tc-hover)]"
                         }`}
                       >

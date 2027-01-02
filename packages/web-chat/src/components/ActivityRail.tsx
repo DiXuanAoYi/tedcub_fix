@@ -1,5 +1,5 @@
-import React from "react";
-import { Activity, AlarmClock, Brain, Gauge, MessageCircle, RefreshCw, Settings, Users } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { Activity, AlarmClock, Brain, Gauge, MessageCircle, RefreshCw, Settings, Sparkles, Users } from "lucide-react";
 import type { HealthInfo } from "../api";
 import { useAppPreferences } from "../preferences";
 import type { ScheduleIndicatorState } from "../plugins/scheduler";
@@ -8,6 +8,7 @@ import {
   isMacOsFramelessShell,
   type AppUpdateState,
 } from "../shell-bridge";
+import { evolutionProbes, type EvolutionProposal } from "../utils/evolution-probes";
 import type { RailSectionId } from "../workspace-state";
 import { TedcubDiceAvatar } from "./TedcubDiceAvatar";
 
@@ -52,6 +53,29 @@ export const ActivityRail = React.memo(function ActivityRail({
 }: ActivityRailProps) {
   const { t, language } = useAppPreferences();
   const isFramelessMac = isMacOsFramelessShell();
+  const [evoSummary, setEvoSummary] = useState<{ score: number; p0OrRegressed: number; open: number }>(() => {
+    const list = evolutionProbes.list();
+    return {
+      score: evolutionProbes.getHealthScore(),
+      p0OrRegressed: list.filter((p) => p.status === "regressed" || (p.status === "open" && p.severity === "P0")).length,
+      open: list.filter((p) => p.status === "open" || p.status === "regressed").length,
+    };
+  });
+
+  useEffect(() => {
+    return evolutionProbes.subscribe((list: EvolutionProposal[]) => {
+      setEvoSummary({
+        score: evolutionProbes.getHealthScore(),
+        p0OrRegressed: list.filter((p) => p.status === "regressed" || (p.status === "open" && p.severity === "P0")).length,
+        open: list.filter((p) => p.status === "open" || p.status === "regressed").length,
+      });
+    });
+  }, []);
+
+  const evoTooltip =
+    language === "en"
+      ? `Self-Evolution Toolbox · Health ${evoSummary.score}/100 (${evoSummary.open} open) · Ctrl+Shift+E`
+      : `自进化工具箱 · 健康度 ${evoSummary.score}/100（${evoSummary.open} 条待处理）· Ctrl+Shift+E`;
 
   const isLive = Boolean(health?.llm.mode && health.llm.mode !== "demo");
   const isDevMode = Boolean(health?.runtime?.isDevMode);
@@ -242,8 +266,28 @@ export const ActivityRail = React.memo(function ActivityRail({
         </button>
       </div>
 
-      {/* Bottom: Dev Reload (dev source mode only) + Settings Gear */}
+      {/* Bottom: Self-Evolution Health Badge + Dev Reload (dev source mode only) + Settings Gear */}
       <div className="flex flex-col items-center gap-2">
+        <button
+          type="button"
+          onClick={() => window.dispatchEvent(new CustomEvent("tedcub:open-evolution-inbox"))}
+          title={evoTooltip}
+          aria-label={evoTooltip}
+          className="tedcub-rail-btn relative flex h-9 w-9 items-center justify-center rounded-[10px] transition outline-none focus:outline-none"
+        >
+          <Sparkles className="h-[18px] w-[18px]" />
+          {evoSummary.p0OrRegressed > 0 ? (
+            <span
+              className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-rose-500 ring-2 ring-white/80"
+              aria-hidden="true"
+            />
+          ) : evoSummary.open > 0 ? (
+            <span
+              className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-amber-400 ring-2 ring-white/80"
+              aria-hidden="true"
+            />
+          ) : null}
+        </button>
         {isDevMode && onDevReload && (
           <button
             type="button"

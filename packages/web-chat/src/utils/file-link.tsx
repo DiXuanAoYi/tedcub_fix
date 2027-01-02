@@ -337,22 +337,26 @@ export function InlineArtifactImage({
   const frameClass = inTable
     ? "chat-inline-image-frame chat-inline-image-frame--table inline-flex max-w-[116px] flex-col items-start gap-1 align-top"
     : "chat-inline-image-frame my-1 inline-flex max-w-[144px] flex-col items-start gap-1 align-top";
-  const imgClass = inTable
-    ? "chat-inline-image-img block h-auto max-h-16 w-auto max-w-[112px] rounded-md border border-slate-200/85 bg-white/90 object-contain shadow-2xs transition duration-150 group-hover/img:border-blue-300/90 group-hover/img:opacity-90"
-    : "chat-inline-image-img block h-auto max-h-20 w-auto max-w-[140px] rounded-lg border border-slate-200/85 bg-white/90 object-contain shadow-[0_1px_2px_rgba(15,23,42,0.06)] transition duration-150 group-hover/img:border-blue-300/90 group-hover/img:opacity-90 group-hover/img:shadow-xs";
+  const boxClass = inTable
+    ? "flex h-16 min-w-[64px] max-w-[112px] items-center justify-center overflow-hidden rounded-md border border-slate-200/85 bg-slate-100/70 shadow-2xs transition duration-150 group-hover/img:border-blue-300/90"
+    : "flex h-20 min-w-[80px] max-w-[140px] items-center justify-center overflow-hidden rounded-lg border border-slate-200/85 bg-slate-100/70 shadow-[0_1px_2px_rgba(15,23,42,0.06)] transition duration-150 group-hover/img:border-blue-300/90 group-hover/img:shadow-xs";
+  const imgClass =
+    "chat-inline-image-img block h-full w-auto max-w-full object-contain transition duration-150 group-hover/img:opacity-90";
   const captionLabel = /^data:image\//i.test(captionText)
     ? "Image"
     : captionText;
 
   const imageElement = (
-    <img
-      src={resolvedSrc}
-      alt={captionLabel || "image"}
-      loading="lazy"
-      decoding="async"
-      onError={() => setLoadError(true)}
-      className={imgClass}
-    />
+    <span className={boxClass}>
+      <img
+        src={resolvedSrc}
+        alt={captionLabel || "image"}
+        loading="lazy"
+        decoding="async"
+        onError={() => setLoadError(true)}
+        className={imgClass}
+      />
+    </span>
   );
 
   return (

@@ -9,6 +9,7 @@ import {
   appendSopFieldNote,
   createSopHubNode,
   readSopHubFile,
+  resetSopFieldNotes,
   resolveSafeSopFilePath,
   writeSopHubFile,
 } from "./sop-hub-ops.js";
@@ -100,6 +101,26 @@ describe("sop-hub-ops: readSopHubFile & writeSopHubFile", () => {
       // Verify no .tmp files remain in the target directory
       const dirEntries = fs.readdirSync(path.join(hubDir, "notes"));
       assert.deepEqual(dirEntries, ["scratch.md"]);
+    });
+  });
+
+  it("resets Field Notes entries while preserving SOP workflow steps", () => {
+    withTempHub((hubDir) => {
+      appendSopFieldNote(hubDir, {
+        relativePath: "masters/feature-delivery.sop.md",
+        note: "Bad assumption that polluted new projects",
+        outcome: "failed",
+      });
+      const before = readSopHubFile(hubDir, "masters/feature-delivery.sop.md");
+      assert.ok(before.content.includes("Bad assumption that polluted new projects"));
+
+      const res = resetSopFieldNotes(hubDir, "masters/feature-delivery.sop.md");
+      assert.ok(res.removedEntries >= 1);
+
+      const after = readSopHubFile(hubDir, "masters/feature-delivery.sop.md");
+      assert.ok(!after.content.includes("Bad assumption that polluted new projects"));
+      assert.ok(after.content.includes("## Field Notes"));
+      assert.ok(after.content.includes("id: master/feature-delivery"));
     });
   });
 

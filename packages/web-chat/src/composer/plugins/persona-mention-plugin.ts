@@ -1,5 +1,5 @@
 import type { Persona, VirtualRoom } from "../../api";
-import { filterWorkspaceFiles } from "../../utils/composer-assists";
+import { filterWorkspaceFiles, filterWorkspaceFolders } from "../../utils/composer-assists";
 import type {
   ComposerHighlightSpan,
   ComposerPluginContext,
@@ -123,7 +123,7 @@ function collectRecentMentionTargets(
  * `id` prefix `ctx:` is the contract ChatComposer checks before inserting.
  */
 export const CONTEXT_REF_ITEMS: Array<{
-  id: "ctx:terminal" | "ctx:gitdiff" | "ctx:history" | "ctx:url";
+  id: "ctx:terminal" | "ctx:gitdiff" | "ctx:history" | "ctx:url" | "ctx:workspace";
   label: string;
   sublabel: string;
   avatar: string;
@@ -142,6 +142,13 @@ export const CONTEXT_REF_ITEMS: Array<{
     sublabel: "引用工作区未提交的 git 变更（含未跟踪文件清单）",
     avatar: "🌿",
     keywords: ["git", "diff", "gitdiff", "变更", "改动", "未提交", "@git", "@diff"],
+  },
+  {
+    id: "ctx:workspace",
+    label: "工作区",
+    sublabel: "引用当前工作区的目录结构与文件概览",
+    avatar: "🗂️",
+    keywords: ["工作区", "目录", "结构", "workspace", "files", "tree", "@workspace"],
   },
   {
     id: "ctx:history",
@@ -197,7 +204,7 @@ export const personaMentionPlugin: ComposerTriggerPlugin = {
       : "先聊出几位搭档或协作群后，输入 @ 即可随时引入近期摘要",
 
   match(beforeCaret: string, caretIndex: number): ComposerTriggerMatch | null {
-    const m = beforeCaret.match(/(?:^|[\s，。！？,.;:：()（）])@([^\s@]{0,24})$/);
+    const m = beforeCaret.match(/(?:^|[\s，。！？,.;:：()（）])@([^\s@]{0,64})$/);
     if (!m) return null;
     const query = m[1] || "";
     const tokenLen = query.length + 1; // "@" + query
@@ -327,22 +334,23 @@ export const personaMentionPlugin: ComposerTriggerPlugin = {
       }
     }
 
-    // Context references (`@终端输出` / `@git diff` / `@历史消息` / `@网页 URL`):
-    // - empty query: show the 4 entries up front so they are discoverable without knowing the keywords
-    // - typed query: exact keyword hits rank above partners / files
+    // Context references (`@终端输出` / `@git diff` / `@工作区` / `@历史消息` / `@网页 URL`):
     const ctxItems = filterContextRefItems(rawQuery);
     if (!q) return [...ctxItems, ...list];
 
-    const partnerHits = list.filter(
-      (c) =>
-        c.label.toLowerCase().includes(q) ||
-        c.sublabel.toLowerCase().includes(q) ||
-        c.insertText.toLowerCase().includes(q) ||
-        (c.searchText ? c.searchText.toLowerCase().includes(q) : false),
+    const folderHits: ComposerSuggestion[] = filterWorkspaceFolders(ctx.workspaceFiles, rawQuery, 6).map(
+      (d) => ({
+        id: `dir:${d.path}`,
+        label: `${d.base}/`,
+        insertText: `@${d.path}/ `,
+        sublabel: d.parent ? `${d.parent}/ · ${d.fileCount} 个文件` : `工作区目录 · ${d.fileCount} 个文件`,
+        avatar: "📁",
+        badge: "文件夹",
+        searchText: d.path,
+        disableMultiSelect: true,
+      }),
     );
 
-    // Workspace files (`@styles` / `@src/app` / `@packages/web-chat`) — inserted as inline
-    // code paths so the markdown file-ref chip layer turns them into clickable refs.
     const fileHits: ComposerSuggestion[] = filterWorkspaceFiles(ctx.workspaceFiles, rawQuery, 8).map(
       (f) => ({
         id: `file:${f.path}`,
@@ -356,9 +364,23 @@ export const personaMentionPlugin: ComposerTriggerPlugin = {
       }),
     );
 
+    // Direct `@/` or `@.` path browsing: prioritize folders and files right at the top
+    if (q === "/" || q === "." || q === "./") {
+      return [...folderHits, ...fileHits, ...ctxItems];
+    }
+
+    const partnerHits = list.filter(
+      (c) =>
+        c.label.toLowerCase().includes(q) ||
+        c.sublabel.toLowerCase().includes(q) ||
+        c.insertText.toLowerCase().includes(q) ||
+        (c.searchText ? c.searchText.toLowerCase().includes(q) : false),
+    );
+
     return [
       ...ctxItems,
       ...partnerHits,
+      ...folderHits,
       ...fileHits,
     ];
   },
@@ -367,7 +389,6 @@ export const personaMentionPlugin: ComposerTriggerPlugin = {
     if (!text || !text.includes("@")) return [];
     const masked = maskCodeSpansPreserveOffsets(text);
     const candidates = this.getSuggestions("", ctx);
-    if (candidates.length === 0) return [];
 
     const nameSet = new Set<string>(["所有人", "everyone", "all"]);
     for (const cand of candidates) {
@@ -376,10 +397,13 @@ export const personaMentionPlugin: ComposerTriggerPlugin = {
         nameSet.add(token.slice(1));
       }
       const label = cand.label.trim();
-      if (label && !cand.id.startsWith("ctx:")) nameSet.add(label);
+      if (label && !cand.id.startsWith("ctx:") && !cand.id.startsWith("dir:")) nameSet.add(label);
     }
     const sortedNames = Array.from(nameSet).sort((a, b) => b.length - a.length);
-    if (sortedNames.length === 0) return [];
+
+    // Matches `@path/to/file`, `@path/to/dir/`, `@path/to/file:10-50`, or `@file.ext:10-50`
+    const FILE_OR_DIR_REF_RE =
+      /^@(?:(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]*(?::\d+(?:-\d+)?)?|[A-Za-z0-9._-]+\.[A-Za-z0-9]{1,8}:\d+(?:-\d+)?)(?=$|[\s，。！？,.;:：()（）])/;
 
     const spans: ComposerHighlightSpan[] = [];
     let i = 0;
@@ -392,14 +416,19 @@ export const personaMentionPlugin: ComposerTriggerPlugin = {
         continue;
       }
       let matchedLen = 0;
-      for (const name of sortedNames) {
-        const end = atIdx + 1 + name.length;
-        if (end > masked.length) continue;
-        if (masked.slice(atIdx + 1, end).toLowerCase() !== name.toLowerCase()) continue;
-        const nextChar = end < masked.length ? masked[end] : "";
-        if (nextChar && !MENTION_BOUNDARY_CHAR.test(nextChar)) continue;
-        matchedLen = 1 + name.length;
-        break;
+      const pathMatch = FILE_OR_DIR_REF_RE.exec(masked.slice(atIdx));
+      if (pathMatch) {
+        matchedLen = pathMatch[0].length;
+      } else {
+        for (const name of sortedNames) {
+          const end = atIdx + 1 + name.length;
+          if (end > masked.length) continue;
+          if (masked.slice(atIdx + 1, end).toLowerCase() !== name.toLowerCase()) continue;
+          const nextChar = end < masked.length ? masked[end] : "";
+          if (nextChar && !MENTION_BOUNDARY_CHAR.test(nextChar)) continue;
+          matchedLen = 1 + name.length;
+          break;
+        }
       }
       if (matchedLen > 0) {
         const end = atIdx + matchedLen;

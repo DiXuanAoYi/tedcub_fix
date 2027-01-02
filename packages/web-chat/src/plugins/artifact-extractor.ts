@@ -51,6 +51,7 @@ const KNOWN_FILE_EXTS = new Set([
   ".zip", ".tar", ".gz", ".tgz", ".7z", ".rar", ".dmg", ".pkg",
   ".mp4", ".mov", ".webm", ".m4v", ".mkv", ".avi", ".ogv",
   ".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac",
+  ".glb", ".gltf", ".obj", ".stl", ".ply", ".off", ".sculta", ".fbx", ".usd", ".usdz", ".usda", ".usdc", ".blend", ".3mf", ".dae", ".abc", ".vdb", ".hdr", ".exr",
 ]);
 
 function getExt(p: string): string {
@@ -204,10 +205,12 @@ export function extractArtifactsFromMessage(
     }
   }
 
-  const fileLinkRe = /\[([^\]]+)\]\((file:\/\/[^)\s]+)\)/g;
+  const fileLinkRe = /\[([^\]]+)\]\(((?:file:\/\/|~\/|\/Users\/|[A-Za-z]:(?:\\|\/(?!\/)))[^)\r\n]+)\)/g;
   while ((m = fileLinkRe.exec(text)) !== null) {
     const norm = normalizeArtifactPath(m[2]);
-    if (norm) push(norm, "markdown-link", m[1] || getBaseName(norm));
+    if (norm && isLikelyLocalFilePath(norm)) {
+      push(norm, "markdown-link", m[1] || getBaseName(norm));
+    }
   }
 
   // 3. Inline backtick paths or plain absolute paths (/Users/..., C:\..., ~/...)
@@ -223,12 +226,27 @@ export function extractArtifactsFromMessage(
     }
   }
 
-  // 4. Tool step details (e.g. write_file / edit_file / read_file output paths)
-  // Skip ephemeral OS scratch paths so transient CLI test files don't pollute artifact chips.
+  // 4. Tool step details (e.g. write_file / edit_file / bash script output paths)
+  // Skip read-only/listing steps and ephemeral/reference/input paths so unrelated files or
+  // user reference screenshots never pollute artifact chips or deliverable cards.
   if (includeToolSteps && msg.meta?.steps) {
+    const READ_ONLY_TOOL_RE = /^(?:read_file|read|view_file|view_image|list_dir|list_files|glob|find_by_name|find|grep|grep_search|search|ls|dir)$/i;
+    const READ_ONLY_CMD_RE = /(?:^|[;&|]\s*)(?:get-childitem|gci|ls|dir|find|tree|cat|get-content|type)\b/i;
+    const NON_DELIV_DIR_RE = /(?:^|\/)(?:downloads|uploads|_ref|audit|__pycache__|\.cache|temp|tmp)\//i;
+    const NON_DELIV_FILE_RE = /^(?:ref_|crop_|tmp_|_probe|probe_|微信图片_|wechatimg|screenshot|clipboard)/i;
+
     for (const step of msg.meta.steps) {
       if (step.kind !== "tool") continue;
-      const hay = `${step.detail || ""} ${step.outputPreview || ""}`;
+      const stepMeta = step as { name?: string; toolName?: string; label?: string };
+      const stepToolName = String(stepMeta.toolName || stepMeta.name || stepMeta.label || "").trim();
+      const detailStr = String(step.detail || "");
+      const outStr = String(step.outputPreview || "");
+      // Read-only file/image inspection or directory listing never produces a deliverable
+      if (READ_ONLY_TOOL_RE.test(stepToolName)) continue;
+      if (READ_ONLY_CMD_RE.test(detailStr) && !/[>]|out-file|set-content|export|render|ffmpeg|sculta\s+eval/i.test(detailStr)) continue;
+      if (/<path>[^<]+<\/path>\s*<type>image<\/type>/i.test(outStr)) continue;
+
+      const hay = `${detailStr} ${outStr}`;
       const stepPathRe = /((?:~\/|\/Users\/|\/tmp\/|\/private\/tmp\/|[A-Za-z]:(?:\\|\/(?!\/)))[^\s`"'()<>，。；：、！？\]】]+)/g;
       while ((m = stepPathRe.exec(hay)) !== null) {
         if (/^[A-Za-z]:/.test(m[1]) && m.index > 0 && /[A-Za-z0-9_:]/.test(hay[m.index - 1])) {
@@ -240,7 +258,9 @@ export function extractArtifactsFromMessage(
           lowerNorm.startsWith("/tmp/") ||
           lowerNorm.startsWith("/private/tmp/") ||
           lowerNorm.startsWith("/var/folders/") ||
-          lowerNorm.includes("/appdata/local/temp/")
+          lowerNorm.includes("/appdata/local/temp/") ||
+          NON_DELIV_DIR_RE.test(lowerNorm) ||
+          NON_DELIV_FILE_RE.test(getBaseName(norm))
         ) {
           continue;
         }
@@ -262,27 +282,57 @@ const SKIP_MEDIA_MESSAGE_KINDS = new Set([
 
 /**
  * Extract ordered, deduplicated image & video items from currently loaded room messages.
- * Strictly ignores `tool-step` background logs and system notices so only real chat media appears.
+ * Mirrors the Deliverable card extraction (fileMutations -> explicit message links/paths ->
+ * safe tool-step fallback when a message has no explicit media paths) so every photo shown
+ * in the Deliverables card is navigable with prev/next arrows and mouse wheel.
  */
 export function extractRoomMediaSequence(messages: ChatMessage[]): RoomMediaItem[] {
   const items: RoomMediaItem[] = [];
   const seen = new Set<string>();
 
+  const pushMedia = (rawPath: string, labelOverride: string | undefined, segmentId: string | undefined): boolean => {
+    const norm = normalizeArtifactPath(rawPath);
+    if (!norm) return false;
+    const kind = classifyPreviewableMediaKind(norm);
+    if (!kind) return false;
+    const key = normalizeMediaMatchKey(norm);
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    items.push({
+      path: norm,
+      label: labelOverride || getBaseName(norm),
+      kind,
+      segmentId,
+    });
+    return true;
+  };
+
   for (const msg of messages) {
     if (msg.meta?.kind && SKIP_MEDIA_MESSAGE_KINDS.has(msg.meta.kind)) continue;
-    const arts = extractArtifactsFromMessage(msg, { includeToolSteps: false });
-    for (const art of arts) {
-      const kind = classifyPreviewableMediaKind(art.path);
-      if (!kind) continue;
-      const key = normalizeMediaMatchKey(art.path);
-      if (!key || seen.has(key)) continue;
-      seen.add(key);
-      items.push({
-        path: art.path,
-        label: art.label,
-        kind,
-        segmentId: msg.segmentId,
-      });
+    let addedForMsg = 0;
+
+    // 1. Direct file mutations (write_file / edit_file)
+    for (const mut of msg.meta?.fileMutations ?? []) {
+      if (mut?.path && pushMedia(mut.path, undefined, msg.segmentId)) {
+        addedForMsg += 1;
+      }
+    }
+
+    // 2. Explicit attachments, markdown links, and text paths
+    const explicitArts = extractArtifactsFromMessage(msg, { includeToolSteps: false });
+    for (const art of explicitArts) {
+      if (pushMedia(art.path, art.label, msg.segmentId)) {
+        addedForMsg += 1;
+      }
+    }
+
+    // 3. Fallback: safe tool-step media (same as Deliverables card) when the message
+    //    only mentioned relative filenames in prose.
+    if (addedForMsg === 0) {
+      const stepArts = extractArtifactsFromMessage(msg, { includeToolSteps: true });
+      for (const art of stepArts) {
+        pushMedia(art.path, art.label, msg.segmentId);
+      }
     }
   }
 

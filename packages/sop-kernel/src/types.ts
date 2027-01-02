@@ -1,5 +1,15 @@
 export type AppLocale = "en" | "zh-CN";
 
+export type ReasoningEffort =
+  | "default"
+  | "off"
+  | "minimal"
+  | "low"
+  | "medium"
+  | "high"
+  | "xhigh"
+  | "max";
+
 export type TrailSign = "+" | "-" | "x" | "~" | "!";
 
 export interface TrailEntry {
@@ -490,6 +500,8 @@ export interface VirtualRoom {
   pinnedAt?: string;
   archived?: boolean;
   archivedAt?: string;
+  /** When true, skip injecting historical SOP hub nodes & trails into prompts for this room (clean-start mode). */
+  sopMemoryMuted?: boolean;
   /** Per-room opt-in: keep Mac awake (`caffeinate -i`) while this room's chat/squad process is running. Default false. */
   preventSleep?: boolean;
   /** Timestamp when user deleted/cleared visible chat history while keeping the persona in Contacts. */
@@ -509,6 +521,8 @@ export interface VirtualRoom {
     mode: string;
     model: string;
     accountId?: string;
+    reasoningEffort?: ReasoningEffort;
+    fastMode?: boolean;
   };
   /** Per-room persisted authorization policy & state-linked grants (overrides global new-chat default). */
   authState?: RoomAuthState;

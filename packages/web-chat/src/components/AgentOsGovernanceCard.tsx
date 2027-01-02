@@ -96,6 +96,7 @@ export const AgentOsGovernanceCard: React.FC<{ isZh: boolean }> = ({ isZh }) => 
   const [dreamSnapshots, setDreamSnapshots] = useState<DreamSnapshot[]>([]);
   const [dreamSummary, setDreamSummary] = useState<string>("");
   const [dreamAutoDet, setDreamAutoDet] = useState(true);
+  const [dreamRunning, setDreamRunning] = useState(false);
 
   const [sensors, setSensors] = useState<KairosSensor[]>([]);
   const [newSensorName, setNewSensorName] = useState("");
@@ -202,17 +203,26 @@ export const AgentOsGovernanceCard: React.FC<{ isZh: boolean }> = ({ isZh }) => 
   };
 
   const runDreamNow = async () => {
-    const res = await fetch("/api/agent-os/dream/run", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ force: true }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok) {
-      toast.success(data.summary || (isZh ? "记忆整理完成" : "Dream consolidation complete"));
-      void loadAll();
-    } else {
-      toast.error(data.error || (isZh ? "整理失败" : "Dream run failed"));
+    if (dreamRunning) return;
+    setDreamRunning(true);
+    try {
+      const res = await fetch("/api/agent-os/dream/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ force: true }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        if (data.summary) setDreamSummary(String(data.summary));
+        toast.success(data.summary || (isZh ? "记忆整理完成" : "Dream consolidation complete"));
+        void loadAll();
+      } else {
+        toast.error(data.error || (isZh ? "整理失败" : "Dream run failed"));
+      }
+    } catch (e) {
+      toast.error((e as Error)?.message || (isZh ? "整理失败" : "Dream run failed"));
+    } finally {
+      setDreamRunning(false);
     }
   };
 
@@ -464,11 +474,12 @@ export const AgentOsGovernanceCard: React.FC<{ isZh: boolean }> = ({ isZh }) => 
             </div>
             <button
               type="button"
+              disabled={dreamRunning}
               onClick={() => void runDreamNow()}
-              className="inline-flex items-center gap-1 rounded-lg bg-blue-500 px-3 py-1.5 text-[11.5px] font-medium text-white hover:bg-blue-600"
+              className="inline-flex items-center gap-1 rounded-lg bg-blue-500 px-3 py-1.5 text-[11.5px] font-medium text-white hover:bg-blue-600 disabled:opacity-60"
             >
-              <Sparkles className="h-3.5 w-3.5" />
-              {isZh ? "立即执行记忆自愈" : "Run Dream Now"}
+              <Sparkles className={`h-3.5 w-3.5 ${dreamRunning ? "animate-pulse" : ""}`} />
+              {dreamRunning ? (isZh ? "自愈中…" : "Running…") : isZh ? "立即执行记忆自愈" : "Run Dream Now"}
             </button>
           </div>
 

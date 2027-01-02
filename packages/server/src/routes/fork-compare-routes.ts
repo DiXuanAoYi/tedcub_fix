@@ -1,6 +1,7 @@
 import type { Hono } from "hono";
 import type { ChatMessage, SopKernel, VirtualRoom } from "@chat-sop/sop-kernel";
 import type { ChatSopEngine, EngineMode } from "@chat-sop/harness-pi";
+import { normalizeReasoningEffort, type ReasoningEffort } from "@chat-sop/provider-plugins";
 
 export interface ForkCompareRouteDeps {
   kernel: SopKernel;
@@ -56,15 +57,25 @@ export function registerForkCompareRoutes(app: Hono, deps: ForkCompareRouteDeps)
     const label =
       typeof body.label === "string" && body.label.trim() ? body.label.trim().slice(0, 32) : undefined;
 
-    let preferredLlm: { mode: string; model: string } | undefined;
+    let preferredLlm:
+      | { mode: string; model: string; accountId?: string; reasoningEffort?: ReasoningEffort; fastMode?: boolean }
+      | undefined;
     if (body.preferredLlm && typeof body.preferredLlm === "object") {
       const p = body.preferredLlm as Record<string, unknown>;
       const rawModel = typeof p.model === "string" ? p.model.trim() : "";
       const rawMode = typeof p.mode === "string" ? p.mode.trim() : "";
+      const rawAccountId =
+        typeof p.accountId === "string" && /^[a-zA-Z0-9._-]{1,64}$/.test(p.accountId.trim())
+          ? p.accountId.trim()
+          : undefined;
+      const reasoningEffort = normalizeReasoningEffort(p.reasoningEffort);
       if (rawMode && rawModel) {
         preferredLlm = {
           mode: normalizeEngineMode(rawMode),
           model: rawModel,
+          ...(rawAccountId ? { accountId: rawAccountId } : {}),
+          ...(reasoningEffort ? { reasoningEffort } : {}),
+          ...(typeof p.fastMode === "boolean" ? { fastMode: p.fastMode } : {}),
         };
       }
     }

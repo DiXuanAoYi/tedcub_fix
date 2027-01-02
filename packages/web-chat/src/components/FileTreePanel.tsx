@@ -754,10 +754,17 @@ export function FileTreePanel({
                 <div
                   key={row.node.path}
                   data-cursor={isCursor ? "1" : undefined}
-                  onClick={() => {
+                  onClick={(e) => {
                     setCursor(k);
-                    if (isDir) handleToggleDir(k);
-                    else handleOpenFile(row.node);
+                    if (isDir) {
+                      handleToggleDir(k);
+                    } else if (e.detail <= 1) {
+                      handleOpenFile(row.node);
+                    }
+                  }}
+                  onDoubleClick={() => {
+                    setCursor(k);
+                    if (!isDir) handleOpenFile(row.node);
                   }}
                   style={{ paddingLeft: pad }}
                   className={`group relative flex h-7 cursor-pointer select-none items-center gap-1.5 rounded-md pr-2 text-[12.5px] text-slate-700 ${

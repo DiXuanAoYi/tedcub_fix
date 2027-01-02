@@ -383,3 +383,34 @@ export function useVirtualMessageList(params: {
     reportHeight,
   };
 }
+
+/**
+ * Computes the scrollTop adjustment needed when above-viewport measured slot
+ * heights settle and shift `topSpacerHeight` while the visible window start
+ * index stays unchanged (preventing sudden viewport jumps under overflow-anchor: none).
+ */
+export function computeTopSpacerScrollDelta(params: {
+  prevVirtualized: boolean;
+  nextVirtualized: boolean;
+  prevTopSpacerHeight: number;
+  nextTopSpacerHeight: number;
+  prevStartIndex: number;
+  nextStartIndex: number;
+  currentScrollTop: number;
+  sameRoom: boolean;
+}): number {
+  if (!params.sameRoom || !params.prevVirtualized || !params.nextVirtualized) {
+    return 0;
+  }
+  if (params.prevStartIndex <= 0 || params.nextStartIndex <= 0) {
+    return 0;
+  }
+  if (params.prevStartIndex !== params.nextStartIndex) {
+    return 0;
+  }
+  if (params.currentScrollTop <= 0) {
+    return 0;
+  }
+  const delta = params.nextTopSpacerHeight - params.prevTopSpacerHeight;
+  return Math.abs(delta) >= 1 ? delta : 0;
+}

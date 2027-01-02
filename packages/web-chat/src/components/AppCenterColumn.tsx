@@ -83,7 +83,12 @@ export interface AppCenterColumnProps {
   handleOpenScheduler: (opts?: { mode?: ScheduledTaskMode; roomId?: string; taskId?: string; }) => void;
   handleOpenSquadBoard: (targetGroupId?: string) => void;
   handleQuickSelectAuthPreset: (preset: PermissionProfilePreset) => Promise<void>;
-  handleQuickSelectModel: (modelId: string, mode?: LlmProviderMode) => Promise<void>;
+  handleQuickSelectModel: (
+    modelId: string,
+    mode?: LlmProviderMode,
+    reasoningEffort?: import("../api").ReasoningEffort,
+    fastMode?: boolean,
+  ) => Promise<void>;
   handleRequestRewindToMessage: (msg: ChatMessage, mode: "after" | "before") => void;
   handleForkAtMessage?: (msg: ChatMessage, mode: "after" | "before") => void;
   handleCompareAtMessage?: (msg: ChatMessage) => void;

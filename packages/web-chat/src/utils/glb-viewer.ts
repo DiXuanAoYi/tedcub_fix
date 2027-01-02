@@ -1223,7 +1223,7 @@ export function buildCycloramaStageGeometry(
 ): StudioStageMesh {
   const floorY = boundsMin[1] - Math.max(0.002, radius * 0.003);
   const halfW = Math.max(2.0, radius * 3.8);
-  const frontZ = center[2] + radius * 3.0;
+  const frontZ = center[2] + radius * 4.6;
   const curveStartZ = center[2] - radius * 1.15;
   const coveR = Math.max(0.45, radius * 0.95);
   const wallTopY = Math.max(boundsMax[1] + radius * 2.2, floorY + coveR + radius * 2.4);

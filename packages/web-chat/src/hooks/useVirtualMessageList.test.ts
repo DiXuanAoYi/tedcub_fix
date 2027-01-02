@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import type { ChatMessage } from "../api.js";
 import {
   binarySearchOffset,
+  computeTopSpacerScrollDelta,
   computeVirtualRange,
   estimateMessageHeight,
   VIRTUAL_SCROLL_THRESHOLD,
@@ -105,5 +106,67 @@ describe("useVirtualMessageList pure helpers", () => {
     assert.ok(result.pinnedOutsideWindow.includes(198));
     assert.ok(result.pinnedOutsideWindow.includes(199));
     assert.ok(!result.pinnedOutsideWindow.includes(45));
+  });
+
+  it("computeTopSpacerScrollDelta compensates only when above-viewport heights shift under the same startIndex", () => {
+    // Same room, same startIndex > 0, topSpacerHeight grew by +48px -> compensate +48
+    assert.equal(
+      computeTopSpacerScrollDelta({
+        prevVirtualized: true,
+        nextVirtualized: true,
+        prevTopSpacerHeight: 1200,
+        nextTopSpacerHeight: 1248,
+        prevStartIndex: 12,
+        nextStartIndex: 12,
+        currentScrollTop: 1500,
+        sameRoom: true,
+      }),
+      48,
+    );
+
+    // Same room, startIndex changed (normal user scrolling across window boundary) -> no double compensation
+    assert.equal(
+      computeTopSpacerScrollDelta({
+        prevVirtualized: true,
+        nextVirtualized: true,
+        prevTopSpacerHeight: 1200,
+        nextTopSpacerHeight: 1310,
+        prevStartIndex: 12,
+        nextStartIndex: 13,
+        currentScrollTop: 1610,
+        sameRoom: true,
+      }),
+      0,
+    );
+
+    // Different room -> no compensation
+    assert.equal(
+      computeTopSpacerScrollDelta({
+        prevVirtualized: true,
+        nextVirtualized: true,
+        prevTopSpacerHeight: 1200,
+        nextTopSpacerHeight: 1400,
+        prevStartIndex: 12,
+        nextStartIndex: 12,
+        currentScrollTop: 1500,
+        sameRoom: false,
+      }),
+      0,
+    );
+
+    // At very top (scrollTop === 0 or startIndex === 0) -> no compensation
+    assert.equal(
+      computeTopSpacerScrollDelta({
+        prevVirtualized: true,
+        nextVirtualized: true,
+        prevTopSpacerHeight: 1200,
+        nextTopSpacerHeight: 1250,
+        prevStartIndex: 12,
+        nextStartIndex: 12,
+        currentScrollTop: 0,
+        sameRoom: true,
+      }),
+      0,
+    );
   });
 });

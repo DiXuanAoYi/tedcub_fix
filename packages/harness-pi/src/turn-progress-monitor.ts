@@ -185,6 +185,21 @@ const WRITE_OR_ADVANCE_TOOL_RE =
 const NON_TARGET_HARD_ERROR_RE =
   /unknown tool|invalid (?:argument|param|parameter|schema)|permission denied|connected authorized browsers:|missing required|unauthorized/i;
 
+function normalizeDetailText(raw?: string): string {
+  const norm = (raw || "").replace(/\s+/g, " ").trim().toLowerCase();
+  if (norm.length <= 240) return norm;
+  return `${norm.slice(0, 60)}…${norm.slice(-180)}`;
+}
+
+function isBarePlaceholderDetail(raw?: string): boolean {
+  const trimmed = (raw || "").trim();
+  return !trimmed || /^[.…\-\s]+$/.test(trimmed);
+}
+
+function normalizeReadContentSig(raw: string): string {
+  return raw.replace(/\s+/g, " ").trim().toLowerCase().slice(0, 200);
+}
+
 function normalizeSignature(raw: string, maxLen = 140): string {
   return raw
     .toLowerCase()
@@ -250,7 +265,11 @@ export class TurnProgressMonitor {
   private lastFaultAttribution: ToolFaultAttribution | null = null;
 
   private readonly recentToolWindow: ToolWindowEntry[] = [];
-  private readonly recentReadWindow: Array<{ toolKey: string; detailSig: string }> = [];
+  private readonly recentReadWindow: Array<{
+    toolKey: string;
+    detailSig: string;
+    readIdentity: string;
+  }> = [];
   private tripped: LoopBreakerTripped | null = null;
 
   constructor(opts: TurnProgressMonitorOptions = {}, now = Date.now()) {
@@ -296,7 +315,7 @@ export class TurnProgressMonitor {
     const isReadOnly = PURE_READ_OR_SEARCH_RE.test(subtool);
     const isEvalOrProbe = isPollingLike || EVAL_OR_PROBE_RE.test(subtool);
     const isAdvance = !failed && WRITE_OR_ADVANCE_TOOL_RE.test(subtool);
-    const detailSig = `${toolKey}|${(params.detail || "").slice(0, 80).toLowerCase()}`;
+    const detailSig = `${toolKey}|${normalizeDetailText(params.detail)}`;
     const cleanOutcome = (params.outputPreview || "").trim();
     const outcomeSig = `${toolKey}::${normalizeSignature(cleanOutcome, 140)}`;
 
@@ -423,13 +442,17 @@ export class TurnProgressMonitor {
     if (isAdvance) {
       this.recentReadWindow.length = 0;
     } else if (!failed && isReadOnly) {
-      this.recentReadWindow.push({ toolKey, detailSig });
+      const readContentSig = cleanOutcome ? normalizeReadContentSig(cleanOutcome) : "";
+      const readIdentity = readContentSig ? `${detailSig}|out:${readContentSig}` : detailSig;
+      this.recentReadWindow.push({ toolKey, detailSig, readIdentity });
       if (this.recentReadWindow.length > this.readOnlySpinWindow) {
         this.recentReadWindow.shift();
       }
-      const hasDetail = Boolean((params.detail || "").trim());
+      const hasDetail = !isBarePlaceholderDetail(params.detail);
       if (hasDetail) {
-        const sameTargetCount = this.recentReadWindow.filter((e) => e.detailSig === detailSig).length;
+        const sameTargetCount = this.recentReadWindow.filter(
+          (e) => e.readIdentity === readIdentity,
+        ).length;
         if (sameTargetCount >= this.maxRepeatedReadTarget) {
           this.tripped = {
             kind: "read_only_spin_loop",
@@ -440,13 +463,13 @@ export class TurnProgressMonitor {
             suggestion:
               "同一文件/检索目标在无任何写入的情况下被重复读取，请先基于已读结论落盘或汇报待办，勿继续反复摸底。",
             requiresAndonHalt: true,
-            reason: `检测到重复读取空转 [harness_runtime]：工具「${toolKey}」在未产生任何写入/推进的情况下对同一目标（${(params.detail || "").slice(0, 80)}）重复读取 ${sameTargetCount} 次，已自动熔断止损并触发阶段收尾。`,
+            reason: `检测到重复读取空转 [harness_runtime]：工具「${toolKey}」在未产生任何写入/推进的情况下对同一目标（${(params.detail || "").slice(-80)}）重复读取 ${sameTargetCount} 次，已自动熔断止损并触发阶段收尾。`,
           };
           return this.tripped;
         }
       }
       if (this.recentReadWindow.length >= this.readOnlySpinWindow) {
-        const uniqueReadTargets = new Set(this.recentReadWindow.map((e) => e.detailSig));
+        const uniqueReadTargets = new Set(this.recentReadWindow.map((e) => e.readIdentity));
         if (uniqueReadTargets.size <= Math.floor(this.readOnlySpinWindow * 0.55)) {
           this.tripped = {
             kind: "read_only_spin_loop",

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   BROWSER_NEW_TAB_URL,
+  MAX_TAB_SELECTION_HISTORY,
   applyNativeBrowserEvent,
   clampSplitRatio,
   clearDomainZoom,
@@ -22,6 +23,7 @@ import {
   openOrFocusBrowserTab,
   reconcileSplitAfterTabChange,
   reorderBrowserTab,
+  selectBrowserTab,
   serializeBrowserTabsState,
   setDomainZoom,
   shouldKeepIframeTabWarm,
@@ -402,4 +404,51 @@ test("stores, clamps, and clears per-domain zoom with 125% precision", () => {
       (globalThis as unknown as { window: unknown }).window = prevWin;
     }
   }
+});
+
+test("closing active tab falls back along bounded MRU selection history", () => {
+  let state = createInitialBrowserTabsState("https://a.example.com");
+  const aId = state.activeTabId;
+  const b = openOrFocusBrowserTab(state, "https://b.example.com");
+  state = b.state;
+  const c = openOrFocusBrowserTab(state, "https://c.example.com");
+  state = c.state;
+  const d = openOrFocusBrowserTab(state, "https://d.example.com");
+  state = d.state;
+
+  // Select non-adjacent sequence: A -> C -> B -> D
+  state = selectBrowserTab(state, aId);
+  state = selectBrowserTab(state, c.tabId);
+  state = selectBrowserTab(state, b.tabId);
+  state = selectBrowserTab(state, d.tabId);
+  assert.deepEqual(state.selectionHistory, [d.tabId, b.tabId, c.tabId, aId]);
+
+  // Close current active (D) -> jumps back to B, keeping C as next fallback
+  state = closeBrowserTab(state, d.tabId).state;
+  assert.equal(state.activeTabId, b.tabId);
+  assert.deepEqual(state.selectionHistory, [b.tabId, c.tabId, aId]);
+
+  // Close non-active (C) -> stays on B, promotes A as next fallback
+  state = closeBrowserTab(state, c.tabId).state;
+  assert.equal(state.activeTabId, b.tabId);
+  assert.deepEqual(state.selectionHistory, [b.tabId, aId]);
+
+  // Close current active (B) -> jumps back to A
+  state = closeBrowserTab(state, b.tabId).state;
+  assert.equal(state.activeTabId, aId);
+  assert.deepEqual(state.selectionHistory, [aId]);
+});
+
+test("selectionHistory stays bounded at MAX_TAB_SELECTION_HISTORY and survives serialize/deserialize", () => {
+  let state = createInitialBrowserTabsState("https://tab-0.example.com");
+  for (let i = 1; i <= MAX_TAB_SELECTION_HISTORY + 30; i += 1) {
+    state = openOrFocusBrowserTab(state, `https://tab-${i}.example.com`, { forceNew: true }).state;
+  }
+  assert.equal(state.selectionHistory?.length, MAX_TAB_SELECTION_HISTORY);
+  assert.equal(state.selectionHistory?.[0], state.activeTabId);
+
+  const raw = serializeBrowserTabsState(state);
+  const restored = deserializeBrowserTabsState(raw);
+  assert.equal(restored.selectionHistory?.length, MAX_TAB_SELECTION_HISTORY);
+  assert.equal(restored.selectionHistory?.[0], restored.activeTabId);
 });

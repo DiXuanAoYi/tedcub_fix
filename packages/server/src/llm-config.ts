@@ -10,6 +10,7 @@ import {
   isApiProtocol,
   isClientCompatibilityProfile,
   isExternalCliMode,
+  normalizeReasoningEffort,
   type ApiProtocol,
   type CliAccountConfig,
   type CliProviderAccountSettings,
@@ -19,6 +20,7 @@ import {
   type ModelMetadataEntry,
   type ProviderModuleConfig,
   type ProviderPluginId,
+  type ReasoningEffort,
   type StandaloneApiProviderConfig,
 } from "@chat-sop/provider-plugins";
 
@@ -37,6 +39,8 @@ export interface PersistedLlmConfig {
   baseUrl?: string;
   apiKey?: string;
   model?: string;
+  reasoningEffort?: ReasoningEffort;
+  fastMode?: boolean;
   modules?: Partial<Record<ProviderPluginId, ProviderModuleConfig>>;
   cliAccounts?: Partial<Record<ExternalCliPluginId, CliProviderAccountSettings>>;
   /** Non-secret runtime health (blocked / auth_expired / cooldown) so a restart never auto-unblocks. */
@@ -232,6 +236,9 @@ function normalizeModuleConfig(slot: Record<string, unknown>): ProviderModuleCon
   }
   const modelMetadata = sanitizeModelMetadata(slot.modelMetadata);
   if (modelMetadata) next.modelMetadata = modelMetadata;
+  const reasoningEffort = normalizeReasoningEffort(slot.reasoningEffort);
+  if (reasoningEffort) next.reasoningEffort = reasoningEffort;
+  if (typeof slot.fastMode === "boolean") next.fastMode = slot.fastMode;
   return next;
 }
 
@@ -258,6 +265,9 @@ export function normalizePersistedLlmConfig(raw: unknown): PersistedLlmConfig | 
   if (typeof raw.baseUrl === "string") next.baseUrl = raw.baseUrl;
   if (typeof raw.apiKey === "string") next.apiKey = raw.apiKey;
   if (typeof raw.model === "string") next.model = raw.model;
+  const reasoningEffort = normalizeReasoningEffort(raw.reasoningEffort);
+  if (reasoningEffort) next.reasoningEffort = reasoningEffort;
+  if (typeof raw.fastMode === "boolean") next.fastMode = raw.fastMode;
 
   if (isPlainRecord(raw.modules)) {
     const modules: Partial<Record<ProviderPluginId, ProviderModuleConfig>> = {};

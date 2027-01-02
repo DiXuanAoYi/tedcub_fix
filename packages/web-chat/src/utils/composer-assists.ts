@@ -14,6 +14,14 @@ export interface WorkspaceFileCandidate {
   score: number;
 }
 
+export interface WorkspaceFolderCandidate {
+  path: string;
+  base: string;
+  parent: string;
+  fileCount: number;
+  score: number;
+}
+
 function splitRelPath(rel: string): { base: string; dir: string } {
   const norm = rel.replace(/\\/g, "/");
   const idx = norm.lastIndexOf("/");
@@ -21,9 +29,79 @@ function splitRelPath(rel: string): { base: string; dir: string } {
   return { base: norm.slice(idx + 1), dir: norm.slice(0, idx) };
 }
 
+function isBrowsePathPrefix(rawQuery: string): boolean {
+  const trimmed = String(rawQuery || "").trim().replace(/^@/, "");
+  return trimmed === "/" || trimmed === "." || trimmed === "./";
+}
+
+/**
+ * Derive and rank unique workspace directories from `workspaceFiles` for `@dir/` completion.
+ * - Typing `@/` or `@.` surfaces top-level workspace directories immediately.
+ * - Typing any non-empty segment ranks exact folder name > startsWith > includes > full path.
+ */
+export function filterWorkspaceFolders(
+  files: readonly string[] | undefined | null,
+  query: string,
+  max = 6,
+): WorkspaceFolderCandidate[] {
+  if (!files || files.length === 0) return [];
+  const browseRoot = isBrowsePathPrefix(query);
+  const q = String(query || "")
+    .trim()
+    .replace(/^@/, "")
+    .replace(/^\.\//, "")
+    .replace(/^\/+/, "")
+    .replace(/\/+$/, "")
+    .replace(/\\/g, "/")
+    .toLowerCase();
+  if (!browseRoot && !q) return [];
+
+  const dirCounts = new Map<string, number>();
+  for (const raw of files) {
+    const norm = raw.replace(/\\/g, "/").replace(/^\/+/, "");
+    const parts = norm.split("/").filter(Boolean);
+    if (parts.length <= 1) continue;
+    let cur = "";
+    for (let i = 0; i < parts.length - 1; i++) {
+      cur = cur ? `${cur}/${parts[i]}` : parts[i];
+      dirCounts.set(cur, (dirCounts.get(cur) || 0) + 1);
+    }
+  }
+
+  const out: WorkspaceFolderCandidate[] = [];
+  for (const [dirPath, fileCount] of dirCounts.entries()) {
+    const { base, dir: parent } = splitRelPath(dirPath);
+    if (browseRoot) {
+      // Only top-level folders on bare `@/` or `@.`
+      if (parent) continue;
+      out.push({ path: dirPath, base, parent, fileCount, score: 3 });
+      continue;
+    }
+    const baseLc = base.toLowerCase();
+    const pathLc = dirPath.toLowerCase();
+    let score = 0;
+    if (baseLc === q || pathLc === q) score = 5;
+    else if (baseLc.startsWith(q)) score = 4;
+    else if (baseLc.includes(q)) score = 3;
+    else if (pathLc.startsWith(q)) score = 2;
+    else if (pathLc.includes(q)) score = 1;
+    if (score === 0) continue;
+    out.push({ path: dirPath, base, parent, fileCount, score });
+  }
+
+  out.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    const depthDiff = a.path.split("/").length - b.path.split("/").length;
+    if (depthDiff !== 0) return depthDiff;
+    return a.path.localeCompare(b.path, "en");
+  });
+  return out.slice(0, Math.max(0, max));
+}
+
 /**
  * Rank workspace files for `@query` completion.
  * - Empty query returns [] (typing bare `@` still shows partners only).
+ * - `@/` or `@.` surfaces top-level / root workspace files immediately.
  * - `@./src` / `@src/` style prefixes are normalised away before matching.
  */
 export function filterWorkspaceFiles(
@@ -32,25 +110,32 @@ export function filterWorkspaceFiles(
   max = 8,
 ): WorkspaceFileCandidate[] {
   if (!files || files.length === 0) return [];
+  const browseRoot = isBrowsePathPrefix(query);
   const q = String(query || "")
     .trim()
     .replace(/^@/, "")
     .replace(/^\.\//, "")
+    .replace(/^\/+/, "")
     .replace(/\\/g, "/")
     .toLowerCase();
-  if (!q) return [];
+  if (!browseRoot && !q) return [];
   const out: WorkspaceFileCandidate[] = [];
   for (const rel of files) {
-    const { base, dir } = splitRelPath(rel);
+    const normPath = rel.replace(/\\/g, "/");
+    const { base, dir } = splitRelPath(normPath);
+    if (browseRoot) {
+      out.push({ path: normPath, base, dir, score: dir ? 1 : 4 });
+      continue;
+    }
     const baseLc = base.toLowerCase();
-    const pathLc = rel.replace(/\\/g, "/").toLowerCase();
+    const pathLc = normPath.toLowerCase();
     let score = 0;
     if (baseLc === q) score = 5;
     else if (baseLc.startsWith(q)) score = 4;
     else if (baseLc.includes(q)) score = 3;
     else if (pathLc.includes(q)) score = 1;
     if (score === 0) continue;
-    out.push({ path: rel.replace(/\\/g, "/"), base, dir, score });
+    out.push({ path: normPath, base, dir, score });
   }
   out.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
@@ -201,4 +286,17 @@ export function parseSlashCommand(text: string): ParsedSlashCommand | null {
   const name = m[1].toLowerCase();
   const rawArgs = (m[2] || "").trim();
   return { name, args: rawArgs ? rawArgs.split(/\s+/) : [], rawArgs };
+}
+
+/**
+ * Orca-style double-slash passthrough escape:
+ * `//compact` -> `/compact`, `//clear foo` -> `/clear foo`.
+ * Lets the user forward slash commands that collide with Tedcub's local built-ins
+ * directly to the active external CLI/agent without intercepting them locally.
+ */
+export function extractDoubleSlashPassthrough(text: string): string | null {
+  const trimmed = String(text || "").trim();
+  const m = /^\/\/([a-zA-Z][a-zA-Z0-9_-]*(?:\s[\s\S]*)?)$/.exec(trimmed);
+  if (!m) return null;
+  return `/${m[1]}`;
 }

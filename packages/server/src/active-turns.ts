@@ -378,9 +378,22 @@ export class ActiveTurnHub {
             outboundEv = { ...ev, room: nextRoom };
           }
         } else if (run.room) {
+          const prevPref = run.room.preferredLlm;
           run.room = {
             ...run.room,
-            preferredLlm: { mode: ev.mode, model: ev.model },
+            preferredLlm: {
+              mode: ev.mode,
+              model: ev.model,
+              ...(prevPref?.mode === ev.mode && prevPref?.accountId
+                ? { accountId: prevPref.accountId }
+                : {}),
+              ...(prevPref?.reasoningEffort
+                ? { reasoningEffort: prevPref.reasoningEffort }
+                : {}),
+              ...(prevPref?.mode === ev.mode && typeof prevPref?.fastMode === "boolean"
+                ? { fastMode: prevPref.fastMode }
+                : {}),
+            },
           };
         }
       }

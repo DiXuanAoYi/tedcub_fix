@@ -5,6 +5,7 @@ export const BROWSER_NEW_TAB_URL = "tedcub://newtab";
 export const DEFAULT_BROWSER_HOME_URL = "https://developer.mozilla.org";
 export const BROWSER_TABS_STORAGE_KEY = "tedcub.builtinBrowser.tabs.v1";
 export const MAX_RECENTLY_CLOSED_TABS = 10;
+export const MAX_TAB_SELECTION_HISTORY = 64;
 export const MAX_WARM_IFRAME_TABS = 4;
 
 export type BrowserTabSleepLevel = "awake" | "light" | "deep";
@@ -73,6 +74,8 @@ export interface BrowserTabsState {
   activeTabId: string;
   recentlyClosed: ClosedBrowserTabEntry[];
   groups?: BrowserTabGroupRecord[];
+  /** Bounded MRU stack of recently active tab IDs (index 0 = current active, index 1 = previous fallback). */
+  selectionHistory?: string[];
 }
 
 export interface OpenBrowserTabOptions {
@@ -210,6 +213,49 @@ function sortTabsPinnedFirst(tabs: BrowserTabRecord[]): BrowserTabRecord[] {
   return [...pinned, ...regular];
 }
 
+function recordTabSelectionHistory(
+  prevHistory: readonly string[] | undefined,
+  nextActiveId: string,
+  aliveTabIds: Set<string>,
+  previousActiveId?: string,
+): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  const push = (id: string | undefined) => {
+    if (!id || seen.has(id) || !aliveTabIds.has(id)) return;
+    seen.add(id);
+    result.push(id);
+  };
+  push(nextActiveId);
+  if (previousActiveId && previousActiveId !== nextActiveId) {
+    push(previousActiveId);
+  }
+  if (Array.isArray(prevHistory)) {
+    for (const id of prevHistory) {
+      if (result.length >= MAX_TAB_SELECTION_HISTORY) break;
+      push(id);
+    }
+  }
+  return result.slice(0, MAX_TAB_SELECTION_HISTORY);
+}
+
+function pruneTabSelectionHistory(
+  prevHistory: readonly string[] | undefined,
+  aliveTabIds: Set<string>,
+): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  if (Array.isArray(prevHistory)) {
+    for (const id of prevHistory) {
+      if (result.length >= MAX_TAB_SELECTION_HISTORY) break;
+      if (!id || seen.has(id) || !aliveTabIds.has(id)) continue;
+      seen.add(id);
+      result.push(id);
+    }
+  }
+  return result;
+}
+
 export function createInitialBrowserTabsState(
   initialUrl?: string,
   isEn = false,
@@ -220,6 +266,7 @@ export function createInitialBrowserTabsState(
     tabs: [tab],
     activeTabId: tab.id,
     recentlyClosed: [],
+    selectionHistory: [tab.id],
   };
 }
 
@@ -247,11 +294,16 @@ export function openOrFocusBrowserTab(
             }
           : t,
       );
+      const nextActiveId = options?.background ? state.activeTabId : existing.id;
+      const aliveIds = new Set(nextTabs.map((t) => t.id));
       return {
         state: {
           ...state,
           tabs: nextTabs,
-          activeTabId: options?.background ? state.activeTabId : existing.id,
+          activeTabId: nextActiveId,
+          selectionHistory: options?.background
+            ? recordTabSelectionHistory(state.selectionHistory, nextActiveId, aliveIds)
+            : recordTabSelectionHistory(state.selectionHistory, nextActiveId, aliveIds, state.activeTabId),
         },
         tabId: existing.id,
         reused: true,
@@ -283,11 +335,16 @@ export function openOrFocusBrowserTab(
     ordered = [...state.tabs, newTab];
   }
   const nextTabs = sortTabsPinnedFirst(ordered);
+  const nextActiveId = options?.background ? state.activeTabId : newTab.id;
+  const aliveIds = new Set(nextTabs.map((t) => t.id));
   return {
     state: {
       ...state,
       tabs: nextTabs,
-      activeTabId: options?.background ? state.activeTabId : newTab.id,
+      activeTabId: nextActiveId,
+      selectionHistory: options?.background
+        ? recordTabSelectionHistory(state.selectionHistory, nextActiveId, aliveIds)
+        : recordTabSelectionHistory(state.selectionHistory, nextActiveId, aliveIds, state.activeTabId),
     },
     tabId: newTab.id,
     reused: false,
@@ -391,9 +448,16 @@ export function selectBrowserTab(state: BrowserTabsState, tabId: string): Browse
   if (!target) return state;
   if (state.activeTabId === tabId && (target.sleepLevel || "awake") === "awake") return state;
   const now = Date.now();
+  const aliveIds = new Set(state.tabs.map((t) => t.id));
   return {
     ...state,
     activeTabId: tabId,
+    selectionHistory: recordTabSelectionHistory(
+      state.selectionHistory,
+      tabId,
+      aliveIds,
+      state.activeTabId,
+    ),
     tabs: state.tabs.map((t) =>
       t.id === tabId
         ? { ...t, lastActiveAt: now, sleepLevel: "awake", sleptAt: null }
@@ -423,25 +487,37 @@ export function closeBrowserTab(
     const fresh = createBrowserTabRecord(BROWSER_NEW_TAB_URL, undefined, isEn);
     return {
       state: {
+        ...state,
         tabs: [fresh],
         activeTabId: fresh.id,
         recentlyClosed: nextRecentlyClosed,
+        selectionHistory: [fresh.id],
       },
       closedTab: target,
     };
   }
 
+  const remainingIds = new Set(remaining.map((t) => t.id));
+  const prunedHistory = pruneTabSelectionHistory(state.selectionHistory, remainingIds);
+
   let nextActiveId = state.activeTabId;
   if (state.activeTabId === tabId) {
-    const fallback = remaining[Math.min(idx, remaining.length - 1)];
-    nextActiveId = fallback.id;
+    if (prunedHistory.length > 0) {
+      nextActiveId = prunedHistory[0];
+    } else {
+      const fallback = remaining[Math.min(idx, remaining.length - 1)];
+      nextActiveId = fallback.id;
+    }
   }
+  const nextSelectionHistory = recordTabSelectionHistory(prunedHistory, nextActiveId, remainingIds);
 
   return {
     state: {
+      ...state,
       tabs: remaining,
       activeTabId: nextActiveId,
       recentlyClosed: nextRecentlyClosed,
+      selectionHistory: nextSelectionHistory,
     },
     closedTab: target,
   };
@@ -464,11 +540,17 @@ export function closeOtherBrowserTabs(
     ...state.recentlyClosed.filter((r) => !seenUrls.has(r.url)),
   ].slice(0, MAX_RECENTLY_CLOSED_TABS);
 
+  const keptIds = new Set(kept.map((t) => t.id));
+  const nextActiveId = keptIds.has(keepTabId) ? keepTabId : kept[0]?.id || keepTabId;
+  const prunedHistory = pruneTabSelectionHistory(state.selectionHistory, keptIds);
+
   return {
     state: {
+      ...state,
       tabs: kept,
-      activeTabId: kept.some((t) => t.id === keepTabId) ? keepTabId : kept[0]?.id || keepTabId,
+      activeTabId: nextActiveId,
       recentlyClosed: mergedRecent,
+      selectionHistory: recordTabSelectionHistory(prunedHistory, nextActiveId, keptIds),
     },
     closedIds: removed.map((t) => t.id),
   };
@@ -879,14 +961,21 @@ export function serializeBrowserTabsState(state: BrowserTabsState): string {
       collapsed: Boolean(g.collapsed),
       createdAt: g.createdAt,
     }));
-  const activeId = persistedTabs.some((t) => t.id === state.activeTabId)
+  const persistedIds = new Set(persistedTabs.map((t) => t.id));
+  const activeId = persistedIds.has(state.activeTabId)
     ? state.activeTabId
     : persistedTabs[0]?.id || "";
+  const persistedSelectionHistory = recordTabSelectionHistory(
+    state.selectionHistory,
+    activeId,
+    persistedIds,
+  );
   return JSON.stringify({
     tabs: persistedTabs,
     activeTabId: activeId,
     recentlyClosed: state.recentlyClosed.slice(0, MAX_RECENTLY_CLOSED_TABS),
     groups: persistedGroups,
+    selectionHistory: persistedSelectionHistory,
   });
 }
 
@@ -913,6 +1002,7 @@ export function deserializeBrowserTabsState(
       }>;
       activeTabId?: string;
       recentlyClosed?: ClosedBrowserTabEntry[];
+      selectionHistory?: string[];
       groups?: Array<{
         id?: string;
         title?: string;
@@ -982,8 +1072,16 @@ export function deserializeBrowserTabsState(
       : [];
     const activeGroupIds = new Set(sorted.map((t) => t.groupId).filter(Boolean));
     const nonEmptyGroups = restoredGroups.filter((g) => activeGroupIds.has(g.id));
+    const aliveIds = new Set(sorted.map((t) => t.id));
+    const restoredHistorySeed = Array.isArray(parsed.selectionHistory)
+      ? parsed.selectionHistory.filter((id): id is string => typeof id === "string")
+      : sorted
+          .slice()
+          .sort((a, b) => (b.lastActiveAt || 0) - (a.lastActiveAt || 0))
+          .map((t) => t.id);
+    const selectionHistory = recordTabSelectionHistory(restoredHistorySeed, activeTabId, aliveIds);
 
-    return { tabs: sorted, activeTabId, recentlyClosed, groups: nonEmptyGroups };
+    return { tabs: sorted, activeTabId, recentlyClosed, groups: nonEmptyGroups, selectionHistory };
   } catch {
     return createInitialBrowserTabsState(fallbackUrl, isEn);
   }
@@ -1032,17 +1130,21 @@ export function closeTabsToRight(
     }
   }
   if (closedIds.length === 0) return { state, closedIds: [] };
-  const nextActiveId = nextTabs.some((t) => t.id === state.activeTabId)
+  const nextIds = new Set(nextTabs.map((t) => t.id));
+  const prunedHistory = pruneTabSelectionHistory(state.selectionHistory, nextIds);
+  const nextActiveId = nextIds.has(state.activeTabId)
     ? state.activeTabId
-    : tabId;
+    : prunedHistory[0] || tabId;
   return {
     state: {
+      ...state,
       tabs: nextTabs,
       activeTabId: nextActiveId,
       recentlyClosed: [...newlyClosed.reverse(), ...state.recentlyClosed].slice(
         0,
         MAX_RECENTLY_CLOSED_TABS,
       ),
+      selectionHistory: recordTabSelectionHistory(prunedHistory, nextActiveId, nextIds),
     },
     closedIds,
   };

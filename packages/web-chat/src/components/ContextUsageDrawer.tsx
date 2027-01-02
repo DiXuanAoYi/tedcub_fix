@@ -200,15 +200,16 @@ export function ContextUsageDrawer({
                 <div className="mt-1.5 flex items-end gap-2">
                   <span
                     className={`text-[22px] font-bold leading-none tabular-nums ${
-                      usage && usage.tone === "danger"
-                        ? "text-rose-700"
-                        : usage && usage.tone === "warn"
-                          ? "text-amber-700"
-                          : "text-slate-900"
+                      !detail.measured
+                        ? "text-slate-400"
+                        : usage && usage.tone === "danger"
+                          ? "text-rose-700"
+                          : usage && usage.tone === "warn"
+                            ? "text-amber-700"
+                            : "text-slate-900"
                     }`}
                   >
-                    {detail.measured ? "" : "≈"}
-                    {formatTokenCount(usage?.used ?? 0)}
+                    {detail.measured ? formatTokenCount(usage?.used ?? 0) : "—"}
                   </span>
                   <span className="pb-0.5 text-[11px] text-slate-400">
                     / {isZh ? "切段阈值" : "soft limit"} {formatTokenCount(detail.softLimit)} ·{" "}
@@ -216,13 +217,23 @@ export function ContextUsageDrawer({
                   </span>
                 </div>
                 <div className="mt-1.5 text-[11px] leading-snug text-slate-500">
-                  {detail.measured
+                  {detail.live && (
+                    <span className="mr-1.5 inline-flex items-center gap-1 rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-200/80">
+                      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                      {isZh ? `实时 · 第 ${detail.liveStepCount ?? 1} 步` : `Live · step ${detail.liveStepCount ?? 1}`}
+                    </span>
+                  )}
+                  {detail.live
                     ? isZh
-                      ? `实测峰值 · 第 ${detail.measuredTurn ?? detail.turnCount} 轮（${clockOf(detail.measuredAt)}） · 本段共 ${detail.turnCount} 轮`
-                      : `Measured peak · turn ${detail.measuredTurn ?? detail.turnCount} (${clockOf(detail.measuredAt)}) · ${detail.turnCount} turns in this segment`
-                    : isZh
-                      ? "新段尚未实测 · 当前为首轮预测（固定前缀 + 接力摘要 + 最近原话）"
-                      : "Fresh segment, not measured yet · first-turn prediction"}
+                      ? `本轮进行中（${clockOf(detail.measuredAt)}） · 本段已完成 ${detail.turnCount} 轮`
+                      : `Current turn in progress (${clockOf(detail.measuredAt)}) · ${detail.turnCount} completed turns in this segment`
+                    : detail.measured
+                      ? isZh
+                        ? `实测峰值 · 第 ${detail.measuredTurn ?? detail.turnCount} 轮（${clockOf(detail.measuredAt)}） · 本段共 ${detail.turnCount} 轮`
+                        : `Measured peak · turn ${detail.measuredTurn ?? detail.turnCount} (${clockOf(detail.measuredAt)}) · ${detail.turnCount} turns in this segment`
+                      : isZh
+                        ? "尚无实测 · 不使用字数估算，下一轮模型返回后自动更新"
+                        : "Not measured yet · actual usage will appear after the next model turn"}
                 </div>
                 {/* breakdown mini legend */}
                 {detail.blocks.length > 0 && (

@@ -8,6 +8,8 @@ export interface ComposerPluginContext {
   runningRoomIds?: string[];
   /** Workspace-relative POSIX paths (from /api/workspace/files) for `@` file completion. */
   workspaceFiles?: string[];
+  /** Active LLM / external CLI mode (e.g. `claude-cli`, `codex-cli`, `opencode-cli`) for native `/` commands. */
+  llmMode?: string;
 }
 
 export interface ComposerTriggerMatch {

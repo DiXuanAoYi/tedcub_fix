@@ -145,11 +145,17 @@ export function AppDialogHost() {
             <button
               type="button"
               onClick={handleConfirm}
-              className="rounded-xl px-3.5 py-1.5 text-[12px] font-semibold text-white transition hover:opacity-90"
+              className="rounded-xl px-3.5 py-1.5 text-[12px] font-semibold transition hover:opacity-90"
               style={{
                 background: active.danger
                   ? "#dc2626"
-                  : "var(--tc-accent, #2563eb)",
+                  : "var(--tc-accent-bg, #2563eb)",
+                color: active.danger
+                  ? "#ffffff"
+                  : "var(--tc-accent-ink, #ffffff)",
+                border: active.danger
+                  ? "1px solid transparent"
+                  : "1px solid var(--tc-accent-border, transparent)",
               }}
             >
               {active.confirmLabel || (isZh ? "确认" : "Confirm")}

@@ -26,6 +26,8 @@ import {
 } from "./usage-accounting.js";
 import { ChatSopEngine } from "./engine.js";
 import { ChannelHealthMonitor } from "./channel-health.js";
+import { createAcpUsageTracker } from "./agy-acp-client.js";
+import { extractModelUsageContextWindow } from "./external-cli.js";
 
 // ---------------------------------------------------------------------------
 // Codex cached-input normalization
@@ -755,6 +757,181 @@ test("kernel.recordRoomMessage: group room auto-rollovers on assistant reply ove
     assert.equal(r2Asst.room.activeSegmentId, "seg_002");
   } finally {
     kernel.dispose();
+    try {
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch {
+      // ignore cleanup lock
+    }
+  }
+});
+
+test("createAcpUsageTracker: DSH usage_update captures size, skips char-estimated outputTokens, and marks provider source", () => {
+  const liveEvents: Array<{ windowTokens: number; outputTokens: number; contextWindow?: number }> = [];
+  const tracker = createAcpUsageTracker({
+    onLiveContextUsage: (u) => {
+      liveEvents.push({
+        windowTokens: u.windowTokens,
+        outputTokens: u.outputTokens,
+        contextWindow: u.contextWindow,
+      });
+    },
+  });
+
+  tracker.applyDshUsageUpdate({ sessionUpdate: "usage_update", used: 42_500, size: 1_000_000 });
+  // Turn ends with a long reply; fallback char estimation MUST be skipped because provider reported `used`.
+  tracker.applyFallbackEstimates({
+    promptText: "x".repeat(12_000),
+    toolOutputText: "y".repeat(8_000),
+    completedCount: 3,
+    effectiveReplyText: "z".repeat(4_000),
+    thoughtDump: "t".repeat(2_000),
+  });
+
+  const snap = tracker.getSnapshot();
+  assert.equal(snap.usageSource, "provider");
+  assert.equal(snap.contextWindow, 1_000_000);
+  assert.equal(snap.inputTokens, 42_500);
+  assert.equal(snap.outputTokens, 0);
+  assert.deepEqual(snap.peakWindowUsage, {
+    inputTokens: 42_500,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+  });
+  assert.equal(liveEvents.length, 1);
+  assert.deepEqual(liveEvents[0], {
+    windowTokens: 42_500,
+    outputTokens: 0,
+    contextWindow: 1_000_000,
+  });
+});
+
+test("createAcpUsageTracker: multi-step agy usage records single-step peakWindowUsage without summing independent maxes", () => {
+  const tracker = createAcpUsageTracker();
+  // Step 1: cold cache (50k input, 0 cacheRead) -> window 50k
+  tracker.applyUsageObj({ inputTokens: 50_000, outputTokens: 800, cachedReadTokens: 0 });
+  // Step 2: warm cache (6k input, 48k cacheRead) -> window 54k (true peak)
+  tracker.applyUsageObj({ inputTokens: 6_000, outputTokens: 400, cachedReadTokens: 48_000 });
+
+  const snap = tracker.getSnapshot();
+  assert.equal(snap.usageSource, "provider");
+  assert.deepEqual(snap.peakWindowUsage, {
+    inputTokens: 6_000,
+    outputTokens: 400,
+    cacheReadTokens: 48_000,
+    cacheWriteTokens: 0,
+  });
+  const peakWindow =
+    (snap.peakWindowUsage?.inputTokens ?? 0) +
+    (snap.peakWindowUsage?.cacheReadTokens ?? 0) +
+    (snap.peakWindowUsage?.cacheWriteTokens ?? 0);
+  // Must be 54k (single-step max), never 50k + 48k = 98k.
+  assert.equal(peakWindow, 54_000);
+});
+
+test("createAcpUsageTracker: no provider usage falls back to estimates with usageSource=estimated", () => {
+  const tracker = createAcpUsageTracker();
+  tracker.applyFallbackEstimates({
+    promptText: "hello world".repeat(100),
+    toolOutputText: "",
+    completedCount: 0,
+    effectiveReplyText: "assistant reply".repeat(50),
+    thoughtDump: "",
+  });
+  const snap = tracker.getSnapshot();
+  assert.equal(snap.usageSource, "estimated");
+  assert.ok(snap.inputTokens > 0);
+  assert.ok(snap.outputTokens > 0);
+  assert.equal(snap.peakWindowUsage, undefined);
+});
+
+test("extractModelUsageContextWindow: prefers exact match, then versioned prefix, then max positive window", () => {
+  assert.equal(
+    extractModelUsageContextWindow(
+      {
+        "claude-haiku-4-5": { contextWindow: 200_000 },
+        "claude-sonnet-4-5-20250929": { contextWindow: 1_000_000 },
+      },
+      "claude-sonnet-4-5",
+    ),
+    1_000_000,
+  );
+  assert.equal(
+    extractModelUsageContextWindow(
+      {
+        "claude-haiku-4-5": { contextWindow: 200_000 },
+        "claude-sonnet-4-5": { contextWindow: 1_000_000 },
+      },
+      "claude-haiku-4-5",
+    ),
+    200_000,
+  );
+  assert.equal(
+    extractModelUsageContextWindow({ "custom-model": { context_window: 262_144 } }, "other-model"),
+    262_144,
+  );
+  assert.equal(extractModelUsageContextWindow(null, "claude-sonnet-4-5"), undefined);
+});
+
+test("engine fallback char estimation: marks TurnTrace.contextStats.usageSource as estimated when provider omits usage", async () => {
+  const dataDir = makeTempDataDir("tedcub-usage-estimated-");
+  const originalPrompt = Agent.prototype.prompt;
+  (Agent.prototype as unknown as { prompt: (...args: unknown[]) => Promise<void> }).prompt =
+    async function (this: Agent) {
+      this.state.messages = [
+        ...this.state.messages,
+        {
+          role: "assistant",
+          api: "openai-completions",
+          provider: "openai",
+          model: "no-usage-model",
+          timestamp: Date.now(),
+          content: [{ type: "text", text: "Reply from a relay that omits usage metadata." }],
+          stopReason: "stop",
+          usage: {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 0,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+        } as never,
+      ];
+    };
+
+  let kernel: SopKernel | null = null;
+  try {
+    kernel = new SopKernel({
+      dataDir,
+      rolloverSoftTokenLimit: 32000,
+      rolloverWindowTurns: 12,
+      sopHubDir: null,
+      workspaceRootDir: path.join(dataDir, "..", "workspaces"),
+      fallbackWorkspaceDir: path.join(dataDir, "..", "fallback"),
+    });
+    const engine = new ChatSopEngine(kernel, { mode: "demo" });
+    (
+      engine as unknown as { ensureGatewayModuleReady: () => Promise<boolean> }
+    ).ensureGatewayModuleReady = async () => false;
+    await engine.updateProviderModule("openai-compatible", {
+      enabled: true,
+      defaultModel: "no-usage-model",
+      baseUrl: "https://api.no-usage.example/v1",
+      apiKey: "sk-no-usage-test",
+      apiProtocol: "openai-completions",
+    });
+
+    const room = kernel.createRoom({ name: "NoUsageRoom", kind: "direct" });
+    const result = await engine.sendMessage(room.id, "hello without provider usage");
+    // Internal rollover estimation still populates inputTokens/outputTokens,
+    // AND usageSource MUST be tagged "estimated" so context-usage-routes never displays it as measured.
+    assert.ok(result.trace.contextStats.inputTokens > 0);
+    assert.ok(result.trace.contextStats.outputTokens > 0);
+    assert.equal(result.trace.contextStats.usageSource, "estimated");
+  } finally {
+    Agent.prototype.prompt = originalPrompt;
+    kernel?.dispose();
     try {
       fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     } catch {

@@ -53,6 +53,12 @@ export interface TurnTrace {
      */
     windowTokens?: number;
     /**
+     * Provenance of the token counts recorded on this trace:
+     * - `"provider"`: directly reported by the model/CLI provider
+     * - `"estimated"`: fallback character/text heuristic (used only for internal rollover safety, never shown as measured)
+     */
+    usageSource?: "provider" | "estimated";
+    /**
      * Character ledger of the prompt as assembled for this turn (6 Context Usage categories).
      * Filled by the engine when it builds the model request.
      */

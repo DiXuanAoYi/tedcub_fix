@@ -11,7 +11,13 @@ export function RoomCliAccountSelect({
 }: {
   provider: string;
   roomId?: string;
-  roomPreferredLlm?: { mode: string; model: string; accountId?: string } | null;
+  roomPreferredLlm?: {
+    mode: string;
+    model: string;
+    accountId?: string;
+    reasoningEffort?: import("../api").ReasoningEffort;
+    fastMode?: boolean;
+  } | null;
   isZh: boolean;
   onRoomUpdated?: (room: VirtualRoom) => void;
 }) {
@@ -53,6 +59,12 @@ export function RoomCliAccountSelect({
                   mode: roomPreferredLlm.mode,
                   model: roomPreferredLlm.model,
                   ...(e.target.value ? { accountId: e.target.value } : {}),
+                  ...(roomPreferredLlm.reasoningEffort
+                    ? { reasoningEffort: roomPreferredLlm.reasoningEffort }
+                    : {}),
+                  ...(typeof roomPreferredLlm.fastMode === "boolean"
+                    ? { fastMode: roomPreferredLlm.fastMode }
+                    : {}),
                 },
               });
               if (res?.room) {

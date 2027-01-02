@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CONTEXT_REF_ITEMS, filterContextRefItems, personaMentionPlugin } from "./persona-mention-plugin";
 
-test("filterContextRefItems: empty query exposes all 4 context references", () => {
+test("filterContextRefItems: empty query exposes all 5 context references", () => {
   const items = filterContextRefItems("");
-  assert.equal(items.length, 4);
+  assert.equal(items.length, 5);
   assert.deepEqual(
     items.map((i) => i.id),
-    ["ctx:terminal", "ctx:gitdiff", "ctx:history", "ctx:url"],
+    ["ctx:terminal", "ctx:gitdiff", "ctx:workspace", "ctx:history", "ctx:url"],
   );
   // Every entry must force single insert (no multi-select toggle) and carry a badge.
   for (const item of items) {
@@ -17,7 +17,7 @@ test("filterContextRefItems: empty query exposes all 4 context references", () =
   }
 });
 
-test("filterContextRefItems: keyword matching covers terminal / git / history / url", () => {
+test("filterContextRefItems: keyword matching covers terminal / git / workspace / history / url", () => {
   assert.deepEqual(
     filterContextRefItems("终端").map((i) => i.id),
     ["ctx:terminal"],
@@ -35,6 +35,14 @@ test("filterContextRefItems: keyword matching covers terminal / git / history / 
     ["ctx:gitdiff"],
   );
   assert.deepEqual(
+    filterContextRefItems("工作区").map((i) => i.id),
+    ["ctx:workspace"],
+  );
+  assert.deepEqual(
+    filterContextRefItems("workspace").map((i) => i.id),
+    ["ctx:workspace"],
+  );
+  assert.deepEqual(
     filterContextRefItems("历史").map((i) => i.id),
     ["ctx:history"],
   );
@@ -47,7 +55,7 @@ test("filterContextRefItems: keyword matching covers terminal / git / history / 
     ["ctx:url"],
   );
   assert.equal(filterContextRefItems("zzz-not-a-keyword").length, 0);
-  assert.equal(CONTEXT_REF_ITEMS.length, 4);
+  assert.equal(CONTEXT_REF_ITEMS.length, 5);
 });
 
 test("personaMentionPlugin: bare @ lists context refs up front; typed @终端 returns the ctx item", () => {
@@ -61,8 +69,8 @@ test("personaMentionPlugin: bare @ lists context refs up front; typed @终端 re
   };
   const bare = personaMentionPlugin.getSuggestions("", ctx);
   assert.deepEqual(
-    bare.slice(0, 4).map((s) => s.id),
-    ["ctx:terminal", "ctx:gitdiff", "ctx:history", "ctx:url"],
+    bare.slice(0, 5).map((s) => s.id),
+    ["ctx:terminal", "ctx:gitdiff", "ctx:workspace", "ctx:history", "ctx:url"],
   );
 
   const typed = personaMentionPlugin.getSuggestions("终端", ctx);
