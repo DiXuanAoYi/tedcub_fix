@@ -54,6 +54,14 @@ test("deepseek-harness: ACP model tuple conversion and reasoning mapping", () =>
   assert.equal(DEEPSEEK_HARNESS_DEFAULT_PERMISSION_MODE, "workspace-write");
   assert.equal(resolveDshPermissionMode(undefined, {}), "workspace-write");
   assert.equal(
+    resolveDshPermissionMode(undefined, {}, { preset: "full-auto" }),
+    "danger-full-access",
+  );
+  assert.equal(
+    resolveDshPermissionMode(undefined, {}, { sandboxMode: "read-only" }),
+    "read-only",
+  );
+  assert.equal(
     resolveDshPermissionMode(undefined, { DSH_PERMISSION_MODE: "read-only" }),
     "read-only",
   );
@@ -67,6 +75,7 @@ test("deepseek-harness: DSH tool names normalize and file_path targets enter the
   assert.equal(normalizeDeepSeekHarnessToolName("pwsh"), "run_command");
   assert.equal(normalizeDeepSeekHarnessToolName("write"), "write_file");
   assert.equal(normalizeDeepSeekHarnessToolName("edit"), "edit_file");
+  assert.equal(normalizeDeepSeekHarnessToolName("apply_patch"), "edit_file");
   assert.equal(normalizeDeepSeekHarnessToolName("read"), "read_file");
   assert.equal(normalizeDeepSeekHarnessToolName("mcp__other__tool"), "mcp__other__tool");
 
@@ -76,5 +85,13 @@ test("deepseek-harness: DSH tool names normalize and file_path targets enter the
   assert.deepEqual(
     extractRawPathsFromToolInput({ file_path: "nested/note.txt", content: "hi" }, undefined, cwd),
     [path.resolve(cwd, "nested/note.txt")],
+  );
+  assert.deepEqual(
+    extractRawPathsFromToolInput(
+      { patch: `*** Begin Patch\n*** Update File: ${absolute}\n@@\n-a\n+b\n*** End Patch` },
+      undefined,
+      cwd,
+    ),
+    [absolute],
   );
 });

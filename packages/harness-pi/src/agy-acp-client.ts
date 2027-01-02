@@ -86,7 +86,9 @@ export function normalizeDeepSeekHarnessToolName(rawName: string): string {
   const key = name.toLowerCase();
   if (key === "pwsh" || key === "powershell" || key === "shell" || key === "bash") return "run_command";
   if (key === "write") return "write_file";
-  if (key === "edit") return "edit_file";
+  if (key === "edit" || key === "apply_patch" || key === "patch" || key === "multi_edit" || key === "str_replace") {
+    return "edit_file";
+  }
   if (key === "read") return "read_file";
   if (key === "grep") return "grep_search";
   if (key === "glob") return "find_by_name";
@@ -167,7 +169,22 @@ export function extractRawPathsFromToolInput(
       }
     }
   }
-  // Extract quoted paths (supporting spaces & CJK folder names like "/workspace/sop 规范/check.py")
+  // Extract target file paths from apply_patch / unified diff payloads (`*** Update File: ...`, `*** Add File: ...`)
+  for (const patchKey of ["patch", "input", "diff"] as const) {
+    const patchBody = rawInput[patchKey];
+    if (typeof patchBody === "string" && patchBody.includes("*** ")) {
+      for (const pm of patchBody.matchAll(/^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*(.+)$|^\*\*\*\s+Move\s+to:\s*(.+)$/gm)) {
+        const rawTarget = (pm[1] || pm[2] || "").trim().replace(/^["']|["']$/g, "");
+        if (!rawTarget) continue;
+        let resolved = resolveCandidate(rawTarget, false);
+        if (!resolved && baseCwd && !path.isAbsolute(rawTarget)) {
+          resolved = resolveCandidate(path.resolve(baseCwd, rawTarget), false);
+        }
+        if (resolved) out.add(resolved);
+      }
+    }
+  }
+  // Extract quoted paths (supporting spaces, CJK folder names & Windows drive paths)
   // as well as unquoted absolute/relative script paths in shell commands.
   if (command) {
     for (const qm of command.matchAll(/["']([^"'\r\n]{2,320})["']/g)) {
@@ -175,9 +192,13 @@ export function extractRawPathsFromToolInput(
       if (
         inner.startsWith("/") ||
         inner.startsWith("~/") ||
-        /\.(?:py|sh|mjs|cjs|ts|js|rb|md|yaml|yml)$/i.test(inner)
+        /^[a-zA-Z]:[\\/]/.test(inner) ||
+        /\.(?:py|sh|mjs|cjs|ts|js|rb|md|yaml|yml|ps1|blend|zip)$/i.test(inner)
       ) {
-        const resolved = resolveCandidate(inner, !path.isAbsolute(inner) && !inner.startsWith("~/"));
+        const resolved = resolveCandidate(
+          inner,
+          !path.isAbsolute(inner) && !inner.startsWith("~/") && !/^[a-zA-Z]:[\\/]/.test(inner),
+        );
         if (resolved) out.add(resolved);
       }
     }
@@ -185,10 +206,10 @@ export function extractRawPathsFromToolInput(
     for (const tok of strippedQuotes.split(/\s+/)) {
       const cleanTok = tok.replace(/^[\s"'=(]+/, "").replace(/[),;:]+$/, "");
       if (!cleanTok) continue;
-      if (cleanTok.startsWith("/") || cleanTok.startsWith("~/")) {
+      if (cleanTok.startsWith("/") || cleanTok.startsWith("~/") || /^[a-zA-Z]:[\\/]/.test(cleanTok)) {
         const resolved = resolveCandidate(cleanTok, false);
         if (resolved) out.add(resolved);
-      } else if (/\.(?:py|sh|mjs|cjs|ts|js|rb|md)$/i.test(cleanTok)) {
+      } else if (/\.(?:py|sh|mjs|cjs|ts|js|rb|md|ps1)$/i.test(cleanTok)) {
         const resolved = resolveCandidate(cleanTok, true);
         if (resolved) out.add(resolved);
       }
@@ -595,6 +616,7 @@ class WarmAgyAcpDaemon {
   readonly flavor: AcpCliFlavor;
   readonly spawnCwd: string;
   readonly account?: CliAccountLaunchContext;
+  readonly authPolicy?: AgyCliRunOptions["authPolicy"];
   private child: ChildProcessWithoutNullStreams | null = null;
   private initPromise: Promise<void> | null = null;
   private reqId = 1;
@@ -623,8 +645,10 @@ class WarmAgyAcpDaemon {
     flavor: AcpCliFlavor = "agy",
     spawnCwd?: string,
     account?: CliAccountLaunchContext,
+    authPolicy?: AgyCliRunOptions["authPolicy"],
   ) {
     this.account = account;
+    this.authPolicy = authPolicy;
     this.bin = bin;
     this.scopeKey = scopeKey;
     this.roomId = roomId;
@@ -727,7 +751,7 @@ class WarmAgyAcpDaemon {
       }
     }
     const dshPermissionMode = isDsh
-      ? resolveDshPermissionMode(this.account?.env, process.env)
+      ? resolveDshPermissionMode(this.account?.env, process.env, this.authPolicy)
       : undefined;
     const rawEnv: NodeJS.ProcessEnv = {
       ...buildCliAccountSpawnEnv(process.env, this.account),
@@ -1122,6 +1146,7 @@ function getDaemon(
   flavor: AcpCliFlavor = "agy",
   spawnCwd?: string,
   account?: CliAccountLaunchContext,
+  authPolicy?: AgyCliRunOptions["authPolicy"],
 ): WarmAgyAcpDaemon {
   const effectiveRoomId = roomId || "__shared__";
   const baseScopeKey = daemonScopeKey
@@ -1129,10 +1154,14 @@ function getDaemon(
     : roomId
       ? `${bin}::${roomId}`
       : `${bin}::__shared__`;
-  const scopeKey = computeAgyDaemonScopeKey(baseScopeKey, flavor, spawnCwd, account);
+  const dshPermSuffix =
+    flavor === "deepseek-harness"
+      ? `::perm=${resolveDshPermissionMode(account?.env, process.env, authPolicy)}`
+      : "";
+  const scopeKey = `${computeAgyDaemonScopeKey(baseScopeKey, flavor, spawnCwd, account)}${dshPermSuffix}`;
   let daemon = daemonByKey.get(scopeKey);
   if (!daemon) {
-    daemon = new WarmAgyAcpDaemon(bin, scopeKey, effectiveRoomId, flavor, spawnCwd, account);
+    daemon = new WarmAgyAcpDaemon(bin, scopeKey, effectiveRoomId, flavor, spawnCwd, account, authPolicy);
     daemonByKey.set(scopeKey, daemon);
   }
   return daemon;
@@ -1554,7 +1583,7 @@ export async function runAgyAcpTurn(
     };
   }
 
-  const daemon = getDaemon(bin, opts.roomId, opts.daemonScopeKey, flavor, path.resolve(cwd), opts.cliAccount);
+  const daemon = getDaemon(bin, opts.roomId, opts.daemonScopeKey, flavor, path.resolve(cwd), opts.cliAccount, opts.authPolicy);
   daemon.beginTurn();
 
   const stepsMap = new Map<string, ExecutionStep>();

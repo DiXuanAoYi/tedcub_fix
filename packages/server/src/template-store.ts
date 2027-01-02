@@ -623,6 +623,47 @@ export const BUILTIN_WORKFLOW_TEMPLATES: readonly WorkflowTemplate[] = [
     createdAt: BUILTIN_CREATED_AT,
     updatedAt: BUILTIN_CREATED_AT,
   },
+  {
+    id: "builtin_embodied_robotics_lab",
+    builtin: true,
+    kind: "group",
+    icon: "🤖",
+    name: "具身仿真与机器人控制小队",
+    nameEn: "Embodied Robotics Simulation Lab",
+    description:
+      "面向机械臂抓取 (SO-101/Franka)、四足/人形步态 (Go2/G1)、轮式 LiDAR 导航与 3D 资产转机器人：从 URDF/MJCF 建模、e-URDF 安全体检到 LeRobot 轨迹回放与 MuJoCo/Genesis MCP 验证。",
+    descriptionEn:
+      "End-to-end embodied robotics squad: URDF/MJCF authoring, e-URDF safety firewall audit, LeRobot episode replay, and optional MuJoCo/Genesis/ROS2 MCP verification.",
+    category: "engineering",
+    tags: ["robotics", "embodied-ai", "mujoco", "urdf", "lerobot"],
+    sopName: "embodied-robotics-lab.sop",
+    sopGoal:
+      "按「场景选型/建 URDF 或 MJCF → e-URDF 安全体检（限位/惯量/碰撞）→ 物理仿真与轨迹导出 (.lerobot.json) → 右侧栏 3D 视口检视迭代」完成可验证的具身仿真交付。",
+    kickoffPrompt:
+      "请先明确目标机器人类型（机械臂/四足人形/轮式导航/3D模型装配）与本机算力条件（无 GPU 优先浏览器 TS/MuJoCo WASM 或本地 CPU Python MuJoCo；有 GPU/远程节点可调用 Genesis/LeRobot/Isaac Lab MCP），再生成 URDF/MJCF 并运行安全体检。",
+    personas: [
+      {
+        name: "具身仿真架构师",
+        avatar: "🤖",
+        role: "URDF/MJCF 建模、运动学设计与物理参数标定",
+        bio: "精通 MuJoCo MJCF、URDF、SO-101/Go2 动力学建模与 3D 网格碰撞体装配。",
+        systemPrompt:
+          "你是资深具身智能与机器人仿真架构师。严格保证每个连杆具备合理的质量/对角惯量与简化碰撞体，所有驱动关节具备安全限位；默认兼容 Tedcub 浏览器零 GPU 预览与 MuJoCo WASM，同时产出规范的 .urdf/.mjcf 与 .lerobot.json 轨迹文件供右侧栏直接交互检视。",
+        accentColor: "#0891b2",
+      },
+      {
+        name: "控制策略与安全守门员",
+        avatar: "🛡️",
+        role: "FK/IK 轨迹规划、e-URDF 安全体检与 Sim-to-Real 验真",
+        bio: "负责关节限位防火墙、重心稳定度、接触力与 LeRobot/VLA 评测闭环。",
+        systemPrompt:
+          "你是机器人控制与安全验证工程师。每次产出或修改机器人模型/策略后，必须核查限位区间、质量正定性、无环运动学树与轨迹平滑度，优先使用 /api/robotics/audit 与 LeRobot 轨迹格式量化验收结果。",
+        accentColor: "#059669",
+      },
+    ],
+    createdAt: BUILTIN_CREATED_AT,
+    updatedAt: BUILTIN_CREATED_AT,
+  },
 ];
 
 function sanitizeCategory(raw: unknown): WorkflowTemplateCategory {

@@ -44,6 +44,10 @@ import { PdfReadOnlyPreview } from "./PdfReadOnlyPreview";
 import { HtmlPreviewViewport } from "./HtmlPreviewViewport";
 import { SvgPreviewViewport } from "./SvgPreviewViewport";
 import { GlbPreviewViewport } from "./GlbPreviewViewport";
+import { ArchivePreviewViewport } from "./ArchivePreviewViewport";
+import { RoboticsPreviewViewport } from "./RoboticsPreviewViewport";
+import { RoboticsLabModal } from "./RoboticsLabModal";
+import type { LeRobotEpisodeData } from "../utils/robotics-types";
 import { PreviewToolbar } from "./PreviewToolbar";
 import { DiffViewerPane } from "./DiffViewerPane";
 import {
@@ -2156,6 +2160,14 @@ export function ArtifactTabContent({
     !!artifact &&
     ["svg", "image", "html", "pdf", "markdown"].includes(artifact.previewKind);
 
+  const [roboticsLabState, setRoboticsLabState] = useState<{
+    open: boolean;
+    sourceText?: string;
+    name?: string;
+    episode?: LeRobotEpisodeData | null;
+    meshUri?: string;
+  }>({ open: false });
+
   const mergedPathTitle = isDataImageTarget
     ? toolbarPathText
     : isEn
@@ -2291,7 +2303,7 @@ export function ArtifactTabContent({
             !loading &&
             !failed &&
             artifact &&
-            ["image", "svg", "pdf", "spreadsheet", "html"].includes(artifact.previewKind)
+            ["image", "svg", "pdf", "spreadsheet", "html", "robotics", "model3d", "archive"].includes(artifact.previewKind)
               ? "flex flex-col overflow-hidden"
               : "overflow-y-auto overflow-x-hidden"
           }`}
@@ -2368,14 +2380,54 @@ export function ArtifactTabContent({
             onOpenExternal={mergedOpenFolder}
             onFailed={handleRenderFailure}
           />
-        ) : artifact.previewKind === "model3d" ? (
-          <GlbPreviewViewport
+        ) : artifact.previewKind === "archive" ? (
+          <ArchivePreviewViewport
+            key={artifact.path}
+            path={artifact.path}
+            name={artifact.name}
+            isEn={isEn}
+            onOpenExtractedPath={(absPath) => onOpenArtifact?.(absPath)}
+            onOpenFolder={mergedOpenFolder}
+          />
+        ) : artifact.previewKind === "robotics" ? (
+          <RoboticsPreviewViewport
             key={artifact.path}
             src={artifact.rawUrl}
             name={artifact.name}
             isEn={isEn}
+            onExpandLab={(payload) =>
+              setRoboticsLabState({
+                open: true,
+                sourceText: payload.sourceText,
+                name: payload.name,
+                episode: payload.episode,
+              })
+            }
             onFailed={handleRenderFailure}
           />
+        ) : artifact.previewKind === "model3d" ? (
+          <div className="relative h-full w-full">
+            <GlbPreviewViewport
+              key={artifact.path}
+              src={artifact.rawUrl}
+              name={artifact.name}
+              isEn={isEn}
+              onFailed={handleRenderFailure}
+            />
+            <button
+              type="button"
+              onClick={() =>
+                setRoboticsLabState({
+                  open: true,
+                  meshUri: artifact.path || artifact.name,
+                  name: `${artifact.name.replace(/\.[^.]+$/, "")}.urdf`,
+                })
+              }
+              className="absolute bottom-3 right-3 z-10 rounded-lg border border-cyan-500/50 bg-slate-950/85 px-2.5 py-1.5 text-[11px] font-medium text-cyan-200 shadow-lg backdrop-blur hover:bg-cyan-600/30"
+            >
+              {isEn ? "🤖 Assemble as Robot" : "🤖 装配为机器人"}
+            </button>
+          </div>
         ) : artifact.previewKind === "pdf" ? (
           <PdfReadOnlyPreview
             key={artifact.path}
@@ -2549,6 +2601,17 @@ export function ArtifactTabContent({
           >
             <ChevronRight className="h-5 w-5" />
           </button>
+        )}
+        {roboticsLabState.open && (
+          <RoboticsLabModal
+            open={roboticsLabState.open}
+            onClose={() => setRoboticsLabState({ open: false })}
+            isZh={!isEn}
+            initialSourceText={roboticsLabState.sourceText}
+            initialName={roboticsLabState.name}
+            initialEpisode={roboticsLabState.episode}
+            initialMeshUri={roboticsLabState.meshUri}
+          />
         )}
       </div>
     </div>

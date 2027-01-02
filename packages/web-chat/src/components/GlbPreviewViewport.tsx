@@ -323,18 +323,28 @@ export function GlbPreviewViewport({ src, name, isEn = false, onFailed }: GlbPre
     quadOnlyWireRef.current = quadOnlyWire;
   }, [quadOnlyWire]);
 
+  const isBlendFile = name.toLowerCase().endsWith(".blend");
+
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError(null);
-    fetch(src)
-      .then((res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const fetchUrl =
+      isBlendFile && src.includes("/api/artifacts/raw?")
+        ? src.replace("/api/artifacts/raw?", "/api/artifacts/blend-glb?")
+        : src;
+    const parseFilename = isBlendFile ? `${name.replace(/\.blend$/i, "")}.glb` : name;
+    fetch(fetchUrl)
+      .then(async (res) => {
+        if (!res.ok) {
+          const errJson = (await res.json().catch(() => null)) as { error?: string } | null;
+          throw new Error(errJson?.error || `HTTP ${res.status}`);
+        }
         return res.arrayBuffer();
       })
       .then((buf) => {
         if (cancelled) return;
-        const parsed = parse3DModelBuffer(buf, name);
+        const parsed = parse3DModelBuffer(buf, parseFilename);
         camRef.current = { yaw: 0.72, pitch: 0.38, distance: Math.max(parsed.radius * 2.75, 0.8) };
         setScene(parsed);
         setLoading(false);
@@ -349,7 +359,7 @@ export function GlbPreviewViewport({ src, name, isEn = false, onFailed }: GlbPre
     return () => {
       cancelled = true;
     };
-  }, [src, name, onFailed]);
+  }, [src, name, isBlendFile, onFailed]);
 
   useEffect(() => {
     if (!scene || !canvasRef.current) return;
@@ -914,14 +924,20 @@ export function GlbPreviewViewport({ src, name, isEn = false, onFailed }: GlbPre
         {loading && (
           <div className="absolute inset-0 flex items-center justify-center bg-slate-950/80 text-xs text-slate-300">
             <Loader2 className="mr-2 h-4 w-4 animate-spin text-orange-400" />
-            {isEn ? "Loading 3D PBR Showroom…" : "正在加载 PBR 展厅视口…"}
+            {isBlendFile
+              ? isEn
+                ? "Converting .blend via local Blender to PBR Showroom…"
+                : "正在通过本机 Blender 转换 .blend 为实时 3D 展厅预览…"
+              : isEn
+                ? "Loading 3D PBR Showroom…"
+                : "正在加载 PBR 展厅视口…"}
           </div>
         )}
         {error && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-950/90 p-4 text-center text-xs text-rose-300">
             <span>{error}</span>
             <a href={src} download={name} className="rounded-md bg-white/10 px-3 py-1 text-slate-100 hover:bg-white/20">
-              {isEn ? "Download file" : "下载原始 .glb"}
+              {isEn ? "Download file" : "下载原始模型"}
             </a>
           </div>
         )}
@@ -930,8 +946,8 @@ export function GlbPreviewViewport({ src, name, isEn = false, onFailed }: GlbPre
             <Grid3X3 className="h-3 w-3 text-orange-400" />
             <span>
               {isEn
-                ? "WebGL2 GGX PBR · GLB/GLTF/OBJ/STL/PLY/OFF · Drag orbit · Scroll zoom"
-                : "WebGL2 GGX PBR · 支持 GLB/GLTF/OBJ/STL/PLY/OFF · 拖拽旋转 · 滚轮缩放"}
+                ? "WebGL2 GGX PBR · BLEND/GLB/GLTF/OBJ/STL/PLY/OFF · Drag orbit · Scroll zoom"
+                : "WebGL2 GGX PBR · 支持 BLEND/GLB/GLTF/OBJ/STL/PLY/OFF · 拖拽旋转 · 滚轮缩放"}
             </span>
           </div>
         )}

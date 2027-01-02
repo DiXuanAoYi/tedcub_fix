@@ -1512,6 +1512,8 @@ export interface ArtifactMeta {
     | "docx"
     | "spreadsheet"
     | "model3d"
+    | "archive"
+    | "robotics"
     | "json"
     | "code"
     | "text"

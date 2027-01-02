@@ -63,6 +63,15 @@ export const ARTIFACT_MIME_MAP: Record<string, string> = {
   ".stl": "model/stl",
   ".ply": "application/octet-stream",
   ".off": "text/plain; charset=utf-8",
+  ".blend": "application/octet-stream",
+  ".zip": "application/zip",
+  ".tar": "application/x-tar",
+  ".tgz": "application/gzip",
+  ".gz": "application/gzip",
+  ".7z": "application/x-7z-compressed",
+  ".rar": "application/vnd.rar",
+  ".urdf": "application/xml; charset=utf-8",
+  ".mjcf": "application/xml; charset=utf-8",
   ".html": "text/html; charset=utf-8",
   ".htm": "text/html; charset=utf-8",
   ".md": "text/markdown; charset=utf-8",
@@ -94,7 +103,9 @@ export const PREVIEW_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".we
 export const PREVIEW_VIDEO_EXTS = new Set([".mp4", ".mov", ".webm", ".m4v", ".ogv"]);
 export const PREVIEW_AUDIO_EXTS = new Set([".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"]);
 export const PREVIEW_SPREADSHEET_EXTS = new Set([".xlsx", ".xls", ".csv", ".tsv"]);
-export const PREVIEW_MODEL3D_EXTS = new Set([".glb", ".gltf", ".obj", ".stl", ".ply", ".off"]);
+export const PREVIEW_MODEL3D_EXTS = new Set([".glb", ".gltf", ".obj", ".stl", ".ply", ".off", ".blend"]);
+export const PREVIEW_ARCHIVE_EXTS = new Set([".zip", ".tar", ".tgz", ".gz", ".7z", ".rar"]);
+export const PREVIEW_ROBOTICS_EXTS = new Set([".urdf", ".mjcf"]);
 
 export function isUnderDir(target: string, dir: string): boolean {
   const rel = path.relative(path.resolve(dir), path.resolve(target));
@@ -164,6 +175,8 @@ export function classifyPreviewKind(
   | "docx"
   | "spreadsheet"
   | "model3d"
+  | "archive"
+  | "robotics"
   | "json"
   | "code"
   | "text"
@@ -178,6 +191,15 @@ export function classifyPreviewKind(
   if (ext === ".docx") return "docx";
   if (PREVIEW_SPREADSHEET_EXTS.has(ext)) return "spreadsheet";
   if (PREVIEW_MODEL3D_EXTS.has(ext)) return "model3d";
+  if (PREVIEW_ARCHIVE_EXTS.has(ext) || fileName.toLowerCase().endsWith(".tar.gz")) return "archive";
+  if (
+    PREVIEW_ROBOTICS_EXTS.has(ext) ||
+    fileName.toLowerCase().endsWith(".lerobot.json") ||
+    fileName.toLowerCase().endsWith(".mjcf.xml") ||
+    fileName.toLowerCase().endsWith(".urdf.xml")
+  ) {
+    return "robotics";
+  }
   if (ext === ".json" || ext === ".jsonl") return "json";
   if (PREVIEW_CODE_EXTS.has(ext)) return "code";
   if ([".txt", ".log", ".srt", ".vtt", ".ass", ".ssa", ".lrc", ".sub"].includes(ext)) return "text";

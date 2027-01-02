@@ -1,11 +1,19 @@
 import { execFile } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
+import { promisify } from "node:util";
 import type { Context, Hono } from "hono";
 import type { SopKernel } from "@chat-sop/sop-kernel";
 import type { ChatSopEngine } from "@chat-sop/harness-pi";
+import type { BlenderStudioPluginManager } from "../blender-studio-plugin.js";
+import {
+  extractZipEntryBuffer,
+  extractZipToDirectory,
+  listArchiveEntries,
+} from "../archive-preview.js";
 import { isSensitiveSecretPath, isUncOrDevicePath } from "../lan-access.js";
 import { computeAudioPeaks, extractVideoFrameThumb } from "../audio-peaks.js";
 import {
@@ -31,6 +39,7 @@ export interface ArtifactRouteDeps {
   prototypeRoot: string;
   defaultDataDir: string;
   computeLineDiff: typeof computeLineDiff;
+  blenderStudioPlugin?: BlenderStudioPluginManager;
   isLocalDesktopRequest?: (c: Context) => boolean;
   isUploadInActiveTurn?: (storageName: string) => boolean;
 }
@@ -995,5 +1004,164 @@ export function registerArtifactRoutes(app: Hono, deps: ArtifactRouteDeps): void
         "Cache-Control": "no-store",
       },
     });
+  });
+
+  // ==================== Archive (.zip / .tar / .7z) Preview & Extract ====================
+  app.get("/api/artifacts/archive-list", async (c) => {
+    const rawPath = c.req.query("path") || "";
+    const resolved = resolveSafeArtifactPath(rawPath);
+    if (!resolved.ok) return c.json({ error: resolved.error }, resolved.status);
+    try {
+      const result = await listArchiveEntries(resolved.absPath);
+      return c.json(result);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
+  app.get("/api/artifacts/archive-entry", (c) => {
+    const rawPath = c.req.query("path") || "";
+    const entryName = c.req.query("entry") || "";
+    const resolved = resolveSafeArtifactPath(rawPath);
+    if (!resolved.ok) return c.json({ error: resolved.error }, resolved.status);
+    if (!entryName.trim()) return c.json({ error: "缺少 entry 参数" }, 400);
+    try {
+      const { buffer, entry } = extractZipEntryBuffer(resolved.absPath, entryName);
+      const mime = ARTIFACT_MIME_MAP[entry.ext] || "application/octet-stream";
+      return new Response(new Uint8Array(buffer), {
+        status: 200,
+        headers: {
+          "Content-Type": mime,
+          "Content-Length": String(buffer.length),
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": "no-store",
+        },
+      });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
+  app.post("/api/artifacts/archive-extract-entry", async (c) => {
+    if (deps.isLocalDesktopRequest && !deps.isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "仅允许本机桌面端执行解压" }, 403);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as { path?: string; entry?: string };
+    const resolved = resolveSafeArtifactPath(body.path || "");
+    if (!resolved.ok) return c.json({ ok: false, error: resolved.error }, resolved.status);
+    if (!body.entry?.trim()) return c.json({ ok: false, error: "缺少 entry 参数" }, 400);
+    try {
+      const { buffer, entry } = extractZipEntryBuffer(resolved.absPath, body.entry);
+      const cacheKey = crypto
+        .createHash("sha256")
+        .update(`${resolved.absPath}::${entry.name}`)
+        .digest("hex")
+        .slice(0, 16);
+      const outDir = path.join(deps.defaultDataDir, "cache", "archive-preview", cacheKey);
+      fs.mkdirSync(outDir, { recursive: true });
+      const safeBase = path.basename(entry.name) || "entry.bin";
+      const outPath = path.join(outDir, safeBase);
+      fs.writeFileSync(outPath, buffer);
+      return c.json({ ok: true, extractedPath: outPath });
+    } catch (err) {
+      return c.json({ ok: false, error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
+  app.post("/api/artifacts/archive-extract", async (c) => {
+    if (deps.isLocalDesktopRequest && !deps.isLocalDesktopRequest(c)) {
+      return c.json({ ok: false, error: "仅允许本机桌面端执行解压" }, 403);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as { path?: string };
+    const resolved = resolveSafeArtifactPath(body.path || "");
+    if (!resolved.ok) return c.json({ ok: false, error: resolved.error }, resolved.status);
+    try {
+      const base = path.basename(resolved.absPath, path.extname(resolved.absPath));
+      const destDir = path.join(path.dirname(resolved.absPath), `${base}_extracted`);
+      const res = extractZipToDirectory(resolved.absPath, destDir);
+      return c.json({ ok: true, ...res });
+    } catch (err) {
+      return c.json({ ok: false, error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
+  // ==================== .blend -> Cached .glb Showroom Preview ====================
+  const execFileAsync = promisify(execFile);
+  const inflightBlendConversions = new Map<string, Promise<string>>();
+
+  app.get("/api/artifacts/blend-glb", async (c) => {
+    const rawPath = c.req.query("path") || "";
+    const resolved = resolveSafeArtifactPath(rawPath);
+    if (!resolved.ok) return c.json({ error: resolved.error }, resolved.status);
+    const absPath = resolved.absPath;
+    if (path.extname(absPath).toLowerCase() !== ".blend") {
+      return c.json({ error: "仅支持 .blend 文件转换预览" }, 400);
+    }
+
+    const stat = fs.statSync(absPath);
+    const cacheKey = crypto
+      .createHash("sha256")
+      .update(`${absPath}::${Math.floor(stat.mtimeMs)}::${stat.size}`)
+      .digest("hex")
+      .slice(0, 24);
+    const cacheDir = path.join(deps.defaultDataDir, "cache", "blend-preview");
+    const cachedGlbPath = path.join(cacheDir, `${cacheKey}.glb`);
+
+    try {
+      if (!fs.existsSync(cachedGlbPath)) {
+        let pending = inflightBlendConversions.get(cacheKey);
+        if (!pending) {
+          pending = (async () => {
+            fs.mkdirSync(cacheDir, { recursive: true });
+            const status = deps.blenderStudioPlugin
+              ? await deps.blenderStudioPlugin.getStatus(false)
+              : null;
+            const blenderBin = status?.blenderPath || "blender";
+            const tmpOut = `${cachedGlbPath}.tmp.${Date.now()}.glb`;
+            const pyExpr = [
+              "import bpy",
+              `bpy.ops.export_scene.gltf(filepath=${JSON.stringify(tmpOut)}, export_format='GLB', export_apply=True, use_visible=True)`,
+            ].join("; ");
+            try {
+              await execFileAsync(
+                blenderBin,
+                ["--background", absPath, "--python-expr", pyExpr],
+                { timeout: 120_000, maxBuffer: 8 * 1024 * 1024, windowsHide: true },
+              );
+            } catch (runErr) {
+              if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut);
+              const msg = runErr instanceof Error ? runErr.message : String(runErr);
+              if (/ENOENT|not found|不是内部或外部命令/i.test(msg)) {
+                throw new Error(
+                  "未检测到本机 Blender，无法转换 .blend 文件；请在「设置 → 插件与能力中心 → Blender AI Studio」配置 Blender 路径后再试。",
+                );
+              }
+              throw new Error(`Blender 转换 .blend 失败：${msg.slice(0, 260)}`);
+            }
+            if (!fs.existsSync(tmpOut)) {
+              throw new Error("Blender 已执行但未产出 GLB 预览文件（可能场景中无可见网格）");
+            }
+            fs.renameSync(tmpOut, cachedGlbPath);
+            return cachedGlbPath;
+          })();
+          inflightBlendConversions.set(cacheKey, pending);
+          pending.finally(() => inflightBlendConversions.delete(cacheKey));
+        }
+        await pending;
+      }
+
+      const glbBuf = fs.readFileSync(cachedGlbPath);
+      return new Response(new Uint8Array(glbBuf), {
+        status: 200,
+        headers: {
+          "Content-Type": "model/gltf-binary",
+          "Content-Length": String(glbBuf.length),
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": "private, max-age=300",
+        },
+      });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 422);
+    }
   });
 }

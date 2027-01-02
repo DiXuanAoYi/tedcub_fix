@@ -8,21 +8,36 @@ export const DEEPSEEK_HARNESS_DEFAULT_MODEL =
 
 export const DEEPSEEK_HARNESS_DEFAULT_PERMISSION_MODE = "workspace-write";
 
+export interface DshAuthPolicyLike {
+  preset?: string;
+  sandboxMode?: string;
+}
+
 /**
  * Resolve DSH's `DSH_PERMISSION_MODE`.
- * DSH's `read-only` preset locks `sandbox-policy.mode` to `read-only`, which blocks
- * file edits even when ACP approval is granted. `workspace-write` keeps `approval: ask`
- * (still routing through Tedcub's unified authorization gate) while allowing edits inside
- * the session workspace. Respects explicit account or process env overrides.
+ * - Respects explicit account or process env overrides first.
+ * - When the room is authorized for `full-auto` or `danger-full-access`, maps to
+ *   `danger-full-access` so `apply_patch` and shell commands targeting paths outside
+ *   the session cwd (e.g. `%APPDATA%\Tedcub\data\plugins\blender-studio\jobs`) are not
+ *   rejected by DSH's `workspace-write` sandbox or forced into `sandbox_permissions` escalation.
+ * - When explicitly `read-only`, maps to `read-only`.
+ * - Otherwise defaults to `workspace-write` (still routed through Tedcub's ACP approval gate).
  */
 export function resolveDshPermissionMode(
   accountEnv?: Record<string, string | undefined>,
   processEnv: Record<string, string | undefined> = process.env,
+  authPolicy?: DshAuthPolicyLike,
 ): string {
   const fromAccount = accountEnv?.DSH_PERMISSION_MODE?.trim();
   if (fromAccount) return fromAccount;
   const fromProcess = processEnv?.DSH_PERMISSION_MODE?.trim();
   if (fromProcess) return fromProcess;
+  if (authPolicy?.preset === "full-auto" || authPolicy?.sandboxMode === "danger-full-access") {
+    return "danger-full-access";
+  }
+  if (authPolicy?.sandboxMode === "read-only") {
+    return "read-only";
+  }
   return DEEPSEEK_HARNESS_DEFAULT_PERMISSION_MODE;
 }
 
